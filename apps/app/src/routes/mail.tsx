@@ -102,6 +102,8 @@ import {
   nextAttachmentCursor,
   planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
+  reconcileDiscardedDraftHeldThreads,
+  reconcileMovedHeldThreads,
   recordDraftEdit,
   recordDraftSaved,
   resolveActiveThreadId,
@@ -431,6 +433,22 @@ export function MailPage() {
     staleTime: 60_000,
   });
 
+  const wasSettingsOpenRef = useRef(false);
+  useEffect(() => {
+    const justOpened = settingsOpen && !wasSettingsOpenRef.current;
+    wasSettingsOpenRef.current = settingsOpen;
+    if (!justOpened || providerStatusQuery.isFetching) return;
+    if (!providerStatusQuery.data || providerStatusQuery.isError) {
+      void providerStatusQuery.refetch();
+    }
+  }, [
+    settingsOpen,
+    providerStatusQuery.data,
+    providerStatusQuery.isError,
+    providerStatusQuery.isFetching,
+    providerStatusQuery.refetch,
+  ]);
+
   const mailboxesQuery = useQuery({
     ...orpc.mail.mailboxList.queryOptions({ input: { includeDisconnected: false } }),
     staleTime: 10_000,
@@ -479,7 +497,18 @@ export function MailPage() {
     chosen: chosenSearchScope,
     folderKind: activeFolder?.kind,
   });
+  const searchThreadRef = useRef(search.thread);
+  searchThreadRef.current = search.thread;
+  const searchViewRef = useRef(search.view);
+  searchViewRef.current = search.view;
+  const activeFolderKind = activeFolder?.kind;
+  const activeFolderKindRef = useRef(activeFolderKind);
+  activeFolderKindRef.current = activeFolderKind;
+  const rawFoldersRef = useRef(rawFolders);
+  rawFoldersRef.current = rawFolders;
   const searchesMailbox = searchScope === 'mailbox';
+  const searchesMailboxRef = useRef(searchesMailbox);
+  searchesMailboxRef.current = searchesMailbox;
   const effectiveFilterFlags = useMemo(() => {
     const base = quickFilterToThreadListInput(quickFilter);
     return {
@@ -1042,13 +1071,55 @@ export function MailPage() {
       targetFolderKind: 'inbox' | 'archive' | 'spam' | 'trash';
     }) =>
       Promise.allSettled(threadIds.map((threadId) => client.mail.threadMove({ threadId, targetFolderKind }))),
-    onSuccess: (results, { threadIds }) => {
+    onSuccess: async (results, { threadIds, targetFolderKind }) => {
       // One failure must not keep the threads that did move in the list.
-      const movedIds = new Set(threadIds.filter((_, index) => results[index]?.status === 'fulfilled'));
-      setExtraThreads((prev) => prev.filter((item) => !movedIds.has(item.id)));
-      setKeptThreads((prev) => prev.filter((item) => !movedIds.has(item.id)));
-      // A filtered, searched or paged list keeps an unlisted thread open, so close the moved one here.
-      if (search.thread && !search.view && movedIds.has(search.thread)) closeOpened();
+      const movedById = new Map<string, ContractMailThreadSummaryView>();
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') {
+          movedById.set(threadIds[index]!, result.value);
+        }
+      });
+      const initialStaysInView = searchesMailboxRef.current
+        ? targetFolderKind === 'archive' || targetFolderKind === 'inbox'
+        : activeFolderKindRef.current === targetFolderKind;
+      let currentFolders = rawFoldersRef.current;
+      const mailboxId = activeMailboxIdRef.current;
+      if (initialStaysInView && mailboxId && !currentFolders.some((f) => f.kind === targetFolderKind)) {
+        // The server lazily creates a missing default target folder on move; fetch it so kept paged rows show its badge.
+        try {
+          currentFolders = await queryClient.fetchQuery({
+            ...orpc.mail.folderList.queryOptions({ input: { mailboxId } }),
+            staleTime: 0,
+          });
+        } catch {
+          // Keep currentFolders if refresh fails; invalidateMailQueries() retries below.
+        }
+      }
+      const staysInView = searchesMailboxRef.current
+        ? targetFolderKind === 'archive' || targetFolderKind === 'inbox'
+        : activeFolderKindRef.current === targetFolderKind;
+      setExtraThreads((prev) =>
+        reconcileMovedHeldThreads({
+          threads: prev,
+          movedById,
+          folders: currentFolders,
+          targetFolderKind,
+          staysInView,
+        }),
+      );
+      setKeptThreads((prev) =>
+        reconcileMovedHeldThreads({
+          threads: prev,
+          movedById,
+          folders: currentFolders,
+          targetFolderKind,
+          staysInView,
+        }),
+      );
+      // A filtered, searched or paged list keeps an unlisted thread open, so close the moved one when it leaves the view.
+      if (!staysInView && searchThreadRef.current && !searchViewRef.current && movedById.has(searchThreadRef.current)) {
+        closeOpened();
+      }
       const failed = results.find((result) => result.status === 'rejected');
       if (failed) setActionError(errorMessage(failed.reason));
       invalidateMailQueries();
@@ -1961,13 +2032,31 @@ export function MailPage() {
     onSuccess: (res) => {
       setActionError(null);
       setSyncBanner({ state: 'synced', message: t('draftDiscarded') });
-      const draftsFolderOpen = rawFolders.some((f) => f.id === activeFolderId && f.kind === 'drafts');
-      if (res && (res.threadEmptied || (draftsFolderOpen && !res.stillInDrafts))) {
-        // Rows held on the client are not refetched.
-        setExtraThreads((prev) => prev.filter((item) => item.id !== res.threadId));
-        setKeptThreads((prev) => prev.filter((item) => item.id !== res.threadId));
+      if (res) {
+        const currentSearchesMailbox = searchesMailboxRef.current;
+        const currentFolderKind = activeFolderKindRef.current;
+        const currentFolders = rawFoldersRef.current;
+        // Rows held on the client are not refetched; in whole-mailbox search, keep non-empty threads even if Drafts is active (#13972).
+        setExtraThreads((prev) =>
+          reconcileDiscardedDraftHeldThreads({
+            threads: prev,
+            result: res,
+            folders: currentFolders,
+            searchesMailbox: currentSearchesMailbox,
+            activeFolderKind: currentFolderKind,
+          }),
+        );
+        setKeptThreads((prev) =>
+          reconcileDiscardedDraftHeldThreads({
+            threads: prev,
+            result: res,
+            folders: currentFolders,
+            searchesMailbox: currentSearchesMailbox,
+            activeFolderKind: currentFolderKind,
+          }),
+        );
       }
-      if (res?.threadEmptied && search.thread === res.threadId && !search.view) closeOpened();
+      if (res?.threadEmptied && searchThreadRef.current === res.threadId && !searchViewRef.current) closeOpened();
       invalidateMailQueries();
     },
     onError: (err) => {
@@ -4158,6 +4247,11 @@ export function MailPage() {
         slug={slug}
         mailboxes={rawMailboxes}
         providerStatus={providerStatusQuery.data ?? null}
+        providerStatusLoading={
+          providerStatusQuery.isPending || (providerStatusQuery.isFetching && !providerStatusQuery.data)
+        }
+        providerStatusError={providerStatusQuery.isError}
+        onRetryProviderStatus={() => void providerStatusQuery.refetch()}
         orgMembers={orgQuery.data?.members ?? []}
         canManageShared={canManageShared}
         canConnect={canConnect}

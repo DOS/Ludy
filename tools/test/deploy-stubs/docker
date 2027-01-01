@@ -437,6 +437,7 @@ fi
 
 # Skip the global options deploy.sh passes before the subcommand.
 files=()
+profiles=()
 envfile=''
 proj_override=''
 proj_dir=''
@@ -444,6 +445,10 @@ while (($# > 0)); do
   case "$1" in
     -p | --project-name)
       proj_override="$2"
+      shift 2
+      ;;
+    --profile)
+      profiles+=("$2")
       shift 2
       ;;
     --env-file)
@@ -464,7 +469,11 @@ done
 sub="$1"
 shift
 args="$*"
-printf 'compose %s %s\n' "$sub" "$args" >>"$STUB_LOG"
+if ((${#profiles[@]} > 0)); then
+  printf 'compose --profile %s %s %s\n' "${profiles[*]}" "$sub" "$args" >>"$STUB_LOG"
+else
+  printf 'compose %s %s\n' "$sub" "$args" >>"$STUB_LOG"
+fi
 if [ "${STUB_LOG_PROJECT:-}" = 1 ]; then
   printf 'project %s %s\n' "${proj_override:-}" "$sub" >>"$STUB_LOG.project"
 fi
@@ -546,6 +555,19 @@ emit_stub_compose_config() {
     fi
     printf 'name: %s\nservices:\n  db:\n%b%b\n  ludy:\n    profiles:\n      - all-in-one\n    volumes:\n      - type: volume\n        source: dormant-files\n        target: /data/files\n      - type: volume\n        source: api-keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\n  api:\n%b    volumes:\n%b      - type: volume\n        source: api-keys\n        target: /data/keys\n%b  worker:\n%b    volumes:\n%b      - type: volume\n        source: worker-keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\nvolumes:\n  db-data:\n    name: %s\n  dormant-files:\n    name: %s_dormant-files\n  api-files:\n    name: %s\n  worker-files:\n    name: %s\n  api-keys:\n    name: %s\n  worker-keys:\n    name: %s\n  archive:\n    name: %s\n  api-archive:\n    name: %s\n' \
       "$p" "$db_env_yaml" "$db_mounts_yaml" "$storage_yaml" "$api_files_yaml" "$api_archive_yaml" "$storage_yaml" "$worker_files_yaml" "$db_vol" "$p" "${STUB_NEW_API_FILES_VOL_NAME:-${p}_files}" "${STUB_NEW_WORKER_FILES_VOL_NAME:-${p}_files}" "${STUB_NEW_API_KEYS_VOL_NAME:-$keys_vol}" "${STUB_NEW_WORKER_KEYS_VOL_NAME:-$keys_vol}" "$archive_vol" "${STUB_NEW_API_ARCHIVE_VOL_NAME:-$archive_vol}"
+    return 0
+  fi
+  if [ "$p" != crove ] && [[ " ${profiles[*]:-} " == *" rolling "* ]] && [[ " ${STUB_ROLLING_SERVICES:-} " == *" api-rolling "* ]]; then
+    local api_img='' roll_img='' roll_files_vol="$files_vol" roll_env_yaml=''
+    if [ -n "${STUB_DEPLOY_DIR:-}" ] && [ -f "$STUB_DEPLOY_DIR/docker-compose.override.yml" ]; then
+      api_img="$(sed -n -E "s/^[[:space:]]*api:[[:space:]]*\{[[:space:]]*image:[[:space:]]*'([^']+)'.*/\1/p" "$STUB_DEPLOY_DIR/docker-compose.override.yml" | head -n 1)"
+      roll_img="$(sed -n -E "s/^[[:space:]]*api-rolling:[[:space:]]*\{[[:space:]]*image:[[:space:]]*'([^']+)'.*/\1/p" "$STUB_DEPLOY_DIR/docker-compose.override.yml" | head -n 1)"
+    fi
+    if [ -n "${STUB_ROLLING_IMAGE_OVERRIDE:-}" ]; then roll_img="$STUB_ROLLING_IMAGE_OVERRIDE"; fi
+    if [ -n "${STUB_ROLLING_FILES_VOL_OVERRIDE:-}" ]; then roll_files_vol="$STUB_ROLLING_FILES_VOL_OVERRIDE"; fi
+    if [ -n "${STUB_ROLLING_ENV_DIFF:-}" ]; then roll_env_yaml="    environment:\n      EXTRA_SECRET_KEY: ${STUB_ROLLING_ENV_DIFF}\n"; fi
+    printf 'name: %s\nservices:\n  db:\n%b%b\n  api:\n    image: %s\n    volumes:\n      - type: volume\n        source: files\n        target: /data/files\n      - type: volume\n        source: keys\n        target: /data/keys\n  api-rolling:\n    image: %s\n%b    volumes:\n      - type: volume\n        source: roll-files\n        target: /data/files\n      - type: volume\n        source: keys\n        target: /data/keys\n  worker:\n    volumes:\n      - type: volume\n        source: files\n        target: /data/files\n      - type: volume\n        source: keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\nvolumes:\n  db-data:\n    name: %s\n  files:\n    name: %s\n  roll-files:\n    name: %s\n  keys:\n    name: %s\n  archive:\n    name: %s\n' \
+      "$p" "$db_env_yaml" "$db_mounts_yaml" "${api_img:-ludy:local}" "${roll_img:-ludy:local}" "$roll_env_yaml" "$db_vol" "$files_vol" "$roll_files_vol" "$keys_vol" "$archive_vol"
     return 0
   fi
   if [ "$p" = crove ] || [ -z "${STUB_OMIT_NEW_FILES_MOUNT:-}" ]; then
@@ -668,6 +690,11 @@ case "$sub" in
     if [ "${1:-}" = --quiet ] && [ -n "${STUB_CONFIG_FAIL_IF_ENV_HAS:-}" ] && grep -q -F -- "$STUB_CONFIG_FAIL_IF_ENV_HAS" "$envfile"; then exit 1; fi
     if [ "${1:-}" = --services ]; then
       for s in ${STUB_SERVICES:-db migrate auth auth-grants ludy-extract mailpit ludy}; do echo "$s"; done
+      for _prof in "${profiles[@]+"${profiles[@]}"}"; do
+        if [ "$_prof" = rolling ]; then
+          for s in ${STUB_ROLLING_SERVICES:-}; do echo "$s"; done
+        fi
+      done
     elif [ -z "${1:-}" ]; then
       if [ -n "${STUB_PREV_CONFIG_FAIL:-}" ]; then exit 1; fi
       if [ -n "${STUB_PREV_CONFIG_REQUIRE_ENV:-}" ] && [ -f "$STUB_DEPLOY_DIR/docker-compose.override.yml" ] && grep -q "${STUB_PREV_IMAGE_MATCH:-__none__}" "$STUB_DEPLOY_DIR/docker-compose.override.yml"; then
@@ -719,6 +746,20 @@ case "$sub" in
     ;;
   up)
     { [ -z "${LUDY_CONTEXT_TOKEN_KEY+x}" ] && [ -z "${CROVE_CONTEXT_TOKEN_KEY+x}" ]; } || echo seen >"$STUB_LOG.envvar"
+    if [ -n "${STUB_UP_API_FAIL:-}" ]; then
+      case " $args " in
+        *" api "*)
+          if [ "$STUB_UP_API_FAIL" = once ]; then
+            if [ ! -f "$STUB_LOG.api_failed" ]; then
+              touch "$STUB_LOG.api_failed"
+              exit 1
+            fi
+          else
+            exit 1
+          fi
+          ;;
+      esac
+    fi
     if [ -n "${STUB_UP_DB_FAIL_PROJ:-}" ]; then
       stub_load_env_vars
       if ((${#files[@]} == 0)); then stub_resolve_compose_files || true; fi
@@ -730,6 +771,7 @@ case "$sub" in
     fi
     ;;
   logs) [ -z "${STUB_WORKER_LOG:-}" ] || echo "$STUB_WORKER_LOG" ;;
+  stop) ;;
   rm) [ -z "${STUB_RM_FAIL:-}" ] || { echo 'rm: stub failure' >&2; exit 1; } ;;
   *)
     echo "stub docker compose: unexpected $sub" >&2

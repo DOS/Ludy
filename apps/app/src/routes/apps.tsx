@@ -7,7 +7,7 @@
 // - Slide-over "Quản lý ứng dụng" drawer holds Owner/Admin org module switches (including multi-module
 //   sub-switches), Setup links, off/notInPlan badges, ConfirmDialog on disable, and rail reset.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { isGlobalPack, isKnownModule, modulesOfApp, type AppId } from '@ludy/kernel-contract';
@@ -28,6 +28,7 @@ import { Switch } from '@ludy/ui/components/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { InfoTip } from '../components/info-tip.tsx';
 import { Empty, ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import {
   WORKPLACE_CATEGORIES,
@@ -90,16 +91,15 @@ export type AppSetupTarget =
       readonly search: { readonly tab: 'settings' };
     }
   | {
-      readonly to: '/$slug/settings/security';
-      readonly hash: string;
+      readonly to: '/$slug/meetings';
+      readonly search: { readonly settings: 1 };
     }
   | {
       readonly to:
         | '/$slug/settings/accounting'
         | '/$slug/settings/sales'
         | '/$slug/social/channels'
-        | '/$slug/sign/settings'
-        | '/$slug/settings/apps';
+        | '/$slug/sign/settings';
     };
 
 export function resolveAppSetupTarget(appId: AppId, activeModules: readonly string[]): AppSetupTarget | null {
@@ -109,26 +109,33 @@ export function resolveAppSetupTarget(appId: AppId, activeModules: readonly stri
     case 'crm':
       return { to: '/$slug/settings/sales' };
     case 'marketing':
-      return activeModules.includes('social')
-        ? { to: '/$slug/social/channels' }
-        : { to: '/$slug/settings/apps' };
+      return activeModules.includes('social') ? { to: '/$slug/social/channels' } : null;
     case 'hr':
       return { to: '/$slug/hr/employees', search: { tab: 'settings' } };
     case 'sign':
       return { to: '/$slug/sign/settings' };
     case 'meetings':
       return activeModules.includes('meetings')
-        ? { to: '/$slug/settings/security', hash: 'meeting-platforms' }
-        : { to: '/$slug/settings/apps' };
+        ? { to: '/$slug/meetings', search: { settings: 1 } }
+        : null;
     case 'mail':
     case 'work':
     case 'notes':
     case 'messenger':
     case 'analytics':
-      return { to: '/$slug/settings/apps' };
     case 'calendar':
     case 'ai':
       return null;
+  }
+}
+
+function hasManageQueryParam(searchStr?: string): boolean {
+  const raw = searchStr ?? (typeof window !== 'undefined' && window.location ? window.location.search : '');
+  if (!raw) return false;
+  try {
+    return new URLSearchParams(raw).get('manage') === '1';
+  } catch {
+    return false;
   }
 }
 
@@ -156,23 +163,61 @@ export function AppsPage() {
   const tOrgApps = useTranslations('orgApps');
   const tModules = useTranslations('modules');
   const navigate = useNavigate();
+  const router = useRouter({ warn: false }) as ReturnType<typeof useRouter> | undefined;
   const { slug } = useParams({ strict: false }) as { slug: string };
   const searchRef = useRef<HTMLInputElement>(null);
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<CategoryFilter>('all');
-  const [manageOpen, setManageOpen] = useState(false);
+  const [manageOpen, setManageOpen] = useState(() => hasManageQueryParam(router?.state.location.searchStr));
   const [askingModule, setAskingModule] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
 
-  // Reset transient search, filter, drawer, and confirm dialog state cleanly on org switch.
+  // Reset transient search, filter, drawer, and confirm dialog state cleanly on org switch,
+  // while still honoring ?manage=1 redirects from legacy /$slug/settings/apps links.
   useEffect(() => {
     setQuery('');
     setCategory('all');
-    setManageOpen(false);
+    setManageOpen(hasManageQueryParam(router?.state.location.searchStr));
     setAskingModule(null);
     setAnnouncement('');
-  }, [slug]);
+  }, [slug]); // oxlint-disable-line react-hooks/exhaustive-deps
+
+  // Subscribe reactively to same-route navigation (e.g. Ctrl K -> "Ứng dụng" while already on /$slug/apps) and browser Back/Forward.
+  useEffect(() => {
+    const syncManageFromSearch = (search?: string) => {
+      if (hasManageQueryParam(search)) setManageOpen(true);
+    };
+    const unsubRouter =
+      typeof router?.subscribe === 'function'
+        ? router.subscribe('onResolved', ({ toLocation }) => {
+            if (/^\/[^/]+\/apps\/?$/u.test(toLocation.pathname)) {
+              syncManageFromSearch(toLocation.searchStr);
+            }
+          })
+        : undefined;
+    const hasWindowPop = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+    const onPopState = () => setManageOpen(hasManageQueryParam(window.location ? window.location.search : ''));
+    if (hasWindowPop) window.addEventListener('popstate', onPopState);
+    return () => {
+      unsubRouter?.();
+      if (hasWindowPop) window.removeEventListener('popstate', onPopState);
+    };
+  }, [router]);
+
+  const handleManageOpenChange = (nextOpen: boolean) => {
+    setManageOpen(nextOpen);
+    if (!nextOpen) {
+      const currentSearch = router?.state.location.searchStr ?? (typeof window !== 'undefined' && window.location ? window.location.search : '');
+      if (hasManageQueryParam(currentSearch)) {
+        try {
+          void navigate({ to: '/$slug/apps', params: { slug }, search: {}, replace: true });
+        } catch {
+          // Ignore navigation errors in isolated test harnesses.
+        }
+      }
+    }
+  };
 
   useModulesVersion();
   const activeModules = installedModules();
@@ -580,7 +625,7 @@ export function AppsPage() {
 
       {/* Slide-over "Quản lý ứng dụng" drawer */}
       {showManageButton && (
-        <Sheet open={manageOpen} onOpenChange={setManageOpen}>
+        <Sheet open={manageOpen} onOpenChange={handleManageOpenChange}>
           <SheetContent
             side="right"
             closeLabel={t('manageClose')}
@@ -588,7 +633,14 @@ export function AppsPage() {
             className="sm:max-w-[400px]"
           >
             <SheetHeader>
-              <SheetTitle>{t('manageTitle')}</SheetTitle>
+              <div className="flex items-center gap-1.5 pr-8">
+                <SheetTitle>{t('manageTitle')}</SheetTitle>
+                {canManageOrgApps && (
+                  <InfoTip label={tOrgApps('title')}>
+                    <p>{tOrgApps('hint')}</p>
+                  </InfoTip>
+                )}
+              </div>
               <SheetDescription>
                 {canManageOrgApps ? t('manageSubtitle') : t('manageSubtitleMember')}
               </SheetDescription>
@@ -622,7 +674,7 @@ export function AppsPage() {
                       entry.multiModuleRows.every((row) => !row.entitled);
                     const handleSetupClick = (event: { button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }) => {
                       if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-                        setManageOpen(false);
+                        handleManageOpenChange(false);
                       }
                     };
                     const showSubtitleOn = singleStatus === 'on' || (singleRow === null && isAppActive);
@@ -633,7 +685,10 @@ export function AppsPage() {
                         data-testid={`apps-hub-manage-row-${entry.appId}`}
                         className="space-y-2.5 px-4 py-3"
                       >
-                        <div className="flex items-center justify-between gap-3">
+                        <div
+                          className="flex items-center justify-between gap-3"
+                          {...(singleRow ? { 'data-testid': `org-app-${singleRow.id}` } : {})}
+                        >
                           <div className="flex min-w-0 items-center gap-2.5">
                             <span
                               className={cn(
@@ -651,12 +706,12 @@ export function AppsPage() {
                                 </span>
                                 {(singleStatus === 'off' || (singleRow === null && !isAppActive && !allSubNotInPlan)) && (
                                   <Badge variant="outline" data-testid={`apps-hub-status-${entry.appId}`}>
-                                    {t('statusOff')}
+                                    {tOrgApps('status.off')}
                                   </Badge>
                                 )}
                                 {(singleStatus === 'notInPlan' || allSubNotInPlan) && (
                                   <Badge variant="outline" data-testid={`apps-hub-status-${entry.appId}`}>
-                                    {t('statusNotInPlan')}
+                                    {tOrgApps('status.notInPlan')}
                                   </Badge>
                                 )}
                               </div>
@@ -683,11 +738,11 @@ export function AppsPage() {
                                 >
                                   {t('setupApp')}
                                 </Link>
-                              ) : setupTarget.to === '/$slug/settings/security' ? (
+                              ) : setupTarget.to === '/$slug/meetings' ? (
                                 <Link
-                                  to="/$slug/settings/security"
+                                  to="/$slug/meetings"
                                   params={{ slug }}
-                                  hash={setupTarget.hash}
+                                  search={setupTarget.search}
                                   data-testid={`apps-hub-setup-${entry.appId}`}
                                   aria-label={t('setupAppAria', { name: entry.label })}
                                   onClick={handleSetupClick}
@@ -746,10 +801,10 @@ export function AppsPage() {
                         {entry.multiModuleRows.length > 0 && (
                           <div
                             data-testid={`apps-hub-submodules-${entry.appId}`}
-                            className="ml-10 overflow-hidden rounded-lg border border-border/70 bg-muted/30"
+                            className="ml-10 border-t border-border/60 pt-1"
                           >
                             <p className="sr-only">{t('subModulesLabel', { name: entry.label })}</p>
-                            <ul className="divide-y divide-border/60">
+                            <ul className="divide-y divide-border/50">
                               {entry.multiModuleRows.map((row) => {
                                 const modLabel = nameOfModule(row.id);
                                 const modStatus = !row.entitled
@@ -760,11 +815,14 @@ export function AppsPage() {
                                 return (
                                   <li
                                     key={row.id}
-                                    data-testid={`apps-hub-org-toggle-${row.id}`}
-                                    className="flex min-h-11 items-center justify-between gap-2 px-3 py-1.5 text-xs md:min-h-8"
+                                    data-testid={`org-app-${row.id}`}
+                                    className="flex min-h-11 items-center justify-between gap-2 py-1.5 text-xs md:min-h-8"
                                   >
                                     <span className="min-w-0 truncate text-muted-foreground">{modLabel}</span>
-                                    <div className="flex shrink-0 items-center gap-2">
+                                    <div
+                                      data-testid={`apps-hub-org-toggle-${row.id}`}
+                                      className="flex shrink-0 items-center gap-2"
+                                    >
                                       {modStatus !== 'on' && (
                                         <Badge variant="outline" className="text-xs">
                                           {tOrgApps(`status.${modStatus}`)}
@@ -860,7 +918,7 @@ export function AppsPage() {
                 type="button"
                 size="sm"
                 data-testid="apps-hub-manage-done"
-                onClick={() => setManageOpen(false)}
+                onClick={() => handleManageOpenChange(false)}
                 className="min-h-11 shrink-0 px-4 text-xs md:h-8 md:min-h-0"
               >
                 {t('manageDone')}

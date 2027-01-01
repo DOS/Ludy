@@ -36,8 +36,8 @@ test('an owner writes a template and uses it on a meeting; a member cannot write
   };
   const templates = () => sql<{ name: string }>(`SELECT x.name FROM ludy_meetings.minutes_template x JOIN ludy_kernel.tenant t ON t.org_id = x.org_id WHERE t.slug = :'slug' ORDER BY x.name`, { slug });
 
-  await test.step('the owner writes a template with two sections in Settings', async () => {
-    await page.goto(`/${slug}/settings/apps`);
+  await test.step('the owner writes a template with two sections in Meetings settings drawer', async () => {
+    await page.goto(`/${slug}/meetings?settings=1`);
     const card = page.getByTestId('minutes-templates-card');
     await expect(card).toBeVisible();
     await card.getByRole('button', { name: 'Thêm mẫu' }).click();
@@ -86,12 +86,12 @@ test('an owner writes a template and uses it on a meeting; a member cannot write
     expect(text.indexOf('1. Kết quả tuần')).toBeLessThan(text.indexOf('2. Việc tuần sau'));
   });
 
-  await test.step('a member does not see the settings card', async () => {
+  await test.step('a member does not see the template settings card', async () => {
     // The card needs the member's role from the org call: look only once that has answered.
     const orgRead = member.waitForResponse((r) => /\/org\/get/.test(r.url()));
-    await member.goto(`/${slug}/settings/apps`);
+    await member.goto(`/${slug}/meetings?settings=1`);
     expect((await orgRead).ok()).toBe(true);
-    await expect(member.getByRole('heading', { name: 'Ứng dụng', level: 1 })).toBeVisible();
+    await expect(member.getByTestId('meetings-settings-sheet')).toBeVisible();
     await member.waitForLoadState('networkidle');
     await expect(member.getByTestId('minutes-templates-card')).toHaveCount(0);
   });

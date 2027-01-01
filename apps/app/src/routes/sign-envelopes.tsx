@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // eSign envelopes list route (/$slug/sign/envelopes): upload PDF, filter status tabs, copy Zalo link, remind, download (#3325).
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -78,8 +78,19 @@ import { FormDialog } from '../components/form-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { OVERLAY_GUARD_SELECTOR, useListPeekNav } from '../lib/list-peek-nav.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { captureCurrentOrg } from '../lib/project-optimistic.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
+import {
+  normalizeSignEnvelopeId,
+  prefetchSignEnvelope,
+  scheduleIdleSignWarm,
+  selectIdleWarmEnvelopeIds,
+  signEnvelopeGetQueryKey,
+} from '../lib/sign-prefetch.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { formatIctDateTime } from '../lib/sign-business-hours.ts';
 import { buildRenewalObligationTaskInput } from '../lib/sign-obligation-tasks.ts';
 import {
@@ -3378,6 +3389,7 @@ export function SignEnvelopesPage() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['sign', 'folders'] }),
       queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+      queryClient.invalidateQueries({ queryKey: ['sign', 'envelope'] }),
     ]);
   };
 
@@ -3740,9 +3752,119 @@ export function SignEnvelopesPage() {
     scheduled: (count) => t('dashboardV2.summaryScheduled', { count: String(count) }),
   });
   const gmName = COWORKER_ROSTER.gm;
-  const visibleEnvelopes: readonly SignEnvelopeSummary[] = isRenewalsTab
-    ? renewalItems.map((entry) => entry.envelope)
-    : displayedEnvelopes;
+  const visibleEnvelopes = useMemo<readonly SignEnvelopeSummary[]>(
+    () =>
+      isRenewalsTab
+        ? (renewalsQuery.data?.items ?? [])
+            .map((entry): SignEnvelopeSummary | null | undefined => entry.envelope)
+            .filter((env): env is SignEnvelopeSummary => env != null)
+        : displayedEnvelopes,
+    [isRenewalsTab, renewalsQuery.data?.items, displayedEnvelopes],
+  );
+  const activeQueryClient = useQueryClient();
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(activeQueryClient);
+  const orgMatchesSlug = Boolean(slug && orgQuery.data?.slug === slug);
+  const showWarmableList =
+    !isCounterpartiesTab &&
+    !isReceivablesTab &&
+    !(isWaitingTab && waitingView === 'signers') &&
+    smartView !== 'pending_post_seal';
+  const activeListQueryReady = isRenewalsTab
+    ? !renewalsQuery.isPending &&
+      !renewalsQuery.isFetching &&
+      !renewalsQuery.isPlaceholderData &&
+      !renewalsQuery.error &&
+      Array.isArray(renewalsQuery.data?.items)
+    : !envelopesQuery.isPending &&
+      !envelopesQuery.isFetching &&
+      !envelopesQuery.isPlaceholderData &&
+      !envelopesQuery.error &&
+      Array.isArray(envelopesQuery.data?.items);
+  const listReadyForWarm =
+    showWarmableList &&
+    orgMatchesSlug &&
+    activeListQueryReady &&
+    typeof signApi.getEnvelope === 'function';
+  const idleWarmIds = useMemo(
+    () => (showWarmableList ? selectIdleWarmEnvelopeIds(visibleEnvelopes) : []),
+    [showWarmableList, visibleEnvelopes],
+  );
+  const idleWarmKey = idleWarmIds.join(',');
+  const idleWarmIdsRef = useRef(idleWarmIds);
+  idleWarmIdsRef.current = idleWarmIds;
+  const warmFilterKey = JSON.stringify({
+    slug,
+    tab,
+    waitingView,
+    quickView,
+    smartView,
+    searchQuery,
+    activeFolderId,
+    starredOnly,
+    stuckOnly,
+    scheduledOnly,
+    expiringSoonOnly,
+    effectiveArchiveYear,
+    archiveQuarter,
+    archiveFiling,
+    archiveOrigin,
+  });
+
+  // Hover/focus intent prefetching is already handled by router.tsx (`defaultPreload: 'intent'`, 120 ms).
+  // Idle-warm `sign.envelope.get` for up to 2 visible envelopes (preferring active/pending) using the
+  // exact query key rendered/blocked on by `sign-envelope-detail.tsx` (`['sign', 'envelope', id]`).
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (!originSlug || captureCurrentOrg() !== originSlug) return;
+
+    const handle = scheduleIdleSignWarm({
+      ids: targets,
+      isCancelled: () => {
+        if (activeSlugRef.current !== originSlug) return true;
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return true;
+        return captureCurrentOrg() !== originSlug;
+      },
+      onWarm: (targetId) => {
+        const normalizedId = normalizeSignEnvelopeId(targetId);
+        if (!normalizedId) return Promise.resolve();
+        if (activeSlugRef.current !== originSlug) return Promise.resolve();
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return Promise.resolve();
+        return prefetchSignEnvelope(
+          {
+            queryClient: activeQueryClient,
+            orgSlug: originSlug,
+            getCurrentOrg: () => {
+              if (getCacheEpoch(activeQueryClient) !== originEpoch) return null;
+              return captureCurrentOrg();
+            },
+            getQueryOptions: (id) => ({
+              queryKey: signEnvelopeGetQueryKey(id),
+              queryFn: () => signApi.getEnvelope(id, originSlug),
+            }),
+            getEpoch: () => getCacheEpoch(activeQueryClient),
+            ignoreInvalidatedWithinStaleTime: true,
+          },
+          normalizedId,
+        );
+      },
+    });
+    return () => handle.cancel();
+  }, [
+    activeQueryClient,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    cacheEpoch,
+    warmFilterKey,
+    idleWarmKey,
+  ]);
 
   const handleQuickDropzoneDragOver = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -4113,7 +4235,7 @@ export function SignEnvelopesPage() {
       }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
-        queryClient.invalidateQueries({ queryKey: ['sign', 'envelope', slug, res.envelopeId] }),
+        queryClient.invalidateQueries({ queryKey: ['sign', 'envelope'] }),
         queryClient.invalidateQueries({ queryKey: ['sign', 'renewals', slug] }),
       ]);
     },
@@ -6402,7 +6524,10 @@ export function SignEnvelopesPage() {
             envelopes={kioskQueueState.envelopes}
             skipSetup={kioskQueueState.skipSetup}
             onQueueChanged={async () => {
-              await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+              await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+                queryClient.invalidateQueries({ queryKey: ['sign', 'envelope'] }),
+              ]);
             }}
           />
         </Suspense>

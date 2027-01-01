@@ -613,7 +613,7 @@ export function NotificationCenterPopoverContent({
 
         <div className="border-t border-border px-3 py-2">
           <Link
-            to="/$slug/settings/security"
+            to="/$slug/settings/notifications"
             params={{ slug }}
             hash={SETTINGS_CARD.notifications}
             onClick={onClose}

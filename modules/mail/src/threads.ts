@@ -240,7 +240,121 @@ async function threadSummary(
   ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
   row: Parameters<typeof toThreadSummaryView>[0],
 ): Promise<MailThreadSummaryView> {
-  return toThreadSummaryView(row, (await threadLabelNames(ctx, [row])).get(row.id) ?? []);
+  const base = toThreadSummaryView(row, (await threadLabelNames(ctx, [row])).get(row.id) ?? []);
+  const [rebuilt] = await rebuildScrubbedDraftMetadata(ctx, [row], [base]);
+  return rebuilt ?? base;
+}
+
+/**
+ * Rebuilds list/detail metadata (subject, snippet, participants, messageCount, hasAttachments) for scrubbed
+ * shared-mailbox draft-only threads strictly from RLS-visible drafts so each author sees their own private
+ * draft metadata while colleagues see zero leaked text or attachment indicators (#13744, #14074).
+ */
+async function rebuildScrubbedDraftMetadata(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  pageRows: readonly { id: string; mailbox_id: string; message_count: number; private_draft_author_user_id: string | null }[],
+  items: MailThreadSummaryView[],
+): Promise<MailThreadSummaryView[]> {
+  const scrubbedRows = pageRows.filter((row) => row.message_count === 0 && row.private_draft_author_user_id === null);
+  if (scrubbedRows.length === 0) return items;
+
+  const scrubbedIds = scrubbedRows.map((row) => row.id);
+  const scrubbedMailboxIds = [...new Set(scrubbedRows.map((row) => row.mailbox_id))];
+
+  const [latestResult, attRows] = await Promise.all([
+    sql<{
+      thread_id: string;
+      subject: string;
+      body_prefix: string;
+      from_address: string;
+      from_name: string | null;
+      to_addresses: unknown;
+      cc_addresses: unknown;
+      draft_count: number;
+    }>`
+      SELECT DISTINCT ON (m.thread_id)
+        m.thread_id,
+        m.subject,
+        pg_catalog.left(m.body_text, 400) AS body_prefix,
+        m.from_address,
+        m.from_name,
+        m.to_addresses,
+        m.cc_addresses,
+        pg_catalog.count(*) OVER (PARTITION BY m.thread_id)::int AS draft_count
+      FROM ludy_mail.message m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.mailbox_id = ANY(${scrubbedMailboxIds}::uuid[])
+        AND m.thread_id = ANY(${scrubbedIds}::uuid[])
+        AND m.status = 'draft'
+      ORDER BY m.thread_id, COALESCE(m.sent_at, m.created_at) DESC, m.id DESC`.execute(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_mail.message_attachment as a')
+      .innerJoin('ludy_mail.message as m', (join) =>
+        join
+          .onRef('m.org_id', '=', 'a.org_id')
+          .onRef('m.mailbox_id', '=', 'a.mailbox_id')
+          .onRef('m.id', '=', 'a.message_id'),
+      )
+      .select('m.thread_id')
+      .where('m.org_id', '=', ctx.orgId)
+      .where('m.mailbox_id', 'in', scrubbedMailboxIds)
+      .where('m.thread_id', 'in', scrubbedIds)
+      .where('m.status', '=', 'draft')
+      .where(listedAsFile)
+      .groupBy('m.thread_id')
+      .execute(),
+  ]);
+
+  if (latestResult.rows.length === 0) return items;
+
+  const latestByThread = new Map(latestResult.rows.map((row) => [row.thread_id, row]));
+  const attThreadIds = new Set(attRows.map((row) => row.thread_id));
+  const missingSubjectIds = latestResult.rows
+    .filter((row) => row.subject === '')
+    .map((row) => row.thread_id);
+
+  const fallbackSubjectByThread = new Map<string, string>();
+  if (missingSubjectIds.length > 0) {
+    const fallbackResult = await sql<{ thread_id: string; subject: string }>`
+      SELECT DISTINCT ON (m.thread_id)
+        m.thread_id,
+        m.subject
+      FROM ludy_mail.message m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.mailbox_id = ANY(${scrubbedMailboxIds}::uuid[])
+        AND m.thread_id = ANY(${missingSubjectIds}::uuid[])
+        AND m.status = 'draft'
+        AND m.subject <> ''
+      ORDER BY m.thread_id, COALESCE(m.sent_at, m.created_at) ASC, m.id ASC`.execute(ctx.trx);
+    for (const row of fallbackResult.rows) {
+      fallbackSubjectByThread.set(row.thread_id, row.subject);
+    }
+  }
+
+  return items.map((item) => {
+    const latest = latestByThread.get(item.id);
+    if (!latest) return item;
+    const subject = (latest.subject || fallbackSubjectByThread.get(item.id) || '').slice(0, 1000);
+    const participantMap = new Map<string, { email: string; name: string | null }>();
+    const fromEmail = latest.from_address.trim().toLowerCase();
+    if (fromEmail && participantMap.size < 100) {
+      participantMap.set(fromEmail, { email: fromEmail, name: latest.from_name ?? null });
+    }
+    for (const addr of [...parseAddressList(latest.to_addresses), ...parseAddressList(latest.cc_addresses)]) {
+      const key = addr.email.toLowerCase();
+      if (!participantMap.has(key) && participantMap.size < 100) {
+        participantMap.set(key, { email: key, name: addr.name ?? null });
+      }
+    }
+    return {
+      ...item,
+      subject,
+      snippet: makeSnippet(latest.body_prefix),
+      participants: [...participantMap.values()].slice(0, 100),
+      messageCount: latest.draft_count,
+      hasAttachments: attThreadIds.has(item.id),
+    };
+  });
 }
 
 const INLINE_PICTURE_TYPES: ReadonlySet<string> = new Set(MAIL_INLINE_PICTURE_TYPES);
@@ -360,7 +474,7 @@ function makeSnippet(bodyText: string): string {
  * Scrubs a shared-mailbox draft-only thread so it stays reachable in Drafts for any colleague who
  * may hold a hidden author_only draft there, without leaking private text/counts (#13741, #13989).
  * Pass `keepDraftsFolderId` for a full reset (discard or shared -> author_only transition) to also
- * clear flags/labels and drop non-Drafts folder links.
+ * clear flags/labels and drop non-Drafts folder links while keeping all `kind = 'drafts'` folders (#13744).
  */
 export async function scrubSharedDraftOnlyThread(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
@@ -369,13 +483,20 @@ export async function scrubSharedDraftOnlyThread(
   keepDraftsFolderId?: string,
 ): Promise<void> {
   if (keepDraftsFolderId) {
-    await ctx.trx
-      .deleteFrom('ludy_mail.thread_folder')
-      .where('org_id', '=', ctx.orgId)
-      .where('mailbox_id', '=', mailboxId)
-      .where('thread_id', '=', threadId)
-      .where('folder_id', '<>', keepDraftsFolderId)
-      .execute();
+    await sql`
+      DELETE FROM ludy_mail.thread_folder tf
+      WHERE tf.org_id = ${ctx.orgId}::uuid
+        AND tf.mailbox_id = ${mailboxId}::uuid
+        AND tf.thread_id = ${threadId}::uuid
+        AND tf.folder_id <> ${keepDraftsFolderId}::uuid
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ludy_mail.folder f
+          WHERE f.org_id = tf.org_id
+            AND f.mailbox_id = tf.mailbox_id
+            AND f.id = tf.folder_id
+            AND f.kind = 'drafts'
+        )`.execute(ctx.trx);
   }
   const baseFields = {
     subject: '',
@@ -395,7 +516,7 @@ export async function scrubSharedDraftOnlyThread(
     .updateTable('ludy_mail.thread')
     .set(
       keepDraftsFolderId
-        ? { ...baseFields, is_flagged: false, is_important: false, labels: [] }
+        ? { ...baseFields, is_flagged: false, is_important: false, is_important_cleared_at: null, labels: [] }
         : baseFields,
     )
     .where('org_id', '=', ctx.orgId)
@@ -428,6 +549,12 @@ export async function recomputeThreadMetadata(
         'shared_count',
       ),
       sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' AND NOT is_read)::int`.as('unread_count'),
+      sql<number>`pg_catalog.count(DISTINCT draft_author_user_id) FILTER (WHERE status = 'draft' AND draft_visibility = 'author_only')::int`.as(
+        'private_author_count',
+      ),
+      sql<boolean>`COALESCE(pg_catalog.bool_or(status = 'draft' AND draft_visibility = 'author_only' AND draft_author_user_id IS NULL), false)`.as(
+        'has_null_private_author',
+      ),
     ])
     .where('org_id', '=', ctx.orgId)
     .where('mailbox_id', '=', mailboxId)
@@ -458,6 +585,13 @@ export async function recomputeThreadMetadata(
   const isPrivateDraftOnly = sharedCount === 0;
   const visibleCount = isPrivateDraftOnly ? totalCount : sharedCount;
   const unreadCount = isPrivateDraftOnly ? 0 : (counts?.unread_count ?? 0);
+
+  if (isPrivateDraftOnly && ((counts?.private_author_count ?? 0) > 1 || counts?.has_null_private_author === true)) {
+    // Multiple authors hold private drafts here (or an author is missing): never claim the thread for one author,
+    // or RLS would hide the other authors' drafts and leak the latest draft's metadata (#13744).
+    await scrubSharedDraftOnlyThread(ctx, mailboxId, threadId);
+    return;
+  }
 
   if (isPrivateDraftOnly && ctx.actor.type !== 'system') {
     const mailboxRow = await ctx.trx
@@ -701,6 +835,24 @@ const placementVisible = sql<boolean>`(
   )
 )`;
 
+/**
+ * For a query that names ludy_mail.message "m": this email alone was put in Spam or Trash while its conversation stays
+ * elsewhere. mail.thread.move changes the placement only, not m.folder_id, so a restored email needs the placement too.
+ */
+const emailInSpamOrTrash = sql<boolean>`EXISTS (
+  SELECT 1
+  FROM ludy_mail.thread_folder own
+  JOIN ludy_mail.folder own_folder
+    ON own_folder.org_id = own.org_id
+   AND own_folder.mailbox_id = own.mailbox_id
+   AND own_folder.id = own.folder_id
+  WHERE own.org_id = m.org_id
+    AND own.mailbox_id = m.mailbox_id
+    AND own.thread_id = m.thread_id
+    AND own.folder_id = m.folder_id
+    AND own_folder.kind IN ('spam', 'trash')
+)`;
+
 export const mailFolderList = defineQuery({
   name: 'mail.folder.list',
   input: zMailFolderListInput,
@@ -865,13 +1017,37 @@ export const mailThreadList = defineQuery({
       )`);
     }
     if (input.attachmentsOnly) {
-      q = q.where('t.has_attachments', '=', true);
+      q = q.where((eb) =>
+        eb.or([
+          eb('t.has_attachments', '=', true),
+          sql<boolean>`(
+            t.message_count = 0
+            AND t.private_draft_author_user_id IS NULL
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_mail.message_attachment a
+              JOIN ludy_mail.message m
+                ON m.org_id = a.org_id
+               AND m.mailbox_id = a.mailbox_id
+               AND m.id = a.message_id
+              WHERE m.org_id = t.org_id
+                AND m.mailbox_id = t.mailbox_id
+                AND m.thread_id = t.id
+                AND m.status = 'draft'
+                AND ${listedAsFile}
+            )
+          )`,
+        ]),
+      );
     }
+
+    const isAllMail = !input.folderId && input.folder === 'all_mail';
 
     const sender = input.sender?.trim();
     if (sender && sender.length > 0) {
       // Sender filtering runs strictly through RLS-protected ludy_mail.message on from_address/from_name
       // so To/Cc/subject/body matches and other users' author_only drafts are never returned (#13864).
+      // In whole-mailbox search, an individual email moved to Spam or Trash at the provider must not match (#13972).
       const escapedSender = sender.replace(/[%_\\]/g, '\\$&');
       const senderPattern = `%${escapedSender}%`;
       const looksLikeAddressOrDomain = !/\s/.test(sender) && /[@.]/.test(sender);
@@ -883,6 +1059,7 @@ export const mailThreadList = defineQuery({
         WHERE m.org_id = t.org_id
           AND m.mailbox_id = t.mailbox_id
           AND m.thread_id = t.id
+          ${isAllMail ? sql`AND NOT ${emailInSpamOrTrash}` : sql``}
           AND (
             m.from_address ILIKE ${senderPattern} ESCAPE '\\'
             OR m.from_name ILIKE ${senderPattern} ESCAPE '\\'
@@ -904,12 +1081,14 @@ export const mailThreadList = defineQuery({
     const search = input.search?.trim();
     if (search && search.length > 0) {
       // Search runs through RLS-protected ludy_mail.message so other users' author_only drafts are never matched.
+      // In whole-mailbox search, an individual email moved to Spam or Trash at the provider must not match (#13972).
       q = q.where(sql<boolean>`EXISTS (
         SELECT 1 FROM ludy_mail.message m
         WHERE m.org_id = t.org_id
           AND m.mailbox_id = t.mailbox_id
           AND m.thread_id = t.id
           AND m.search_tsv @@ ${mailSearchQuery(search)}
+          ${isAllMail ? sql`AND NOT ${emailInSpamOrTrash}` : sql``}
       )`);
     }
 
@@ -930,6 +1109,7 @@ export const mailThreadList = defineQuery({
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
     const labelNames = await threadLabelNames(ctx, pageRows);
     let items = pageRows.map((row) => toThreadSummaryView(row, labelNames.get(row.id) ?? []));
+    items = await rebuildScrubbedDraftMetadata(ctx, pageRows, items);
     if (input.folder === 'all_mail' && !input.folderId && items.length > 0) {
       const placements = await ctx.trx
         .selectFrom('ludy_mail.thread_folder as tf')
@@ -1178,7 +1358,11 @@ export const mailThreadSetImportant = defineCommand({
 
     const updated = await ctx.trx
       .updateTable('ludy_mail.thread')
-      .set({ is_important: input.important, updated_at: ctx.now })
+      .set({
+        is_important: input.important,
+        is_important_cleared_at: input.important ? null : ctx.now,
+        updated_at: ctx.now,
+      })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', thread.id)
       .returningAll()
@@ -1323,24 +1507,6 @@ const threadsInSpamOrTrash = (orgId: string, mailboxId: string): RawBuilder<unkn
         AND kept.thread_id = tf.thread_id
         AND kept_folder.kind NOT IN ('spam', 'trash', 'sent', 'drafts')
     )
-)`;
-
-/**
- * For a query that names ludy_mail.message "m": this email alone was put in Spam or Trash while its conversation stays
- * elsewhere. mail.thread.move changes the placement only, not m.folder_id, so a restored email needs the placement too.
- */
-const emailInSpamOrTrash = sql<boolean>`EXISTS (
-  SELECT 1
-  FROM ludy_mail.thread_folder own
-  JOIN ludy_mail.folder own_folder
-    ON own_folder.org_id = own.org_id
-   AND own_folder.mailbox_id = own.mailbox_id
-   AND own_folder.id = own.folder_id
-  WHERE own.org_id = m.org_id
-    AND own.mailbox_id = m.mailbox_id
-    AND own.thread_id = m.thread_id
-    AND own.folder_id = m.folder_id
-    AND own_folder.kind IN ('spam', 'trash')
 )`;
 
 /** The date the finder shows on a file, in milliseconds as the cursor holds it. */

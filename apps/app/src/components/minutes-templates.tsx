@@ -217,6 +217,7 @@ function TemplateForm({
   submitLabel,
   pending,
   blocked = false,
+  autoFocusName = false,
   error,
   extraAction,
   onSubmit,
@@ -228,6 +229,7 @@ function TemplateForm({
   pending: boolean;
   // Another action on the same template is in flight.
   blocked?: boolean;
+  autoFocusName?: boolean;
   error: unknown;
   extraAction?: ReactNode;
   onSubmit: (name: string, sections: SubmittedSection[], onSettled: () => void) => boolean;
@@ -346,6 +348,7 @@ function TemplateForm({
         <Input
           id={`${idPrefix}-name`}
           className="max-md:min-h-11"
+          autoFocus={autoFocusName}
           value={name}
           maxLength={TEMPLATE_NAME_MAX}
           disabled={locked}
@@ -928,6 +931,7 @@ function NewTemplate({
       idPrefix={formIdPrefix}
       submitLabel={t('createSubmit')}
       pending={create.isPending}
+      autoFocusName
       error={createError}
       extraAction={extraAction}
       onSubmit={handleCreate}

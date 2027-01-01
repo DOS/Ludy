@@ -111,46 +111,48 @@ export function MorningNoticeSetting({ muted = false }: { muted?: boolean }) {
   };
 
   return (
-    <Card className="block space-y-3 p-4" data-testid="morning-notice-setting">
+    <Card className="block space-y-2.5 p-3.5" data-testid="morning-notice-setting">
       <div>
         <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
         <p id="morning-notice-hint" className="text-xs text-subtle-foreground">{t('hint')}</p>
       </div>
-      <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
-        <Checkbox
-          checked={enabled}
-          aria-describedby="morning-notice-hint"
-          disabled={busy}
-          onCheckedChange={(checked) => set.mutate({ enabled: checked === true, minute, content, vyLines })}
-        />
-        {t('label')}
-      </label>
-      <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground">
-        {t('at')}
-        <Input
-          type="time"
-          aria-label={t('at')}
-          aria-describedby={enabled ? 'morning-notice-zone' : undefined}
-          className="min-h-11 w-32"
-          value={draft ?? minuteToTime(minute)}
-          disabled={!enabled || setting.isPending}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={() => {
-            if (skipBlurCommit.current) {
-              skipBlurCommit.current = false;
-              return;
-            }
-            commit();
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-              e.preventDefault();
+      <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:gap-x-6">
+        <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground md:min-h-9">
+          <Checkbox
+            checked={enabled}
+            aria-describedby="morning-notice-hint"
+            disabled={busy}
+            onCheckedChange={(checked) => set.mutate({ enabled: checked === true, minute, content, vyLines })}
+          />
+          {t('label')}
+        </label>
+        <label className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground md:min-h-9">
+          {t('at')}
+          <Input
+            type="time"
+            aria-label={t('at')}
+            aria-describedby={enabled ? 'morning-notice-zone' : undefined}
+            className="min-h-11 w-32 md:min-h-9"
+            value={draft ?? minuteToTime(minute)}
+            disabled={!enabled || setting.isPending}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={() => {
+              if (skipBlurCommit.current) {
+                skipBlurCommit.current = false;
+                return;
+              }
               commit();
-            }
-          }}
-          data-testid="morning-notice-time"
-        />
-      </label>
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                e.preventDefault();
+                commit();
+              }
+            }}
+            data-testid="morning-notice-time"
+          />
+        </label>
+      </div>
       {enabled && (
         <div role="group" aria-label={t('presetsLabel')} className="flex flex-wrap items-center gap-1.5" data-testid="morning-notice-presets">
           {MORNING_NOTICE_PRESETS.map((preset) => (

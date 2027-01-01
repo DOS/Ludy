@@ -801,4 +801,78 @@ describe('Ludy Flows AI prompt fencing', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('uses neutral contract wording for unsigned or unknown-status standalone installment reminders (#14077)', () => {
+    for (const status of ['sent', 'in_progress', undefined] as const) {
+      for (const [language, amount, currency] of [
+        ['vi', '5000000', 'VND'],
+        ['vi', '5000000.5', 'VND'],
+        ['en', '5000000', 'VND'],
+        ['en', '1500.25', 'USD'],
+      ] as const) {
+        const res = runFlowAiDeterministicFallback({
+          kind: 'ai.draft',
+          language,
+          purpose: 'sign_installment_reminder',
+          sourceText: '',
+          includeSubject: true,
+          facts: {
+            'envelope.sourceKind': 'standalone',
+            ...(status ? { 'envelope.status': status } : {}),
+            'installment.seq': 1,
+            'installment.bucket': 'd7',
+            'installment.amount': amount,
+            'installment.currency': currency,
+            'installment.dueDate': '2027-01-15',
+            'installment.overdueDays': 0,
+          },
+        });
+        const out = res.output as { subject: string | null; body: string };
+        const combined = `${out.subject ?? ''}\n${out.body}`;
+        expect(combined, `${language}/${status ?? 'missing'}/${amount}`).not.toContain('hợp đồng đã ký');
+        expect(combined, `${language}/${status ?? 'missing'}/${amount}`).not.toContain('signed contract');
+        expect(combined, `${language}/${status ?? 'missing'}/${amount}`).toContain(
+          language === 'vi' ? 'hồ sơ hợp đồng' : 'contract document',
+        );
+      }
+    }
+
+    const completedVi = runFlowAiDeterministicFallback({
+      kind: 'ai.draft',
+      language: 'vi',
+      purpose: 'sign_installment_reminder',
+      sourceText: '',
+      includeSubject: true,
+      facts: {
+        'envelope.sourceKind': 'standalone',
+        'envelope.status': 'completed',
+        'installment.seq': 1,
+        'installment.bucket': 'd7',
+        'installment.amount': '5000000',
+        'installment.currency': 'VND',
+        'installment.dueDate': '2027-01-15',
+        'installment.overdueDays': 0,
+      },
+    });
+    expect((completedVi.output as { subject: string | null }).subject).toContain('hợp đồng đã ký');
+
+    const completedEn = runFlowAiDeterministicFallback({
+      kind: 'ai.draft',
+      language: 'en',
+      purpose: 'sign_installment_reminder',
+      sourceText: '',
+      includeSubject: true,
+      facts: {
+        'envelope.sourceKind': 'standalone',
+        'envelope.status': 'completed',
+        'installment.seq': 1,
+        'installment.bucket': 'd7',
+        'installment.amount': '5000000',
+        'installment.currency': 'VND',
+        'installment.dueDate': '2027-01-15',
+        'installment.overdueDays': 0,
+      },
+    });
+    expect((completedEn.output as { subject: string | null }).subject).toContain('signed contract');
+  });
 });

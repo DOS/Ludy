@@ -88,6 +88,11 @@ async function enableSignApp(page: Page, slug: string): Promise<void> {
     await signSwitch.click();
   }
   await expect(signSwitch).toBeChecked();
+  const doneButton = page.getByTestId('apps-hub-manage-done');
+  if (await doneButton.isVisible()) {
+    await doneButton.click();
+    await expect(page.getByTestId('apps-hub-manage-drawer')).toBeHidden();
+  }
 }
 
 async function createPdfDraftWithSignerAndSignature(

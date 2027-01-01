@@ -129,12 +129,22 @@ function loadWorker() {
 describe('the service worker', () => {
   const POST = '/acme/social/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b';
 
-  it('handles push and notification clicks only: no fetch handler, no imported script', () => {
+  it('handles push, notification clicks, and capability ping only: no fetch handler, no imported script', () => {
     const w = loadWorker();
-    expect([...w.listeners.keys()].sort()).toEqual(['activate', 'install', 'notificationclick', 'push']);
+    expect([...w.listeners.keys()].sort()).toEqual(['activate', 'install', 'message', 'notificationclick', 'push']);
     // The code, without its comments (which name what it does not do).
     const code = SW_SOURCE.replace(/^\s*\/\/.*$/gm, '');
     expect(code).not.toMatch(/importScripts|addEventListener\(\s*['"]fetch|caches\b|\bfetch\s*\(|\beval\b|new Function/);
+  });
+
+  it('answers the notifications capability handshake message (#14120)', () => {
+    const w = loadWorker();
+    const replies: unknown[] = [];
+    w.listeners.get('message')?.({
+      data: { type: 'ludy-sw-capabilities' },
+      ports: [{ postMessage: (msg: unknown) => replies.push(msg) }],
+    });
+    expect(replies).toEqual([{ version: 2, notifications: true }]);
   });
 
   it('shows the push and opens a Ludy path of its own origin', async () => {
@@ -162,6 +172,105 @@ describe('the service worker', () => {
     }
     for (const shown of w.shown) await w.fire('notificationclick', { notification: { data: shown.options.data, close: () => undefined } });
     expect(w.opened).toEqual([`https://ludy.example${MEETING}`, 'https://ludy.example/acme/meetings']);
+  });
+
+  it('opens the work and Social notifications routes and rejects variants (#14120)', async () => {
+    const w = loadWorker();
+    for (const path of ['/acme/notifications', '/o/acme/notifications', '/acme/social/notifications', '/o/acme/social/notifications']) {
+      await w.fire('notificationclick', { notification: { data: { path }, close: () => undefined } });
+    }
+    expect(w.opened).toEqual([
+      'https://ludy.example/acme/notifications',
+      'https://ludy.example/o/acme/notifications',
+      'https://ludy.example/acme/social/notifications',
+      'https://ludy.example/o/acme/social/notifications',
+    ]);
+    w.opened.length = 0;
+    for (const path of ['/notifications', '/acme/notifications?x=1', '/acme/notifications#x', '/acme/notifications/extra', '/acme/social/notifications/extra', 'https://evil.example/acme/notifications', '/ACME/notifications']) {
+      await w.fire('notificationclick', { notification: { data: { path }, close: () => undefined } });
+    }
+    expect(w.opened).toEqual([]);
+  });
+
+  it('focuses an acknowledging workspace tab (skipping public pages) and falls back to openWindow (#14120)', async () => {
+    class FakeMessageChannel {
+      port1: { onmessage: ((event: unknown) => void) | null; close: () => void };
+      port2: { sendAck: () => void };
+      constructor() {
+        this.port1 = { onmessage: null, close: () => undefined };
+        this.port2 = { sendAck: () => this.port1.onmessage?.({ data: { ack: true } }) };
+      }
+    }
+
+    const runClick = async (clientsList: Array<{ url: string; focus: () => Promise<void>; postMessage: (msg: unknown, transfer?: unknown[]) => void }>) => {
+      const listeners = new Map<string, (event: unknown) => void>();
+      const opened: string[] = [];
+      const self = {
+        location: { origin: 'https://ludy.example' },
+        MessageChannel: FakeMessageChannel,
+        addEventListener: (type: string, fn: (event: unknown) => void) => listeners.set(type, fn),
+        skipWaiting: () => undefined,
+        clients: {
+          claim: async () => undefined,
+          openWindow: async (url: string) => (opened.push(url), null),
+          matchAll: async () => clientsList,
+        },
+        registration: { showNotification: async () => undefined },
+      };
+      runInNewContext(SW_SOURCE, { self, URL, setTimeout, clearTimeout });
+      let wait: Promise<unknown> = Promise.resolve();
+      listeners.get('notificationclick')?.({
+        notification: { data: { path: '/acme/notifications' }, close: () => undefined },
+        waitUntil: (p: Promise<unknown>) => (wait = p),
+      });
+      await wait;
+      return opened;
+    };
+
+    // Public-page client alone: skipped, opens new window.
+    let publicFocused = 0;
+    const publicClient = {
+      url: 'https://ludy.example/-/quote/abc',
+      focus: async () => {
+        publicFocused += 1;
+      },
+      postMessage: (_msg: unknown, transfer?: unknown[]) => (transfer?.[0] as { sendAck: () => void } | undefined)?.sendAck(),
+    };
+    expect(await runClick([publicClient])).toEqual(['https://ludy.example/acme/notifications']);
+    expect(publicFocused).toBe(0);
+
+    // Public-page client ahead of workspace client: skips public, probes and clicks only workspace.
+    const posted: unknown[] = [];
+    let wsFocused = 0;
+    const wsClient = {
+      url: 'https://ludy.example/acme/overview',
+      focus: async () => {
+        wsFocused += 1;
+      },
+      postMessage: (msg: unknown, transfer?: unknown[]) => {
+        posted.push(msg);
+        (transfer?.[0] as { sendAck: () => void } | undefined)?.sendAck();
+      },
+    };
+    expect(await runClick([publicClient, wsClient])).toEqual([]);
+    expect(publicFocused).toBe(0);
+    expect(wsFocused).toBe(1);
+    expect(posted).toEqual([
+      { type: 'ludy-notification-ping', path: '/acme/notifications' },
+      { type: 'ludy-notification-click', path: '/acme/notifications' },
+    ]);
+
+    // Workspace client that never acknowledges: falls back to openWindow.
+    let silentFocused = 0;
+    const silentClient = {
+      url: 'https://ludy.example/acme/overview',
+      focus: async () => {
+        silentFocused += 1;
+      },
+      postMessage: () => undefined,
+    };
+    expect(await runClick([silentClient])).toEqual(['https://ludy.example/acme/notifications']);
+    expect(silentFocused).toBe(0);
   });
 
   it('opens nothing for a meetings link that is not a notification path (#3736)', async () => {

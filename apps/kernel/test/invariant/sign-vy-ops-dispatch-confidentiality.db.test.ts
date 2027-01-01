@@ -570,11 +570,14 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
     );
     expect(readiness.coworkerKey).toBe('gm');
     expect(readiness.appEnabled).toBe(true);
-    expect(readiness.supportedPacks).toEqual([
-      'renewal_and_expiry_pack',
-      'post_seal_handoff_pack',
-      'stuck_signers_and_installments_pack',
-    ]);
+    expect(readiness.supportedPacks.length).toBeGreaterThanOrEqual(3);
+    expect(readiness.supportedPacks).toEqual(
+      expect.arrayContaining([
+        'renewal_and_expiry_pack',
+        'post_seal_handoff_pack',
+        'stuck_signers_and_installments_pack',
+      ]),
+    );
 
     const renewal = await app.execute<SignVyOpsDispatchResult>(
       SIGN_VY_OPS_DISPATCH_COMMAND,

@@ -400,164 +400,174 @@ describe('Wave 46C MonthlyContractRegister (#12699)', () => {
   });
 
   it('renders drawer SSR with AI off, 44px touch targets, hashKind label, and no non-Vy coworker chat buttons', () => {
-    const hashes: Record<string, MonthlyRegisterHashInfo> = {
-      [decEnvelope.id]: { sha256: sampleSha, hashKind: 'sealed', verified: true, status: 'verified' },
-    };
-    const html = renderDrawer(
-      <MonthlyContractRegisterDrawer
-        open
-        onOpenChange={() => {}}
-        envelopes={[decEnvelope, novEnvelope]}
-        slug="demo"
-        orgName="Công ty TNHH Demo"
-        initialHashes={hashes}
-      />,
-      'vi',
-    );
+    vitest.useFakeTimers({ now: new Date('2026-12-25T03:00:00.000Z'), toFake: ['Date'] });
+    try {
+      const hashes: Record<string, MonthlyRegisterHashInfo> = {
+        [decEnvelope.id]: { sha256: sampleSha, hashKind: 'sealed', verified: true, status: 'verified' },
+      };
+      const html = renderDrawer(
+        <MonthlyContractRegisterDrawer
+          open
+          onOpenChange={() => {}}
+          envelopes={[decEnvelope, novEnvelope]}
+          slug="demo"
+          orgName="Công ty TNHH Demo"
+          initialHashes={hashes}
+        />,
+        'vi',
+      );
 
-    expect(html).toContain('data-testid="sign-monthly-register-drawer"');
-    expect(html).toContain('data-testid="sign-monthly-register-export-csv-btn"');
-    expect(html).toContain('data-testid="sign-monthly-register-print-btn"');
-    expect(html).toContain('data-testid="sign-monthly-register-ai-off-notice"');
-    expect(html).toContain('PDF đã niêm phong');
-    expect(html).toContain('min-h-11');
-    expect(html).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/i);
-    expect(html).not.toMatch(/[\u2014\u2013]/);
+      expect(html).toContain('data-testid="sign-monthly-register-drawer"');
+      expect(html).toContain('data-testid="sign-monthly-register-export-csv-btn"');
+      expect(html).toContain('data-testid="sign-monthly-register-print-btn"');
+      expect(html).toContain('data-testid="sign-monthly-register-ai-off-notice"');
+      expect(html).toContain('PDF đã niêm phong');
+      expect(html).toContain('min-h-11');
+      expect(html).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/i);
+      expect(html).not.toMatch(/[\u2014\u2013]/);
+    } finally {
+      vitest.useRealTimers();
+    }
   });
 
   it('handles Vy ai states: failed/busy show error notice, used with null summary renders findings', () => {
-    const baseReadiness = {
-      totalMatched: 1,
-      truncated: false,
-      readyCount: 0,
-      incompleteCount: 1,
-      attentionCount: 0,
-      items: [],
-    };
-
-    const failedHtml = renderDrawer(
-      <MonthlyContractRegisterDrawer
-        open
-        onOpenChange={() => {}}
-        envelopes={[decEnvelope]}
-        slug="demo"
-        initialVyResult={{ ai: 'failed', readiness: baseReadiness, summaryText: null, findings: [] }}
-      />,
-      'en',
-    );
-    expect(failedHtml).toContain('data-testid="sign-monthly-register-vy-failed-notice"');
-    expect(failedHtml).not.toContain('data-testid="sign-monthly-register-vy-proposal"');
-    expect(failedHtml).not.toContain('No additional audit notes');
-
-    const busyHtml = renderDrawer(
-      <MonthlyContractRegisterDrawer
-        open
-        onOpenChange={() => {}}
-        envelopes={[decEnvelope]}
-        slug="demo"
-        initialVyResult={{ ai: 'busy', readiness: baseReadiness, summaryText: null, findings: [] }}
-      />,
-      'en',
-    );
-    expect(busyHtml).toContain('data-testid="sign-monthly-register-vy-failed-notice"');
-
-    const findingsResult = {
-      ai: 'used' as const,
-      readiness: {
-        ...baseReadiness,
+    vitest.useFakeTimers({ now: new Date('2026-12-25T03:00:00.000Z'), toFake: ['Date'] });
+    try {
+      const baseReadiness = {
         totalMatched: 1,
-        items: [
+        truncated: false,
+        readyCount: 0,
+        incompleteCount: 1,
+        attentionCount: 0,
+        items: [],
+      };
+
+      const failedHtml = renderDrawer(
+        <MonthlyContractRegisterDrawer
+          open
+          onOpenChange={() => {}}
+          envelopes={[decEnvelope]}
+          slug="demo"
+          initialVyResult={{ ai: 'failed', readiness: baseReadiness, summaryText: null, findings: [] }}
+        />,
+        'en',
+      );
+      expect(failedHtml).toContain('data-testid="sign-monthly-register-vy-failed-notice"');
+      expect(failedHtml).not.toContain('data-testid="sign-monthly-register-vy-proposal"');
+      expect(failedHtml).not.toContain('No additional audit notes');
+
+      const busyHtml = renderDrawer(
+        <MonthlyContractRegisterDrawer
+          open
+          onOpenChange={() => {}}
+          envelopes={[decEnvelope]}
+          slug="demo"
+          initialVyResult={{ ai: 'busy', readiness: baseReadiness, summaryText: null, findings: [] }}
+        />,
+        'en',
+      );
+      expect(busyHtml).toContain('data-testid="sign-monthly-register-vy-failed-notice"');
+
+      const findingsResult = {
+        ai: 'used' as const,
+        readiness: {
+          ...baseReadiness,
+          totalMatched: 1,
+          items: [
+            {
+              envelopeId: decEnvelope.id,
+              title: decEnvelope.title,
+              status: 'completed' as const,
+              sealStatus: 'sealed' as const,
+              certificateCode: 'CS-2026-0101',
+              sourceKind: 'crm_order',
+              counterpartyName: 'Công ty TNHH Minh An',
+              taxCode: null,
+              contractValue: null,
+              formulaTotal: null,
+              currency: 'VND',
+              sentAt: decEnvelope.sentAt,
+              completedAt: decEnvelope.completedAt,
+              effectiveDate: null,
+              expiryDate: null,
+              depositMemo: null,
+              depositAmount: null,
+              depositCurrency: null,
+              hasDepositProof: false,
+              kycStatus: null,
+              hasChildFollowup: false,
+              readinessStatus: 'incomplete' as const,
+              missingItems: [],
+              issues: [],
+            },
+          ],
+        },
+        summaryText: null,
+        findings: [
           {
             envelopeId: decEnvelope.id,
-            title: decEnvelope.title,
-            status: 'completed' as const,
-            sealStatus: 'sealed' as const,
-            certificateCode: 'CS-2026-0101',
-            sourceKind: 'crm_order',
-            counterpartyName: 'Công ty TNHH Minh An',
-            taxCode: null,
-            contractValue: null,
-            formulaTotal: null,
-            currency: 'VND',
-            sentAt: decEnvelope.sentAt,
-            completedAt: decEnvelope.completedAt,
-            effectiveDate: null,
-            expiryDate: null,
-            depositMemo: null,
-            depositAmount: null,
-            depositCurrency: null,
-            hasDepositProof: false,
-            kycStatus: null,
-            hasChildFollowup: false,
-            readinessStatus: 'incomplete' as const,
-            missingItems: [],
-            issues: [],
+            title: 'Missing tax code',
+            severity: 'warn' as const,
+            recommendation: 'Add counterparty tax code before tax filing.',
+            proposedByAi: true as const,
           },
         ],
-      },
-      summaryText: null,
-      findings: [
-        {
-          envelopeId: decEnvelope.id,
-          title: 'Missing tax code',
-          severity: 'warn' as const,
-          recommendation: 'Add counterparty tax code before tax filing.',
-          proposedByAi: true as const,
-        },
-      ],
-    };
-    const findingsHtml = renderDrawer(
-      <MonthlyContractRegisterDrawer
-        open
-        onOpenChange={() => {}}
-        envelopes={[decEnvelope]}
-        slug="demo"
-        initialVyResult={findingsResult}
-      />,
-      'en',
-    );
-    expect(findingsHtml).toContain('data-testid="sign-monthly-register-vy-proposal"');
-    expect(findingsHtml).toContain('data-testid="sign-monthly-register-vy-findings"');
-    expect(findingsHtml).toContain('Missing tax code');
-    expect(findingsHtml).toContain('Add counterparty tax code before tax filing.');
+      };
+      const findingsHtml = renderDrawer(
+        <MonthlyContractRegisterDrawer
+          open
+          onOpenChange={() => {}}
+          envelopes={[decEnvelope]}
+          slug="demo"
+          initialVyResult={findingsResult}
+        />,
+        'en',
+      );
+      expect(findingsHtml).toContain('data-testid="sign-monthly-register-vy-proposal"');
+      expect(findingsHtml).toContain('data-testid="sign-monthly-register-vy-findings"');
+      expect(findingsHtml).toContain('Missing tax code');
+      expect(findingsHtml).toContain('Add counterparty tax code before tax filing.');
 
-    const printNote = formatVyRegisterNote(findingsResult, 'en', 1);
-    expect(printNote).toContain('[Warning] Missing tax code');
-    expect(formatVyRegisterNote(findingsResult, 'vi', 1)).toContain('[Cảnh báo] Missing tax code');
-    expect(formatVyRegisterNote({ ai: 'failed', readiness: baseReadiness, summaryText: 'ignored', findings: [] }, 'en', 1)).toBeNull();
+      const printNote = formatVyRegisterNote(findingsResult, 'en', 1);
+      expect(printNote).toContain('[Warning] Missing tax code');
+      expect(formatVyRegisterNote(findingsResult, 'vi', 1)).toContain('[Cảnh báo] Missing tax code');
+      expect(formatVyRegisterNote({ ai: 'failed', readiness: baseReadiness, summaryText: 'ignored', findings: [] }, 'en', 1)).toBeNull();
 
-    // HR-only period where Vy reviewed 0 contracts -> dedicated none-reviewed notice (never false all-clear)
-    const hrOnlyHtml = renderDrawer(
-      <MonthlyContractRegisterDrawer
-        open
-        onOpenChange={() => {}}
-        envelopes={[makeEnvelope({ id: '00000000-0000-7000-8000-000000000801', sourceKind: 'hr_contract' })]}
-        slug="demo"
-        initialVyResult={{ ai: 'empty', readiness: { ...baseReadiness, totalMatched: 0, items: [] }, summaryText: null, findings: [] }}
-      />,
-      'en',
-    );
-    expect(hrOnlyHtml).toContain('data-testid="sign-monthly-register-vy-none-reviewed"');
-    expect(hrOnlyHtml).not.toContain('No additional audit notes');
+      // HR-only period where Vy reviewed 0 contracts -> dedicated none-reviewed notice (never false all-clear)
+      const hrOnlyHtml = renderDrawer(
+        <MonthlyContractRegisterDrawer
+          open
+          onOpenChange={() => {}}
+          envelopes={[makeEnvelope({ id: '00000000-0000-7000-8000-000000000801', sourceKind: 'hr_contract' })]}
+          slug="demo"
+          initialVyResult={{ ai: 'empty', readiness: { ...baseReadiness, totalMatched: 0, items: [] }, summaryText: null, findings: [] }}
+        />,
+        'en',
+      );
+      expect(hrOnlyHtml).toContain('data-testid="sign-monthly-register-vy-none-reviewed"');
+      expect(hrOnlyHtml).not.toContain('No additional audit notes');
 
-    // Truncated 50-contract cap -> shows explicit coverage note on screen and in print note
-    const truncatedVy = {
-      ...findingsResult,
-      readiness: { ...findingsResult.readiness, truncated: true },
-      summaryText: 'Reviewed top 50 contracts.',
-    };
-    const truncatedHtml = renderDrawer(
-      <MonthlyContractRegisterDrawer
-        open
-        onOpenChange={() => {}}
-        envelopes={[decEnvelope, makeEnvelope({ id: '00000000-0000-7000-8000-000000000802' })]}
-        slug="demo"
-        initialVyResult={truncatedVy}
-      />,
-      'en',
-    );
-    expect(truncatedHtml).toContain('data-testid="sign-monthly-register-vy-coverage"');
-    expect(formatVyRegisterNote(truncatedVy, 'en', 2)).toContain('Vy reviewed 1 of 2 contracts');
+      // Truncated 50-contract cap -> shows explicit coverage note on screen and in print note
+      const truncatedVy = {
+        ...findingsResult,
+        readiness: { ...findingsResult.readiness, truncated: true },
+        summaryText: 'Reviewed top 50 contracts.',
+      };
+      const truncatedHtml = renderDrawer(
+        <MonthlyContractRegisterDrawer
+          open
+          onOpenChange={() => {}}
+          envelopes={[decEnvelope, makeEnvelope({ id: '00000000-0000-7000-8000-000000000802' })]}
+          slug="demo"
+          initialVyResult={truncatedVy}
+        />,
+        'en',
+      );
+      expect(truncatedHtml).toContain('data-testid="sign-monthly-register-vy-coverage"');
+      expect(formatVyRegisterNote(truncatedVy, 'en', 2)).toContain('Vy reviewed 1 of 2 contracts');
+    } finally {
+      vitest.useRealTimers();
+    }
   });
 
   it('maintains strict EN/VI i18n key parity, <= 140 char copy ratchet, and zero em dashes', () => {

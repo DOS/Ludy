@@ -69,6 +69,21 @@ services:
           - ludy
       media: {}
 
+  # Opt-in standby API slot for zero-downtime rolling reloads (#14109). Started only under `--profile rolling` by
+  # deploy.sh and removed once primary `api` is healthy again, so steady-state stays at 1 API container.
+  # Extends `api` directly so security isolation (no WORKER_DATABASE_URL, no EXTRACT_URL, no archive volume,
+  # stop_grace_period: 20s) stays identical; binds a separate loopback port and omits the `ludy` DNS alias so internal
+  # callers (GoTrue email templates, prober) always reach primary `api`.
+  api-rolling:
+    extends:
+      service: api
+    profiles: ['rolling']
+    ports: !override
+      - '127.0.0.1:${API_ROLLING_PORT:-8081}:8080'
+    networks: !override
+      default: {}
+      media: {}
+
   # Outbox relay, jobs, the archive and the extraction client. It opens no port; the image's healthcheck probes the API
   # port, so it is off here.
   worker:

@@ -331,7 +331,7 @@ describe('NotificationCenterPopover SSR', () => {
     expect(html).toContain('data-testid="notification-pref-group-teamwork"');
     expect(html).toContain('data-testid="notification-popover-today-mail-toggle"');
     expect(html).not.toContain('data-testid="push-setting"');
-    expect(html).toContain('href="/acme/settings/security#notification-settings"');
+    expect(html).toContain('href="/acme/settings/notifications#notification-settings"');
     expect(html).not.toMatch(/\stitle="/);
   });
 });

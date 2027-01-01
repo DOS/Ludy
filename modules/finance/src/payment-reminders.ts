@@ -1613,34 +1613,33 @@ export const paymentReminderVietQr = defineQuery({
 
 // System-only helper invoked by Ludy Flows scheduled sweep to list customers with real open overdue AR balances
 // (reusing loadCustomers + invoicesForStage so paid/voided/paused customers are skipped and deduped per party+entity).
-export const flowOverdueCandidates = defineCommand({
-  name: 'finance.flow.overdue_candidates',
-  input: z.strictObject({
-    legalEntityId: zId.nullable().optional(),
-    minOverdueDays: z.number().int().min(1).max(365).default(7),
-    limit: z.number().int().min(1).max(50).default(25),
-    excludePartyEntityKeys: z.array(z.string().max(128)).max(500).default([]),
-    excludeRunKeys: z.array(z.string().max(180)).max(500).default([]),
-  }),
-  risk: 'R0',
-  sideEffect: 'none',
-  access: 'system',
-  handler: async (
-    ctx,
-    input,
-  ): Promise<
-    Array<{
-      readonly partyId: string;
-      readonly legalEntityId: string;
-      readonly invoiceId: string;
-      readonly invoiceSource: 'purchase_document' | 'opening_invoice';
-      readonly overdueDays: number;
-      readonly amountDue: string;
-      readonly customerTotalDue: string;
-      readonly currency: string;
-    }>
-  > => {
-    const today = await databaseToday(ctx.trx);
+const flowOverdueCandidatesInput = z.strictObject({
+  legalEntityId: zId.nullable().optional(),
+  minOverdueDays: z.number().int().min(1).max(365).default(7),
+  limit: z.number().int().min(1).max(50).default(25),
+  excludePartyEntityKeys: z.array(z.string().max(128)).max(500).default([]),
+  excludeRunKeys: z.array(z.string().max(180)).max(500).default([]),
+});
+
+export interface FlowOverdueCandidate {
+  readonly partyId: string;
+  readonly legalEntityId: string;
+  readonly invoiceId: string;
+  readonly invoiceSource: 'purchase_document' | 'opening_invoice';
+  readonly overdueDays: number;
+  readonly amountDue: string;
+  readonly customerTotalDue: string;
+  readonly currency: string;
+}
+
+async function findFlowOverdueCandidates(
+  ctx: QueryContext,
+  input: z.infer<typeof flowOverdueCandidatesInput>,
+): Promise<FlowOverdueCandidate[]> {
+  if (ctx.actor.type !== 'system') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới được thực hiện việc này');
+  }
+  const today = await databaseToday(ctx.trx);
     const orgSetting = await readCollectionSetting(ctx);
     const excluded = new Set(input.excludePartyEntityKeys.map((k) => k.toLowerCase()));
     const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
@@ -1732,8 +1731,25 @@ export const flowOverdueCandidates = defineCommand({
       }
     }
     return results;
-  },
+}
+
+export const flowOverdueCandidates = defineCommand({
+  name: 'finance.flow.overdue_candidates',
+  input: flowOverdueCandidatesInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: findFlowOverdueCandidates,
 });
 
-export const paymentReminderQueries = [paymentRemindersList, paymentReminderDraft, paymentReminderVietQr, paymentReminderZaloTarget];
+// Read-only system query counterpart to finance.flow.overdue_candidates so scheduled sweeps
+// never write nested R0 audit_event rows (#14101).
+export const flowOverdueCandidatesQuery = defineQuery({
+  name: 'finance.flow.overdue_candidates_eval',
+  input: flowOverdueCandidatesInput,
+  access: 'system',
+  handler: findFlowOverdueCandidates,
+});
+
+export const paymentReminderQueries = [paymentRemindersList, paymentReminderDraft, paymentReminderVietQr, paymentReminderZaloTarget, flowOverdueCandidatesQuery];
 export const paymentReminderCommands = [paymentReminderSend, paymentReminderSendApproved, flowPreparePaymentReminder, flowOverdueCandidates, paymentReminderZaloSettle];

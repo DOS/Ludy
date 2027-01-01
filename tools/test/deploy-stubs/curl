@@ -82,7 +82,7 @@ status=200 body=''
 case "$url" in
   */healthz) body='{"ok":true}' ;;
   */readyz)
-    if [ -n "${STUB_READYZ_FAIL:-}" ] || { [ -n "${STUB_BAD_DIGEST:-}" ] && [[ "$running" == *"$STUB_BAD_DIGEST"* ]]; }; then
+    if [ -n "${STUB_READYZ_FAIL:-}" ] || { [ -n "${STUB_PRIMARY_READYZ_FAIL:-}" ] && [[ "$url" == http://127.0.0.1:8080/* ]]; } || { [ -n "${STUB_BAD_DIGEST:-}" ] && [[ "$running" == *"$STUB_BAD_DIGEST"* ]]; }; then
       status=503 body='{"ready":false,"reason":"schema"}'
     else
       body='{"ready":true}'

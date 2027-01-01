@@ -797,12 +797,37 @@ suite("Vy's brief before a meeting (#3543)", () => {
 
   it('lets a newer brief of the same member replace one still running: the old one is stopped and shows none of its text', async () => {
     const s = await seeded(['lan', 'nam']);
-    let release: () => void = () => undefined;
-    const slow: ModelPort = { generate: () => new Promise((resolve) => { release = () => resolve({ text: JSON.stringify({ sentences: [{ text: 'Buổi trước đã chốt giá gói kế toán 15.000.000 đồng.', cites: [1] }] }), usage: { inputTokens: 1, outputTokens: 1 } }); }) };
+    let modelStarted = false;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = () => {
+        modelStarted = true;
+        resolve();
+      };
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow: ModelPort = {
+      generate: async () => {
+        markStarted();
+        await gate;
+        return { text: JSON.stringify({ sentences: [{ text: 'Buổi trước đã chốt giá gói kế toán 15.000.000 đồng.', cites: [1] }] }), usage: { inputTokens: 1, outputTokens: 1 } };
+      },
+    };
     const first = brief('lan', { meetingId: s.current }, { model: slow });
-    await new Promise((r) => setTimeout(r, 400));
-    expect(await brief('lan', { meetingId: s.current })).toMatchObject({ state: 'written' });
-    release();
+    const earlyExit = first.then(
+      (res) => (modelStarted ? undefined : Promise.reject(new Error(`first brief resolved before model call started (state: ${res.state})`))),
+      (err: unknown) => (modelStarted ? undefined : Promise.reject(err)),
+    );
+    try {
+      await Promise.race([started, earlyExit]);
+      expect(await brief('lan', { meetingId: s.current })).toMatchObject({ state: 'written' });
+    } finally {
+      release();
+      await first.catch(() => undefined);
+    }
     // The kernel kept one live run per feature: the older run was ended, so its words are not shown.
     expect(await first).toEqual({ state: 'failed', errorCode: 'AI_STOPPED', sentences: [], dropped: 0 });
   });

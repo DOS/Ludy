@@ -318,6 +318,8 @@ export const mailSyncApply = defineCommand({
     // Threads where a message moved into Spam/Trash or was deleted; if every remaining message is in
     // Spam/Trash, stale custom label placements are pruned so labelled spam/deleted mail stays out of All mail (#13995).
     const pruneCustomIfAllGoneThreads = new Set<string>();
+    const threadsToMarkImportant = new Set<string>();
+    const threadsToResetImportantClear = new Set<string>();
 
     let upserted = 0;
     for (const msg of input.messages) {
@@ -378,6 +380,7 @@ export const mailSyncApply = defineCommand({
         }
       }
 
+      const isExistingThread = Boolean(threadRow);
       if (!threadRow) {
         threadRow = await ctx.trx
           .insertInto('ludy_mail.thread')
@@ -393,6 +396,7 @@ export const mailSyncApply = defineCommand({
             unread_count: msg.isRead ? 0 : 1,
             is_flagged: msg.isFlagged,
             is_important: false,
+            is_important_cleared_at: null,
             has_attachments: msg.attachments.some((a) => !a.isInline),
             has_invoice_candidate: msg.attachments.some((a) => a.invoiceCandidate),
             labels: msg.labels.slice(0, 50),
@@ -541,13 +545,30 @@ export const mailSyncApply = defineCommand({
         messageId = insertedMsg.id;
 
         // Only a new email marks its conversation: an email synced again never brings back a mark a person took off (#14024).
-        if (msg.isImportant && msg.direction === 'inbound') {
-          await ctx.trx
-            .updateTable('ludy_mail.thread')
-            .set({ is_important: true, updated_at: ctx.now })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', effectiveThreadId)
-            .execute();
+        // Skip moved copies (e.g. Outlook changing provider_message_id on folder move) that share rfc_message_id in the
+        // same thread, and batch the thread updates once after the message loop (#14074).
+        if (msg.direction === 'inbound') {
+          let isMovedDuplicate = false;
+          if (isExistingThread && msg.rfcMessageId) {
+            const dup = await ctx.trx
+              .selectFrom('ludy_mail.message')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where('mailbox_id', '=', mailbox.id)
+              .where('thread_id', '=', effectiveThreadId)
+              .where('rfc_message_id', '=', msg.rfcMessageId)
+              .where('id', '<>', messageId)
+              .limit(1)
+              .executeTakeFirst();
+            isMovedDuplicate = Boolean(dup);
+          }
+          if (!isMovedDuplicate) {
+            if (msg.isImportant) {
+              threadsToMarkImportant.add(effectiveThreadId);
+            } else if (isExistingThread) {
+              threadsToResetImportantClear.add(effectiveThreadId);
+            }
+          }
         }
 
         for (const att of msg.attachments) {
@@ -612,6 +633,27 @@ export const mailSyncApply = defineCommand({
         affectedThreads.add(threadRow.id);
       }
       upserted += 1;
+    }
+
+    if (threadsToMarkImportant.size > 0) {
+      await ctx.trx
+        .updateTable('ludy_mail.thread')
+        .set({ is_important: true, is_important_cleared_at: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('id', 'in', [...threadsToMarkImportant])
+        .execute();
+    }
+    const resetClearIds = [...threadsToResetImportantClear].filter((id) => !threadsToMarkImportant.has(id));
+    if (resetClearIds.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_mail.thread')
+        .set({ is_important_cleared_at: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('id', 'in', resetClearIds)
+        .where('is_important_cleared_at', 'is not', null)
+        .execute();
     }
 
     let deleted = 0;
@@ -830,7 +872,9 @@ export const mailSyncApply = defineCommand({
     }
 
     // A draft discarded in a shared mailbox can leave its thread behind (mail.draft.discard). Only the system sees every
-    // draft, so it removes the ones that are really empty. They all keep their Drafts placement.
+    // draft, so it removes the ones that are really empty and reconciles any scrubbed thread whose sole remaining author
+    // holds private draft(s) (or that still has non-private messages). Multi-author private-draft threads stay scrubbed
+    // so RLS keeps every author's draft reachable without leaking metadata (#13741, #13744).
     const emptied = await sql<{ id: string }>`
       SELECT t.id
       FROM ludy_mail.folder f
@@ -842,9 +886,28 @@ export const mailSyncApply = defineCommand({
         AND f.mailbox_id = ${mailbox.id}::uuid
         AND f.kind = 'drafts'
         AND t.message_count = 0
-        AND NOT EXISTS (
-          SELECT 1 FROM ludy_mail.message m
-          WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+        AND (
+          NOT EXISTS (
+            SELECT 1 FROM ludy_mail.message m
+            WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+          )
+          OR EXISTS (
+            SELECT 1 FROM ludy_mail.message m
+            WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+              AND (m.status <> 'draft' OR m.draft_visibility = 'shared')
+          )
+          OR (
+            (
+              SELECT pg_catalog.count(DISTINCT m.draft_author_user_id)
+              FROM ludy_mail.message m
+              WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+            ) = 1
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_mail.message m
+              WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+                AND m.draft_author_user_id IS NULL
+            )
+          )
         )
       LIMIT 50
       FOR UPDATE OF t SKIP LOCKED`.execute(ctx.trx);

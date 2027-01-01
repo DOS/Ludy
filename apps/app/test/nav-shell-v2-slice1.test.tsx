@@ -279,8 +279,8 @@ describe('Navigation & Shell v2 Slice 1 (#13300)', () => {
     const uiGlobalsCss = readFileSync(new URL('../../../packages/ui/src/styles/globals.css', import.meta.url), 'utf8');
     expect(uiGlobalsCss).toContain('--background: oklch(1 0 0);');
     expect(uiGlobalsCss).toContain('--sidebar: oklch(0.955 0.004 290);');
-    expect(uiGlobalsCss).toContain('--sidebar: oklch(0.135 0.007 285);');
-    expect(uiGlobalsCss).toContain('--background: oklch(0.175 0.009 285);');
+    expect(uiGlobalsCss).toContain('--sidebar: oklch(0.205 0.002 260);');
+    expect(uiGlobalsCss).toContain('--background: oklch(0.238 0.003 260);');
 
     const vySidebarSrc = readFileSync(new URL('../src/components/vy/vy-left-sidebar.tsx', import.meta.url), 'utf8');
     expect(vySidebarSrc).toContain('lg:border-r lg:border-border/60 lg:bg-background');

@@ -3,7 +3,7 @@
 // stage, cards dragged between them) or as a list with party, stage, amount and expected close. A member adds, edits,
 // moves and deletes deals; owners and admins edit the stages; a viewer reads. The board is the default on a wide screen,
 // the list on a phone. Amounts are decimal strings and are shown as the reader's language groups them.
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -39,6 +39,18 @@ import { DataTable, Empty, ErrorText, Field, LoadError, MoneyText, ScreenTitle, 
 import { ViewTabs, type ViewPreset, type ViewState } from '../components/view-tabs.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import {
+  defaultDealGetInput,
+  normalizeCrmId,
+  prefetchCrmEntity,
+  scheduleIdleCrmWarm,
+  selectIdleWarmDealIds,
+  selectIdleWarmDealIdsFromBoard,
+} from '../lib/crm-prefetch.ts';
+import { captureCurrentOrg } from '../lib/project-optimistic.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { normalizeCrmViewId, readCrmViewParam, resolveInitialCrmView, syncCrmViewUrl, writeStoredCrmView } from '../lib/crm-view-prefs.ts';
 import { DEAL_CSV_FILTERED_MAX, buildDealsCsv, dealsCsvFilename, downloadDealsCsv } from '../lib/deal-csv-export.ts';
 import { useDealDisplayPrefs } from '../lib/deal-display-prefs.ts';
@@ -487,6 +499,96 @@ export function DealsPage() {
   // An org with no deal sees one action, the empty state's: the header's "Thêm deal" waits until there is a deal (#3647). The board's answer is the one DealBoard reads.
   const plainBoardInput = boardPipelineId ? { pipelineId: boardPipelineId } : {};
   const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: plainBoardInput }), enabled: pipelineReady && (view === 'board' || stagesOpen) });
+  const activeQueryClient = useQueryClient();
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(activeQueryClient);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
+  const boardReadyForWarm =
+    view === 'board' &&
+    pipelineReady &&
+    !filtered &&
+    orgMatchesSlug &&
+    !plainBoard.isPending &&
+    !plainBoard.isFetching &&
+    !plainBoard.isPlaceholderData &&
+    !plainBoard.error &&
+    Array.isArray(plainBoard.data?.columns);
+  const listReadyForWarm =
+    view === 'list' &&
+    orgMatchesSlug &&
+    !deals.isPending &&
+    !deals.isFetching &&
+    !deals.isPlaceholderData &&
+    !deals.error &&
+    Array.isArray(deals.data?.pages);
+  const dealsReadyForWarm = boardReadyForWarm || listReadyForWarm;
+  const idleWarmDealIds = useMemo(() => {
+    if (boardReadyForWarm && plainBoard.data?.columns) {
+      return selectIdleWarmDealIdsFromBoard(plainBoard.data.columns);
+    }
+    if (listReadyForWarm) {
+      return selectIdleWarmDealIds(rows);
+    }
+    return [];
+  }, [boardReadyForWarm, listReadyForWarm, plainBoard.data?.columns, rows]);
+  const idleWarmDealKey = idleWarmDealIds.join(',');
+  const idleWarmDealIdsRef = useRef(idleWarmDealIds);
+  idleWarmDealIdsRef.current = idleWarmDealIds;
+
+  // Hover/focus intent prefetching is already handled by router.tsx (`defaultPreload: 'intent'`, 120 ms),
+  // whose `dealDetailRoute` loader prefetches `crm.deals.get` and `crm.pipeline.stages`.
+  // Here we idle-warm `crm.deals.get` for up to 2 top open deals on the active board or list.
+  useEffect(() => {
+    if (!dealsReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmDealIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (!originSlug || captureCurrentOrg() !== originSlug) return;
+
+    const handle = scheduleIdleCrmWarm({
+      ids: targets,
+      isCancelled: () => {
+        if (activeSlugRef.current !== originSlug) return true;
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return true;
+        return captureCurrentOrg() !== originSlug;
+      },
+      onWarm: (targetId) => {
+        const normalizedId = normalizeCrmId(targetId);
+        if (!normalizedId) return Promise.resolve();
+        if (activeSlugRef.current !== originSlug) return Promise.resolve();
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return Promise.resolve();
+        return prefetchCrmEntity(
+          {
+            queryClient: activeQueryClient,
+            orgSlug: originSlug,
+            getCurrentOrg: () => {
+              if (getCacheEpoch(activeQueryClient) !== originEpoch) return null;
+              return captureCurrentOrg();
+            },
+            getQueryOptions: (id) =>
+              orpc.crm.deals.get.queryOptions({ input: defaultDealGetInput(id) }),
+            getEpoch: () => getCacheEpoch(activeQueryClient),
+            ignoreInvalidatedWithinStaleTime: true,
+          },
+          normalizedId,
+        );
+      },
+    });
+    return () => handle.cancel();
+  }, [
+    activeQueryClient,
+    dealsReadyForWarm,
+    pageVisible,
+    slug,
+    cacheEpoch,
+    selectionResetKey,
+    idleWarmDealKey,
+  ]);
   const dealCountsByStage = useMemo(() => {
     if (!plainBoard.data) return undefined;
     const counts = new Map<string, number>();

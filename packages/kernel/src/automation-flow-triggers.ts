@@ -2,6 +2,7 @@
 // Outbox payload normalizers and trigger metadata registry for Ludy Flows
 // (#13408, Refs #13365, docs/plan/ludy-flows.md §3).
 import type { FlowTriggerEvent } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import type { FlowFieldAllowlist } from './automation-flow-dsl.ts';
 
 export interface TriggerSpec {
@@ -245,6 +246,29 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'payableOverdue.hasData': { kind: 'boolean' },
     },
   },
+  'finance.bank.balance_mismatch': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'bankMismatch.legalEntityId': { kind: 'string' },
+      'bankMismatch.asOfDate': { kind: 'string' },
+      'bankMismatch.accountCode': { kind: 'string' },
+      'bankMismatch.statementDate': { kind: 'string' },
+      'bankMismatch.driftBucket': { kind: 'string' },
+      'bankMismatch.driftBucketLabel': { kind: 'string' },
+      'bankMismatch.currency': { kind: 'string' },
+      'bankMismatch.statementBalance': { kind: 'decimal' },
+      'bankMismatch.ledgerBalance': { kind: 'decimal' },
+      'bankMismatch.difference': { kind: 'decimal' },
+      'bankMismatch.absDifference': { kind: 'decimal' },
+      'bankMismatch.likelyCause': { kind: 'string' },
+      'bankMismatch.likelyCauseLabel': { kind: 'string' },
+      'bankMismatch.manualVoucherCount': { kind: 'number' },
+      'bankMismatch.duplicateLineCount': { kind: 'number' },
+      'bankMismatch.balanceBreakCount': { kind: 'number' },
+      'bankMismatch.hasData': { kind: 'boolean' },
+    },
+  },
   'finance.expense_budget.threshold_crossed': {
     module: 'finance',
     confidential: false,
@@ -433,6 +457,34 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'contract.art20CapReached': { kind: 'boolean' },
     },
   },
+  'hr.journey.overdue': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'journey.journeyItemId': { kind: 'string' },
+      'journey.legalEntityId': { kind: 'string' },
+      'journey.journeyKind': { kind: 'string' },
+      'journey.milestone': { kind: 'string' },
+      'journey.ownerRole': { kind: 'string' },
+      'journey.daysOverdue': { kind: 'number' },
+      'journey.bucket': { kind: 'string' },
+    },
+  },
+  'hr.overtime.cap_warning': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'overtime.legalEntityId': { kind: 'string' },
+      'overtime.periodMonth': { kind: 'string' },
+      'overtime.annualCapHours': { kind: 'number' },
+      'overtime.nearMonthlyCount': { kind: 'number' },
+      'overtime.overMonthlyCount': { kind: 'number' },
+      'overtime.nearAnnualCount': { kind: 'number' },
+      'overtime.overAnnualCount': { kind: 'number' },
+      'overtime.overDaily12hCount': { kind: 'number' },
+      'overtime.bucket': { kind: 'string' },
+    },
+  },
   'kernel.conversation.inbound_recorded': {
     module: 'crm',
     confidential: false,
@@ -444,6 +496,18 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'conversation.isFirstMessage': { kind: 'boolean' },
       'party.id': { kind: 'string' },
       'party.kind': { kind: 'string' },
+    },
+  },
+  'kernel.proposal.original_flagged': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'original.proposalId': { kind: 'string' },
+      'original.fileId': { kind: 'string' },
+      'original.legalEntityId': { kind: 'string' },
+      'original.differs': { kind: 'boolean' },
+      'original.signature': { kind: 'string' },
+      'original.needsReview': { kind: 'boolean' },
     },
   },
   'social.variant.outperforming': {
@@ -632,7 +696,11 @@ export function formatTaxDeadlineBucketLabel(
     : `còn ${days} ngày`;
 }
 
-export const SIGN_ATTENTION_REASONS = ['declined', 'change_request_open'] as const;
+// Match modules/sign/src/pulse.ts (SIGN_STUCK_VIEWED_HOURS = 48) and modules/sign/src/queries.ts.
+export const SIGN_STUCK_VIEWED_HOURS = 48;
+export const SIGN_STUCK_VIEWED_MS = SIGN_STUCK_VIEWED_HOURS * 3_600_000;
+
+export const SIGN_ATTENTION_REASONS = ['declined', 'change_request_open', 'stuck_viewed'] as const;
 export type SignAttentionReason = (typeof SIGN_ATTENTION_REASONS)[number];
 
 const SIGN_ATTENTION_REASON_SET: ReadonlySet<string> = new Set(SIGN_ATTENTION_REASONS);
@@ -685,6 +753,112 @@ export function formatPayableOverdueBucketLabel(
       return 'quá hạn 61-90 ngày';
     case 'overdue_over_90':
       return 'quá hạn trên 90 ngày';
+  }
+}
+
+export const BANK_BALANCE_DRIFT_BUCKET_KEYS = [
+  'minor',
+  'moderate',
+  'major',
+  'critical',
+] as const;
+export type BankBalanceDriftBucketKey = (typeof BANK_BALANCE_DRIFT_BUCKET_KEYS)[number];
+
+export function bankBalanceDriftBucket(
+  difference: string,
+  currency: string = 'VND',
+): BankBalanceDriftBucketKey {
+  const absDiff = new Decimal(difference).abs();
+  const isVnd = currency.trim().toUpperCase() === 'VND';
+  const [t1, t2, t3] = isVnd
+    ? ['1000000', '10000000', '100000000']
+    : ['100', '1000', '10000'];
+  if (absDiff.lessThan(t1)) return 'minor';
+  if (absDiff.lessThan(t2)) return 'moderate';
+  if (absDiff.lessThan(t3)) return 'major';
+  return 'critical';
+}
+
+export function formatBankBalanceDriftBucketLabel(
+  bucket: BankBalanceDriftBucketKey,
+  language: 'vi' | 'en' = 'vi',
+  currency: string = 'VND',
+): string {
+  const code = currency.trim().toUpperCase() || 'VND';
+  const isVnd = code === 'VND';
+  if (language === 'en') {
+    if (isVnd) {
+      switch (bucket) {
+        case 'minor':
+          return 'minor (< 1M VND)';
+        case 'moderate':
+          return 'moderate (1M-10M VND)';
+        case 'major':
+          return 'major (10M-100M VND)';
+        case 'critical':
+          return 'critical (>= 100M VND)';
+      }
+    }
+    switch (bucket) {
+      case 'minor':
+        return `minor (< 100 ${code})`;
+      case 'moderate':
+        return `moderate (100-1,000 ${code})`;
+      case 'major':
+        return `major (1,000-10,000 ${code})`;
+      case 'critical':
+        return `critical (>= 10,000 ${code})`;
+    }
+  }
+  if (isVnd) {
+    switch (bucket) {
+      case 'minor':
+        return 'nhỏ (< 1 triệu VND)';
+      case 'moderate':
+        return 'vừa (1-10 triệu VND)';
+      case 'major':
+        return 'lớn (10-100 triệu VND)';
+      case 'critical':
+        return 'rất lớn (>= 100 triệu VND)';
+    }
+  }
+  switch (bucket) {
+    case 'minor':
+      return `nhỏ (< 100 ${code})`;
+    case 'moderate':
+      return `vừa (100-1.000 ${code})`;
+    case 'major':
+      return `lớn (1.000-10.000 ${code})`;
+    case 'critical':
+      return `rất lớn (>= 10.000 ${code})`;
+  }
+}
+
+export function formatBankBalanceLikelyCauseLabel(
+  cause: string,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (cause) {
+      case 'manual_voucher':
+        return 'manual voucher posted without linked bank line';
+      case 'duplicate_import':
+        return 'possible duplicate imported statement lines';
+      case 'missing_statement_page':
+        return 'gap in statement running balance chain';
+      default:
+        return 'needs manual reconciliation';
+    }
+  }
+  switch (cause) {
+    case 'manual_voucher':
+      return 'chứng từ nhập tay chưa gắn dòng sao kê';
+    case 'duplicate_import':
+      return 'nghi trùng dòng sao kê khi nhập';
+    case 'missing_statement_page':
+      return 'đứt gãy chuỗi số dư lũy kế trên sao kê';
+    default:
+      return 'cần đối chiếu thủ công';
   }
 }
 
@@ -907,6 +1081,29 @@ export function normalizeTriggerEvent(
         scalars: { bucket },
       };
     }
+    case 'finance.bank.balance_mismatch': {
+      // Strictly exclude caller-supplied balances, differences, counts, bank account numbers, party names, or tax codes.
+      // Balance mismatch facts are always hydrated authoritatively via finance.flow.bank_balance_mismatch_candidates.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAccountCode = readStr(rawPayload, 'accountCode', 'bankAccount', 'bank_account');
+      const accountCode =
+        rawAccountCode !== null && rawAccountCode.trim().length > 0 && rawAccountCode.trim().length <= 64
+          ? rawAccountCode.trim()
+          : null;
+      const rawDate = readStr(rawPayload, 'statementDate', 'asOfDate', 'statement_date');
+      const statementDate = rawDate !== null && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null;
+      const rawBucket = readStr(rawPayload, 'driftBucket', 'drift_bucket');
+      const driftBucket =
+        rawBucket !== null && (BANK_BALANCE_DRIFT_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { accountCode, statementDate, driftBucket },
+      };
+    }
     case 'finance.expense_budget.threshold_crossed': {
       const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
       const month = readStr(rawPayload, 'month', 'periodYm', 'period_ym');
@@ -1087,6 +1284,55 @@ export function normalizeTriggerEvent(
         },
       };
     }
+    case 'hr.journey.overdue': {
+      // Strictly non-PII IDs and closed scalars only (never title, description, employeeId, names, or salary).
+      const journeyItemId = readUuid(rawPayload, 'journeyItemId', 'journey_item_id');
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const journeyKind = readStr(rawPayload, 'journeyKind', 'journey_kind');
+      const milestone = readStr(rawPayload, 'milestone');
+      const ownerRole = readStr(rawPayload, 'ownerRole', 'owner_role');
+      const dueOn = readStr(rawPayload, 'dueOn', 'due_on');
+      const daysOverdue = readNum(rawPayload, 'daysOverdue', 'days_overdue');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'd1' || rawBucket === 'd7' || rawBucket === 'd14' ? rawBucket : null;
+      return {
+        eventType,
+        recordId: journeyItemId,
+        ids: { journeyItemId, legalEntityId },
+        scalars: { journeyKind, milestone, ownerRole, dueOn, daysOverdue, bucket },
+      };
+    }
+    case 'hr.overtime.cap_warning': {
+      // Strictly non-PII aggregate counts per (legalEntityId, periodMonth, bucket) only.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawPeriodMonth = readStr(rawPayload, 'periodMonth', 'period_month');
+      const periodMonth =
+        rawPeriodMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(rawPeriodMonth) ? rawPeriodMonth : null;
+      const annualCapHours = readNum(rawPayload, 'annualCapHours', 'annual_cap_hours');
+      const nearMonthlyCount = readNum(rawPayload, 'nearMonthlyCount', 'near_monthly_count');
+      const overMonthlyCount = readNum(rawPayload, 'overMonthlyCount', 'over_monthly_count');
+      const nearAnnualCount = readNum(rawPayload, 'nearAnnualCount', 'near_annual_count');
+      const overAnnualCount = readNum(rawPayload, 'overAnnualCount', 'over_annual_count');
+      const overDaily12hCount = readNum(rawPayload, 'overDaily12hCount', 'over_daily_12h_count');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket = rawBucket === 'near' || rawBucket === 'over' ? rawBucket : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: {
+          periodMonth,
+          annualCapHours: annualCapHours === 300 ? 300 : annualCapHours === 200 ? 200 : null,
+          nearMonthlyCount,
+          overMonthlyCount,
+          nearAnnualCount,
+          overAnnualCount,
+          overDaily12hCount,
+          bucket,
+        },
+      };
+    }
     case 'kernel.conversation.inbound_recorded': {
       const conversationId = readUuid(rawPayload, 'conversationId', 'conversation_id');
       const messageId = readUuid(rawPayload, 'messageId', 'message_id');
@@ -1100,6 +1346,22 @@ export function normalizeTriggerEvent(
         recordId: conversationId,
         ids: { conversationId, messageId, partyId },
         scalars: { provider, kind, isAutoReply, fromBot },
+      };
+    }
+    case 'kernel.proposal.original_flagged': {
+      // Strictly drop raw XML text, filenames, amounts, tax codes, and vendor names.
+      // Differs/signature/entity facts are hydrated authoritatively from extraction and proposal rows.
+      const proposalId = readUuid(rawPayload, 'proposalId', 'proposal_id');
+      const fileId = readUuid(rawPayload, 'fileId', 'file_id');
+      const differs = readBool(rawPayload, 'differs');
+      const rawSignature = readStr(rawPayload, 'signature');
+      const signature =
+        rawSignature === 'unverified' || rawSignature === 'none' ? rawSignature : null;
+      return {
+        eventType,
+        recordId: proposalId,
+        ids: { proposalId, fileId },
+        scalars: { differs, signature },
       };
     }
     case 'social.variant.outperforming': {

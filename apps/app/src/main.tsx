@@ -5,8 +5,8 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { useTranslations } from 'use-intl';
 import { BootFailed } from './components/boot-failed.tsx';
+import { ServerUnreachable } from './components/server-unreachable.tsx';
 import { brandName, setBrandName } from './i18n/brand.ts';
 import { I18nProvider } from './i18n/provider.tsx';
 import { ensureLocaleChunksLoaded, ensureLocaleLoaded, isLocaleLoaded, startLocaleSync } from './i18n/runtime.ts';
@@ -37,11 +37,6 @@ window.addEventListener('pageshow', (event) => {
     void wipeQueryCache({ reason: 'logout', queryClient });
   }
 });
-
-function ServerUnreachable() {
-  const t = useTranslations('common');
-  return <p className="p-8 text-sm text-destructive">{t('serverUnreachable')}</p>;
-}
 
 async function start() {
   let bootHydratedFingerprint: string | null = null;

@@ -312,7 +312,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'messenger', 'mail', 'calendar', 'meetings', 'tasks', 'projects', 'notes', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'helpCenter', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'recruiting', 'hrMy', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'appsHub', 'agents', 'aiFlows', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialChannels', 'socialSnippets', 'socialLabels', 'socialIdeas', 'socialFeeds', 'socialListening', 'socialBio', 'socialLandingPages', 'socialQrStudio', 'socialCampaigns', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'giftCards', 'affiliates', 'feedback', 'companies', 'myWork',
+      'overview', 'messenger', 'mail', 'calendar', 'meetings', 'tasks', 'projects', 'notes', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'helpCenter', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'recruiting', 'hrMy', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'appsHub', 'agents', 'aiFlows', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsGeneral', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsAbout', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialChannels', 'socialSnippets', 'socialLabels', 'socialIdeas', 'socialFeeds', 'socialListening', 'socialBio', 'socialLandingPages', 'socialQrStudio', 'socialCampaigns', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'giftCards', 'affiliates', 'feedback', 'companies', 'myWork',
     ]);
   });
 
@@ -447,11 +447,11 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     await r.load();
     return `${r.state.location.pathname}${r.state.location.searchStr}`;
   };
-  // The addresses of the Settings pages merged into another (lean nav F9, #4799), each with the page that opens now.
+  // The addresses of the Settings pages merged into another (#4799) or moved to /apps (#14097).
   const MOVED_SETTINGS = new Map([
+    ['/acme/settings/apps', '/acme/apps'],
     ['/acme/settings/bookings', '/acme/settings/sales'],
     ['/acme/settings/quotes', '/acme/settings/sales'],
-    ['/acme/settings/notifications', '/acme/settings/security'],
   ]);
   // The addresses docs/plan/crm.md wrote for the CRM screens, each with the address that opens the screen now.
   const CRM_ALIASES = new Map([
@@ -585,7 +585,7 @@ describe('a module turned off, outside /$slug (ADR-0031 §3, #1660)', () => {
 describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', () => {
   const VISIBLE_BUDGET = 6;
   const budgetFor = (_appId: AppId) => VISIBLE_BUDGET;
-  const SETTINGS_BUDGET = 8;
+  const SETTINGS_BUDGET = 10;
   // What each app's menu always shows: the jobs done at least monthly. "Thêm" is for the rest, never for these.
   const CORE: Readonly<Record<AppId, readonly string[]>> = {
     messenger: ['messenger'],
@@ -644,12 +644,12 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
     expect(hidden[0]).toContain('bank is a core entry of the finance menu');
   });
 
-  it('keeps Settings to eight pages (needs the Settings merge of F9, #4799)', () => {
+  it('keeps Settings to ten pages (4 Personal + 6 Organization, #14097)', () => {
     expect(settingsProblems(SETTINGS_ITEMS)).toEqual([]);
-    // A ninth page fails it, and the message says where the card goes.
-    const nine = settingsProblems(Array.from({ length: SETTINGS_BUDGET + 1 }));
-    expect(nine).toHaveLength(1);
-    expect(nine[0]).toContain('SettingsSection');
+    // An eleventh page fails it, and the message says where the card goes.
+    const eleven = settingsProblems(Array.from({ length: SETTINGS_BUDGET + 1 }));
+    expect(eleven).toHaveLength(1);
+    expect(eleven[0]).toContain('SettingsSection');
   });
 });
 

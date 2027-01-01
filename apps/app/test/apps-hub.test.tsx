@@ -611,13 +611,14 @@ describe('AppsPage (WeCom compact 4-column launcher + Manage drawer, #13777)', (
     expect(resolveAppSetupTarget('finance', ['kernel', 'finance'])).toEqual({ to: '/$slug/settings/accounting' });
     expect(resolveAppSetupTarget('crm', ['kernel', 'crm'])).toEqual({ to: '/$slug/settings/sales' });
     expect(resolveAppSetupTarget('marketing', ['kernel', 'social'])).toEqual({ to: '/$slug/social/channels' });
+    expect(resolveAppSetupTarget('marketing', ['kernel', 'ads'])).toBeNull();
     expect(resolveAppSetupTarget('hr', ['kernel', 'hr'])).toEqual({ to: '/$slug/hr/employees', search: { tab: 'settings' } });
     expect(resolveAppSetupTarget('sign', ['kernel', 'sign'])).toEqual({ to: '/$slug/sign/settings' });
-    expect(resolveAppSetupTarget('meetings', ['kernel', 'meetings'])).toEqual({ to: '/$slug/settings/security', hash: 'meeting-platforms' });
-    expect(resolveAppSetupTarget('work', ['kernel', 'projects'])).toEqual({ to: '/$slug/settings/apps' });
-    expect(resolveAppSetupTarget('notes', ['kernel', 'notes'])).toEqual({ to: '/$slug/settings/apps' });
+    expect(resolveAppSetupTarget('meetings', ['kernel', 'meetings'])).toEqual({ to: '/$slug/meetings', search: { settings: 1 } });
+    expect(resolveAppSetupTarget('work', ['kernel', 'projects'])).toBeNull();
+    expect(resolveAppSetupTarget('notes', ['kernel', 'notes'])).toBeNull();
     expect(resolveAppSetupTarget('calendar', ['kernel'])).toBeNull();
-    expect(resolveAppSetupTarget('mail', ['kernel', 'mail'])).toEqual({ to: '/$slug/settings/apps' });
+    expect(resolveAppSetupTarget('mail', ['kernel', 'mail'])).toBeNull();
     expect(resolveAppSetupTarget('ai', ['kernel'])).toBeNull();
 
     expect(Object.keys(viMessages.appsHubPage).sort()).toEqual(Object.keys(en.appsHubPage).sort());

@@ -40,8 +40,26 @@ export const OAUTH_REDIRECT_SETTLE_MS = 8_000;
 export const OAUTH_SIGNED_OUT_KEY = 'ludy-oauth-signed-out';
 export const OAUTH_ACCOUNT_NOT_ALLOWED_KEY = 'ludy-oauth-account-not-allowed';
 export const OAUTH_CALLBACK_PATH = '/oauth-login/callback';
+export const DESKTOP_OAUTH_REDIRECT_URI = 'vn.ludy.desktop://oauth-login/callback';
 export const OAUTH_SCOPE = 'openid email profile';
 export const OAUTH_MAX_AGE_MS = 10 * 60_000;
+
+export function resolveOauthRedirectUri(origin: string, desktopRedirectUri?: string | null | undefined): string {
+  // Only honor the exact hardcoded Desktop RFC 8252 redirect URI; never trust arbitrary strings from window.
+  return desktopRedirectUri === DESKTOP_OAUTH_REDIRECT_URI
+    ? DESKTOP_OAUTH_REDIRECT_URI
+    : `${origin}${OAUTH_CALLBACK_PATH}`;
+}
+
+export function detectDesktopOauthRedirectUri(): string | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const candidate = (window as { ludyWorkspace?: { oauthRedirectUri?: unknown } }).ludyWorkspace?.oauthRedirectUri;
+    return candidate === DESKTOP_OAUTH_REDIRECT_URI ? DESKTOP_OAUTH_REDIRECT_URI : null;
+  } catch {
+    return null;
+  }
+}
 
 function defaultSessionStorage(): HostedStorage | null {
   try {
@@ -414,6 +432,7 @@ export async function maybeRedirectOauthLoginBeforeLoad(deps: {
   storage?: HostedStorage | null;
   now?: () => number;
   assign: (url: string) => void;
+  desktopRedirectUri?: string | null | undefined;
   waitForNavigation?: () => Promise<void>;
   onFailure?: () => void;
 }): Promise<'redirected' | 'skipped' | 'failed'> {
@@ -456,6 +475,7 @@ export async function maybeRedirectOauthLoginBeforeLoad(deps: {
       origin: deps.origin,
       returnPath: deps.returnPath ?? '/',
       storage,
+      ...(deps.desktopRedirectUri !== undefined ? { desktopRedirectUri: deps.desktopRedirectUri } : {}),
       ...(deps.now ? { now: deps.now } : {}),
     });
     deps.assign(url);
@@ -481,19 +501,23 @@ interface Pending {
 
 export type OauthResult = { ok: true; accessToken: string; refreshToken: string; returnPath: string } | { ok: false; reason: HostedFailure };
 
-export function oauthRedirectUri(origin: string): string {
-  return `${origin}${OAUTH_CALLBACK_PATH}`;
-}
-
 // Starts a sign-in: keeps what the callback needs, and returns the address of the provider's authorize endpoint.
 export async function startOauthLogin(
   config: OauthSignInConfig,
-  deps: { origin: string; returnPath: string; storage: HostedStorage; now?: () => number; token?: () => string; prompt?: 'login' | 'select_account' },
+  deps: {
+    origin: string;
+    returnPath: string;
+    storage: HostedStorage;
+    now?: () => number;
+    token?: () => string;
+    prompt?: 'login' | 'select_account';
+    desktopRedirectUri?: string | null | undefined;
+  },
 ): Promise<string> {
   const token = deps.token ?? randomToken;
   const state = token();
   const verifier = token();
-  const redirectUri = oauthRedirectUri(deps.origin);
+  const redirectUri = resolveOauthRedirectUri(deps.origin, deps.desktopRedirectUri);
   const pending: Pending = { state, verifier, redirectUri, startedAt: (deps.now ?? Date.now)(), returnPath: safeReturnPath(deps.returnPath) };
   deps.storage.setItem(OAUTH_STORAGE_KEY, JSON.stringify(pending));
   // Built from the endpoint alone: nothing already in its query can stand in for a parameter set here.
@@ -590,7 +614,14 @@ async function readTokens(response: Response, clientId: string): Promise<{ acces
 // Redeems the code the callback brought. Every refusal is one of HostedFailure; none says more to the user than "did not complete".
 export async function completeOauthLogin(
   callback: OauthCallback,
-  deps: { config: OauthSignInConfig; origin: string; storage: HostedStorage; fetchFn: typeof fetch; now?: () => number },
+  deps: {
+    config: OauthSignInConfig;
+    origin: string;
+    storage: HostedStorage;
+    fetchFn: typeof fetch;
+    now?: () => number;
+    desktopRedirectUri?: string | null | undefined;
+  },
 ): Promise<OauthResult> {
   const pending = readPending(deps.storage);
   if (!pending) return { ok: false, reason: 'missing' };
@@ -598,7 +629,7 @@ export async function completeOauthLogin(
   if (callback.denied) return { ok: false, reason: 'denied' };
   if (!callback.state || !STATE_PATTERN.test(pending.state) || callback.state !== pending.state) return { ok: false, reason: 'state' };
   if (!callback.code || !CODE_PATTERN.test(callback.code)) return { ok: false, reason: 'code' };
-  if (pending.redirectUri !== oauthRedirectUri(deps.origin)) return { ok: false, reason: 'redirect' };
+  if (pending.redirectUri !== resolveOauthRedirectUri(deps.origin, deps.desktopRedirectUri)) return { ok: false, reason: 'redirect' };
   let tokens: Awaited<ReturnType<typeof readTokens>>;
   try {
     const response = await deps.fetchFn(deps.config.tokenUrl, {

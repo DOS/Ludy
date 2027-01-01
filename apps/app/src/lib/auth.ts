@@ -4,7 +4,16 @@ import { apiUrl, serverOrigin } from './api-base.ts';
 import { ClientError } from './errors.ts';
 import { withInviteToken } from './invite.ts';
 import { HOSTED_STORAGE_KEY, completeHostedLogin, readHostedCallback, type HostedCallback, type HostedFailure, type HostedLoginConfig } from './hosted-login.ts';
-import { OAUTH_STORAGE_KEY, completeOauthLogin, oauthRefreshFetch, readOauthCallback, startOauthLogin, type OauthCallback, type OauthSignInConfig } from './oauth-login.ts';
+import {
+  OAUTH_STORAGE_KEY,
+  completeOauthLogin,
+  detectDesktopOauthRedirectUri,
+  oauthRefreshFetch,
+  readOauthCallback,
+  startOauthLogin,
+  type OauthCallback,
+  type OauthSignInConfig,
+} from './oauth-login.ts';
 import { isInPersonCeremonyIsolated, isSignCeremonyPathname, subscribeToCeremonyIsolation } from './sign-hash.ts';
 import { readMigratedItem, type StorageLike } from './storage-migrate.ts';
 
@@ -87,12 +96,69 @@ const ISOLATED_CEREMONY_STORAGE = {
   removeItem: (_key: string): void => {},
 };
 
-export async function loadConfig(): Promise<PublicConfig> {
+export interface LoadConfigOptions {
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  maxAttempts?: number;
+}
+
+// A server that restarts answers 502, 503 or 504 through its proxy, or not at all, for a few seconds (#14108).
+const CONFIG_RETRY_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504]);
+const CONFIG_MAX_ATTEMPTS = 4;
+const CONFIG_RETRY_BASE_MS = 800;
+const CONFIG_TIMEOUT_MS = 10_000;
+
+function configLoadFailed(): ClientError {
+  return new ClientError('common.configLoadFailed', (t) => t('common.configLoadFailed'));
+}
+
+// One request for the config, given up after CONFIG_TIMEOUT_MS. An answer that is not a config (a proxy's own page or JSON)
+// is a failure. `no-store`: a proxy's page kept in the browser cache must not outlive the restart.
+async function requestConfig(fetchImpl: typeof fetch, controller: AbortController): Promise<{ config: PublicConfig } | { status: number }> {
+  const timer = setTimeout(() => controller.abort(), CONFIG_TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(apiUrl('/api/config'), { cache: 'no-store', signal: controller.signal });
+    if (!response.ok) return { status: response.status };
+    const body = (await response.json()) as Partial<PublicConfig> | null;
+    if (typeof body?.authUrl !== 'string') throw configLoadFailed();
+    return { config: body as PublicConfig };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Whether the server serves a config the app can start with: the same test as loadConfig's, so a reload on "yes" does not
+// come back to the reconnect screen. Aborting the controller gives the check up.
+export async function serverHasConfig(controller: AbortController): Promise<boolean> {
+  try {
+    return 'config' in (await requestConfig((input, init) => fetch(input, init), controller));
+  } catch {
+    return false;
+  }
+}
+
+// Transient failures are tried again after 800, 1600 and 3200 ms; any other answer fails at once. So does a request that
+// timed out: the reconnect screen takes over instead of a blank page for several timeouts. Only a good answer is kept.
+export async function loadConfig(options: LoadConfigOptions = {}): Promise<PublicConfig> {
   if (config) return config;
-  const response = await fetch(apiUrl('/api/config'));
-  if (!response.ok) throw new ClientError('common.configLoadFailed', (t) => t('common.configLoadFailed'));
-  config = (await response.json()) as PublicConfig;
-  return config;
+  const fetchImpl: typeof fetch = options.fetchImpl ?? ((input, init) => fetch(input, init));
+  const sleep = options.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const maxAttempts = options.maxAttempts ?? CONFIG_MAX_ATTEMPTS;
+  for (let attempt = 1; ; attempt++) {
+    const last = attempt >= maxAttempts;
+    try {
+      const answer = await requestConfig(fetchImpl, new AbortController());
+      if ('config' in answer) {
+        config = answer.config;
+        return config;
+      }
+      if (last || !CONFIG_RETRY_STATUSES.has(answer.status)) throw configLoadFailed();
+    } catch (error) {
+      // fetch and a body cut off midway reject with a TypeError; anything else is not a network failure.
+      if (last || !(error instanceof TypeError)) throw error;
+    }
+    await sleep(CONFIG_RETRY_BASE_MS * 2 ** (attempt - 1));
+  }
 }
 
 export function getConfig(): PublicConfig {
@@ -227,6 +293,7 @@ export async function redirectOauthMfa(returnPath?: string): Promise<void> {
     returnPath: next,
     storage: window.sessionStorage,
     prompt: 'login',
+    desktopRedirectUri: detectDesktopOauthRedirectUri(),
   });
   window.location.assign(url);
 }
@@ -512,7 +579,13 @@ export async function redeemOauth(callback: OauthCallback): Promise<HostedFailur
     discardHostedLogin();
     return 'missing';
   }
-  const result = await completeOauthLogin(callback, { config: oauthConfig, origin: window.location.origin, storage: window.sessionStorage, fetchFn: (input, init) => fetch(input, init) });
+  const result = await completeOauthLogin(callback, {
+    config: oauthConfig,
+    origin: window.location.origin,
+    storage: window.sessionStorage,
+    fetchFn: (input, init) => fetch(input, init),
+    desktopRedirectUri: detectDesktopOauthRedirectUri(),
+  });
   if (!result.ok) return result.reason;
   try {
     const { error } = await auth().setSession({ access_token: result.accessToken, refresh_token: result.refreshToken });

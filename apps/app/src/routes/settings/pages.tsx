@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Link, useLocation, useSearch } from '@tanstack/react-router';
+import type { KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { isGlobalPack } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { cn } from '@ludy/ui/lib/utils';
+import { InfoTip } from '../../components/info-tip.tsx';
 import { GlobalFinanceInfoNote } from '../../components/vn-only-guard.tsx';
 import { useLegalEntity } from '../../components/entity-switcher.tsx';
 import { GlobalBooksSettingsCard } from '../../components/finance/global-books-settings-card.tsx';
@@ -21,23 +25,29 @@ import { ConversationRetentionCard } from '../../components/conversation-retenti
 import { EngageWakeRulesCard } from '../../components/engage-wake-rules.tsx';
 import { ExtensionDevices } from '../../components/extension-devices.tsx';
 import { MeetingPlatforms } from '../../components/meeting-platforms.tsx';
-import { GlossaryCard } from '../../components/glossary-card.tsx';
-import { MinutesTemplatesCard } from '../../components/minutes-templates.tsx';
 import { OrgApiKeysCard } from '../../components/org-api-keys-card.tsx';
 import { ExternalMcpConnectorsCard } from '../../components/external-mcp-connectors.tsx';
 import { EmailWebhooksCard } from '../../components/email-webhooks-card.tsx';
 import { MailHostedDomainsCard } from '../../components/mail-hosted-domains.tsx';
-import { OrgAppsCard } from '../../components/org-apps.tsx';
 import { OrgExtensionDevices } from '../../components/org-extension-devices.tsx';
 import { QuoteSettingsCard } from '../../components/quote-settings-card.tsx';
 import { SalesProcessCard } from '../../components/sales-process-card.tsx';
 import { MySessions } from '../../components/sessions.tsx';
 import { ProfileAvatarCard } from '../../components/profile-avatar-card.tsx';
 import { TwoFactorCard } from '../../components/two-factor.tsx';
+import { brandName } from '../../i18n/brand.ts';
+import { LOCALES, LOCALE_NAMES } from '../../i18n/locale.ts';
+import { useLocaleSetting } from '../../i18n/provider.tsx';
 import { AccountRulesCard } from '../account-rules.tsx';
 import { ChartOfAccountsCard } from '../accounts.tsx';
 import { aiConnectionsVisible } from '../../lib/agents.ts';
 import { getConfig } from '../../lib/auth.ts';
+import { BUILD } from '../../lib/build-version.ts';
+import { legalLinks } from '../../lib/legal.ts';
+import { isMacPlatform } from '../../lib/shell-shortcuts.ts';
+import { supportLink } from '../../lib/support.ts';
+import { THEMES, type ThemeSetting } from '../../lib/theme.ts';
+import { useThemeSetting } from '../../lib/theme-runtime.ts';
 import { ApprovalPresetCard } from '../approval-preset.tsx';
 import { BankAccountNumbersCard } from '../bank-account-numbers.tsx';
 import { BankAccountRulesCard } from '../bank-account-rules.tsx';
@@ -62,9 +72,222 @@ import { Offboarding } from './offboarding.tsx';
 import { SETTINGS_CARD } from './tabs.ts';
 import { TaxLookupSwitchCard } from './tax-lookup-switch-card.tsx';
 
-// The eight tabs of Settings (ST-1, #3589; #3592; merged from eleven in lean nav F9, #4799), one screen each. A tab lists its cards in one column and stays under 1200 px at 1440 wide, which decides what sits together. The cards owned by another
-// app (the booking and quote cards of Engage, the minutes templates of the meetings) have tabs of their own or sit under "Ứng dụng" until a later issue moves them into their own app's settings.
-// A new card is one line in the page of its tab.
+// The sub-pages of Settings (#3589, #4499, #4799; redesigned to Lark/DingTalk layout in #14097), one screen each.
+// Personal: General & Appearance, Notifications, Security & Devices, Shortcuts & About.
+// Organization: Organization, Members & Roles, Sales, Accounting & Tax, Connections, Data & Privacy.
+// A tab lists its cards in one column and stays under 1200 px at 1440 wide.
+
+const THEME_PREVIEW_STYLE: Record<ThemeSetting, { shell: string; bar: string; line: string; accent: string }> = {
+  light: {
+    shell: 'bg-background dark:bg-foreground border-border',
+    bar: 'bg-muted dark:bg-foreground/90',
+    line: 'bg-muted-foreground/25 dark:bg-background/30',
+    accent: 'bg-primary',
+  },
+  dark: {
+    shell: 'bg-foreground dark:bg-background border-border',
+    bar: 'bg-foreground/85 dark:bg-card',
+    line: 'bg-background/30 dark:bg-muted-foreground/30',
+    accent: 'bg-primary',
+  },
+  system: {
+    shell: 'bg-background border-border',
+    bar: 'bg-muted',
+    line: 'bg-muted-foreground/30',
+    accent: 'bg-primary',
+  },
+};
+
+function ThemePreviewGraphic({ setting }: { setting: ThemeSetting }) {
+  const s = THEME_PREVIEW_STYLE[setting];
+  if (setting === 'system') {
+    return (
+      <div aria-hidden="true" className="relative h-14 w-full overflow-hidden rounded-lg border border-border">
+        <div className="grid h-full grid-cols-2">
+          <div className="flex flex-col gap-1.5 bg-background p-2 dark:bg-foreground">
+            <div className="h-1.5 w-8 rounded-full bg-primary" />
+            <div className="h-1.5 w-full rounded-full bg-muted-foreground/25 dark:bg-background/30" />
+            <div className="h-1.5 w-3/4 rounded-full bg-muted-foreground/20 dark:bg-background/20" />
+          </div>
+          <div className="flex flex-col gap-1.5 bg-foreground p-2 dark:bg-background">
+            <div className="h-1.5 w-8 rounded-full bg-primary" />
+            <div className="h-1.5 w-full rounded-full bg-background/30 dark:bg-muted-foreground/30" />
+            <div className="h-1.5 w-3/4 rounded-full bg-background/20 dark:bg-muted-foreground/20" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div aria-hidden="true" className={cn('flex h-14 w-full overflow-hidden rounded-lg border', s.shell)}>
+      <div className={cn('w-6 shrink-0 border-r border-border/40 p-1.5', s.bar)}>
+        <div className={cn('h-1.5 w-full rounded-full', s.accent)} />
+      </div>
+      <div className="flex flex-1 flex-col justify-center gap-1.5 p-2">
+        <div className={cn('h-1.5 w-10 rounded-full', s.accent)} />
+        <div className={cn('h-1.5 w-full rounded-full', s.line)} />
+        <div className={cn('h-1.5 w-2/3 rounded-full', s.line)} />
+      </div>
+    </div>
+  );
+}
+
+// Chung & Giao diện (Personal, #14097): Profile photo, visual Light / Dark / System theme cards, and Language selector.
+function handleRadioArrowKey<T extends string>(
+  event: KeyboardEvent<HTMLButtonElement>,
+  options: readonly T[],
+  current: T,
+  onSelect: (next: T) => void,
+) {
+  const idx = options.indexOf(current);
+  if (idx < 0) return;
+  let nextIdx = idx;
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+    nextIdx = (idx + 1) % options.length;
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+    nextIdx = (idx - 1 + options.length) % options.length;
+  } else if (event.key === 'Home') {
+    nextIdx = 0;
+  } else if (event.key === 'End') {
+    nextIdx = options.length - 1;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  const next = options[nextIdx];
+  if (next === undefined) return;
+  onSelect(next);
+  const group = event.currentTarget.closest('[role="radiogroup"]');
+  const buttons = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  buttons?.[nextIdx]?.focus();
+}
+
+export function SettingsGeneralPage() {
+  const t = useTranslations('settings.general');
+  const tTheme = useTranslations('common.themes');
+  const [theme, setTheme] = useThemeSetting();
+  const { locale, setLocale } = useLocaleSetting();
+  return (
+    <SettingsFrame>
+      {({ org, me }) => (
+        <>
+          {me && (
+            <Anchor id={SETTINGS_CARD.profileAvatar}>
+              <ProfileAvatarCard
+                key={`profile-avatar:${org.slug}:${me.userId}`}
+                orgSlug={org.slug}
+                userId={me.userId}
+                displayName={me.displayName}
+                email={me.email}
+                avatarFileId={org.members.find((m) => m.userId === me.userId)?.avatarFileId ?? null}
+              />
+            </Anchor>
+          )}
+          <Card padding="md" className="block min-w-0 divide-y divide-border p-0" data-testid="settings-appearance-card">
+            <section className="space-y-3 p-5" aria-labelledby="settings-theme-heading">
+              <div className="flex items-center gap-1.5">
+                <h2 id="settings-theme-heading" className="text-sm font-semibold text-foreground">
+                  {t('themeTitle')}
+                </h2>
+                <InfoTip label={t('themeInfoLabel')}>
+                  <p>{t('themeHint')}</p>
+                </InfoTip>
+              </div>
+              <div
+                role="radiogroup"
+                aria-labelledby="settings-theme-heading"
+                className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+              >
+                {THEMES.map((option) => {
+                  const selected = theme === option;
+                  const iconName = option === 'light' ? 'themeLight' : option === 'dark' ? 'themeDark' : 'themeSystem';
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      tabIndex={selected ? 0 : -1}
+                      data-testid={`settings-theme-${option}`}
+                      onClick={() => setTheme(option)}
+                      onKeyDown={(e) => handleRadioArrowKey(e, THEMES, theme, setTheme)}
+                      className={cn(
+                        'flex min-h-11 flex-col gap-2.5 rounded-xl border p-3 text-left transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                        selected
+                          ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
+                          : 'border-border bg-card hover:bg-muted/40',
+                      )}
+                    >
+                      <ThemePreviewGraphic setting={option} />
+                      <span className="flex items-center justify-between gap-2 text-xs font-medium text-foreground">
+                        <span className="flex items-center gap-1.5">
+                          <NavIcon name={iconName} className="size-3.5 text-muted-foreground" />
+                          <span>{tTheme(option)}</span>
+                        </span>
+                        {selected && (
+                          <span aria-hidden="true" className="size-2 rounded-full bg-primary" />
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+            <section className="space-y-3 p-5" aria-labelledby="settings-language-heading">
+              <div className="flex items-center gap-1.5">
+                <h2 id="settings-language-heading" className="text-sm font-semibold text-foreground">
+                  {t('languageTitle')}
+                </h2>
+                <InfoTip label={t('languageInfoLabel')}>
+                  <p>{t('languageHint')}</p>
+                </InfoTip>
+              </div>
+              <div
+                role="radiogroup"
+                aria-labelledby="settings-language-heading"
+                className="flex flex-wrap gap-2.5"
+              >
+                {LOCALES.map((code) => {
+                  const selected = locale === code;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      tabIndex={selected ? 0 : -1}
+                      data-testid={`settings-language-${code}`}
+                      onClick={() => setLocale(code)}
+                      onKeyDown={(e) => handleRadioArrowKey(e, LOCALES, locale, setLocale)}
+                      className={cn(
+                        'inline-flex min-h-11 items-center gap-2 rounded-xl border px-4 py-2 text-sm font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                        selected
+                          ? 'border-primary bg-primary/5 text-primary ring-1 ring-primary/30'
+                          : 'border-border bg-card text-foreground hover:bg-muted/40',
+                      )}
+                    >
+                      <span>{LOCALE_NAMES[code]}</span>
+                      <span className="font-mono text-xs text-muted-foreground">{code.toUpperCase()}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          </Card>
+        </>
+      )}
+    </SettingsFrame>
+  );
+}
+
+// Thông báo (Personal, #14097): dedicated notification preferences page (keeps ?todayMail=off, #notification-settings, #daily-brief-mail).
+export function SettingsNotificationsPage() {
+  return (
+    <SettingsFrame>
+      {({ org }) => <NotificationPreferences key={`notification-preferences:${org.slug}`} />}
+    </SettingsFrame>
+  );
+}
 
 // Tổ chức: who the org is, what the tax office knows of it, and the legal entities its books are kept for.
 export function SettingsOrgPage() {
@@ -73,14 +296,19 @@ export function SettingsOrgPage() {
     <SettingsFrame>
       {({ org, canManage, modules }) => (
         <>
-          <Card padding="md" className="block min-w-0">
-            <p className="text-sm font-semibold text-foreground">{t('org')}</p>
-            <dl className="mt-3 space-y-3 text-sm">
-              <div className="min-w-0">
+          <Card padding="md" className="block min-w-0 p-4">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm font-semibold text-foreground">{t('orgInfoLabel')}</h2>
+              <InfoTip label={t('orgInfoLabel')}>
+                <p>{t('orgInfoHint')}</p>
+              </InfoTip>
+            </div>
+            <dl className="mt-3 divide-y divide-border/70 text-sm *:min-w-0 *:py-2.5 first:*:pt-0 last:*:pb-0">
+              <div>
                 <dt className="text-subtle-foreground">{t('name')}</dt>
-                <dd className="break-words text-foreground">{org.name}</dd>
+                <dd className="mt-0.5 break-words font-medium text-foreground">{org.name}</dd>
               </div>
-              <div className="min-w-0">
+              <div>
                 <dt className="flex flex-wrap items-center gap-2 text-subtle-foreground">
                   <span>{t('slug')}</span>
                   {org.externallySynced && (
@@ -110,7 +338,7 @@ export function SettingsOrgPage() {
                 ) : org.role === 'owner' ? (
                   <OrgSlugField key={`slug:${org.slug}`} slug={org.slug} />
                 ) : (
-                  <dd className="break-all font-mono text-foreground">{org.slug}</dd>
+                  <dd className="mt-0.5 break-all font-mono text-foreground">{org.slug}</dd>
                 )}
               </div>
               {/* Global Mode v1 (#11155): region/pack, ISO-2 country, and base currency. */}
@@ -126,9 +354,9 @@ export function SettingsOrgPage() {
               {modules.includes('finance') && (
                 <ContactEmailField key={`contact-email:${org.slug}:${org.contactEmail ?? ''}`} email={org.contactEmail ?? null} canManage={canManage} />
               )}
-              <div className="min-w-0">
+              <div>
                 <dt className="text-subtle-foreground">{t('inboundAddress')}</dt>
-                <dd className="break-all font-mono text-foreground">{org.inboundAddress ?? t('inboundOff')}</dd>
+                <dd className="mt-0.5 break-all font-mono text-foreground">{org.inboundAddress ?? t('inboundOff')}</dd>
                 {/* Mail to an address retired in the last 30 days is dropped without a bounce; only the count is kept (#139). */}
                 {(org.inboundDroppedCount ?? 0) > 0 && (
                   <dd className="mt-1 break-words text-xs text-warning" role="status">
@@ -146,9 +374,14 @@ export function SettingsOrgPage() {
           {/* What the tax office knows of the org: its tax code, VAT filing period and tax calendar, one value then "Sửa" each (ST-6). */}
           {modules.includes('finance') && org.localizationPack !== 'global' && (
           <Anchor id={SETTINGS_CARD.taxProfile}>
-            <Card padding="md" className="block min-w-0">
-              <h2 className="text-sm font-semibold text-foreground">{t('taxProfile')}</h2>
-              <dl className="mt-3 space-y-3 text-sm">
+            <Card padding="md" className="block min-w-0 p-4">
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-sm font-semibold text-foreground">{t('taxProfile')}</h2>
+                <InfoTip label={t('taxProfileInfoLabel')}>
+                  <p>{t('taxProfileInfoHint')}</p>
+                </InfoTip>
+              </div>
+              <dl className="mt-3 divide-y divide-border/70 text-sm *:min-w-0 *:py-2.5 first:*:pt-0 last:*:pb-0">
                 <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} name={org.name} address={org.address ?? null} />
                 <VatFilingPeriodField key={`vat-filing-period:${org.slug}:${org.vatFilingPeriod ?? ''}`} period={org.vatFilingPeriod ?? null} canManage={canManage} />
                 <TaxCalendarField key={`tax-calendar:${org.slug}`} canManage={canManage} />
@@ -168,7 +401,7 @@ export function SettingsOrgPage() {
   );
 }
 
-// Thành viên và quyền: the members and their roles, the invitations, and the approval rule with its reminders.
+// Thành viên & quyền: the members and their roles, the invitations, and the approval rule with its reminders.
 export function SettingsMembersPage() {
   const search: { invite?: string } = useSearch({ strict: false });
   return (
@@ -179,30 +412,11 @@ export function SettingsMembersPage() {
           {/* Who approves the ledger's proposals (#1425), with the finance module; every member sees it, owners switch it. The reminders of a proposal nobody has decided sit under the rule (ST-6). */}
           {modules.includes('finance') && (
             <ApprovalPresetCard key={`approval-preset:${org.slug}:${org.approvalPreset}`} preset={org.approvalPreset} isOwner={isOwner}>
-              <dl className="mt-4 border-t pt-4 text-sm">
+              <dl className="mt-4 border-t border-border pt-4 text-sm">
                 <ProposalRemindersField key={`proposal-reminders:${org.slug}`} canManage={canManage} />
               </dl>
             </ApprovalPresetCard>
           )}
-        </>
-      )}
-    </SettingsFrame>
-  );
-}
-
-// Ứng dụng: which apps the company uses (ADR-0053, #3312; every member sees the list, owners and admins switch it), then the retention of Engage's conversations and the meetings' minutes templates.
-export function SettingsAppsPage() {
-  return (
-    <SettingsFrame>
-      {({ org, canManage, modules }) => (
-        <>
-          <OrgAppsCard key={`org-apps:${org.slug}`} />
-          {/* How long Engage's conversations are kept (CV6, #2305; moved here from the Inbox, #3582), with the social module; owners and admins. */}
-          {modules.includes('social') && canManage && <ConversationRetentionCard key={`conversation-retention:${org.slug}`} />}
-          {/* The minutes templates the org writes (#3578): owners and admins write them, every member picks one in a meeting. */}
-          {modules.includes('meetings') && canManage && <MinutesTemplatesCard key={`minutes-templates:${org.slug}`} />}
-          {/* The org's own terms (#4043): owners and admins keep them; nobody else reads the list. */}
-          {modules.includes('meetings') && canManage && <GlossaryCard key={`glossary:${org.slug}`} />}
         </>
       )}
     </SettingsFrame>
@@ -451,10 +665,12 @@ export function SettingsConnectionsPage() {
           {/* eSign CA, company stamps, playbook rules, API keys, and deposit profile (#4797): one click from Settings when eSign is installed. */}
           {modules.includes('sign') && (
             <Anchor id={SETTINGS_CARD.signSettings}>
-              <Card padding="md" className="flex-row flex-wrap items-center justify-between gap-3" data-testid="settings-sign-card">
-                <div className="min-w-0 flex-1 space-y-1">
+              <Card padding="md" className="flex-row flex-wrap items-center justify-between gap-3 p-5" data-testid="settings-sign-card">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
                   <h2 className="text-sm font-semibold text-foreground">{root('nav.apps.sign')}</h2>
-                  <p className="text-sm text-subtle-foreground">{t('signSettingsHint')}</p>
+                  <InfoTip label={t('signSettingsInfoLabel')}>
+                    <p>{t('signSettingsHint')}</p>
+                  </InfoTip>
                 </div>
                 <Link
                   to="/$slug/sign/settings"
@@ -498,10 +714,12 @@ export function SettingsConnectionsPage() {
           </SettingsSection>
           {/* The connections of other AI tools (MCP) sit here with the other integrations (lean nav F8, #4798); the route keeps its address, and the deployment's rule (`aiConnectionsVisible`) still decides whether it shows. */}
           {aiConnectionsVisible(getConfig().mcpEnabled) && (
-            <Card padding="md" className="flex-row flex-wrap items-center justify-between gap-3" data-testid="settings-ai-connections-card">
-              <div className="min-w-0 flex-1 space-y-1">
+            <Card padding="md" className="flex-row flex-wrap items-center justify-between gap-3 p-5" data-testid="settings-ai-connections-card">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <h2 className="text-sm font-semibold text-foreground">{root('nav.apps.ai')}</h2>
-                <p className="text-sm text-subtle-foreground">{t('aiConnectionsHint')}</p>
+                <InfoTip label={t('aiConnectionsInfoLabel')}>
+                  <p>{t('aiConnectionsHint')}</p>
+                </InfoTip>
               </div>
               <Link
                 to="/$slug/ai-connections"
@@ -519,49 +737,29 @@ export function SettingsConnectionsPage() {
   );
 }
 
-// Tài khoản của tôi (lean nav F9, #4799): the person's own account in two collapsible sections, the security of the account (second factor, devices, meeting platform connections; the team's extension devices for owners and
-// admins) and the notice preferences (NT-1, #3592: which notices the member gets and the daily brief by email, theirs alone). The security section starts open; a link to a notification card (#fragment, the daily brief mail's
-// turn-off link) opens the other.
-const ACCOUNT_SECTION_CARDS = {
-  security: [SETTINGS_CARD.twoFactor, SETTINGS_CARD.sessions],
+// Bảo mật & Thiết bị (Personal, #14097): 2FA, signed-in sessions, meeting platforms, and desktop/extension devices.
+// Profile avatar moved to General & Appearance; Notifications moved to its own dedicated tab.
+const SECURITY_SECTION_CARDS = {
   devices: [SETTINGS_CARD.meetingPlatforms],
-  notifications: [SETTINGS_CARD.notifications, SETTINGS_CARD.todayMail],
 } as const;
 
 export function SettingsSecurityPage() {
   const t = useTranslations('settings');
-  const root = useTranslations();
   const { hash } = useLocation();
-  const first = namedSection(ACCOUNT_SECTION_CARDS, hash, ['security', 'devices', 'notifications']) ?? 'security';
+  const openDevices = namedSection(SECURITY_SECTION_CARDS, hash, ['devices']) === 'devices';
   return (
     <SettingsFrame>
-      {({ org, me, canManage, modules }) => {
-        const myAvatarFileId = me ? (org.members.find((m) => m.userId === me.userId)?.avatarFileId ?? null) : null;
-        return (
+      {({ org, me, canManage, modules }) => (
         <>
+          <Anchor id={SETTINGS_CARD.twoFactor}>
+            <TwoFactorCard />
+          </Anchor>
           {me && (
-            <Anchor id={SETTINGS_CARD.profileAvatar}>
-              <ProfileAvatarCard
-                key={`profile-avatar:${org.slug}:${me.userId}`}
-                orgSlug={org.slug}
-                userId={me.userId}
-                displayName={me.displayName}
-                email={me.email}
-                avatarFileId={myAvatarFileId}
-              />
+            <Anchor id={SETTINGS_CARD.sessions}>
+              <MySessions userId={me.userId} />
             </Anchor>
           )}
-          <SettingsSection id="security" title={t('accountSecurity')} cards={ACCOUNT_SECTION_CARDS.security} defaultOpen={first === 'security'}>
-            <Anchor id={SETTINGS_CARD.twoFactor}>
-              <TwoFactorCard />
-            </Anchor>
-            {me && (
-              <Anchor id={SETTINGS_CARD.sessions}>
-                <MySessions userId={me.userId} />
-              </Anchor>
-            )}
-          </SettingsSection>
-          <SettingsSection id="devices" title={t('connectedDevices')} cards={ACCOUNT_SECTION_CARDS.devices} defaultOpen={first === 'devices'}>
+          <SettingsSection id="devices" title={t('connectedDevices')} cards={SECURITY_SECTION_CARDS.devices} defaultOpen={openDevices}>
             {/* The member's own meeting platform connections (C1, #3173): the recordings they hold are suggested on the Meetings tab. */}
             {modules.includes('meetings') && (
               <Anchor id={SETTINGS_CARD.meetingPlatforms}>
@@ -575,28 +773,155 @@ export function SettingsSecurityPage() {
               <OrgExtensionDevices key={`org-extension-devices:${org.slug}`} members={org.members} viewerRole={org.role} me={me.userId} />
             )}
           </SettingsSection>
-          <SettingsSection id="notifications" title={root('nav.settingsNotifications')} cards={ACCOUNT_SECTION_CARDS.notifications} defaultOpen={first === 'notifications'}>
-            <NotificationPreferences key={`notification-preferences:${org.slug}`} />
-          </SettingsSection>
         </>
+      )}
+    </SettingsFrame>
+  );
+}
+
+// Phím tắt & Giới thiệu (Personal, #14097): real keyboard shortcuts wired in OrgLayout plus About Ludy metadata & links.
+export function SettingsAboutPage() {
+  const t = useTranslations('settings.about');
+  const tShortcuts = useTranslations('nav.shortcutsDialog');
+  const tNav = useTranslations('nav');
+  const isMac = isMacPlatform();
+  const modKey = isMac ? '⌘' : 'Ctrl';
+  const config = getConfig();
+  const legal = legalLinks(config);
+  const support = supportLink(config.supportUrl);
+  const appVersion = BUILD.trim() !== '' ? BUILD.trim() : null;
+  const shortcuts = (notesEnabled: boolean): ReadonlyArray<{ keys: readonly string[]; label: string }> => [
+    { keys: [modKey, 'K'], label: tShortcuts('commandPalette') },
+    { keys: [modKey, 'J'], label: tShortcuts('toggleVy', { name: 'Vy' }) },
+    { keys: ['['], label: tShortcuts('toggleSidebar') },
+    { keys: ['?'], label: tShortcuts('toggleDialog') },
+    ...(notesEnabled ? [{ keys: ['Alt', 'Q'], label: tShortcuts('quickCapture') }] : []),
+  ];
+  return (
+    <SettingsFrame>
+      {({ org, modules }) => {
+        const shortcutRows = shortcuts(modules.includes('notes') && org.role !== 'viewer');
+        return (
+          <>
+            <Card padding="md" className="block min-w-0 p-5" data-testid="settings-shortcuts-card">
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-sm font-semibold text-foreground">{t('shortcutsTitle')}</h2>
+                <InfoTip label={t('shortcutsInfoLabel')}>
+                  <p>{t('shortcutsHint')}</p>
+                </InfoTip>
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-x-8 divide-y divide-border/70 sm:grid-cols-2 sm:divide-y-0">
+                {shortcutRows.map((row) => (
+                  <div
+                    key={row.keys.join('+')}
+                    className="flex min-h-11 items-center justify-between gap-3 py-2.5 text-sm sm:border-b sm:border-border/70"
+                  >
+                    <span className="min-w-0 text-foreground">{row.label}</span>
+                    <span className="flex shrink-0 items-center gap-1">
+                      {row.keys.map((k) => (
+                        <kbd
+                          key={k}
+                          className="inline-flex min-w-6 items-center justify-center rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-xs font-medium text-foreground"
+                        >
+                          {k}
+                        </kbd>
+                      ))}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </Card>
+            <Card padding="md" className="block min-w-0 p-5" data-testid="settings-about-card">
+              <h2 className="text-sm font-semibold text-foreground">{t('aboutTitle')}</h2>
+              <dl className="mt-4 divide-y divide-border/70 text-sm">
+                <div className="flex items-center justify-between gap-4 py-2.5 first:pt-0">
+                  <dt className="text-subtle-foreground">{t('productLabel')}</dt>
+                  <dd className="font-medium text-foreground">{brandName()}</dd>
+                </div>
+                {appVersion && (
+                  <div className="flex items-center justify-between gap-4 py-2.5">
+                    <dt className="text-subtle-foreground">{t('versionLabel')}</dt>
+                    <dd className="font-mono text-xs text-foreground">{appVersion}</dd>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-4 py-2.5 last:pb-0">
+                  <dt className="text-subtle-foreground">{t('licenseLabel')}</dt>
+                  <dd className="font-mono text-xs text-foreground">AGPL-3.0-only</dd>
+                </div>
+              </dl>
+              <div className="mt-4 flex flex-wrap gap-2 border-t border-border pt-4">
+                {legal.terms && (
+                  <a
+                    href={legal.terms}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:min-h-11')}
+                  >
+                    {t('termsLink')}
+                  </a>
+                )}
+                {legal.privacy && (
+                  <a
+                    href={legal.privacy}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:min-h-11')}
+                  >
+                    {t('privacyLink')}
+                  </a>
+                )}
+                {support && (
+                  <a
+                    href={support.href}
+                    {...(support.external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                    className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:min-h-11')}
+                  >
+                    {tNav('support')}
+                  </a>
+                )}
+                {config.statusPage && (
+                  <a
+                    href="/status"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:min-h-11')}
+                  >
+                    {tNav('status')}
+                  </a>
+                )}
+                <a
+                  href="https://github.com/DOS/Ludy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:min-h-11')}
+                >
+                  {t('sourceLink')}
+                </a>
+              </div>
+            </Card>
+          </>
         );
       }}
     </SettingsFrame>
   );
 }
 
-// Dữ liệu và xóa tổ chức: the personal-data and audit screens, and the owner's offboarding.
+// Dữ liệu & quyền riêng tư: personal data, audit log, Engage conversation retention, and owner offboarding.
 export function SettingsDataPage() {
   const t = useTranslations('settings');
   const root = useTranslations();
   return (
     <SettingsFrame>
-      {({ org, canManage, isOwner }) => (
+      {({ org, canManage, isOwner, modules }) => (
         <>
           {canManage && (
-            <Card padding="md" className="block">
-              <h2 className="text-sm font-semibold text-foreground">{t('dataRecords')}</h2>
-              <p className="mt-1 text-sm text-subtle-foreground">{t('dataRecordsHint')}</p>
+            <Card padding="md" className="block p-5">
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-sm font-semibold text-foreground">{t('dataRecords')}</h2>
+                <InfoTip label={t('dataRecordsInfoLabel')}>
+                  <p>{t('dataRecordsHint')}</p>
+                </InfoTip>
+              </div>
               <div className="mt-3 flex flex-wrap gap-2">
                 <Link to="/$slug/personal-data" params={{ slug: org.slug }} className={buttonVariants({ variant: 'outline', size: 'lg' })}>
                   {root('personalData.open')}
@@ -607,10 +932,16 @@ export function SettingsDataPage() {
               </div>
             </Card>
           )}
+          {/* How long Engage's conversations are kept (CV6, #2305; moved here from Settings -> Apps, #14097), with the social module; owners and admins. */}
+          {modules.includes('social') && canManage && (
+            <Anchor id={SETTINGS_CARD.conversationRetention}>
+              <ConversationRetentionCard key={`conversation-retention:${org.slug}`} />
+            </Anchor>
+          )}
           {isOwner ? (
             <Offboarding name={org.name} slug={org.slug} />
           ) : (
-            <Card padding="md" className="block">
+            <Card padding="md" className="block p-5">
               <p className="text-sm text-muted-foreground">{t('dataOwnerOnly')}</p>
             </Card>
           )}

@@ -7,12 +7,26 @@
 #   with TRUSTED_PROXY_HOPS=1 (the rate limits on sign-in, sign-up, recovery and email are per client address).
 # - No response compression: the app's event stream (text/event-stream) must reach the browser unbuffered, and the
 #   kernel already sets the security headers (HSTS among them).
+# - Zero-downtime rolling reloads (#14109): LUDY_UPSTREAM accepts space-separated loopback upstreams (for example
+#   "127.0.0.1:8080 127.0.0.1:8081"). Active /healthz health checks and dial-failure retries route traffic seamlessly
+#   across primary api and the temporary api-rolling standby slot without the full startup outage. deploy.sh gates
+#   both slots on direct loopback /readyz before swapping; Caddy uses /healthz (no DB pool or schema-version dependency)
+#   and omits passive health checks (fail_duration / unhealthy_status) so pool saturation, a pg-boss migration, or an
+#   isolated per-request error never drops the sole steady-state upstream.
 {
 	# On the host's network the admin API (localhost:2019) would be open to every local process; a changed Caddyfile
-	# takes effect with `docker compose restart caddy` instead.
+	# takes effect with `docker compose up -d --force-recreate caddy` instead.
 	admin off
 }
 
 {$LUDY_DOMAIN} {
-	reverse_proxy {$LUDY_UPSTREAM:127.0.0.1:8080}
+	reverse_proxy {$LUDY_UPSTREAM:127.0.0.1:8080} {
+		lb_policy first
+		health_uri /healthz
+		health_interval 2s
+		health_timeout 2s
+		health_fails 3
+		lb_try_duration 15s
+		lb_try_interval 250ms
+	}
 }

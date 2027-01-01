@@ -7,6 +7,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { quickAddTodoAndWaitForSave } from '../lib/todo-quick-add.ts';
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
@@ -88,15 +89,10 @@ test('Wave 18B Slice 1: interactive hourly timebox calendar, drag-drop, conflict
   await page.goto(myWorkPath);
   await expect(page.getByRole('heading', { name: 'Việc của tôi', level: 1 })).toBeVisible();
 
-  // Create two unscheduled personal to-dos.
+  // Create two unscheduled personal to-dos and wait for persistence before reading their ids from Postgres.
   const quickAdd = page.getByRole('textbox', { name: 'Thêm việc, Enter để lưu' });
-  await quickAdd.fill('Soạn bảng giá đại lý');
-  await quickAdd.press('Enter');
-  await expect(page.getByTestId('todo-row').filter({ hasText: 'Soạn bảng giá đại lý' })).toBeVisible();
-
-  await quickAdd.fill('Kiểm tra hợp đồng thuê');
-  await quickAdd.press('Enter');
-  await expect(page.getByTestId('todo-row').filter({ hasText: 'Kiểm tra hợp đồng thuê' })).toBeVisible();
+  await quickAddTodoAndWaitForSave(page, quickAdd, 'Soạn bảng giá đại lý');
+  await quickAddTodoAndWaitForSave(page, quickAdd, 'Kiểm tra hợp đồng thuê');
 
   const seededTodos = sql<{ id: string; title: string }>(
     `SELECT td.id, td.title

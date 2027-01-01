@@ -27,6 +27,11 @@ const VN_OFFSET_MS = 7 * 3_600_000;
 // The Vietnam calendar day now, and an instant that many whole days before now.
 const vnToday = (): string => new Date(Date.now() + VN_OFFSET_MS).toISOString().slice(0, 10);
 const daysAgo = (days: number): string => new Date(Date.now() - days * DAY_MS).toISOString();
+// Like daysAgo, clamped to the start of the current Vietnam quarter so Day 1..N checks stay inside `quarter`.
+const inCurrentQuarter = (days: number): string => {
+  const startMs = Date.parse(`${askWindowStartDay('quarter', vnToday())}T00:00:00+07:00`);
+  return new Date(Math.max(Date.now() - days * DAY_MS, startMs)).toISOString();
+};
 const dayBefore = (day: string): string => new Date(Date.parse(`${day}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10);
 
 suite('the window of a question about one customer (A3d, #9189)', () => {
@@ -151,10 +156,10 @@ suite('the window of a question about one customer (A3d, #9189)', () => {
   it('the window never widens what the member reads: a meeting they do not read, one past its text date and another customer stay out whatever the window', async () => {
     const party = await newParty('Khách cửa sổ quyền');
     const other = await newParty('Khách khác');
-    const mine = await meeting('Own mine', daysAgo(3), 'Windowown chốt giá 5 triệu');
-    const hidden = await meeting('Own hidden', daysAgo(2), 'Windowown chốt giá 15 triệu riêng', { readers: [] });
-    const expired = await meeting('Own expired', daysAgo(4), 'Windowown chốt giá 9 triệu', { retention: 'current_date - 1' });
-    const elsewhere = await meeting('Own elsewhere', daysAgo(1), 'Windowown chốt giá 7 triệu');
+    const mine = await meeting('Own mine', inCurrentQuarter(3), 'Windowown chốt giá 5 triệu');
+    const hidden = await meeting('Own hidden', inCurrentQuarter(2), 'Windowown chốt giá 15 triệu riêng', { readers: [] });
+    const expired = await meeting('Own expired', inCurrentQuarter(4), 'Windowown chốt giá 9 triệu', { retention: 'current_date - 1' });
+    const elsewhere = await meeting('Own elsewhere', inCurrentQuarter(1), 'Windowown chốt giá 7 triệu');
     for (const m of [mine, hidden, expired]) await linkTo(m, party);
     await linkTo(elsewhere, other);
     const question = 'Windowown chốt giá bao nhiêu?';

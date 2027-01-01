@@ -58,6 +58,9 @@ export interface MailSettingsDialogProps {
   slug: string;
   mailboxes: MailMailboxView[];
   providerStatus: MailProviderStatusView | null;
+  providerStatusLoading?: boolean | undefined;
+  providerStatusError?: boolean | undefined;
+  onRetryProviderStatus?: (() => void) | undefined;
   orgMembers: readonly OrgMemberOption[];
   canManageShared: boolean;
   canConnect: boolean;
@@ -259,16 +262,24 @@ function SharedMailboxMembersSection({
 
 export function MailOAuthConnectButtons({
   providerStatus,
+  providerStatusLoading,
+  providerStatusError,
+  onRetryProviderStatus,
   canManageShared,
   pending,
   onStartOAuth,
 }: {
   providerStatus: MailProviderStatusView | null;
+  providerStatusLoading?: boolean | undefined;
+  providerStatusError?: boolean | undefined;
+  onRetryProviderStatus?: (() => void) | undefined;
   canManageShared: boolean;
   pending: boolean;
   onStartOAuth: (provider: MailOAuthProvider) => void;
 }) {
   const t = useTranslations('ludyMail');
+  const isChecking = Boolean(providerStatusLoading) || (providerStatus === null && !providerStatusError);
+  const isLoadError = !isChecking && Boolean(providerStatusError) && providerStatus === null;
   const items: ReadonlyArray<{
     provider: MailOAuthProvider;
     configured: boolean;
@@ -289,28 +300,61 @@ export function MailOAuthConnectButtons({
     },
   ];
   return (
-    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-      {items.map((item) => (
-        <Button
-          key={item.provider}
-          type="button"
-          variant="outline"
-          disabled={!canManageShared || !item.configured || pending}
-          onClick={() => onStartOAuth(item.provider)}
-          data-testid={item.testId}
-          className="h-auto min-h-9 w-full min-w-0 flex-col items-start justify-center gap-1 py-2 text-left whitespace-normal max-md:min-h-11"
-        >
-          <span className="leading-snug">{item.label}</span>
-          {!item.configured && (
-            <Badge
+    <div className="space-y-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {items.map((item) => {
+          const statusBadge = isChecking
+            ? { label: t('providerStatusChecking'), variant: 'secondary' as const }
+            : !isLoadError && providerStatus !== null && !item.configured
+              ? { label: t('providerNotConfigured'), variant: 'outline' as const }
+              : null;
+          const enabled = !isChecking && !isLoadError && providerStatus !== null && item.configured;
+          return (
+            <Button
+              key={item.provider}
+              type="button"
               variant="outline"
-              className="h-auto max-w-full shrink whitespace-normal text-left leading-tight"
+              disabled={!canManageShared || !enabled || pending}
+              aria-busy={isChecking || undefined}
+              onClick={() => onStartOAuth(item.provider)}
+              data-testid={item.testId}
+              className="h-auto min-h-9 w-full min-w-0 flex-col items-start justify-center gap-1 py-2 text-left whitespace-normal max-md:min-h-11"
             >
-              {t('providerNotConfigured')}
-            </Badge>
+              <span className="leading-snug">{item.label}</span>
+              {statusBadge && (
+                <Badge
+                  variant={statusBadge.variant}
+                  className="h-auto max-w-full shrink whitespace-normal text-left leading-tight"
+                >
+                  {statusBadge.label}
+                </Badge>
+              )}
+            </Button>
+          );
+        })}
+      </div>
+      {isLoadError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-foreground"
+          data-testid="mail-oauth-provider-status-error"
+        >
+          <span>{t('providerStatusLoadError')}</span>
+          {onRetryProviderStatus && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={pending}
+              onClick={onRetryProviderStatus}
+              data-testid="mail-oauth-provider-status-retry"
+              className="max-md:min-h-11"
+            >
+              {t('providerStatusRetry')}
+            </Button>
           )}
-        </Button>
-      ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -322,6 +366,9 @@ export function MailSettingsDialog({
   slug,
   mailboxes,
   providerStatus,
+  providerStatusLoading,
+  providerStatusError,
+  onRetryProviderStatus,
   orgMembers,
   canManageShared,
   canConnect,
@@ -683,6 +730,9 @@ export function MailSettingsDialog({
                   )}
                   <MailOAuthConnectButtons
                     providerStatus={providerStatus}
+                    providerStatusLoading={providerStatusLoading}
+                    providerStatusError={providerStatusError}
+                    onRetryProviderStatus={onRetryProviderStatus}
                     canManageShared={canManageShared}
                     pending={startOAuthMutation.isPending}
                     onStartOAuth={(provider) => startOAuthMutation.mutate({ provider, scope: effectiveScope })}
