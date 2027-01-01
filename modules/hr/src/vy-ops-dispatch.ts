@@ -3681,6 +3681,8 @@ async function buildContractorsRecruitingPack(
       WHERE cp.org_id = ${ctx.orgId}::uuid
         AND cp.legal_entity_id = ${entityId}::uuid
         AND cp.status IN ('draft', 'approved')
+        AND cp.payout_month >= ${yearStartMonth}
+        AND cp.payout_month <= ${yearEndMonth}
         AND ${legalEntityScopeSql('cp.legal_entity_id')}
     ),
     unpaid_currency AS (
@@ -3691,8 +3693,6 @@ async function buildContractorsRecruitingPack(
     unpaid_in_year AS (
       SELECT DISTINCT contractor_id
       FROM unpaid_all_currencies
-      WHERE payout_month >= ${yearStartMonth}
-        AND payout_month <= ${yearEndMonth}
     )
     SELECT
       (SELECT pg_catalog.count(*)::int FROM active_contractors) AS active_contractors_count,

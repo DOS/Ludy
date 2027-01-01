@@ -4303,6 +4303,45 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     expect(JSON.stringify(res2)).not.toContain('1500000');
     expect(JSON.stringify(res2)).not.toContain('15000000');
 
+    // Case 2b: Cross-year unpaid payouts (2025/2027) must not skew 2026 pack totals,
+    // split-payout alerts, other-currency counts, truncation, or suppression thresholds (#14339).
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout
+         (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description, cost_function,
+          gross_amount, pit_rate, pit_amount, net_amount, split_payment_warning, status, approved_by, approved_at, payment_method, currency, localization_pack, created_by)
+       VALUES
+         ($1, $2, $5, $6, '2025-12', '2025-12-20'::date, 'Prior-year Approved Split', 'admin', 40000000, 0.1, 4000000, 36000000, true, 'approved', $9, pg_catalog.now(), 'bank', 'VND', 'vn', $9),
+         ($1, $3, $5, $8, '2027-01', '2027-01-10'::date, 'Next-year Draft VND', 'admin', 25000000, 0.1, 2500000, 22500000, false, 'draft', NULL, NULL, 'bank', 'VND', 'vn', $9),
+         ($1, $4, $5, $7, '2027-01', '2027-01-15'::date, 'Next-year Draft USD', 'admin', 500, 0, 0, 500, false, 'draft', NULL, NULL, 'bank', 'USD', 'vn', $9)`,
+      [orgId, randomUUID(), randomUUID(), randomUUID(), entityId, c1, c2, c3, owner],
+    );
+    const resYearScoped = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'contractors_and_recruiting_pipeline_pack', month },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-ctv-yr-${randomUUID().slice(0, 8)}` },
+    );
+    expect(resYearScoped.pack.kind).toBe('contractors_and_recruiting_pipeline_pack');
+    if (resYearScoped.pack.kind === 'contractors_and_recruiting_pipeline_pack') {
+      expect(resYearScoped.pack.contractors.payouts.pending.payoutCount).toBe(2);
+      expect(resYearScoped.pack.contractors.payouts.pending.contractorCount).toBe(2);
+      expect(resYearScoped.pack.contractors.payouts.pending.suppressed).toBe(true);
+      expect(resYearScoped.pack.contractors.payouts.pending.pitAmount).toBeNull();
+      expect(resYearScoped.pack.contractors.payouts.approvedUnpaid.payoutCount).toBe(2);
+      expect(resYearScoped.pack.contractors.payouts.approvedUnpaid.suppressed).toBe(false);
+      expect(resYearScoped.pack.contractors.payouts.approvedUnpaid.grossAmount).toBe('50000000');
+      expect(resYearScoped.pack.contractors.payouts.approvedUnpaid.pitAmount).toBe('5000000');
+      expect(resYearScoped.pack.contractors.payouts.approvedUnpaid.netAmount).toBe('45000000');
+      expect(resYearScoped.pack.contractors.payouts.totalUnpaid.payoutCount).toBe(4);
+      expect(resYearScoped.pack.contractors.payouts.totalUnpaid.suppressed).toBe(true);
+      expect(resYearScoped.pack.contractors.splitPaymentWarningPayoutCount).toBe(0);
+      expect(resYearScoped.pack.contractors.otherCurrencyUnpaidPayoutCount).toBe(0);
+      expect(resYearScoped.pack.truncated).toBe(false);
+    }
+    const jsonYearScoped = JSON.stringify(resYearScoped);
+    expect(jsonYearScoped).not.toContain('40000000');
+    expect(jsonYearScoped).not.toContain('90000000');
+    expect(jsonYearScoped).not.toContain('25000000');
+
     // Case 3: Member blocked (403), MCP blocked (403), cross-org legal entity blocked (404).
     await expect(
       rt.execute(
