@@ -72,6 +72,7 @@ import {
 import {
   enforceMarketingGuardInTx,
   getContextEmailQuota,
+  isOrgEmailDeferActive,
   progressWarmupIfDueInTx,
   readMarketingSetting,
   resolveOrgMarketingFrom,
@@ -1737,11 +1738,22 @@ export interface EmailJourneyDispatchResult {
 
 export const emailJourneyDispatchEnrollment = defineCommand({
   name: 'email.journey.dispatch_enrollment',
-  input: z.strictObject({
-    enrollmentId: zId,
-    orgEmailDeferReason: z.enum(['guard_paused', 'daily_cap', 'monthly_cap']).optional(),
-    orgEmailDeferUntil: z.string().datetime().optional(),
-  }),
+  input: z
+    .strictObject({
+      enrollmentId: zId,
+      orgEmailDeferReason: z.enum(['guard_paused', 'daily_cap', 'monthly_cap']).optional(),
+      orgEmailDeferUntil: z.string().datetime().optional(),
+    })
+    .superRefine((val, issueCtx) => {
+      const hasReason = val.orgEmailDeferReason !== undefined;
+      const hasUntil = val.orgEmailDeferUntil !== undefined;
+      if (hasReason !== hasUntil) {
+        issueCtx.addIssue({
+          code: 'custom',
+          message: 'orgEmailDeferReason and orgEmailDeferUntil must be provided together',
+        });
+      }
+    }),
   risk: 'R2',
   sideEffect: 'external',
   access: 'system',
@@ -1819,6 +1831,37 @@ export const emailJourneyDispatchEnrollment = defineCommand({
   ],
   target: (input) => ({ type: 'email.journey_enrollment', id: input.enrollmentId }),
   handler: async (ctx, input): Promise<EmailJourneyDispatchResult> => {
+    const hasDeferHint = input.orgEmailDeferReason !== undefined || input.orgEmailDeferUntil !== undefined;
+    let deferHint: { deferReason: EmailJourneyOrgCapDeferReason; untilMs: number } | null = null;
+    if (hasDeferHint) {
+      if (ctx.actor.type !== 'system' || ctx.actor.component !== 'email.journey') {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Fast-path deferral hints are reserved for the email.journey worker sweep',
+        );
+      }
+      if (!input.orgEmailDeferReason || !input.orgEmailDeferUntil) {
+        throw new DomainError(
+          'VALIDATION',
+          422,
+          'orgEmailDeferReason and orgEmailDeferUntil must be provided together',
+        );
+      }
+      const untilMs = Date.parse(input.orgEmailDeferUntil);
+      const maxAllowedUntilMs = capDeferBaseWakeAt(ctx.now, input.orgEmailDeferReason).getTime();
+      if (!Number.isFinite(untilMs) || untilMs > maxAllowedUntilMs) {
+        throw new DomainError(
+          'VALIDATION',
+          422,
+          'orgEmailDeferUntil exceeds the allowed deferral window for this reason',
+        );
+      }
+      if (untilMs > ctx.now.getTime()) {
+        deferHint = { deferReason: input.orgEmailDeferReason, untilMs };
+      }
+    }
+
     const enrollment = await ctx.trx
       .selectFrom('ludy_email.journey_enrollment')
       .select([
@@ -2319,14 +2362,12 @@ export const emailJourneyDispatchEnrollment = defineCommand({
         };
 
         // Fast-path when the same worker sweep tick already observed an org-wide cap or guard pause
-        // and the deferral window has not yet rolled over (avoids re-locking marketing_setting and
-        // re-running computeGuardMetrics on remaining claimed rows for this org).
-        if (
-          input.orgEmailDeferReason &&
-          input.orgEmailDeferUntil &&
-          Date.parse(input.orgEmailDeferUntil) > ctx.now.getTime()
-        ) {
-          const deferReason = input.orgEmailDeferReason;
+        // and the deferral window has not yet rolled over. Still verify the live pause/cap state with
+        // an unlocked read so mid-tick guard resumes or cap increases take effect immediately instead
+        // of falsely deferring remaining enrollments (avoids locking marketing_setting FOR UPDATE or
+        // re-running full 7-day bounce/complaint guard metrics).
+        if (deferHint && (await isOrgEmailDeferActive(ctx, deferHint.deferReason, ctx.now))) {
+          const deferReason = deferHint.deferReason;
           const baseWakeAt = capDeferBaseWakeAt(ctx.now, deferReason);
           const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id, journeyQuietHours);
           await logCapDeferralDeduped(node, stepCount, deferReason, wakeAt);
