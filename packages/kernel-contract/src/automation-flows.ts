@@ -650,6 +650,7 @@ export const zFlowDryRunInput = z.strictObject({
   flowId: zId.optional(),
   triggerType: z.enum(FLOW_TRIGGER_TYPES).optional(),
   triggerEvent: z.enum(FLOW_TRIGGER_EVENTS).optional(),
+  triggerConfig: zTriggerConfigValue.optional(),
   conditions: zFlowConditions.optional(),
   legalEntityId: zId.nullable().optional(),
   limit: z.number().int().min(1).max(FLOW_LIMITS.DRY_RUN_LIMIT).optional(),
