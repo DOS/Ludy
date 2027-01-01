@@ -3252,14 +3252,14 @@ check_new_storage_layout() {
 
 # Aborts rollback cleanly: restores host Compose snapshot and .env undo state before failing closed (#3972).
 abort_rollback_pre_services() {
-  local previous="$1" current="$2" summary="$3" msg="$4"
+  local previous="$1" current="$2" summary="$3" msg="$4" code="${5:-$EXIT_FAILED}"
   restore_pre_activate "$current" || true
   if ! undo_env_restore; then
     record "rollback to $previous failed: $summary, and putting $ENV_FILE back failed"
     die "$EXIT_ROLLBACK_FAILED" "$msg, and putting $ENV_FILE back failed: the instance needs an operator"
   fi
   record "rollback to $previous failed: $summary"
-  die "$EXIT_FAILED" "$msg"
+  die "$code" "$msg"
 }
 
 # Checks rollback target preserves DB mount / PGDATA and persistent /data/* continuity without exiting on failure (#3972).
@@ -7005,7 +7005,8 @@ do_rollback() {
     if ! check_rolling_ports_reserved "$rb_primary" "$rb_rolling"; then
       abort_rollback_pre_services "$previous" "$current" \
         'loopback upstream ports not reserved' \
-        "cannot roll back to $previous with multi-upstream LUDY_UPSTREAM or LUDY_ZERO_DOWNTIME=1 until both PORT and API_ROLLING_PORT are reserved (see above); nothing running was changed"
+        "cannot roll back to $previous with multi-upstream LUDY_UPSTREAM or LUDY_ZERO_DOWNTIME=1 until both PORT and API_ROLLING_PORT are reserved (see above); nothing running was changed" \
+        "$EXIT_USAGE"
     fi
   fi
   clear_pre_activate_snap

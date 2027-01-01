@@ -2343,13 +2343,9 @@ export function createHttpApp(deps: HttpDeps) {
     | { ready: true }
     | { ready: false; reason: 'database' | 'schema' | 'jobs_schema' | 'auth_grants' | 'worker_build' };
 
-  const checkReadiness = async (signal?: { timedOut: boolean }): Promise<ReadinessResult> => {
+  const checkReadiness = async (): Promise<ReadinessResult> => {
     const client = await deps.pool.connect().catch(() => null);
     if (!client) return { ready: false, reason: 'database' };
-    if (signal?.timedOut) {
-      client.release(true);
-      return { ready: false, reason: 'database' };
-    }
     try {
       const missing = await schemaMissing(client, config.MIGRATIONS_DIR);
       if (missing.length > 0) return { ready: false, reason: 'schema' };
@@ -2374,34 +2370,35 @@ export function createHttpApp(deps: HttpDeps) {
     } catch {
       return { ready: false, reason: 'database' };
     } finally {
-      client.release(Boolean(signal?.timedOut));
+      client.release();
     }
   };
 
   let initialReady = !deps.healthzGateReady;
   let initialReadyProbe: Promise<ReadinessResult> | null = null;
+  // Keep at most one cold-start readiness check in flight so repeated 2s Caddy probes never exhaust the DB pool.
+  // Each HTTP request races its own 2s deadline against that single probe and returns 503 if it has not settled yet.
   const probeInitialReadiness = (): Promise<ReadinessResult> => {
     if (!initialReadyProbe) {
-      const signal = { timedOut: false };
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const run = checkReadiness(signal).then((result) => {
-        if (!signal.timedOut && result.ready) initialReady = true;
-        return result;
-      });
-      const deadline = new Promise<ReadinessResult>((resolve) => {
-        timer = setTimeout(() => {
-          signal.timedOut = true;
-          resolve({ ready: false, reason: 'database' });
-        }, HEALTHZ_PROBE_TIMEOUT_MS);
-        timer.unref?.();
-      });
-      const currentProbe = Promise.race([run, deadline]).finally(() => {
-        if (timer !== undefined) clearTimeout(timer);
-        if (initialReadyProbe === currentProbe) initialReadyProbe = null;
-      });
+      const currentProbe = checkReadiness()
+        .then((result) => {
+          if (result.ready) initialReady = true;
+          return result;
+        })
+        .finally(() => {
+          if (initialReadyProbe === currentProbe) initialReadyProbe = null;
+        });
       initialReadyProbe = currentProbe;
     }
-    return initialReadyProbe;
+    const probe = initialReadyProbe;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<ReadinessResult>((resolve) => {
+      timer = setTimeout(() => resolve({ ready: false, reason: 'database' }), HEALTHZ_PROBE_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    return Promise.race([probe, deadline]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
   };
 
   app.get('/healthz', async (c) => {
