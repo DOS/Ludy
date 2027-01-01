@@ -2174,18 +2174,18 @@ async function fetchFctUnassessedCandidateForDispatch(
 interface FlowMissingInvoicesEntryShape {
   readonly period: string;
   readonly bucket: 'missing' | 'amount_mismatch' | 'period_too_large';
-  readonly missingCount: number;
-  readonly missingTotalVnd: string;
-  readonly missingForeignCount: number;
-  readonly missingUnvaluedCount: number;
-  readonly amountMismatchCount: number;
-  readonly amountMismatchTotalVnd: string;
-  readonly amountMismatchForeignCount: number;
-  readonly inInboxCount: number;
-  readonly voidInLudyCount: number;
-  readonly portalInvoiceCount: number;
-  readonly matchedCount: number;
-  readonly totalFlaggedCount: number;
+  readonly missingCount: number | null;
+  readonly missingTotalVnd: string | null;
+  readonly missingForeignCount: number | null;
+  readonly missingUnvaluedCount: number | null;
+  readonly amountMismatchCount: number | null;
+  readonly amountMismatchTotalVnd: string | null;
+  readonly amountMismatchForeignCount: number | null;
+  readonly inInboxCount: number | null;
+  readonly voidInLudyCount: number | null;
+  readonly portalInvoiceCount: number | null;
+  readonly matchedCount: number | null;
+  readonly totalFlaggedCount: number | null;
   readonly hasSkippedRows: boolean;
   readonly truncated: boolean;
   readonly runKey: string;
@@ -2201,18 +2201,18 @@ interface FlowMissingInvoicesCandidateShape {
   readonly bucket: 'missing' | 'amount_mismatch' | 'period_too_large';
   readonly matchingBuckets?: readonly ('missing' | 'amount_mismatch' | 'period_too_large')[];
   readonly matchingEntries?: readonly FlowMissingInvoicesEntryShape[];
-  readonly missingCount: number;
-  readonly missingTotalVnd: string;
-  readonly missingForeignCount: number;
-  readonly missingUnvaluedCount: number;
-  readonly amountMismatchCount: number;
-  readonly amountMismatchTotalVnd: string;
-  readonly amountMismatchForeignCount: number;
-  readonly inInboxCount: number;
-  readonly voidInLudyCount: number;
-  readonly portalInvoiceCount: number;
-  readonly matchedCount: number;
-  readonly totalFlaggedCount: number;
+  readonly missingCount: number | null;
+  readonly missingTotalVnd: string | null;
+  readonly missingForeignCount: number | null;
+  readonly missingUnvaluedCount: number | null;
+  readonly amountMismatchCount: number | null;
+  readonly amountMismatchTotalVnd: string | null;
+  readonly amountMismatchForeignCount: number | null;
+  readonly inInboxCount: number | null;
+  readonly voidInLudyCount: number | null;
+  readonly portalInvoiceCount: number | null;
+  readonly matchedCount: number | null;
+  readonly totalFlaggedCount: number | null;
   readonly hasSkippedRows: boolean;
   readonly needsReview: boolean;
   readonly truncated: boolean;
@@ -13261,7 +13261,26 @@ async function collectTriggerAiContext(
         delete facts[k];
       }
     }
-    sourceText = `Purchase portal invoice reconciliation review (period=${String(hydratedValues['missingInvoices.period'] ?? '')}, asOfDate=${String(hydratedValues['missingInvoices.asOfDate'] ?? '')}, bucket=${String(hydratedValues['missingInvoices.bucket'] ?? '')}): missingCount=${String(hydratedValues['missingInvoices.missingCount'] ?? 0)}, amountMismatchCount=${String(hydratedValues['missingInvoices.amountMismatchCount'] ?? 0)}, inInboxCount=${String(hydratedValues['missingInvoices.inInboxCount'] ?? 0)}, matchedCount=${String(hydratedValues['missingInvoices.matchedCount'] ?? 0)}, portalInvoiceCount=${String(hydratedValues['missingInvoices.portalInvoiceCount'] ?? 0)}, hasSkippedRows=${String(hydratedValues['missingInvoices.hasSkippedRows'] === true)}, truncated=${String(hydratedValues['missingInvoices.truncated'] === true)}. Zero seller names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews and manually approves any email request (missingInvoicesRequest); zero auto-email or auto-posting.`;
+    const isPeriodTooLarge = hydratedValues['missingInvoices.bucket'] === 'period_too_large';
+    if (isPeriodTooLarge) {
+      for (const k of [
+        'missingInvoices.missingCount',
+        'missingInvoices.missingForeignCount',
+        'missingInvoices.missingUnvaluedCount',
+        'missingInvoices.amountMismatchCount',
+        'missingInvoices.amountMismatchForeignCount',
+        'missingInvoices.inInboxCount',
+        'missingInvoices.voidInLudyCount',
+        'missingInvoices.portalInvoiceCount',
+        'missingInvoices.matchedCount',
+        'missingInvoices.totalFlaggedCount',
+      ]) {
+        delete facts[k];
+      }
+      sourceText = `Purchase portal invoice reconciliation review (period=${String(hydratedValues['missingInvoices.period'] ?? '')}, asOfDate=${String(hydratedValues['missingInvoices.asOfDate'] ?? '')}, bucket=period_too_large, truncated=true): period exceeded the automatic reconciliation limit and was skipped; counts are unknown. Zero seller names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews in Tax Portal Reconciliation before manually approving any email request (missingInvoicesRequest); zero auto-email or auto-posting.`;
+    } else {
+      sourceText = `Purchase portal invoice reconciliation review (period=${String(hydratedValues['missingInvoices.period'] ?? '')}, asOfDate=${String(hydratedValues['missingInvoices.asOfDate'] ?? '')}, bucket=${String(hydratedValues['missingInvoices.bucket'] ?? '')}): missingCount=${String(hydratedValues['missingInvoices.missingCount'] ?? 0)}, amountMismatchCount=${String(hydratedValues['missingInvoices.amountMismatchCount'] ?? 0)}, inInboxCount=${String(hydratedValues['missingInvoices.inInboxCount'] ?? 0)}, matchedCount=${String(hydratedValues['missingInvoices.matchedCount'] ?? 0)}, portalInvoiceCount=${String(hydratedValues['missingInvoices.portalInvoiceCount'] ?? 0)}, hasSkippedRows=${String(hydratedValues['missingInvoices.hasSkippedRows'] === true)}, truncated=${String(hydratedValues['missingInvoices.truncated'] === true)}. Zero seller names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews and manually approves any email request (missingInvoicesRequest); zero auto-email or auto-posting.`;
+    }
   } else if (triggerEvent === 'finance.document_request.overdue') {
     // Strict allowlist: keep only non-PII aggregate counts and day-overdue bucket metadata
     // (excludes legalEntityId UUID, runKey, recipient names/emails, bank line notes, and link tokens).

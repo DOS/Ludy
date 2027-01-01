@@ -1134,25 +1134,41 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
         )
       ).rows[0]!.id,
     );
-    const ovrParty = await seedParty({
-      orgId: ovrOrg,
-      name: 'Oversized Domestic Supplier Co.',
-      taxCode: '0104445556',
-    });
-    // Exceed PORTAL_RECONCILE_LIMIT (20,000) in the single active period so reconcilePeriod throws PERIOD_TOO_LARGE.
+    // Exceed PORTAL_RECONCILE_LIMIT (20,000) in the single active period via pending purchase
+    // proposals so reconcilePeriod throws PERIOD_TOO_LARGE without violating purchase_document_entry.
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
         await c.query(
-          `INSERT INTO ludy_finance.purchase_document (
-             org_id, legal_entity_id, party_id, invoice_series, invoice_number,
-             invoice_date, currency, subtotal, vat_amount, total, direction, created_by
+          `INSERT INTO ludy_kernel.proposal (
+             org_id, legal_entity_id, kind, command, title, payload, status,
+             eligible_approvers, authors, tainted
            )
            SELECT
-             $1::uuid, $2::uuid, $3::uuid, 'C26OVR', 'OVR-' || g::text,
-             $4::date, 'VND', 1000, 0, 1000, 'purchase', $5::uuid
+             $1::uuid,
+             $2::uuid,
+             'finance.purchase',
+             'finance.purchase.record',
+             'Oversized proposal ' || g::text,
+             pg_catalog.jsonb_build_object(
+               'legalEntityId', $2::text,
+               'direction', 'purchase',
+               'invoice', pg_catalog.jsonb_build_object(
+                 'issueDate', $3::text,
+                 'number', 'PROP-' || g::text,
+                 'series', 'C26OVR',
+                 'sellerTaxCode', '0104445556',
+                 'sellerName', 'Oversized Domestic Supplier Co.',
+                 'total', '1000',
+                 'currency', 'VND'
+               )
+             ),
+             'pending',
+             ARRAY[$4::uuid],
+             pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('type', 'user', 'id', $4::text)),
+             false
            FROM pg_catalog.generate_series(1, 20001) AS g`,
-          [ovrOrg, ovrEntity, ovrParty, prevPeriodDate, ownerA],
+          [ovrOrg, ovrEntity, prevPeriodDate, ownerA],
         );
         await c.query('COMMIT');
       } catch (err) {
@@ -1176,6 +1192,65 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
         },
       ],
     });
+    // Also seed a second period (current open month) containing only a cancelled portal row and
+    // >20,000 pending proposals: it must be filtered out before collectMissing and never emit a
+    // spurious period_too_large alert.
+    await seedPortalList({
+      orgId: ovrOrg,
+      legalEntityId: ovrEntity,
+      period: periodYm,
+      createdBy: ownerA,
+      rows: [
+        {
+          sellerTaxCode: '0104445556',
+          sellerName: 'Cancelled Only Supplier',
+          number: 'CXL-000001',
+          issueDate: todayIso,
+          total: '500000',
+          status: 'cancelled',
+        },
+      ],
+    });
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_kernel.proposal (
+             org_id, legal_entity_id, kind, command, title, payload, status,
+             eligible_approvers, authors, tainted
+           )
+           SELECT
+             $1::uuid,
+             $2::uuid,
+             'finance.purchase',
+             'finance.purchase.record',
+             'Cancelled period proposal ' || g::text,
+             pg_catalog.jsonb_build_object(
+               'legalEntityId', $2::text,
+               'direction', 'purchase',
+               'invoice', pg_catalog.jsonb_build_object(
+                 'issueDate', $3::text,
+                 'number', 'CPROP-' || g::text,
+                 'series', 'C26CXL',
+                 'sellerTaxCode', '0104445556',
+                 'sellerName', 'Cancelled Only Supplier',
+                 'total', '1000',
+                 'currency', 'VND'
+               )
+             ),
+             'pending',
+             ARRAY[$4::uuid],
+             pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('type', 'user', 'id', $4::text)),
+             false
+           FROM pg_catalog.generate_series(1, 20001) AS g`,
+          [ovrOrg, ovrEntity, todayIso, ownerA],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
 
     const evalRows = await worker.query<FlowMissingInvoicesCandidate[]>(
       'finance.flow.missing_invoices_candidates_eval',
@@ -1190,15 +1265,22 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
     expect(candidate.period).toBe(prevPeriodYm);
     expect(candidate.bucket).toBe('period_too_large');
     expect(candidate.matchingBuckets).toEqual(['period_too_large']);
+    expect(candidate.matchingEntries).toHaveLength(1);
     expect(candidate.runKey).toBe(
       compactMissingInvoicesRunKey(ovrEntity, 'period_too_large', prevPeriodYm, 'closed'),
     );
-    expect(candidate.missingCount).toBe(0);
-    expect(candidate.amountMismatchCount).toBe(0);
+    // Unknown counts and totals must stay null rather than coercing to 0.
+    expect(candidate.missingCount).toBeNull();
+    expect(candidate.missingTotalVnd).toBeNull();
+    expect(candidate.amountMismatchCount).toBeNull();
+    expect(candidate.amountMismatchTotalVnd).toBeNull();
+    expect(candidate.portalInvoiceCount).toBeNull();
+    expect(candidate.matchedCount).toBeNull();
     expect(candidate.hasSkippedRows).toBe(false);
     // Zero PII in serialized candidate.
     const serialized = JSON.stringify(candidate);
     expect(serialized).not.toContain('Oversized Domestic Supplier Co.');
+    expect(serialized).not.toContain('Cancelled Only Supplier');
     expect(serialized).not.toContain('0104445556');
     expect(serialized).not.toContain('OVR-999999');
 
@@ -1209,6 +1291,35 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
       { orgId: ovrOrg, actor: asSystem },
     );
     expect(afterExclude).toEqual([]);
+
+    // A flow condition checking missingCount == 0 must NOT match an unknown period_too_large entry.
+    const zeroCondInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'missing_invoices_review', enable: false, legalEntityId: ovrEntity },
+      { orgId: ovrOrg, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'kernel.flow.update',
+      {
+        flowId: zeroCondInstalled.id,
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'missingInvoices.missingCount', op: 'eq', value: 0 }],
+        },
+      },
+      { orgId: ovrOrg, actor: asUser(ownerA) },
+    );
+    const zeroCondFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: zeroCondInstalled.id },
+      { orgId: ovrOrg, actor: asUser(ownerA) },
+    );
+    const zeroCondSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: zeroCondFlow.id, limit: 10 },
+      { orgId: ovrOrg, actor: asSystem },
+    );
+    expect(zeroCondSweep.candidates).toEqual([]);
 
     // Pinned preferredBucket dispatch hydration succeeds and AI-off fallback mentions skipped/too large.
     const ovrInstalled = await app.execute<FlowView>(

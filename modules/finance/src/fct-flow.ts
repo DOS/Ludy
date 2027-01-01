@@ -288,7 +288,7 @@ async function evaluateEntityFctUnassessed(
         }>`
           SELECT
             pg_catalog.count(*)::text AS candidate_count,
-            pg_catalog.coalesce(pg_catalog.sum(d.total), 0)::text AS candidate_total_vnd
+            COALESCE(pg_catalog.sum(d.total), 0)::text AS candidate_total_vnd
           FROM ludy_finance.purchase_document d
           WHERE d.org_id = ${ctx.orgId}::uuid
             AND d.legal_entity_id = ${entity}::uuid
@@ -334,9 +334,9 @@ async function evaluateEntityFctUnassessed(
           pg_catalog.count(*) FILTER (WHERE a.status = 'draft')::text AS draft_count,
           pg_catalog.count(*) FILTER (WHERE a.status = 'posted')::text AS posted_count,
           pg_catalog.count(*) FILTER (WHERE a.status = 'voided')::text AS voided_count,
-          pg_catalog.coalesce(pg_catalog.sum(a.base_vnd) FILTER (WHERE a.status <> 'voided'), 0)::text AS base_vnd,
-          pg_catalog.coalesce(pg_catalog.sum(a.cit_amount_vnd) FILTER (WHERE a.status <> 'voided'), 0)::text AS cit_amount_vnd,
-          pg_catalog.coalesce(pg_catalog.sum(a.vat_amount_vnd) FILTER (WHERE a.status <> 'voided'), 0)::text AS vat_amount_vnd
+          COALESCE(pg_catalog.sum(a.base_vnd) FILTER (WHERE a.status <> 'voided'), 0)::text AS base_vnd,
+          COALESCE(pg_catalog.sum(a.cit_amount_vnd) FILTER (WHERE a.status <> 'voided'), 0)::text AS cit_amount_vnd,
+          COALESCE(pg_catalog.sum(a.vat_amount_vnd) FILTER (WHERE a.status <> 'voided'), 0)::text AS vat_amount_vnd
         FROM ludy_finance.fct_assessment a
         WHERE a.org_id = ${ctx.orgId}::uuid
           AND a.legal_entity_id = ${entity}::uuid

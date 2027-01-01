@@ -1415,24 +1415,47 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       await c.query('BEGIN');
       try {
         await c.query(
-          `INSERT INTO ludy_finance.purchase_document (
-             org_id, legal_entity_id, party_id, invoice_series, invoice_number,
-             invoice_date, currency, subtotal, vat_amount, total,
-             exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
-             direction, created_by
+          `WITH docs AS (
+             INSERT INTO ludy_finance.purchase_document (
+               org_id, legal_entity_id, party_id, invoice_series, invoice_number,
+               invoice_date, currency, subtotal, vat_amount, total,
+               exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
+               direction, created_by
+             )
+             SELECT
+               $1::uuid, $2::uuid, $3::uuid, 'FCT201', 'BULK-' || g::text,
+               $4::date, 'USD',
+               CASE WHEN g = 201 THEN 2500000::numeric ELSE 1000000::numeric END,
+               0,
+               CASE WHEN g = 201 THEN 2500000::numeric ELSE 1000000::numeric END,
+               25000::numeric, 'entered',
+               CASE WHEN g = 201 THEN 100::numeric ELSE 40::numeric END,
+               0,
+               CASE WHEN g = 201 THEN 100::numeric ELSE 40::numeric END,
+               'purchase', $5::uuid
+             FROM pg_catalog.generate_series(1, 201) AS g
+             RETURNING org_id, id, invoice_date, total, legal_entity_id, party_id
+           ),
+           jes AS (
+             INSERT INTO ludy_finance.journal_entry (
+               org_id, entry_date, description, source_type, source_id, legal_entity_id
+             )
+             SELECT
+               d.org_id, d.invoice_date, 'Bulk foreign invoice for FCT >200 test',
+               'finance.purchase_document', d.id, d.legal_entity_id
+             FROM docs d
+             RETURNING org_id, id, source_id, legal_entity_id
            )
-           SELECT
-             $1::uuid, $2::uuid, $3::uuid, 'FCT201', 'BULK-' || g::text,
-             $4::date, 'USD',
-             CASE WHEN g = 201 THEN 2500000::numeric ELSE 1000000::numeric END,
-             0,
-             CASE WHEN g = 201 THEN 2500000::numeric ELSE 1000000::numeric END,
-             25000::numeric, 'entered',
-             CASE WHEN g = 201 THEN 100::numeric ELSE 40::numeric END,
-             0,
-             CASE WHEN g = 201 THEN 100::numeric ELSE 40::numeric END,
-             'purchase', $5::uuid
-           FROM pg_catalog.generate_series(1, 201) AS g`,
+           INSERT INTO ludy_finance.journal_line (
+             org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+           )
+           SELECT j.org_id, j.id, 1, '6422', d.total, 0, NULL, j.legal_entity_id
+           FROM jes j
+           JOIN docs d ON d.org_id = j.org_id AND d.id = j.source_id
+           UNION ALL
+           SELECT j.org_id, j.id, 2, '331', 0, d.total, d.party_id, j.legal_entity_id
+           FROM jes j
+           JOIN docs d ON d.org_id = j.org_id AND d.id = j.source_id`,
           [candOrg, candEntity, candParty, prevPeriodDate, ownerA],
         );
         await c.query('COMMIT');
