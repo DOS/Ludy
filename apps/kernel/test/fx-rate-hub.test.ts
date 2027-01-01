@@ -123,7 +123,8 @@ describe('lookupFxRates', () => {
     expect(staleOn500.unavailableReason).toBe('upstream_unavailable');
     expect(staleOn500.rates[0]?.sell).toBe('25540');
 
-    // Upstream timeout -> stale cache fallback.
+    // Advance past 60s failure backoff so the upstream timeout path is exercised -> stale cache fallback.
+    nowMs += FX_RATE_FAILURE_BACKOFF_BASE_MS;
     mockFetch.mockRejectedValueOnce(new EgressError('timeout', 'took too long'));
     const staleOnTimeout = await lookupFxRates(
       { source: 'vietcombank', currencies: ['JPY'] },
@@ -132,6 +133,7 @@ describe('lookupFxRates', () => {
     expect(staleOnTimeout.stale).toBe(true);
     expect(staleOnTimeout.unavailableReason).toBe('upstream_unavailable');
     expect(staleOnTimeout.rates[0]?.currency).toBe('JPY');
+    expect(mockFetch).toHaveBeenCalledTimes(3);
   });
 
   it('coalesces concurrent cold-cache requests into a single upstream fetch (single-flight)', async () => {
@@ -470,6 +472,32 @@ describe('lookupFxRates', () => {
     expect(disabledDuringBackoff.unavailableReason).toBe('disabled');
     expect(disabledDuringBackoff.rates[0]?.mid).toBe('24256');
     expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it('classifies HTTP 403 HTML/WAF rejection with WAF backoff without leaking HTML (#14312)', async () => {
+    const cache = new FxRateMemoryCache();
+    let nowMs = Date.UTC(2027, 0, 1, 12, 0, 0);
+    const fetcher = vi.fn<FxRateFetcher>(async (url) => ({
+      url,
+      status: 403,
+      contentType: 'text/html; charset=utf-8',
+      body: Buffer.from(SAMPLE_WAF_REJECTED_HTML, 'utf8'),
+      truncated: false,
+    }));
+
+    const first = await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+    expect(first.stale).toBe(true);
+    expect(first.unavailableReason).toBe('upstream_unavailable');
+    expect(first.rates).toEqual([]);
+    expect(JSON.stringify(first).toLowerCase()).not.toContain('request rejected');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Must remain backed off past the 60s transient window (15m WAF backoff applies).
+    nowMs += FX_RATE_WAF_BACKOFF_BASE_MS - 1_000;
+    const backedOff = await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+    expect(backedOff.stale).toBe(true);
+    expect(backedOff.unavailableReason).toBe('upstream_unavailable');
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it('clears failure backoff if system clock moves backwards (#14312)', async () => {

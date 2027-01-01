@@ -192,13 +192,16 @@ function isHtmlOrWafBody(body: Buffer): boolean {
 }
 
 function validateUpstreamResponse(response: EgressResponse): void {
+  const mediaType = normalizeMediaType(response.contentType);
   if (response.status !== 200) {
+    if ((mediaType !== null && isHtmlMediaType(mediaType)) || isHtmlOrWafBody(response.body)) {
+      throw new FxRateUpstreamFailure('html_waf_rejected', 'FX upstream returned HTML/WAF rejection page');
+    }
     throw new FxRateUpstreamFailure('http_status', `FX upstream returned HTTP ${response.status}`);
   }
   if (response.truncated || response.body.byteLength > FX_RATE_MAX_RESPONSE_BYTES) {
     throw new FxRateUpstreamFailure('response_too_large', 'FX upstream response exceeded maximum byte limit');
   }
-  const mediaType = normalizeMediaType(response.contentType);
   if (mediaType !== null) {
     if (isHtmlMediaType(mediaType)) {
       throw new FxRateUpstreamFailure('html_waf_rejected', 'FX upstream returned HTML/WAF rejection page');
