@@ -83531,23 +83531,6 @@ export const en = {
         medium: 'Medium',
         low: 'Low',
       },
-      dossierReadiness: {
-        ready: 'Ready',
-        incomplete: 'Incomplete',
-        attention: 'Needs attention',
-      },
-      taxPieces: {
-        contract: 'Contract',
-        acceptance: 'Acceptance',
-        invoice: 'Invoice',
-        bank_proof: 'Bank proof',
-      },
-      playbookSeverities: {
-        none: 'No risk',
-        info: 'Info',
-        warn: 'Warn',
-        critical: 'Critical',
-      },
     },
     signOpsDispatch: {
       heading: 'eSign Operations Dispatch (non-confidential)',

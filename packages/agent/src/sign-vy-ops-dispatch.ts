@@ -225,7 +225,9 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
     matchedTopics.push('dossier_readiness_and_playbook_pack');
   }
 
-  const textForWindow = text.replace(EXPLICIT_HORIZON_RE, ' ');
+  const hasOnlyDossierPack =
+    matchedTopics.length === 1 && matchedTopics[0] === 'dossier_readiness_and_playbook_pack';
+  const textForWindow = hasOnlyDossierPack ? text : text.replace(EXPLICIT_HORIZON_RE, ' ');
   const windowDays = extractWindowDays(textForWindow);
   return {
     matchedTopics,

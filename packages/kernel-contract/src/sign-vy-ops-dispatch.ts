@@ -308,7 +308,7 @@ export type SignVyOpsPackPayload = z.infer<typeof zSignVyOpsPackPayload>;
 
 export const zSignVyOpsDispatchInput = z.strictObject({
   kind: zSignVyOpsDispatchKind,
-  windowDays: z.union([z.literal(30), z.literal(90)]).default(30),
+  windowDays: z.union([z.literal(30), z.literal(90)]).optional(),
   horizonDays: z.number().int().min(1).max(SIGN_VY_OPS_HORIZON_MAX).default(SIGN_VY_OPS_HORIZON_DEFAULT),
   stageTasks: z.boolean().default(false),
   language: z.enum(['vi', 'en']).default('vi'),

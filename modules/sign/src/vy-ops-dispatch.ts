@@ -2072,7 +2072,10 @@ async function buildDossierReadinessAndPlaybookPack(
             status: ob.status,
             counterpartyName: null,
             counterpartyTaxCode: ob.counterparty_tax_code,
-            contractValue: ob.contract_value ? String(ob.contract_value) : null,
+            contractValue:
+              ob.contract_value !== null && ob.contract_value !== undefined
+                ? String(ob.contract_value)
+                : null,
             currency: ob.currency,
             effectiveDate: dateYmdOf(ob.effective_date),
             expiryDate: dateYmdOf(ob.expiry_date),
@@ -2180,11 +2183,7 @@ async function buildDossierReadinessAndPlaybookPack(
     }
 
     const highestPlaybookSeverity = highestSeverityByEnv.get(env.id) ?? 'none';
-    if (
-      readiness.readinessStatus !== 'ready' ||
-      (taxMatrix.applicable && !taxMatrix.isComplete) ||
-      highestPlaybookSeverity !== 'none'
-    ) {
+    if (readiness.readinessStatus !== 'ready' || highestPlaybookSeverity !== 'none') {
       rawAlerts.push({
         readinessStatus: readiness.readinessStatus,
         missingPieces: taxMatrix.applicable ? [...taxMatrix.missingPieces] : [],
@@ -2378,10 +2377,7 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
           count: pack.playbook.envelopesWithRiskFindingsCount,
         });
       }
-      const dossierGapCount = Math.max(
-        pack.dossier.attentionCount + pack.dossier.incompleteCount,
-        pack.dossier.taxMatrixApplicableCount - pack.dossier.taxMatrixCompleteCount,
-      );
+      const dossierGapCount = pack.dossier.attentionCount + pack.dossier.incompleteCount;
       if (dossierGapCount > 0) {
         tasks.push({
           key: 'sign.dossier_readiness_review',
@@ -2449,8 +2445,8 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
       const m = pack.dossier.missingPieceCounts;
       const r = pack.playbook.riskFindingCounts;
       return {
-        summaryVi: `Hồ sơ kiểm toán & Playbook (${pack.windowDays} ngày): ${pack.dossier.taxMatrixCompleteCount}/${pack.dossier.taxMatrixApplicableCount} đủ 4 chứng từ (thiếu HĐ ${m.contract}, nghiệm thu ${m.acceptance}, hóa đơn ${m.invoice}, UNC/CK ${m.bankProof}); Playbook ${pack.playbook.checkedFreshEnvelopesCount} hồ sơ còn hiệu lực, ${pack.playbook.envelopesWithRiskFindingsCount} hồ sơ có rủi ro (${r.critical} nghiêm trọng, ${r.warn} cảnh báo, ${r.info} thông tin).`,
-        summaryEn: `Audit dossier & Playbook (${pack.windowDays}d): ${pack.dossier.taxMatrixCompleteCount}/${pack.dossier.taxMatrixApplicableCount} complete 4-piece dossiers (missing contract ${m.contract}, acceptance ${m.acceptance}, invoice ${m.invoice}, bank proof ${m.bankProof}); Playbook ${pack.playbook.checkedFreshEnvelopesCount} fresh-checked, ${pack.playbook.envelopesWithRiskFindingsCount} with risks (${r.critical} critical, ${r.warn} warn, ${r.info} info).`,
+        summaryVi: `Hồ sơ kiểm toán & Playbook (${pack.windowDays} ngày): ${pack.dossier.taxMatrixCompleteCount}/${pack.dossier.taxMatrixApplicableCount} đủ 4 chứng từ (thiếu HĐ ${m.contract}, nghiệm thu ${m.acceptance}, hóa đơn ${m.invoice} [cần đối chiếu thủ công], UNC/CK ${m.bankProof}); Playbook ${pack.playbook.checkedFreshEnvelopesCount} hồ sơ còn hiệu lực, ${pack.playbook.envelopesWithRiskFindingsCount} hồ sơ có rủi ro (${r.critical} nghiêm trọng, ${r.warn} cảnh báo, ${r.info} thông tin).`,
+        summaryEn: `Audit dossier & Playbook (${pack.windowDays}d): ${pack.dossier.taxMatrixCompleteCount}/${pack.dossier.taxMatrixApplicableCount} complete 4-piece dossiers (missing contract ${m.contract}, acceptance ${m.acceptance}, invoice ${m.invoice} [manual verification required], bank proof ${m.bankProof}); Playbook ${pack.playbook.checkedFreshEnvelopesCount} fresh-checked, ${pack.playbook.envelopesWithRiskFindingsCount} with risks (${r.critical} critical, ${r.warn} warn, ${r.info} info).`,
       };
     }
   }
@@ -2500,6 +2496,8 @@ export const signVyOpsDispatch = defineCommand({
 
     const now = new Date();
     const asOf = vietnamToday(now);
+    const windowDays: 30 | 90 =
+      input.windowDays ?? (input.kind === 'dossier_readiness_and_playbook_pack' ? 90 : 30);
 
     let pack: SignVyOpsPackPayload;
     switch (input.kind) {
@@ -2510,16 +2508,16 @@ export const signVyOpsDispatch = defineCommand({
         pack = await buildPostSealHandoffPack(ctx);
         break;
       case 'stuck_signers_and_installments_pack':
-        pack = await buildStuckSignersAndInstallmentsPack(ctx, asOf, input.windowDays, input.horizonDays, now);
+        pack = await buildStuckSignersAndInstallmentsPack(ctx, asOf, windowDays, input.horizonDays, now);
         break;
       case 'obligations_and_milestones_pack':
         pack = await buildObligationsAndMilestonesPack(ctx, asOf, input.horizonDays);
         break;
       case 'bulk_velocity_and_deposit_health_pack':
-        pack = await buildBulkVelocityAndDepositHealthPack(ctx, asOf, input.windowDays, input.horizonDays, now);
+        pack = await buildBulkVelocityAndDepositHealthPack(ctx, asOf, windowDays, input.horizonDays, now);
         break;
       case 'dossier_readiness_and_playbook_pack':
-        pack = await buildDossierReadinessAndPlaybookPack(ctx, asOf, input.windowDays);
+        pack = await buildDossierReadinessAndPlaybookPack(ctx, asOf, windowDays);
         break;
     }
 

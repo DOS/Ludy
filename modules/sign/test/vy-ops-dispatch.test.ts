@@ -1108,6 +1108,26 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
           ],
         };
       }
+      if (s.includes('from "ludy_sign"."envelope" as "e"') && s.includes('parent_envelope_id" in')) {
+        // Defense-in-depth: standalone child acceptance with retained_org_visible = false must be excluded in JS.
+        return {
+          rows: [
+            {
+              id: '01900000-0000-7000-8000-000000000699',
+              parent_envelope_id: envOkId,
+              relationship_kind: 'addendum',
+              status: 'completed',
+              seal_status: 'sealed',
+              title: 'Bien ban nghiem thu - SECRET-CHILD-PRIV',
+              source_kind: 'standalone',
+              retained_org_visible: false,
+              source_file_id: docFileId,
+              sealed_file_id: sealedFileId,
+              certificate_file_id: null,
+            },
+          ],
+        };
+      }
       if (s.includes('from "ludy_sign"."envelope" as "e"') && !s.includes('parent_envelope_id" in')) {
         return {
           rows: [

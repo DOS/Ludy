@@ -367,13 +367,14 @@ suite('sign.vy_ops.dispatch dossier_readiness_and_playbook_pack DB integration (
       ],
     );
     // Private retained child acceptance must NEVER count toward parent's acceptance matrix!
+    // envelope_retained_scope_check only allows non-NULL retained_* columns on completed meeting_minutes.
     const envPrivateChild = await seedEnvelope({
       orgId: orgA,
       userId: ownerA,
       title: 'Bien ban nghiem thu - SECRET-PRIVATE-CHILD-14247',
       status: 'completed',
-      sourceKind: 'standalone',
-      file: fileA,
+      sourceKind: 'meeting_minutes',
+      file: fileMinA,
       sentAt: sent5d,
       completedAt: done5d,
       sealed: true,
@@ -510,11 +511,11 @@ suite('sign.vy_ops.dispatch dossier_readiness_and_playbook_pack DB integration (
     expect(readiness.supportedPacks).toHaveLength(6);
     expect(readiness.supportedPacks).toContain('dossier_readiness_and_playbook_pack');
 
+    // Omitted windowDays defaults to 90 for Pack #6 (quarterly tax audit).
     const res90 = await app.execute<SignVyOpsDispatchResult>(
       SIGN_VY_OPS_DISPATCH_COMMAND,
       {
         kind: 'dossier_readiness_and_playbook_pack',
-        windowDays: 90,
         language: 'vi',
         stageTasks: false,
       },

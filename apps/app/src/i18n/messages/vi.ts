@@ -83537,23 +83537,6 @@ export const vi = {
         medium: 'Trung bình',
         low: 'Thấp',
       },
-      dossierReadiness: {
-        ready: 'Sẵn sàng',
-        incomplete: 'Thiếu chứng từ',
-        attention: 'Cần kiểm tra',
-      },
-      taxPieces: {
-        contract: 'Hợp đồng',
-        acceptance: 'Nghiệm thu',
-        invoice: 'Hóa đơn',
-        bank_proof: 'UNC/CK',
-      },
-      playbookSeverities: {
-        none: 'Không rủi ro',
-        info: 'Thông tin',
-        warn: 'Cảnh báo',
-        critical: 'Nghiêm trọng',
-      },
     },
     signOpsDispatch: {
       heading: 'Điều phối vận hành Ký kết (không mật)',

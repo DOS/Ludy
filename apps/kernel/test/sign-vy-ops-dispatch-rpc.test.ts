@@ -183,4 +183,27 @@ describe('runSignVyOpsDispatchRpc (#14017)', () => {
     );
     expect(res.ai).toBe('used');
   });
+
+  it('defaults direct dossier_readiness_and_playbook_pack RPC calls to windowDays 90 (#14247)', async () => {
+    const executedInputs: Array<Record<string, unknown>> = [];
+    const runtime = {
+      query: async <T>(): Promise<T> => READY as unknown as T,
+      execute: async <T>(_name: string, input: unknown): Promise<T> => {
+        executedInputs.push(input as Record<string, unknown>);
+        return BASE_RESULT as unknown as T;
+      },
+    };
+    const budget = new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 5 });
+    await runSignVyOpsDispatchRpc(
+      signVyOpsAi(null, budget),
+      runtime,
+      { kind: 'dossier_readiness_and_playbook_pack', language: 'en' },
+      { actor: OWNER_ACTOR, orgId: ORG_ID },
+      {},
+    );
+    expect(executedInputs[0]).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 90,
+    });
+  });
 });

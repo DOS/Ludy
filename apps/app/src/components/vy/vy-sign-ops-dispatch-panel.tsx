@@ -302,26 +302,33 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
 
               {lastResult.pack.kind === 'dossier_readiness_and_playbook_pack' &&
               lastResult.pack.dossier.attentionAliases.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
+                <ul className="flex flex-wrap gap-1.5" aria-label={t('packs.dossier_readiness_and_playbook_pack.title')}>
                   {lastResult.pack.dossier.attentionAliases.slice(0, 12).map((item, idx) => (
-                    <Badge key={`${item.alias}-${idx}`} variant="outline" className="tabular-nums">
-                      {item.alias}: {t(`dossierReadiness.${item.readinessStatus}`)}
-                      {item.missingPieces.length > 0
-                        ? ` (${item.missingPieces.map((p) => t(`taxPieces.${p}`)).join(', ')})`
-                        : ''}
-                      {item.highestPlaybookSeverity !== 'none'
-                        ? ` - ${t(`playbookSeverities.${item.highestPlaybookSeverity}`)}`
-                        : ''}
-                    </Badge>
+                    <li key={`${item.alias}-${idx}`} className="max-w-full">
+                      <Badge
+                        variant="outline"
+                        className="h-auto max-w-full whitespace-normal py-1 text-left tabular-nums"
+                      >
+                        {item.alias}: {t(`dossierReadiness.${item.readinessStatus}`)}
+                        {item.missingPieces.length > 0
+                          ? ` (${item.missingPieces.map((p) => t(`taxPieces.${p}`)).join(', ')})`
+                          : ''}
+                        {item.highestPlaybookSeverity !== 'none'
+                          ? ` - ${t(`playbookSeverities.${item.highestPlaybookSeverity}`)}`
+                          : ''}
+                      </Badge>
+                    </li>
                   ))}
                   {lastResult.pack.dossier.attentionAliases.length > 12 ? (
-                    <Badge variant="secondary" className="tabular-nums">
-                      {t('moreAlerts', {
-                        count: String(lastResult.pack.dossier.attentionAliases.length - 12),
-                      })}
-                    </Badge>
+                    <li>
+                      <Badge variant="secondary" className="tabular-nums">
+                        {t('moreAlerts', {
+                          count: String(lastResult.pack.dossier.attentionAliases.length - 12),
+                        })}
+                      </Badge>
+                    </li>
                   ) : null}
-                </div>
+                </ul>
               ) : null}
 
               {(lastResult.pack.kind === 'stuck_signers_and_installments_pack'
