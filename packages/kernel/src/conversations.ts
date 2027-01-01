@@ -237,6 +237,7 @@ import { zId, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, conversationKey, defineCommand, defineQuery, newConversationBlobId, type CommandContext, type CommandDef, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
+import { releaseOrgStorageReservationById } from './billing-quotas.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { conversationDraftOutcomes } from './conversation-draft-outcomes.ts';
 import {
@@ -11656,6 +11657,7 @@ const zOutboundStagingInsert = z.strictObject({
   sizeBytes: z.number().int().min(1).max(CONVERSATION_VIDEO_MAX_BYTES),
   width: z.number().int().min(1).max(100_000).nullable(),
   height: z.number().int().min(1).max(100_000).nullable(),
+  storageReservationId: zId.optional(),
 });
 
 // Records a verified staged outbound upload inside sealed user context via SECURITY DEFINER helper (raw INSERT stays revoked).
@@ -11696,6 +11698,14 @@ export const conversationOutboundStagingInsert = defineCommand({
       throw error;
     }
     if (!id) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện');
+    if (input.storageReservationId !== undefined) {
+      await releaseOrgStorageReservationById(
+        ctx.trx,
+        ctx.orgId,
+        input.storageReservationId.toLowerCase(),
+        input.sizeBytes,
+      );
+    }
     ctx.audit({ conversation_id: input.conversationId, attachment_id: id, media_kind: input.mediaKind, size_bytes: input.sizeBytes });
     return { id };
   },

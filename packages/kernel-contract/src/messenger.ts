@@ -408,6 +408,7 @@ export const zMessengerAttachmentCreateInput = z.strictObject({
   storageKey: z.string().min(1),
   imageWidth: z.number().int().min(1).max(100_000).optional(),
   imageHeight: z.number().int().min(1).max(100_000).optional(),
+  storageReservationId: zId.optional(),
 });
 
 export const zMessengerAttachmentDeleteDraftInput = z.strictObject({
