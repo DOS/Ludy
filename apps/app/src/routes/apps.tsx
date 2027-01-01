@@ -53,7 +53,7 @@ import { APP_ICON } from '../lib/menu-icons.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { fold } from '../lib/palette.ts';
 
-// Modules that hold connections or public addresses, matching OrgAppsCard confirmation copy.
+// Modules that hold connections or public addresses, whose confirmation says what stays and pauses.
 const KEEPS = ['finance', 'social', 'ads', 'crm', 'meetings'] as const;
 type Keeps = (typeof KEEPS)[number];
 const isKeepsModule = (id: string): id is Keeps => (KEEPS as readonly string[]).includes(id);

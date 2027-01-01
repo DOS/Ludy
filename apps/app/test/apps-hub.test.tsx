@@ -572,6 +572,126 @@ describe('AppsPage (WeCom compact 4-column launcher + Manage drawer, #13777)', (
     expect(readAppRailHidden('acme')).not.toContain('sign');
   });
 
+  it('pins Analytics when turned on and pins into the org active when the switch was flipped during a mid-flight org switch (#13923)', async () => {
+    const body = domHarness.installScopedDom();
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return store.size;
+      },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    });
+    const analyticsOffApps = ALL_ORG_APPS.map((row) =>
+      row.id === 'analytics' ? { ...row, enabled: false, effective: false } : row,
+    );
+    const preset = ['crm', 'marketing', 'hr', 'sign', 'analytics'] as const;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const renderPage = async () => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.qc}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin: vi.fn() }}>
+                <AppsPage />
+              </AppRailPinProvider>
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+    const click = async (el: FakeDomNode | null | undefined) => {
+      expect(el).toBeTruthy();
+      await act(async () => {
+        el!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    };
+
+    try {
+      // Case 1: turning Analytics from off to on pins it immediately and announces it.
+      seedQueries({
+        slug: 'acme',
+        role: 'owner',
+        canChange: true,
+        activeModules: ['kernel', 'finance', 'crm', 'social', 'sign', 'notes', 'projects', 'meetings', 'messenger'],
+        orgApps: analyticsOffApps,
+      });
+      setAppRailHidden('acme', preset);
+      await renderPage();
+      await click(body.querySelector('[data-testid="apps-hub-manage-trigger"]'));
+      await click(body.querySelector('[data-testid="apps-hub-org-toggle-analytics"]')?.querySelector('[role="switch"]'));
+      expect(state.setAppMutate).toHaveBeenLastCalledWith({ module: 'analytics', enabled: true });
+      expect(readAppRailHidden('acme')).toEqual(['crm', 'marketing', 'hr', 'sign']);
+      expect(body.querySelector('[data-testid="apps-hub-announcement"]')?.textContent).not.toBe('');
+
+      // Case 2: switching orgs while Analytics enable is in flight pins into the original org only, with no announcement in the new org.
+      let resolveFlight!: () => void;
+      state.setAppMutate.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFlight = resolve;
+          }),
+      );
+      setAppRailHidden('acme', preset);
+      setAppRailHidden('beta', preset);
+      await act(async () => {
+        body.querySelector('[data-testid="apps-hub-org-toggle-analytics"]')?.querySelector('[role="switch"]')?.dispatchEvent({
+          type: 'click',
+          bubbles: true,
+          cancelable: true,
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(state.setAppMutate).toHaveBeenCalledTimes(2);
+      expect(readAppRailHidden('acme')).toEqual([...preset]);
+
+      // Switch to org "beta" before the mutation resolves (do not call qc.clear(), which drops the mutation cache).
+      state.slug = 'beta';
+      state.qc.setQueryData(['me', 'get'], {
+        userId: 'u1',
+        email: 'owner@example.com',
+        orgs: [
+          { orgId: 'org-1', slug: 'acme', name: 'Acme' },
+          { orgId: 'org-2', slug: 'beta', name: 'Beta' },
+        ],
+      });
+      state.qc.setQueryData(['org', 'get'], {
+        orgId: 'org-2',
+        slug: 'beta',
+        name: 'Beta',
+        role: 'owner',
+      });
+      state.qc.setQueryData(['org', 'apps'], {
+        apps: analyticsOffApps,
+        canChange: true,
+      });
+      await renderPage();
+
+      await act(async () => {
+        resolveFlight();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(readAppRailHidden('acme')).toEqual(['crm', 'marketing', 'hr', 'sign']);
+      expect(readAppRailHidden('beta')).toEqual([...preset]);
+      expect(body.querySelector('[data-testid="apps-hub-announcement"]')?.textContent).toBe('');
+    } finally {
+      state.slug = 'acme';
+      resetAppRailOrder('beta');
+      resetAppRailHidden('beta');
+      resetAppRailB1Preset('beta');
+    }
+  });
+
   it('exposes Mail and Calendar as standalone app tiles (no duplicate quick-pin pills) (#13691)', () => {
     const togglePin = vi.fn();
 
