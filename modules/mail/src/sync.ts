@@ -160,6 +160,12 @@ export const mailSyncOutlookState = defineQuery({
   },
 });
 
+export interface MailSyncDuplicateUid {
+  providerFolderId: string;
+  uid: number;
+  keptUid: number;
+}
+
 export const mailSyncApply = defineCommand({
   name: 'mail.sync.apply',
   input: zMailSyncApplyInput,
@@ -167,7 +173,16 @@ export const mailSyncApply = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: 'system',
-  handler: async (ctx, input): Promise<{ mailboxId: string; upserted: number; deleted: number; flagUpdated: number }> => {
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{
+    mailboxId: string;
+    upserted: number;
+    deleted: number;
+    flagUpdated: number;
+    duplicateUids?: MailSyncDuplicateUid[];
+  }> => {
     requireSystemMailActor(ctx);
 
     const mailbox = await ctx.trx
@@ -320,6 +335,16 @@ export const mailSyncApply = defineCommand({
     const pruneCustomIfAllGoneThreads = new Set<string>();
     const threadsToMarkImportant = new Set<string>();
     const threadsToResetImportantClear = new Set<string>();
+    const deletedUidByFolder = new Map<string, Set<string>>();
+    for (const delUid of input.deletedProviderUids) {
+      let set = deletedUidByFolder.get(delUid.providerFolderId);
+      if (!set) {
+        set = new Set<string>();
+        deletedUidByFolder.set(delUid.providerFolderId, set);
+      }
+      set.add(String(delUid.uid));
+    }
+    const duplicateUids: MailSyncDuplicateUid[] = [];
 
     let upserted = 0;
     for (const msg of input.messages) {
@@ -335,7 +360,59 @@ export const mailSyncApply = defineCommand({
         folderIds.push(await resolveOrCreateFolderId(pfid));
       }
       const primaryFolderId = folderIds[0]!;
+      const primaryProviderFolderId = msg.providerFolderIds[0]!;
       const sentAt = msg.sentAt ? new Date(msg.sentAt) : ctx.now;
+
+      let existingMsg = await ctx.trx
+        .selectFrom('ludy_mail.message')
+        .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'external_call_key', 'pii_erased_at', 'provider_uid'])
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('provider_message_id', '=', msg.providerMessageId)
+        .executeTakeFirst();
+
+      let matchedByRfcMessageId = false;
+      // Reconcile outbound rows (including in-flight/ambiguous sends after worker crash or lost response)
+      // when Sent folder sync imports the provider's native message ID, preventing duplicate rows and collisions.
+      if (!existingMsg && msg.direction === 'outbound' && msg.rfcMessageId) {
+        existingMsg = await ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'external_call_key', 'pii_erased_at', 'provider_uid'])
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('status', 'in', ['queued', 'sending', 'ambiguous', 'sent'])
+          .where('rfc_message_id', '=', msg.rfcMessageId)
+          .executeTakeFirst();
+        if (existingMsg) matchedByRfcMessageId = true;
+      }
+
+      // Keep the row pointed at its first synced copy when a server files a second copy with the same Message-ID
+      // in the same folder, so every sync does not download the two copies in turn (#13943).
+      if (
+        existingMsg &&
+        matchedByRfcMessageId &&
+        existingMsg.status === 'sent' &&
+        existingMsg.folder_id === primaryFolderId &&
+        existingMsg.provider_uid != null &&
+        msg.providerUid != null &&
+        existingMsg.provider_uid !== String(msg.providerUid) &&
+        !deletedUidByFolder.get(primaryProviderFolderId)?.has(existingMsg.provider_uid)
+      ) {
+        const keptUid = Number(existingMsg.provider_uid);
+        if (
+          Number.isSafeInteger(keptUid) &&
+          keptUid > 0 &&
+          Number.isSafeInteger(msg.providerUid) &&
+          msg.providerUid > 0
+        ) {
+          duplicateUids.push({
+            providerFolderId: primaryProviderFolderId,
+            uid: msg.providerUid,
+            keptUid,
+          });
+        }
+        continue;
+      }
 
       // Resolve thread: first by provider_thread_id, then by RFC 5322 In-Reply-To / References match.
       let threadRow = await ctx.trx
@@ -420,27 +497,6 @@ export const mailSyncApply = defineCommand({
           .execute();
       }
 
-      let existingMsg = await ctx.trx
-        .selectFrom('ludy_mail.message')
-        .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'external_call_key', 'pii_erased_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('provider_message_id', '=', msg.providerMessageId)
-        .executeTakeFirst();
-
-      // Reconcile outbound rows (including in-flight/ambiguous sends after worker crash or lost response)
-      // when Sent folder sync imports the provider's native message ID, preventing duplicate rows and collisions.
-      if (!existingMsg && msg.direction === 'outbound' && msg.rfcMessageId) {
-        existingMsg = await ctx.trx
-          .selectFrom('ludy_mail.message')
-          .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'external_call_key', 'pii_erased_at'])
-          .where('org_id', '=', ctx.orgId)
-          .where('mailbox_id', '=', mailbox.id)
-          .where('status', 'in', ['queued', 'sending', 'ambiguous', 'sent'])
-          .where('rfc_message_id', '=', msg.rfcMessageId)
-          .executeTakeFirst();
-      }
-
       let messageId: string;
       let effectiveThreadId = threadRow.id;
       if (existingMsg) {
@@ -463,15 +519,18 @@ export const mailSyncApply = defineCommand({
             is_read: msg.isRead,
             provider_uid: msg.providerUid != null ? String(msg.providerUid) : null,
             // Never restore sanitized_html_key or remote-image flags on a PDPL-erased message.
+            // Never clear stored HTML when a headers-only stub (e.g. > 25 MiB) or placeholder arrives without HTML (#13943).
             ...(wasPiiErased
               ? {
                   sanitized_html_key: null,
                   has_remote_images: false,
                 }
-              : {
-                  sanitized_html_key: msg.sanitizedHtmlKey ?? null,
-                  has_remote_images: msg.hasRemoteImages,
-                }),
+              : msg.sanitizedHtmlKey != null
+                ? {
+                    sanitized_html_key: msg.sanitizedHtmlKey,
+                    has_remote_images: msg.hasRemoteImages,
+                  }
+                : {}),
             ...(reconciledPendingSend
               ? {
                   status: 'sent' as const,
@@ -972,7 +1031,13 @@ export const mailSyncApply = defineCommand({
       status: effectiveStatus,
     });
 
-    return { mailboxId: mailbox.id, upserted, deleted, flagUpdated };
+    return {
+      mailboxId: mailbox.id,
+      upserted,
+      deleted,
+      flagUpdated,
+      ...(duplicateUids.length > 0 ? { duplicateUids } : {}),
+    };
   },
 });
 

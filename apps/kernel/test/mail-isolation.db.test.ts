@@ -995,6 +995,162 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(stored.rows).toEqual([{ id: draft.message.id, thread_id: draft.threadId, status: 'sent' }]);
   });
 
+  it('keeps the first Sent copy UID on duplicate Message-ID and preserves stored HTML on headers-only sync (#13943)', async () => {
+    const owner = await newUser('owner-sent-dedupe');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Sent Dedupe Org');
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'toi@example.com', displayName: 'Tôi' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const htmlKey = mailKey(orgId, sha256Hex(Buffer.from('<p>Báo giá chi tiết</p>', 'utf8')));
+    const draft = await api.execute<MailDraftSaveResult>(
+      'mail.draft.save',
+      {
+        mailboxId: box.id,
+        toAddresses: [{ email: 'khach@other.test' }],
+        subject: 'Báo giá lớn',
+        bodyText: 'Chào anh',
+      },
+      { actor: asUser(owner.id), orgId },
+    );
+    await api.execute(
+      'mail.message.send',
+      { messageId: draft.message.id, expectedDraftVersion: draft.draftVersion, expectedContentHash: draft.draftContentHash },
+      { actor: asUser(owner.id), orgId },
+    );
+    const sendSys = { actor: { type: 'system' as const, component: 'mail.send' }, orgId };
+    const plan = await worker.execute<{ rfcMessageId: string | null; externalCallKey: string | null }>(
+      'mail.message.begin_send',
+      { messageId: draft.message.id },
+      sendSys,
+    );
+    await worker.execute(
+      'mail.message.record_send',
+      {
+        messageId: draft.message.id,
+        externalCallKey: plan.externalCallKey!,
+        outcome: 'sent',
+        providerMessageId: 'smtp-msg-13943',
+        providerThreadId: `imap-msg:${plan.rfcMessageId}`,
+        sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+      },
+      sendSys,
+    );
+    await withAdmin((c) =>
+      c.query(
+        'UPDATE ludy_mail.message SET sanitized_html_key = $3, has_remote_images = true WHERE org_id = $1 AND id = $2',
+        [orgId, draft.message.id, htmlKey],
+      ),
+    );
+
+    const syncSys = { actor: { type: 'system' as const, component: 'mail.sync' }, orgId };
+    const makeSentCopy = (uid: number, sanitizedHtmlKey: string | null, hasRemoteImages: boolean) => ({
+      providerMessageId: `imap:Sent:9:${uid}`,
+      providerThreadId: `imap-msg:${plan.rfcMessageId}`,
+      providerFolderIds: ['Sent'],
+      providerUid: uid,
+      rfcMessageId: plan.rfcMessageId,
+      direction: 'outbound' as const,
+      fromAddress: 'toi@example.com',
+      fromName: null,
+      toAddresses: [{ email: 'khach@other.test', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Báo giá lớn',
+      bodyText: '[Message body omitted: exceeded 25 MiB IMAP sync size limit (28000000 bytes)]',
+      sanitizedHtmlKey,
+      hasRemoteImages,
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+      attachments: [],
+    });
+
+    // Sync 1 receives both UID 3 (headers-only stub, no HTML) and UID 4 (server's duplicate copy).
+    const first = await worker.execute<{
+      duplicateUids?: Array<{ providerFolderId: string; uid: number; keptUid: number }>;
+    }>(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'Sent', name: 'Sent', kind: 'sent', sortOrder: 20 }],
+        messages: [makeSentCopy(3, null, false), makeSentCopy(4, null, false)],
+      },
+      syncSys,
+    );
+    expect(first.duplicateUids).toEqual([{ providerFolderId: 'Sent', uid: 4, keptUid: 3 }]);
+
+    const afterFirst = await withAdmin((c) =>
+      c.query<{
+        id: string;
+        provider_message_id: string;
+        provider_uid: string;
+        sanitized_html_key: string | null;
+        has_remote_images: boolean;
+      }>(
+        'SELECT id, provider_message_id, provider_uid, sanitized_html_key, has_remote_images FROM ludy_mail.message WHERE org_id = $1 AND mailbox_id = $2 AND rfc_message_id = $3',
+        [orgId, box.id, plan.rfcMessageId],
+      ),
+    );
+    expect(afterFirst.rows).toEqual([
+      {
+        id: draft.message.id,
+        provider_message_id: 'imap:Sent:9:3',
+        provider_uid: '3',
+        sanitized_html_key: htmlKey,
+        has_remote_images: true,
+      },
+    ]);
+
+    // When UID 3 is deleted and UID 4 arrives in the same batch, the row switches cleanly to UID 4 without flagging it as duplicate.
+    const replaced = await worker.execute<{
+      duplicateUids?: Array<{ providerFolderId: string; uid: number; keptUid: number }>;
+    }>(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'Sent', name: 'Sent', kind: 'sent', sortOrder: 20 }],
+        messages: [makeSentCopy(4, null, false)],
+        deletedProviderUids: [{ providerFolderId: 'Sent', uid: 3 }],
+      },
+      syncSys,
+    );
+    expect(replaced.duplicateUids).toBeUndefined();
+
+    const afterReplace = await withAdmin((c) =>
+      c.query<{ provider_message_id: string; provider_uid: string; sanitized_html_key: string | null }>(
+        'SELECT provider_message_id, provider_uid, sanitized_html_key FROM ludy_mail.message WHERE org_id = $1 AND id = $2',
+        [orgId, draft.message.id],
+      ),
+    );
+    expect(afterReplace.rows).toEqual([
+      { provider_message_id: 'imap:Sent:9:4', provider_uid: '4', sanitized_html_key: htmlKey },
+    ]);
+
+    // A PDPL-erased email must still keep sanitized_html_key cleared even when synced without HTML.
+    await withAdmin((c) =>
+      c.query('UPDATE ludy_mail.message SET pii_erased_at = now() WHERE org_id = $1 AND id = $2', [orgId, draft.message.id]),
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'Sent', name: 'Sent', kind: 'sent', sortOrder: 20 }],
+        messages: [makeSentCopy(4, null, false)],
+      },
+      syncSys,
+    );
+    const afterErase = await withAdmin((c) =>
+      c.query<{ sanitized_html_key: string | null; has_remote_images: boolean }>(
+        'SELECT sanitized_html_key, has_remote_images FROM ludy_mail.message WHERE org_id = $1 AND id = $2',
+        [orgId, draft.message.id],
+      ),
+    );
+    expect(afterErase.rows).toEqual([{ sanitized_html_key: null, has_remote_images: false }]);
+  });
+
   it('finds email without accents, by word start, domain and recipient, and never what the caller cannot read (#13745)', async () => {
     const owner = await newUser('owner-search');
     const peer = await newUser('peer-search');
