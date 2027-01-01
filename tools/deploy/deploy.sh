@@ -4312,7 +4312,7 @@ roll_services() {
   load_services || return 1
   # Fail before starting auth, running auth-grants, removing sandboxes, or recreating Caddy if ports are unreserved (#14147).
   if [ "${ROLLING_RECOVERY:-0}" != 1 ]; then
-    target_cfg="$(dc config 2>/dev/null)" || return 1
+    target_cfg="$(dc_rolling config 2>/dev/null)" || return 1
     if zero_downtime_enabled "$target_cfg" || rolling_upstream_configured; then
       local pre_primary='' pre_rolling=''
       pre_primary="$(target_primary_api_port "$target_cfg")"

@@ -4875,6 +4875,8 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         STUB_UNPRIV_PORT_START: '9091',
       });
       expect(pubPortDeploy.status, pubPortDeploy.out).toBe(0);
+      expect(pubPortDeploy.out).not.toContain('cannot determine resolved image');
+      expect(rawCalls().some((l) => l.includes('compose --profile rolling up --detach --no-build --force-recreate --no-deps api-rolling'))).toBe(true);
       writeFileSync(log, '');
       const pubPortRollback = run(['rollback'], {
         STUB_SERVICES: SPLIT,
@@ -4883,6 +4885,8 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         STUB_UNPRIV_PORT_START: '9091',
       });
       expect(pubPortRollback.status, pubPortRollback.out).toBe(0);
+      expect(pubPortRollback.out).not.toContain('cannot determine resolved image');
+      expect(rawCalls().some((l) => l.includes('compose --profile rolling up --detach --no-build --force-recreate --no-deps api-rolling'))).toBe(true);
 
       // 2. Port reservation: fail closed BEFORE db/migrate/Caddy/worker when either PORT or API_ROLLING_PORT is unreserved.
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
