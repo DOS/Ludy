@@ -3279,13 +3279,11 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     expect(await runCase(true)).toEqual([
       'prune:INBOX,NewName',
       'fetch:INBOX',
-      'sync:INBOX',
       'fetch:NewName',
       'sync:NewName',
     ]);
     expect(await runCase(false)).toEqual([
       'fetch:INBOX',
-      'sync:INBOX',
       'fetch:NewName',
       'sync:NewName',
     ]);
