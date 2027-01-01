@@ -701,7 +701,7 @@ export function MailLinkCrmMatchesList({
         const partyKey = `crm_party:${match.partyId}`;
         const partyLinked = existingLinkKeys.has(partyKey);
         const viaNames = match.matchedViaContactNames?.filter((name) => name.trim().length > 0) ?? [];
-        const hasEmail = match.email.trim().length > 0;
+        const hasEmail = typeof match.email === 'string' && match.email.trim().length > 0;
         return (
           <li
             key={match.partyId}
