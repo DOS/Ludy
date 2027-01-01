@@ -798,8 +798,16 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
     // Skip all optimization proposals and savings/reinvest math when sync data is stale or
     // live delivery objects are already paused, archived, ended, or have a pause change queued.
     if (isDeliveryActive && !syncStale) {
-      // Rule 1: Zero-result bleeder (requires VND currency + active conversion tracking)
-      if (isVndCurrency && campHasConversionTracking && results.eq(0) && spend.gte(maxZeroResultSpend) && spend.gt(0)) {
+      // Rule 1: Zero-result bleeder (requires VND currency + active conversion tracking; skip when
+      // positive attributed/platform revenue exists so CRM-won campaigns route to Rule 3 instead)
+      if (
+        isVndCurrency &&
+        campHasConversionTracking &&
+        results.eq(0) &&
+        !(campHasRevenue && revenue.gt(0)) &&
+        spend.gte(maxZeroResultSpend) &&
+        spend.gt(0)
+      ) {
         isZeroResultBleeder = true;
         isBleeder = true;
         campaignStatus = 'bleeder';

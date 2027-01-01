@@ -898,6 +898,165 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
       submitBlockedReason: 'cap_exceeded',
     });
   });
+
+  it('skips zero_result_bleeder when campaign has positive attributed revenue and routes low ROAS to Rule 3 (Refs #13504)', () => {
+    // 1. VND account with account-level conversion tracking unset (models resolvedKind === null
+    //    with CRM won-deal attributed revenue enabling campaign-level tracking), spend 300,000,
+    //    results 0, CRM revenue 50,000,000 (ROAS 166.67x) -> MUST NOT pause as zero_result_bleeder.
+    const unsetKindWithRevenue = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        hasConversionTracking: false,
+        campaigns: [
+          {
+            launchId: LAUNCH_BLEEDER,
+            externalObjectId: 'camp_crm_rev_unset_kind',
+            campaignName: 'CRM Won Deal Unset Result Kind',
+            currentDailyBudget: '300000',
+            hasManageableObject: true,
+            hasConversionTracking: true,
+            windowDays: [
+              {
+                day: '2026-12-25',
+                spend: '300000',
+                results: '0',
+                revenue: '50000000',
+                impressions: '4000',
+                clicks: '80',
+                reach: '3000',
+              },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    expect(unsetKindWithRevenue.proposals).toHaveLength(0);
+    expect(unsetKindWithRevenue.summary.bleederCount).toBe(0);
+    expect(unsetKindWithRevenue.campaigns[0]).toMatchObject({
+      status: 'healthy',
+      metrics: expect.objectContaining({
+        spend: '300000',
+        results: '0',
+        revenue: '50000000',
+        roas: '166.67',
+      }),
+    });
+
+    // 2. VND account with resolvedKind set, platform reporting results = '0', spend 300,000,
+    //    CRM revenue 50,000,000 -> MUST NOT propose pause_bleeder / zero_result_bleeder.
+    const setKindZeroPlatformResults = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        hasConversionTracking: true,
+        campaigns: [
+          {
+            launchId: LAUNCH_BLEEDER,
+            externalObjectId: 'camp_crm_rev_zero_results',
+            campaignName: 'CRM Won Deal Zero Platform Results',
+            currentDailyBudget: '300000',
+            hasManageableObject: true,
+            windowDays: [
+              {
+                day: '2026-12-25',
+                spend: '300000',
+                results: '0',
+                revenue: '50000000',
+                impressions: '4000',
+                clicks: '80',
+                reach: '3000',
+              },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    expect(setKindZeroPlatformResults.proposals).toHaveLength(0);
+    expect(setKindZeroPlatformResults.summary.bleederCount).toBe(0);
+    expect(setKindZeroPlatformResults.campaigns[0]).toMatchObject({
+      status: 'healthy',
+      metrics: expect.objectContaining({
+        spend: '300000',
+        results: '0',
+        revenue: '50000000',
+        roas: '166.67',
+      }),
+    });
+
+    // 3. Low-ROAS case (results = '0', spend 1,000,000, CRM revenue 100,000, ROAS 0.10x)
+    //    -> falls through to Rule 3 (roas_below_guardrail) rather than Rule 1 (zero_result_bleeder).
+    const lowRoasZeroResults = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        hasConversionTracking: true,
+        campaigns: [
+          {
+            launchId: LAUNCH_ROAS,
+            externalObjectId: 'camp_low_roas_zero_results',
+            campaignName: 'Low ROAS Zero Platform Results',
+            currentDailyBudget: '400000',
+            hasManageableObject: true,
+            windowDays: [
+              {
+                day: '2026-12-25',
+                spend: '1000000',
+                results: '0',
+                revenue: '100000',
+                impressions: '5000',
+                clicks: '60',
+                reach: '4000',
+              },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    expect(lowRoasZeroResults.proposals).toHaveLength(1);
+    expect(lowRoasZeroResults.proposals[0]).toMatchObject({
+      actionKind: 'lower_budget',
+      reasonCode: 'roas_below_guardrail',
+      proposedDailyBudget: '300000',
+      projectedDailyImpact: '100000',
+      metrics: expect.objectContaining({
+        results: '0',
+        revenue: '100000',
+        roas: '0.10',
+      }),
+    });
+
+    // 4. Explicit zero revenue (revenue: '0') with results = '0' still triggers Rule 1 (zero_result_bleeder).
+    const zeroRevZeroResults = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        hasConversionTracking: true,
+        campaigns: [
+          {
+            launchId: LAUNCH_BLEEDER,
+            externalObjectId: 'camp_zero_rev_zero_results',
+            campaignName: 'Zero Revenue Zero Results',
+            currentDailyBudget: '300000',
+            hasManageableObject: true,
+            windowDays: [
+              {
+                day: '2026-12-25',
+                spend: '300000',
+                results: '0',
+                revenue: '0',
+                impressions: '3000',
+                clicks: '20',
+                reach: '2500',
+              },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    expect(zeroRevZeroResults.proposals).toHaveLength(1);
+    expect(zeroRevZeroResults.proposals[0]).toMatchObject({
+      actionKind: 'pause_bleeder',
+      reasonCode: 'zero_result_bleeder',
+      proposedDailyBudget: '0',
+    });
+  });
 });
 
 describe('Uy Ads Optimization AI verifier & prompt fencing (#13467)', () => {
