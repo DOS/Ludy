@@ -3001,5 +3001,144 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       { dup_folder: 'Clients', dup_uid: '61', kept_folder: 'Projects', kept_uid: '51' },
       { dup_folder: 'Projects', dup_uid: '81', kept_folder: 'INBOX', kept_uid: '71' },
     ]);
+
+    // Case F: Inbound copy synced in custom folder first (UID 101), then INBOX arrives (UID 102) -> promotes to INBOX.
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('Projects', 101, '<custom-first-in@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('INBOX', 102, '<custom-first-in@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    const caseF = await withAdmin(async (c) => {
+      const m = (
+        await c.query<{ provider_folder_id: string; provider_uid: string }>(
+          `SELECT f.provider_folder_id, m.provider_uid
+           FROM ludy_mail.message m
+           JOIN ludy_mail.folder f ON f.org_id = m.org_id AND f.id = m.folder_id
+           WHERE m.org_id = $1 AND m.mailbox_id = $2 AND m.rfc_message_id = '<custom-first-in@example.com>'`,
+          [orgId, box.id],
+        )
+      ).rows;
+      const a = (
+        await c.query<{ dup_folder: string; dup_uid: string; kept_folder: string; kept_uid: string }>(
+          `SELECT df.provider_folder_id AS dup_folder, d.duplicate_uid::text AS dup_uid,
+                  kf.provider_folder_id AS kept_folder, d.kept_uid::text AS kept_uid
+           FROM ludy_mail.imap_duplicate_uid d
+           JOIN ludy_mail.folder df ON df.org_id = d.org_id AND df.id = d.folder_id
+           JOIN ludy_mail.folder kf ON kf.org_id = d.org_id AND kf.id = d.kept_folder_id
+           WHERE d.org_id = $1 AND d.mailbox_id = $2 AND d.duplicate_uid = 101`,
+          [orgId, box.id],
+        )
+      ).rows;
+      return { m, a };
+    });
+    expect(caseF.m).toEqual([{ provider_folder_id: 'INBOX', provider_uid: '102' }]);
+    expect(caseF.a).toEqual([{ dup_folder: 'Projects', dup_uid: '101', kept_folder: 'INBOX', kept_uid: '102' }]);
+
+    // Case G: Linked Sent email (imap-msg:<id>) deleted from Sent, then arrives in custom folder -> keeps thread & link.
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeOutbound('Sent', 111, '<sent-to-custom@example.com>', true)] },
+      { actor: sysActor, orgId },
+    );
+    const sentMoveDealId = randomUUID();
+    const sentMoveThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:Sent:7:111'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, sentMoveDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, deletedProviderUids: [{ providerFolderId: 'Sent', uid: 111 }] },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeOutbound('Projects', 112, '<sent-to-custom@example.com>', false)] },
+      { actor: sysActor, orgId },
+    );
+    const caseG = await withAdmin(async (c) =>
+      (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:Projects:7:112'`,
+          [orgId],
+        )
+      ).rows,
+    );
+    expect(caseG).toEqual([{ thread_id: sentMoveThreadId }]);
+
+    // Case H: IMAP custom folder rename OldName -> NewName prunes OldName before NewName syncs, preserving linked thread.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'OldName', name: 'OldName', kind: 'custom', sortOrder: 102, imapUidvalidity: 7 }],
+        messages: [makeInbound('OldName', 121, '<renamed-folder@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    const renameDealId = randomUUID();
+    const renameThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:OldName:7:121'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, renameDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        pruneMissingCustomFolders: true,
+        presentProviderFolderIds: ['INBOX', 'Sent', 'Projects', 'Clients', 'NewName'],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'NewName', name: 'NewName', kind: 'custom', sortOrder: 103, imapUidvalidity: 7 }],
+        messages: [makeInbound('NewName', 122, '<renamed-folder@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseH = await withAdmin(async (c) => {
+      const oldFolder = (
+        await c.query(`SELECT id FROM ludy_mail.folder WHERE org_id = $1 AND provider_folder_id = 'OldName'`, [orgId])
+      ).rows;
+      const msg = (
+        await c.query<{ thread_id: string; provider_folder_id: string }>(
+          `SELECT m.thread_id, f.provider_folder_id
+           FROM ludy_mail.message m
+           JOIN ludy_mail.folder f ON f.org_id = m.org_id AND f.id = m.folder_id
+           WHERE m.org_id = $1 AND m.provider_message_id = 'imap:NewName:7:122'`,
+          [orgId],
+        )
+      ).rows;
+      return { oldFolder, msg };
+    });
+    expect(caseH.oldFolder).toHaveLength(0);
+    expect(caseH.msg).toEqual([{ thread_id: renameThreadId, provider_folder_id: 'NewName' }]);
   });
 });

@@ -293,12 +293,42 @@ export const mailSyncApply = defineCommand({
       ...input.pendingDeletedProviderMessageIds,
     ]);
 
+    const rekeyMovedImapLinkedThread = async (row: {
+      thread_id: string;
+      rfc_message_id: string | null;
+      from_address: string | null;
+    }): Promise<void> => {
+      if (!row.rfc_message_id || !row.from_address) return;
+      const movedKey = imapMovedThreadKey(row.rfc_message_id, row.from_address);
+      await sql`
+        UPDATE ludy_mail.thread t
+        SET provider_thread_id = ${movedKey},
+            updated_at = ${ctx.now}
+        WHERE t.org_id = ${ctx.orgId}::uuid
+          AND t.mailbox_id = ${mailbox.id}::uuid
+          AND t.id = ${row.thread_id}::uuid
+          AND pg_catalog.left(t.provider_thread_id, 5) = 'imap:'
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_mail.message m
+            WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+          )
+          AND EXISTS (
+            SELECT 1 FROM ludy_mail.thread_link tl
+            WHERE tl.org_id = t.org_id AND tl.mailbox_id = t.mailbox_id AND tl.thread_id = t.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_mail.thread t2
+            WHERE t2.org_id = t.org_id AND t2.mailbox_id = t.mailbox_id AND t2.provider_thread_id = ${movedKey}
+          )`.execute(ctx.trx);
+    };
+
     const promoteKeptUidToAlias = async (args: {
       keptFolderId: string;
       keptUidStr: string;
       crossFolderOnly?: boolean;
+      excludeFolderIds?: ReadonlySet<string>;
     }): Promise<boolean> => {
-      const { keptFolderId, keptUidStr, crossFolderOnly = false } = args;
+      const { keptFolderId, keptUidStr, crossFolderOnly = false, excludeFolderIds } = args;
       const rawAliases = await ctx.trx
         .selectFrom('ludy_mail.imap_duplicate_uid')
         .select(['id', 'folder_id', 'duplicate_uid'])
@@ -311,6 +341,7 @@ export const mailSyncApply = defineCommand({
       const survivingAliases = rawAliases
         .filter((alias) => {
           if (crossFolderOnly && alias.folder_id === keptFolderId) return false;
+          if (excludeFolderIds?.has(alias.folder_id)) return false;
           const aliasPfid = folderProviderById.get(alias.folder_id);
           if (!aliasPfid) return false;
           return !deletedUidByFolder.get(aliasPfid)?.has(alias.duplicate_uid);
@@ -496,9 +527,12 @@ export const mailSyncApply = defineCommand({
           .where('mailbox_id', '=', mailbox.id)
           .where('folder_id', '=', upsertedFolder.id)
           .where('provider_uid', 'is not', null)
-          .returning('thread_id')
+          .returning(['thread_id', 'rfc_message_id', 'from_address'])
           .execute();
-        for (const row of dropped) affectedThreads.add(row.thread_id);
+        for (const row of dropped) {
+          affectedThreads.add(row.thread_id);
+          await rekeyMovedImapLinkedThread(row);
+        }
       }
     }
 
@@ -674,7 +708,10 @@ export const mailSyncApply = defineCommand({
 
       // Dedupe inbound IMAP copies of the same message across folders (e.g. Gmail IMAP labels or server rules
       // copying mail into a custom folder). Require matching sender and sent_at so a spoofed Message-ID cannot
-      // hide an unrelated email, and skip Spam/Trash so user spam/delete moves still apply (#13850).
+      // hide an unrelated email, and skip Spam/Trash so user spam/delete moves still apply. If the stored copy
+      // lives in a custom folder and the incoming copy lives in a system folder (e.g. INBOX/Archive), promote
+      // the row to the system folder and alias the old custom UID so Inbox never misses mail (#13850).
+      let matchedInboundSystemPromotion = false;
       if (
         !existingMsg &&
         msg.direction === 'inbound' &&
@@ -685,7 +722,16 @@ export const mailSyncApply = defineCommand({
       ) {
         const dupCandidates = await ctx.trx
           .selectFrom('ludy_mail.message')
-          .select(['id', 'folder_id', 'provider_uid'])
+          .select([
+            'id',
+            'thread_id',
+            'folder_id',
+            'status',
+            'sent_at',
+            'external_call_key',
+            'pii_erased_at',
+            'provider_uid',
+          ])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('direction', '=', 'inbound')
@@ -714,36 +760,46 @@ export const mailSyncApply = defineCommand({
             Number.isSafeInteger(msg.providerUid) &&
             msg.providerUid > 0
           ) {
-            await ctx.trx
-              .insertInto('ludy_mail.imap_duplicate_uid')
-              .values({
-                org_id: ctx.orgId,
-                mailbox_id: mailbox.id,
-                folder_id: primaryFolderId,
-                duplicate_uid: String(msg.providerUid),
-                kept_folder_id: kept.folder_id,
-                kept_uid: keptUidStr,
-                created_at: ctx.now,
-                updated_at: ctx.now,
-              })
-              .onConflict((oc) =>
-                oc.columns(['org_id', 'mailbox_id', 'folder_id', 'duplicate_uid']).doUpdateSet({
+            if (keptKind === 'custom' && primaryKind !== 'custom') {
+              existingMsg = kept;
+              matchedInboundSystemPromotion = true;
+            } else {
+              await ctx.trx
+                .insertInto('ludy_mail.imap_duplicate_uid')
+                .values({
+                  org_id: ctx.orgId,
+                  mailbox_id: mailbox.id,
+                  folder_id: primaryFolderId,
+                  duplicate_uid: String(msg.providerUid),
                   kept_folder_id: kept.folder_id,
                   kept_uid: keptUidStr,
+                  created_at: ctx.now,
                   updated_at: ctx.now,
-                }),
-              )
-              .execute();
-            continue;
+                })
+                .onConflict((oc) =>
+                  oc.columns(['org_id', 'mailbox_id', 'folder_id', 'duplicate_uid']).doUpdateSet({
+                    kept_folder_id: kept.folder_id,
+                    kept_uid: keptUidStr,
+                    updated_at: ctx.now,
+                  }),
+                )
+                .execute();
+              continue;
+            }
           }
         }
       }
 
-      // Resolve thread: first by existing custom-folder conversation when moving custom -> Sent so replies and
-      // thread_link rows stay on the same thread (#13850); then by provider_thread_id, emptied IMAP moved thread
-      // key, outbound sentHere, and RFC 5322 In-Reply-To / References match.
+      // Resolve thread: keep the existing conversation when promoting custom -> Sent (outbound) or
+      // custom -> system folder (inbound) so replies and thread_link rows stay intact (#13850);
+      // then check provider_thread_id, emptied IMAP moved thread key, outbound sentHere, and References.
+      const effectiveExistingKind = existingMsg ? folderKindById.get(existingMsg.folder_id) : undefined;
       let threadRow: { id: string } | undefined;
-      if (matchedByRfcMessageId && existingMsg && existingKind === 'custom' && primaryKind === 'sent') {
+      if (
+        existingMsg &&
+        ((matchedByRfcMessageId && effectiveExistingKind === 'custom' && primaryKind === 'sent') ||
+          matchedInboundSystemPromotion)
+      ) {
         threadRow = { id: existingMsg.thread_id };
       }
       if (!threadRow) {
@@ -764,12 +820,19 @@ export const mailSyncApply = defineCommand({
         (msg.providerThreadId.startsWith('imap:') || msg.providerThreadId.startsWith('imap-msg:'))
       ) {
         const movedKey = imapMovedThreadKey(msg.rfcMessageId, msg.fromAddress);
+        const candidateKeys = [movedKey];
+        if (msg.direction === 'outbound') {
+          const bareMsgId = msg.rfcMessageId.replace(/^<|>$/g, '');
+          if (bareMsgId.length > 0 && bareMsgId.length <= 240) {
+            candidateKeys.push(`imap-msg:${bareMsgId}`);
+          }
+        }
         threadRow = await ctx.trx
           .selectFrom('ludy_mail.thread')
           .select('id')
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
-          .where('provider_thread_id', '=', movedKey)
+          .where('provider_thread_id', 'in', candidateKeys)
           .where('message_count', '=', 0)
           .executeTakeFirst();
       }
@@ -921,18 +984,20 @@ export const mailSyncApply = defineCommand({
             .where('kept_uid', '=', existingMsg.provider_uid)
             .execute();
 
-          // When a custom folder synced a sent copy before Sent did, keep the row in Sent and alias the old
-          // custom UID so the next pass never bounces the message back to the custom folder (#13850).
+          // When a custom folder synced a copy before a system folder did (outbound custom -> Sent or inbound
+          // custom -> Inbox/Archive), keep the row in the system folder and alias the old custom UID so the
+          // next pass never bounces the message back to the custom folder (#13850).
           const oldProviderFolderId = folderProviderById.get(existingMsg.folder_id);
           const oldWasDeleted =
             oldProviderFolderId !== undefined &&
             deletedUidByFolder.get(oldProviderFolderId)?.has(existingMsg.provider_uid) === true;
           const oldUidNum = Number(existingMsg.provider_uid);
           if (
-            matchedByRfcMessageId &&
-            existingMsg.status === 'sent' &&
-            existingKind === 'custom' &&
-            primaryKind === 'sent' &&
+            ((matchedByRfcMessageId &&
+              existingMsg.status === 'sent' &&
+              existingKind === 'custom' &&
+              primaryKind === 'sent') ||
+              matchedInboundSystemPromotion) &&
             !oldWasDeleted &&
             Number.isSafeInteger(oldUidNum) &&
             oldUidNum > 0 &&
@@ -1193,37 +1258,12 @@ export const mailSyncApply = defineCommand({
         affectedThreads.add(row.thread_id);
         markPruneCandidate(row.thread_id, row.folder_id);
         pruneCustomIfAllGoneThreads.add(row.thread_id);
-        // When deleting the last message of an IMAP thread that carries CRM/task links, store a non-PII
-        // deterministic hash key in provider_thread_id so a moved copy arriving in another folder re-attaches
-        // to the preserved linked thread (#13850).
-        if (row.rfc_message_id && row.from_address) {
-          const movedKey = imapMovedThreadKey(row.rfc_message_id, row.from_address);
-          await sql`
-            UPDATE ludy_mail.thread t
-            SET provider_thread_id = ${movedKey},
-                updated_at = ${ctx.now}
-            WHERE t.org_id = ${ctx.orgId}::uuid
-              AND t.mailbox_id = ${mailbox.id}::uuid
-              AND t.id = ${row.thread_id}::uuid
-              AND pg_catalog.left(t.provider_thread_id, 5) = 'imap:'
-              AND NOT EXISTS (
-                SELECT 1 FROM ludy_mail.message m
-                WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
-              )
-              AND EXISTS (
-                SELECT 1 FROM ludy_mail.thread_link tl
-                WHERE tl.org_id = t.org_id AND tl.mailbox_id = t.mailbox_id AND tl.thread_id = t.id
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM ludy_mail.thread t2
-                WHERE t2.org_id = t.org_id AND t2.mailbox_id = t.mailbox_id AND t2.provider_thread_id = ${movedKey}
-              )`.execute(ctx.trx);
-        }
+        await rekeyMovedImapLinkedThread(row);
       }
     }
 
     // Remove custom folders (and their non-draft/non-in-flight messages) that disappeared from a complete
-    // provider folder listing, e.g. a folder deleted in Outlook (#13850).
+    // provider folder listing, e.g. a folder deleted or renamed in Outlook or IMAP (#13850).
     let prunedFolderCount = 0;
     if (input.pruneMissingCustomFolders === true && input.presentProviderFolderIds.length > 0) {
       const keepProviderIds = new Set<string>(input.presentProviderFolderIds);
@@ -1241,19 +1281,51 @@ export const mailSyncApply = defineCommand({
         .execute();
       if (missingFolders.length > 0) {
         const missingFolderIds = missingFolders.map((f) => f.id);
+        const missingFolderIdSet = new Set(missingFolderIds);
+        // Promote kept messages that still have a surviving alias in a non-missing folder before deleting
+        // the missing folder's rows, so renamed/deleted folders never lose surviving copies or PDPL flags.
+        const crossFolderKept = await ctx.trx
+          .selectFrom('ludy_mail.imap_duplicate_uid')
+          .select(['kept_folder_id', 'kept_uid'])
+          .distinct()
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('kept_folder_id', 'in', missingFolderIds)
+          .where('folder_id', 'not in', missingFolderIds)
+          .execute();
+        for (const kept of crossFolderKept) {
+          await promoteKeptUidToAlias({
+            keptFolderId: kept.kept_folder_id,
+            keptUidStr: kept.kept_uid,
+            crossFolderOnly: true,
+            excludeFolderIds: missingFolderIdSet,
+          });
+        }
+        await ctx.trx
+          .deleteFrom('ludy_mail.imap_duplicate_uid')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where((eb) =>
+            eb.or([
+              eb('folder_id', 'in', missingFolderIds),
+              eb('kept_folder_id', 'in', missingFolderIds),
+            ]),
+          )
+          .execute();
         const removedFromFolders = await ctx.trx
           .deleteFrom('ludy_mail.message')
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('folder_id', 'in', missingFolderIds)
           .where('status', 'not in', ['draft', 'queued', 'sending', 'ambiguous'])
-          .returning(['thread_id', 'folder_id'])
+          .returning(['thread_id', 'folder_id', 'rfc_message_id', 'from_address'])
           .execute();
         deleted += removedFromFolders.length;
         for (const row of removedFromFolders) {
           affectedThreads.add(row.thread_id);
           markPruneCandidate(row.thread_id, row.folder_id);
           pruneCustomIfAllGoneThreads.add(row.thread_id);
+          await rekeyMovedImapLinkedThread(row);
         }
         await sql`
           DELETE FROM ludy_mail.thread_folder tf

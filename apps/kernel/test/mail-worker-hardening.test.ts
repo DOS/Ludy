@@ -3163,4 +3163,129 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
 
     expect(synced).toEqual(['INBOX', 'BadSearch', 'BadOverflow', 'BadTimeout', 'BadClosed', 'BadReset', 'GoodAfter']);
   });
+
+  it('prunes missing IMAP custom folders before syncing remaining folders only when listing is complete (#13850)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'inbox@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+
+    const runCase = async (foldersComplete: boolean) => {
+      const events: string[] = [];
+      const runtime = {
+        async appOn() {
+          return true;
+        },
+        async query(name: string) {
+          if (name === 'mail.mailbox.worker_context') {
+            return {
+              mailboxId: MAILBOX_ID,
+              scope: 'private',
+              ownerUserId: null,
+              provider: 'imap_smtp',
+              emailAddress: 'inbox@example.com',
+              status: 'active',
+              syncCursor: null,
+              lastSyncedAt: null,
+              imapHost: 'imap.example.com',
+              imapPort: 993,
+              smtpHost: 'smtp.example.com',
+              smtpPort: 587,
+              credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64'), tokenExpiresAt: null },
+            } satisfies MailMailboxWorkerContextView;
+          }
+          if (name === 'mail.sync.imap_state') {
+            return {
+              folders: [
+                {
+                  folderId: '00000000-0000-4000-8000-000000000011',
+                  providerFolderId: 'INBOX',
+                  kind: 'inbox',
+                  imapUidvalidity: 1,
+                  imapUidnext: 2,
+                  imapHighestmodseq: null,
+                  knownUids: [],
+                },
+                {
+                  folderId: '00000000-0000-4000-8000-000000000012',
+                  providerFolderId: 'OldName',
+                  kind: 'custom',
+                  imapUidvalidity: 1,
+                  imapUidnext: 2,
+                  imapHighestmodseq: null,
+                  knownUids: [],
+                },
+              ],
+            } satisfies MailSyncImapStateView;
+          }
+          throw new Error(`unexpected query ${name}`);
+        },
+        async execute(name: string, input: MailSyncApplyInput) {
+          expect(name).toBe('mail.sync.apply');
+          const parsed = zMailSyncApplyInput.parse(input);
+          if (parsed.pruneMissingCustomFolders) {
+            events.push(`prune:${parsed.presentProviderFolderIds.join(',')}`);
+          } else {
+            events.push(`sync:${parsed.folders.map((f) => f.providerFolderId).join(',')}`);
+          }
+          return { mailboxId: MAILBOX_ID, upserted: 0, deleted: 0, flagUpdated: 0 };
+        },
+      } as unknown as Runtime;
+
+      await runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: makeExtractStub(),
+          broker,
+          mailProviders: {
+            sandbox: new LudyMailSandboxConnector(),
+            imapSmtp: {
+              provider: 'imap_smtp' as const,
+              async verifyAndListFoldersDetailed() {
+                return {
+                  folders: [
+                    { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+                    { providerFolderId: 'NewName', name: 'NewName', kind: 'custom' as const, sortOrder: 100 },
+                  ],
+                  foldersComplete,
+                };
+              },
+              async syncFolder(_cfg: unknown, _sec: unknown, folderName: string) {
+                events.push(`fetch:${folderName}`);
+                return {
+                  state: { providerFolderId: folderName, uidvalidity: 1, uidnext: 2, highestmodseq: null, uidvalidityReset: false },
+                  upserts: [],
+                  deletedUids: [],
+                  flagUpdates: [],
+                  nextFlagSweepOffset: 0,
+                  nextCondstoreAfterUid: 0,
+                  nextCondstoreTargetModseq: null,
+                  hasMore: false,
+                };
+              },
+            } as unknown as LudyMailImapSmtpConnector,
+          },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+      );
+      return events;
+    };
+
+    expect(await runCase(true)).toEqual([
+      'prune:INBOX,NewName',
+      'fetch:INBOX',
+      'sync:INBOX',
+      'fetch:NewName',
+      'sync:NewName',
+    ]);
+    expect(await runCase(false)).toEqual([
+      'fetch:INBOX',
+      'sync:INBOX',
+      'fetch:NewName',
+      'sync:NewName',
+    ]);
+  });
 });

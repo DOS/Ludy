@@ -1676,6 +1676,40 @@ describe('@ludy/mail webmail connectors', () => {
     ]);
   });
 
+  it('reports foldersComplete accurately from verifyAndListFoldersDetailed (#13850)', async () => {
+    const runDetailed = async (lines: string[]) => {
+      const { socket } = createMockImapSocket((line, emit) => {
+        const [tag = '', cmd = ''] = line.split(' ');
+        if (cmd === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1\r\n${tag} OK\r\n`);
+        else if (cmd === 'LOGIN') emit(`${tag} OK\r\n`);
+        else if (cmd === 'LIST') {
+          emit(`${lines.map((row) => `* LIST ${row}\r\n`).join('')}${tag} OK\r\n`);
+        }
+      });
+      const connector = new LudyMailImapSmtpConnector({ connectFn: (async () => socket) as never, timeoutMs: 2000 });
+      return connector.verifyAndListFoldersDetailed(
+        { imapHost: 'imap.example.com', imapPort: 993, smtpHost: 'smtp.example.com', smtpPort: 587 },
+        { kind: 'imap_smtp', username: 'u@example.com', password: 'pw' },
+      );
+    };
+
+    const complete = await runDetailed([
+      '(\\HasNoChildren) "/" INBOX',
+      '(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"',
+      '(\\HasNoChildren) "/" "Projects/Alpha"',
+    ]);
+    expect(complete.foldersComplete).toBe(true);
+
+    const malformed = await runDetailed([
+      '(\\HasNoChildren) "/" INBOX',
+      'UNPARSEABLE GARBAGE LINE',
+    ]);
+    expect(malformed.foldersComplete).toBe(false);
+
+    const noInbox = await runDetailed(['(\\HasNoChildren) "/" "Projects/Alpha"']);
+    expect(noInbox.foldersComplete).toBe(false);
+  });
+
   it('maps unauthorized_client and invalid_grant to 401 while keeping invalid_client and AADSTS700016 at 503 on OAuth refresh (#14073)', async () => {
     const makeRefreshMock = (status: number, body: Record<string, unknown>) =>
       (async () => ({

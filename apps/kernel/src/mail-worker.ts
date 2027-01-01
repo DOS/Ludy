@@ -1076,8 +1076,15 @@ async function syncSingleMailbox(
     );
 
     let discovered: Awaited<ReturnType<LudyMailImapSmtpConnector['verifyAndListFolders']>>;
+    let foldersComplete = false;
     try {
-      discovered = await deps.mailProviders.imapSmtp.verifyAndListFolders(imapConfig, imapSecret);
+      if (typeof deps.mailProviders.imapSmtp.verifyAndListFoldersDetailed === 'function') {
+        const listed = await deps.mailProviders.imapSmtp.verifyAndListFoldersDetailed(imapConfig, imapSecret);
+        discovered = listed.folders;
+        foldersComplete = listed.foldersComplete;
+      } else {
+        discovered = await deps.mailProviders.imapSmtp.verifyAndListFolders(imapConfig, imapSecret);
+      }
     } catch (error) {
       if (isPermanentAuthError(error)) {
         await deps.runtime.execute(
@@ -1092,6 +1099,30 @@ async function syncSingleMailbox(
 
     const discoveredById = new Map(discovered.map((f) => [f.providerFolderId, f]));
     const stateByProviderId = new Map(stateView.folders.map((f) => [f.providerFolderId, f]));
+
+    // Prune deleted or renamed IMAP custom folders BEFORE syncing the remaining folders so a renamed folder B
+    // does not alias its messages onto stale rows from dead folder A (#13850).
+    if (
+      foldersComplete &&
+      discovered.length > 0 &&
+      discovered.length <= 500 &&
+      stateView.folders.some((f) => f.kind === 'custom' && !discoveredById.has(f.providerFolderId))
+    ) {
+      await deps.runtime.execute(
+        'mail.sync.apply',
+        {
+          mailboxId,
+          folders: [],
+          messages: [],
+          deletedProviderMessageIds: [],
+          deletedProviderUids: [],
+          flagUpdates: [],
+          pruneMissingCustomFolders: true,
+          presentProviderFolderIds: discovered.map((f) => f.providerFolderId),
+        },
+        { actor: SYSTEM_SYNC_ACTOR, orgId },
+      );
+    }
     // Always sync discovered IMAP system folders first (merging any saved UID/MODSEQ state), ignoring
     // synthetic local-only folders that do not exist on the IMAP server. User folders (kind: 'custom')
     // are synced in bounded rotating batches after system folders so the Inbox stays on time (#13850).
