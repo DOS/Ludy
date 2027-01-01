@@ -30,6 +30,7 @@ const REFS_TAG_RE = /\s*\(Refs?\s+#\d+(?:\s*,\s*#\d+)*\)/gi;
 const CONVENTIONAL_RE = /^([a-z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/i;
 const REVERT_QUOTED_RE = /^revert\s+"(.+)"\s*(?:\(#\d+\))?\s*$/i;
 const REVERT_COLON_RE = /^revert(?:\([^)]*\))?:\s*(.+)$/i;
+const REAPPLY_QUOTED_RE = /^reapply\s+"(.+)"\s*(?:\(#\d+\))?\s*$/i;
 const BULLET_RE = /^\s*[-*+]\s+(.+)$/;
 
 const EMPTY_PLACEHOLDERS = new Set([
@@ -311,6 +312,12 @@ function unwrapRevert(raw) {
   let depth = 0;
 
   while (depth < 8) {
+    const reapply = REAPPLY_QUOTED_RE.exec(current);
+    if (reapply) {
+      depth += 2;
+      current = reapply[1].replaceAll('\\"', '"').replace(/\s+/g, ' ').trim();
+      continue;
+    }
     const quoted = REVERT_QUOTED_RE.exec(current);
     if (quoted) {
       depth += 1;
@@ -381,14 +388,13 @@ export function resolveRevertState(entries) {
     } else {
       const targetPr = extractPrNumber(target);
       if (existing) {
-        existing.parity = (existing.parity + depth) % 2;
+        existing.parity = depth % 2;
         if (targetPr !== null) existing.prs.add(targetPr);
       } else {
         // Standalone revert whose original is outside this range: track it as reverted (odd parity) or reland (even).
         const prs = new Set();
         if (targetPr !== null) prs.add(targetPr);
-        const reland = depth % 2 === 0;
-        stateByKey.set(key, { entry: reland ? target : trimmed, parity: reland ? 0 : 1, prs });
+        stateByKey.set(key, { entry: target, parity: depth % 2, prs });
       }
     }
   }
@@ -411,10 +417,10 @@ export function resolveRevertState(entries) {
     const { depth, target } = unwrapRevert(trimmed);
     const key = normalizeForRevertMatch(target);
     if (!activeKeys.has(key) || emittedKeys.has(key)) continue;
-    // Skip raw odd-depth revert entries; emit the active original (or relanded target).
+    // Skip raw odd-depth revert entries; emit the tracked original entry so PR numbers stay intact.
     if (depth % 2 === 1) continue;
     emittedKeys.add(key);
-    activeEntries.push(depth === 0 ? trimmed : target);
+    activeEntries.push(stateByKey.get(key)?.entry ?? target);
   }
 
   return { activeEntries, revertedPrs };
@@ -861,9 +867,11 @@ export function parseWhatsNewEntries(source) {
  */
 export function findWhatsNewEntry(entries, tag) {
   const bare = tag.startsWith('v') ? tag.slice(1) : tag;
+  const prefixed = `v${bare}`;
   return (
     entries.find((entry) => entry.id === tag || entry.version === tag) ??
     entries.find((entry) => entry.id === bare || entry.version === bare) ??
+    entries.find((entry) => entry.id === prefixed || entry.version === prefixed) ??
     null
   );
 }

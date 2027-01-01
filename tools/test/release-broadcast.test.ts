@@ -107,6 +107,14 @@ describe('release-broadcast filtering and classification', () => {
       ]),
     ).toEqual(['feat(crm): relanded feature (#14030)']);
 
+    expect(
+      filterRevertPairs([
+        'Reapply "fix(finance): restored fix" (#14035)',
+        'Revert "fix(finance): restored fix" (#14034)',
+        'fix(finance): restored fix (#14033)',
+      ]),
+    ).toEqual(['fix(finance): restored fix (#14033)']);
+
     const groups = collectReleaseEntries({
       releaseNotesMarkdown: [
         '- Thêm biểu ngữ thử nghiệm. (#14010)',
