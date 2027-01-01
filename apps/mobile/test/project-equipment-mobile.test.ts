@@ -1784,7 +1784,7 @@ describe('persistent offline equipment queue, single-flight FIFO flush, and priv
     );
     expect(edited.ok).toBe(true);
     if (edited.ok) {
-      expect(edited.draft.checkedOutAt).toBe(expectedCaptureIso);
+      expect(edited.draft?.checkedOutAt).toBe(expectedCaptureIso);
     }
 
     // Ambiguous online fallback omits checkedOutAt so server idempotency hash stays identical.
@@ -1865,6 +1865,7 @@ describe('persistent offline equipment queue, single-flight FIFO flush, and priv
       checkout: makeCheckout({ id: input.idempotencyKey ?? TEST_CHECKOUT_ID }),
       asset: makeAsset({ status: 'checked_out' }),
       summary: makeSummary(),
+      expenseId: null,
     }));
     const client = makeMockClient({
       equipmentCheckouts: {
