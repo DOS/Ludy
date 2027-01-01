@@ -650,7 +650,7 @@ function OffboardingExpensesCommissionBadges({
           })}
         </Badge>
       )}
-      {offboarding.cert03MissingTaxCodeCount > 0 || offboarding.d02NeedsInsuranceNoCount > 0 ? (
+      {!pack.isGlobalPack && (offboarding.cert03MissingTaxCodeCount > 0 || offboarding.d02NeedsInsuranceNoCount > 0) ? (
         <Badge variant="warning" className="tabular-nums">
           {t('offboardingExpensesCommission.statutoryGapsBadge', {
             cert03: String(offboarding.cert03MissingTaxCodeCount),

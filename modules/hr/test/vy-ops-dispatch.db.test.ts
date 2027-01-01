@@ -4622,10 +4622,39 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     );
     const usdEmp1 = randomUUID();
     const usdEmp2 = randomUUID();
+    const usdLeaver = randomUUID();
+    const usdRunId = randomUUID();
     await adminPool.query(
-      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
-       VALUES ($1, $2, $4, 'USD Staff 1', 'active', $5), ($1, $3, $4, 'USD Staff 2', 'active', $5)`,
-      [otherOrgId, usdEmp1, usdEmp2, otherEntityId, otherOwner],
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, ended_on, created_by)
+       VALUES
+         ($1, $2, $5, 'USD Staff 1', 'active', NULL, $6),
+         ($1, $3, $5, 'USD Staff 2', 'active', NULL, $6),
+         ($1, $4, $5, 'USD Leaver', 'ended', '2026-10-15'::date, $6)`,
+      [otherOrgId, usdEmp1, usdEmp2, usdLeaver, otherEntityId, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, created_by)
+       VALUES ($1, $2, $3, $4, '2025-01-01'::date, 'indefinite', 'I', 3000.00, $5)`,
+      [otherOrgId, randomUUID(), otherEntityId, usdLeaver, otherOwner],
+    );
+    // Record full annual leave taken so unused leave is 0 and global severance stays 0 (no VN severance / D02 / 03/TNCN blockers).
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_leave_entry
+         (org_id, id, legal_entity_id, employee_id, month, kind, days, approved, created_by)
+       VALUES ($1, $2, $3, $4, '2026-10', 'annual_leave', 12, true, $5)`,
+      [otherOrgId, randomUUID(), otherEntityId, usdLeaver, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, created_by)
+       VALUES ($1, $2, $3, $4, 'draft', 22, $5)`,
+      [otherOrgId, usdRunId, otherEntityId, month, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, id, legal_entity_id, run_id, employee_id, kind, status, gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost, inputs, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'pay', 'calculated', 3000.00, 0, 0, 0, 3000.00, 0, 3000.00, 3000.00, '{}'::jsonb, $6)`,
+      [otherOrgId, randomUUID(), otherEntityId, usdRunId, usdLeaver, otherOwner],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.staff_expense_claim
@@ -4641,7 +4670,18 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       { actor: asUser(otherOwner), orgId: otherOrgId, idempotencyKey: `hr-vy-oec-usd-${randomUUID().slice(0, 8)}` },
     );
     if (resUsd.pack.kind === 'offboarding_expenses_and_commission_pack') {
+      expect(resUsd.pack.isGlobalPack).toBe(true);
       expect(resUsd.pack.currency).toBe('USD');
+      expect(resUsd.pack.offboarding.employeeCount).toBe(1);
+      expect(resUsd.pack.offboarding.readyCount).toBe(1);
+      expect(resUsd.pack.offboarding.blockedCount).toBe(0);
+      expect(resUsd.pack.offboarding.unsyncedSettlementCount).toBe(0);
+      expect(resUsd.pack.offboarding.cert03IssuedCount).toBe(0);
+      expect(resUsd.pack.offboarding.cert03EligibleCount).toBe(0);
+      expect(resUsd.pack.offboarding.cert03MissingTaxCodeCount).toBe(0);
+      expect(resUsd.pack.offboarding.d02ReadyCount).toBe(0);
+      expect(resUsd.pack.offboarding.d02NeedsInsuranceNoCount).toBe(0);
+      expect(resUsd.pack.offboarding.d02ReportedCount).toBe(0);
       expect(resUsd.pack.staffExpenses.buckets.submitted.amount).toBe('19.75');
       expect(resUsd.pack.staffExpenses.missingVatAboveThresholdCount).toBe(0);
     }

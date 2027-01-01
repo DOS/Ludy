@@ -4390,6 +4390,9 @@ async function buildOffboardingExpensesCommissionPack(
 
     const currentMonth = asOf.slice(0, 7);
     const settlementToday = month < currentMonth ? monthEnd(month) : asOf;
+    const settlementMinorUnits = payrollCurrencyMinorUnits(currency);
+    const fmtSettlement = (v: ReturnType<typeof money>) =>
+      settlementMinorUnits > 0 ? formatPayrollAmount(v, settlementMinorUnits) : toMoney(v);
     let pendingExitJourneyItemsCount = 0;
     let unsyncedSettlementCount = 0;
     // Reuse classifyCert03Readiness, classifyD02DecreaseReadiness, deriveOffboardingBlockers,
@@ -4404,6 +4407,8 @@ async function buildOffboardingExpensesCommissionPack(
         today: settlementToday,
         allowEndBeforeStartFallback: true,
         settlementTasks: settlementTasksByEmp.get(emp.id) ?? [],
+        localizationPack: isGlobalPack ? 'global' : 'vn',
+        minorUnits: settlementMinorUnits,
       });
       const targetMonth = endedOn.slice(0, 7);
       const payLine = payLineByEmpMonth.get(`${emp.id}:${targetMonth}`) ?? null;
@@ -4411,8 +4416,8 @@ async function buildOffboardingExpensesCommissionPack(
       let syncedSeveranceAmount = '0';
       if (payLine) {
         const parsedInputs = safeParsePayrollInputs(payLine.inputs);
-        syncedLeaveAmount = toMoney(money(parsedInputs.offboardingLeavePayout ?? '0'));
-        syncedSeveranceAmount = toMoney(money(parsedInputs.offboardingSeverance ?? '0'));
+        syncedLeaveAmount = fmtSettlement(money(parsedInputs.offboardingLeavePayout ?? '0'));
+        syncedSeveranceAmount = fmtSettlement(money(parsedInputs.offboardingSeverance ?? '0'));
       }
       const leaveEstDec = money(settlement.estimatedLeavePayoutAmount);
       const sevEstDec = money(settlement.severanceAmount);
@@ -4429,19 +4434,23 @@ async function buildOffboardingExpensesCommissionPack(
       const pendingAttendanceCorrectionsCount = corrByEmp.get(emp.id) ?? 0;
       const unconfirmedTimesheetsCount = unconfirmedTimesheetCounts.get(emp.id) ?? 0;
       const openSalaryAdvancesCount = openAdvancesByEmp.get(emp.id)?.count ?? 0;
-      const cert03Readiness = classifyCert03Readiness({
-        certificate03Issued: pitIssuedByEmp.has(emp.id),
-        hasTaxCode: emp.has_tax_code === true,
-        hasNationalId: emp.has_national_id === true,
-      });
-      const d02DecreaseReadiness = classifyD02DecreaseReadiness({
-        hasInsuranceNumber: emp.has_insurance_number === true,
-        employeeStatus: emp.status,
-        endedOn,
-        month,
-        d02DecreaseListed: d02DecreaseListedIds.has(emp.id),
-        c12Confirmed,
-      });
+      const cert03Readiness = isGlobalPack
+        ? 'issued'
+        : classifyCert03Readiness({
+            certificate03Issued: pitIssuedByEmp.has(emp.id),
+            hasTaxCode: emp.has_tax_code === true,
+            hasNationalId: emp.has_national_id === true,
+          });
+      const d02DecreaseReadiness = isGlobalPack
+        ? 'reported'
+        : classifyD02DecreaseReadiness({
+            hasInsuranceNumber: emp.has_insurance_number === true,
+            employeeStatus: emp.status,
+            endedOn,
+            month,
+            d02DecreaseListed: d02DecreaseListedIds.has(emp.id),
+            c12Confirmed,
+          });
       const blockers = deriveOffboardingBlockers({
         unreturnedAssetsCount,
         pendingTasksCount: pendingTasksCount + pendingJourneyCount,
@@ -4454,7 +4463,7 @@ async function buildOffboardingExpensesCommissionPack(
         leavePayoutEstimate: settlement.estimatedLeavePayoutAmount,
         severanceEstimate: settlement.severanceAmount,
         settlementSynced,
-      });
+      }).filter((code) => !isGlobalPack || (code !== 'missing_tax_code' && code !== 'missing_insurance_no'));
       if (blockers.includes('settlement_not_synced')) {
         unsyncedSettlementCount += 1;
       }
@@ -4521,12 +4530,12 @@ async function buildOffboardingExpensesCommissionPack(
       unconfirmedTimesheetsCount: agg.totals.unconfirmedTimesheetsCount,
       openSalaryAdvancesCount: agg.totals.openSalaryAdvancesCount,
       unsyncedSettlementCount,
-      cert03IssuedCount: agg.totals.cert03IssuedCount,
-      cert03EligibleCount: agg.totals.cert03EligibleCount,
-      cert03MissingTaxCodeCount: agg.totals.cert03MissingTaxCodeCount,
-      d02ReadyCount: agg.totals.d02ReadyCount,
-      d02NeedsInsuranceNoCount: agg.totals.d02NeedsInsuranceNoCount,
-      d02ReportedCount: agg.totals.d02ReportedCount,
+      cert03IssuedCount: isGlobalPack ? 0 : agg.totals.cert03IssuedCount,
+      cert03EligibleCount: isGlobalPack ? 0 : agg.totals.cert03EligibleCount,
+      cert03MissingTaxCodeCount: isGlobalPack ? 0 : agg.totals.cert03MissingTaxCodeCount,
+      d02ReadyCount: isGlobalPack ? 0 : agg.totals.d02ReadyCount,
+      d02NeedsInsuranceNoCount: isGlobalPack ? 0 : agg.totals.d02NeedsInsuranceNoCount,
+      d02ReportedCount: isGlobalPack ? 0 : agg.totals.d02ReportedCount,
     };
   }
 
