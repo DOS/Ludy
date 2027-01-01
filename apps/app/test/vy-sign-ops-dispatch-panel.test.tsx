@@ -93,6 +93,7 @@ vi.mock('../src/lib/api.ts', async () => {
                       'bulk_velocity_and_deposit_health_pack',
                       'dossier_readiness_and_playbook_pack',
                       'approvals_redlines_and_kyc_pack',
+                      'ca_webhooks_and_turnaround_health_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -257,6 +258,7 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
     expect(container.querySelector('[data-testid="vy-sign-ops-pack-bulk_velocity_and_deposit_health_pack"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-sign-ops-pack-dossier_readiness_and_playbook_pack"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-sign-ops-pack-approvals_redlines_and_kyc_pack"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-sign-ops-pack-ca_webhooks_and_turnaround_health_pack"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-sign-ops-result"]')).not.toBeNull();
     expect(announcement.textContent).toContain(truncatedInstallmentsResult.summaryVi);
     expect(announcement.textContent).toContain('lược bỏ');
@@ -462,6 +464,143 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
     expect(container.textContent).toContain('KYC lệch');
     expect(container.textContent).toContain('Duyệt nội bộ kẹt >48h');
     expect(container.textContent).toContain('48-72 giờ');
+    expect(container.textContent).not.toContain('Hỏi ');
+  });
+
+  it('renders mobile-safe CA/webhook health flag badges with windowDays=30 for Pack #8 (#14301)', async () => {
+    const caWebhookResult: SignVyOpsDispatchResult = {
+      kind: 'ca_webhooks_and_turnaround_health_pack',
+      asOf: '2026-12-30',
+      pack: {
+        kind: 'ca_webhooks_and_turnaround_health_pack',
+        windowDays: 30,
+        ca: {
+          liveCaEnabled: false,
+          connections: {
+            totalCount: 2,
+            activeCount: 2,
+            disabledCount: 0,
+            sandboxCount: 1,
+            liveProviderCount: 1,
+            liveCaGatedCount: 1,
+            testedWorksCount: 1,
+            failingTestCount: 1,
+            untestedCount: 0,
+            byProvider: { sandbox: 1, vnpt_smartca: 1, viettel_mysign: 0, misa_wesign: 0 },
+            testStateCounts: {
+              works: 1,
+              wrong_credentials: 1,
+              api_not_enabled: 0,
+              ip_not_allowed: 0,
+              unreachable: 0,
+              signing_needs_person: 0,
+              usb_token_unsupported: 0,
+            },
+          },
+          requests: {
+            pendingCount: 1,
+            stalledOver48hCount: 1,
+            signedCount: 2,
+            rejectedCount: 0,
+            expiredCount: 0,
+            failedCount: 1,
+            maxPendingHours: 60,
+            truncated: false,
+          },
+        },
+        webhooks: {
+          totalEndpointsCount: 1,
+          enabledEndpointsCount: 1,
+          disabledEndpointsCount: 0,
+          pausedFailingEndpointsCount: 0,
+          endpointsWithFailuresCount: 1,
+          maxConsecutiveFailures: 2,
+          sampledDeliveriesCount: 3,
+          queuedCount: 0,
+          sentCount: 1,
+          failedCount: 2,
+          droppedCount: 0,
+          failureRatePct: '66.7',
+          httpStatusBuckets: { s4xx: 0, s429: 1, s5xx: 1, otherOrNetwork: 0 },
+          deliveriesTruncated: false,
+        },
+        turnaround: {
+          window30d: {
+            windowDays: 30,
+            sentCount: 4,
+            completedCount: 2,
+            inProgressCount: 2,
+            declinedCount: 0,
+            expiredCount: 0,
+            completionRatePct: '50.0',
+            medianTurnaroundHours: '12.0',
+            avgTurnaroundHours: '14.5',
+            truncated: false,
+          },
+          window90d: {
+            windowDays: 90,
+            sentCount: 6,
+            completedCount: 4,
+            inProgressCount: 2,
+            declinedCount: 0,
+            expiredCount: 0,
+            completionRatePct: '66.7',
+            medianTurnaroundHours: '16.0',
+            avgTurnaroundHours: '18.0',
+            truncated: false,
+          },
+          stuckViewed48hCount: 1,
+        },
+        healthFlags: ['ca_live_gated', 'ca_test_failing', 'webhook_http_429', 'webhook_http_5xx'],
+        truncated: false,
+      },
+      draftTasks: [],
+      stagedTaskIds: [],
+      summaryVi: 'CA, webhook & tốc độ ký (30 ngày): CA 2/2 hoạt động.',
+      summaryEn: 'CA, webhooks & turnaround (30d): CA 2/2 active.',
+      rationale: null,
+      ai: 'off',
+      fallback: false,
+      tainted: false,
+      requiresHumanApproval: true,
+      autoSent: 0,
+      autoSigned: 0,
+      tokensMinted: 0,
+    };
+
+    mockState.dispatchHandler.mockResolvedValueOnce(caWebhookResult);
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VySignOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector('[data-testid="vy-sign-ops-pack-ca_webhooks_and_turnaround_health_pack"]')!;
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-sign-ops-run-selected"]')!);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls[0]).toMatchObject({
+      kind: 'ca_webhooks_and_turnaround_health_pack',
+      windowDays: 30,
+    });
+    expect(container.textContent).toContain('CA công khai chờ pháp lý (#62)');
+    expect(container.textContent).toContain('Webhook HTTP 429');
+    expect(container.textContent).toContain('Webhook HTTP 5xx');
     expect(container.textContent).not.toContain('Hỏi ');
   });
 });

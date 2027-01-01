@@ -511,7 +511,7 @@ suite('sign.vy_ops.dispatch approvals_redlines_and_kyc_pack DB integration (#142
       {},
       { actor: browser(ownerA), orgId: orgA },
     );
-    expect(readiness.supportedPacks).toHaveLength(7);
+    expect(readiness.supportedPacks).toHaveLength(8);
     expect(readiness.supportedPacks).toContain('approvals_redlines_and_kyc_pack');
 
     // Omitted windowDays defaults to 30 for Pack #7.

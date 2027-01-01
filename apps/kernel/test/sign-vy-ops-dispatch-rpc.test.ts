@@ -25,6 +25,7 @@ const READY: SignVyOpsReadinessResult = {
     'bulk_velocity_and_deposit_health_pack',
     'dossier_readiness_and_playbook_pack',
     'approvals_redlines_and_kyc_pack',
+    'ca_webhooks_and_turnaround_health_pack',
   ],
   actionHintVi: 'ready',
   actionHintEn: 'ready',
@@ -227,6 +228,29 @@ describe('runSignVyOpsDispatchRpc (#14017)', () => {
     );
     expect(executedInputs[0]).toMatchObject({
       kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+    });
+  });
+
+  it('defaults direct ca_webhooks_and_turnaround_health_pack RPC calls to windowDays 30 (#14301)', async () => {
+    const executedInputs: Array<Record<string, unknown>> = [];
+    const runtime = {
+      query: async <T>(): Promise<T> => READY as unknown as T,
+      execute: async <T>(_name: string, input: unknown): Promise<T> => {
+        executedInputs.push(input as Record<string, unknown>);
+        return BASE_RESULT as unknown as T;
+      },
+    };
+    const budget = new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 5 });
+    await runSignVyOpsDispatchRpc(
+      signVyOpsAi(null, budget),
+      runtime,
+      { kind: 'ca_webhooks_and_turnaround_health_pack', language: 'vi' },
+      { actor: OWNER_ACTOR, orgId: ORG_ID },
+      {},
+    );
+    expect(executedInputs[0]).toMatchObject({
+      kind: 'ca_webhooks_and_turnaround_health_pack',
       windowDays: 30,
     });
   });

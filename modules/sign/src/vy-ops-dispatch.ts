@@ -32,6 +32,8 @@ import {
   type SignVyOpsAlertKind,
   type SignVyOpsApprovalsRedlinesAndKycPack,
   type SignVyOpsBulkVelocityAndDepositHealthPack,
+  type SignVyOpsCaWebhookHealthFlag,
+  type SignVyOpsCaWebhooksAndTurnaroundHealthPack,
   type SignVyOpsCurrencyTotals,
   type SignVyOpsDayBucket,
   type SignVyOpsDayBucketCounts,
@@ -63,6 +65,7 @@ import {
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import { computeSignAnalyticsSummary } from './analytics.ts';
+import { isSignLiveCaEnabled } from './ca.ts';
 import { trimDepositDecimalString } from './deposit.ts';
 import {
   CONTRACT_TITLE_PREFIX_RE,
@@ -112,12 +115,14 @@ const APPROVAL_SCAN_LIMIT = 500;
 const APPROVAL_STEP_SCAN_LIMIT = 2500;
 const REDLINE_SCAN_LIMIT = 1000;
 const KYC_SCAN_LIMIT = 1000;
+const CA_REQUEST_SCAN_LIMIT = 1000;
+const WEBHOOK_DELIVERY_SCAN_LIMIT = 100;
 const CURRENCY_TOTALS_MAX = 8;
 
 const SIGN_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 7 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
+  'Vy sẵn sàng tổng hợp 8 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
 const SIGN_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 7 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
+  'Vy is ready to prepare 8 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
 const SIGN_READINESS_HINT_OFF_VI =
   'Ứng dụng Ký kết (eSign) hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const SIGN_READINESS_HINT_OFF_EN =
@@ -2669,6 +2674,383 @@ async function buildApprovalsRedlinesAndKycPack(
   };
 }
 
+async function buildCaWebhooksAndTurnaroundHealthPack(
+  ctx: CommandContext,
+  windowDays: 30 | 90,
+  now: Date,
+): Promise<SignVyOpsCaWebhooksAndTurnaroundHealthPack> {
+  const nowMs = now.getTime();
+  const windowStart = new Date(nowMs - windowDays * 86_400_000);
+  const stuckCutoff = new Date(nowMs - SIGN_STUCK_VIEWED_MS);
+  const liveCaEnabled = isSignLiveCaEnabled();
+
+  const [
+    caConnRowsResult,
+    caRequestRows,
+    webhookRowsResult,
+    webhookDeliveryRowsResult,
+    analytics30,
+    analytics90,
+    stuckCountRow,
+  ] = await Promise.all([
+    // Project strictly closed non-secret scalars from ludy_sign.ca_connection_list() in SQL
+    // so connection IDs, labels, cert refs, and creator IDs never enter JS memory.
+    sql<{
+      provider: string | null;
+      status: string | null;
+      last_test_state: string | null;
+    }>`
+      SELECT
+        (c ->> 'provider') AS provider,
+        (c ->> 'status') AS status,
+        (c ->> 'lastTestState') AS last_test_state
+      FROM pg_catalog.jsonb_array_elements(
+        COALESCE(ludy_sign.ca_connection_list(), '[]'::jsonb)
+      ) AS c
+    `.execute(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_sign.ca_signing_request as cr')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'cr.org_id').onRef('e.id', '=', 'cr.envelope_id'),
+      )
+      .select([
+        'cr.status',
+        'cr.created_at',
+        'cr.updated_at',
+        'cr.signed_at',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('cr.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .where((eb) =>
+        eb.or([
+          eb('cr.status', '=', 'pending'),
+          eb(sql<Date>`COALESCE(cr.signed_at, cr.updated_at, cr.created_at)`, '>=', windowStart),
+        ]),
+      )
+      .orderBy('cr.created_at', 'desc')
+      .orderBy('cr.id', 'desc')
+      .limit(CA_REQUEST_SCAN_LIMIT + 1)
+      .execute(),
+    // Project strictly non-URL, non-secret, non-ID health scalars from ludy_sign.webhook_list() in SQL.
+    sql<{
+      enabled: boolean | null;
+      paused_reason: string | null;
+      consecutive_failures: number | null;
+    }>`
+      SELECT
+        COALESCE((w ->> 'enabled')::boolean, false) AS enabled,
+        (w ->> 'pausedReason') AS paused_reason,
+        COALESCE(NULLIF(w ->> 'consecutiveFailures', '')::int, 0) AS consecutive_failures
+      FROM pg_catalog.jsonb_array_elements(
+        COALESCE(ludy_sign.webhook_list(), '[]'::jsonb)
+      ) AS w
+    `.execute(ctx.trx),
+    // Never read payload_json, envelopeId, webhookId, or delivery id into JS memory.
+    // ludy_sign.webhook_deliveries_list caps rows at 100 (LEAST(COALESCE(p_limit, 50), 100)).
+    sql<{
+      status: string | null;
+      last_code: number | null;
+      created_at: string | null;
+    }>`
+      SELECT
+        (d ->> 'status') AS status,
+        NULLIF(d ->> 'lastCode', '')::int AS last_code,
+        (d ->> 'createdAt') AS created_at
+      FROM pg_catalog.jsonb_array_elements(
+        COALESCE(ludy_sign.webhook_deliveries_list(NULL::uuid, ${WEBHOOK_DELIVERY_SCAN_LIMIT}::int), '[]'::jsonb)
+      ) AS d
+    `.execute(ctx.trx),
+    computeSignAnalyticsSummary(ctx, 30, now, {
+      excludeConfidential: true,
+      allowedSourceKinds: ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST,
+      skipBreakdowns: true,
+    }),
+    computeSignAnalyticsSummary(ctx, 90, now, {
+      excludeConfidential: true,
+      allowedSourceKinds: ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST,
+      skipBreakdowns: true,
+    }),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', 'in', ['sent', 'in_progress'])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_sign.signer as st')
+            .select(sql`1`.as('one'))
+            .where('st.org_id', '=', ctx.orgId)
+            .whereRef('st.envelope_id', '=', 'e.id')
+            .where('st.signer_role', '!=', 'cc')
+            .where('st.status', '=', 'viewed')
+            .where('st.viewed_at', 'is not', null)
+            .where('st.viewed_at', '<=', stuckCutoff),
+        ),
+      )
+      .executeTakeFirst(),
+  ]);
+
+  const byProvider = {
+    sandbox: 0,
+    vnpt_smartca: 0,
+    viettel_mysign: 0,
+    misa_wesign: 0,
+  };
+  const testStateCounts = {
+    works: 0,
+    wrong_credentials: 0,
+    api_not_enabled: 0,
+    ip_not_allowed: 0,
+    unreachable: 0,
+    signing_needs_person: 0,
+    usb_token_unsupported: 0,
+  };
+
+  let caTotalCount = 0;
+  let caActiveCount = 0;
+  let caDisabledCount = 0;
+  let caSandboxCount = 0;
+  let caLiveProviderCount = 0;
+  let caLiveCaGatedCount = 0;
+  let caTestedWorksCount = 0;
+  let caFailingTestCount = 0;
+  let caUntestedCount = 0;
+
+  for (const row of caConnRowsResult.rows) {
+    caTotalCount += 1;
+    if (row.status === 'active') caActiveCount += 1;
+    else if (row.status === 'disabled') caDisabledCount += 1;
+
+    switch (row.provider) {
+      case 'sandbox':
+        byProvider.sandbox += 1;
+        caSandboxCount += 1;
+        break;
+      case 'vnpt_smartca':
+        byProvider.vnpt_smartca += 1;
+        caLiveProviderCount += 1;
+        if (!liveCaEnabled) caLiveCaGatedCount += 1;
+        break;
+      case 'viettel_mysign':
+        byProvider.viettel_mysign += 1;
+        caLiveProviderCount += 1;
+        if (!liveCaEnabled) caLiveCaGatedCount += 1;
+        break;
+      case 'misa_wesign':
+        byProvider.misa_wesign += 1;
+        caLiveProviderCount += 1;
+        if (!liveCaEnabled) caLiveCaGatedCount += 1;
+        break;
+      default:
+        break;
+    }
+
+    if (row.last_test_state === null || row.last_test_state === undefined) {
+      caUntestedCount += 1;
+    } else if (row.last_test_state === 'works') {
+      testStateCounts.works += 1;
+      caTestedWorksCount += 1;
+    } else if (row.last_test_state in testStateCounts) {
+      testStateCounts[row.last_test_state as keyof typeof testStateCounts] += 1;
+      caFailingTestCount += 1;
+    }
+  }
+
+  const caRequestsTruncated = caRequestRows.length > CA_REQUEST_SCAN_LIMIT;
+  let caPendingCount = 0;
+  let caStalledOver48hCount = 0;
+  let caSignedCount = 0;
+  let caRejectedCount = 0;
+  let caExpiredCount = 0;
+  let caFailedCount = 0;
+  let caMaxPendingHours: number | null = null;
+
+  for (const row of caRequestRows.slice(0, CA_REQUEST_SCAN_LIMIT)) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    if (row.status === 'pending') {
+      caPendingCount += 1;
+      const ageHours = ageHoursSince(row.updated_at ?? row.created_at, nowMs);
+      if (caMaxPendingHours === null || ageHours > caMaxPendingHours) {
+        caMaxPendingHours = ageHours;
+      }
+      if (ageHours >= SIGN_STUCK_VIEWED_HOURS) {
+        caStalledOver48hCount += 1;
+      }
+    } else {
+      const ts = new Date(row.signed_at ?? row.updated_at ?? row.created_at).getTime();
+      if (!Number.isFinite(ts) || ts < windowStart.getTime()) continue;
+      if (row.status === 'signed') caSignedCount += 1;
+      else if (row.status === 'rejected') caRejectedCount += 1;
+      else if (row.status === 'expired') caExpiredCount += 1;
+      else if (row.status === 'failed') caFailedCount += 1;
+    }
+  }
+
+  let totalEndpointsCount = 0;
+  let enabledEndpointsCount = 0;
+  let disabledEndpointsCount = 0;
+  let pausedFailingEndpointsCount = 0;
+  let endpointsWithFailuresCount = 0;
+  let maxConsecutiveFailures = 0;
+
+  for (const row of webhookRowsResult.rows) {
+    totalEndpointsCount += 1;
+    if (row.enabled === true) enabledEndpointsCount += 1;
+    else disabledEndpointsCount += 1;
+    if (row.paused_reason === 'failing') pausedFailingEndpointsCount += 1;
+    const cf = Number(row.consecutive_failures ?? 0);
+    if (Number.isFinite(cf) && cf > 0) {
+      endpointsWithFailuresCount += 1;
+      if (cf > maxConsecutiveFailures) maxConsecutiveFailures = Math.floor(cf);
+    }
+  }
+
+  const deliveriesTruncated = webhookDeliveryRowsResult.rows.length >= WEBHOOK_DELIVERY_SCAN_LIMIT;
+  let queuedCount = 0;
+  let sentCount = 0;
+  let failedCount = 0;
+  let droppedCount = 0;
+  const httpStatusBuckets = {
+    s4xx: 0,
+    s429: 0,
+    s5xx: 0,
+    otherOrNetwork: 0,
+  };
+
+  for (const row of webhookDeliveryRowsResult.rows) {
+    if (row.status === 'queued') {
+      queuedCount += 1;
+      continue;
+    }
+    const createdMs = row.created_at ? new Date(row.created_at).getTime() : Number.NaN;
+    if (!Number.isFinite(createdMs) || createdMs < windowStart.getTime()) continue;
+    if (row.status === 'sent') {
+      sentCount += 1;
+    } else if (row.status === 'dropped') {
+      droppedCount += 1;
+    } else if (row.status === 'failed') {
+      failedCount += 1;
+      const code = typeof row.last_code === 'number' && Number.isFinite(row.last_code)
+        ? Math.floor(row.last_code)
+        : null;
+      if (code === 429) {
+        httpStatusBuckets.s429 += 1;
+      } else if (code !== null && code >= 400 && code < 500) {
+        httpStatusBuckets.s4xx += 1;
+      } else if (code !== null && code >= 500 && code < 600) {
+        httpStatusBuckets.s5xx += 1;
+      } else {
+        httpStatusBuckets.otherOrNetwork += 1;
+      }
+    }
+  }
+
+  const sampledDeliveriesCount = queuedCount + sentCount + failedCount + droppedCount;
+  const failureRatePct = computeConversionRatePct(sentCount + failedCount, failedCount);
+  const stuckViewed48hCount = Number(stuckCountRow?.cnt ?? 0);
+
+  const healthFlags: SignVyOpsCaWebhookHealthFlag[] = [];
+  if (caLiveCaGatedCount > 0) healthFlags.push('ca_live_gated');
+  if (caFailingTestCount > 0) healthFlags.push('ca_test_failing');
+  if (caStalledOver48hCount > 0) healthFlags.push('ca_request_stalled_48h');
+  if (caFailedCount > 0) healthFlags.push('ca_request_failed');
+  if (pausedFailingEndpointsCount > 0) healthFlags.push('webhook_endpoint_paused');
+  if (endpointsWithFailuresCount > 0) healthFlags.push('webhook_failing_consecutive');
+  if (httpStatusBuckets.s429 > 0) healthFlags.push('webhook_http_429');
+  if (httpStatusBuckets.s5xx > 0) healthFlags.push('webhook_http_5xx');
+  if (httpStatusBuckets.s4xx > 0) healthFlags.push('webhook_http_4xx');
+  if (httpStatusBuckets.otherOrNetwork > 0) healthFlags.push('webhook_network_error');
+  if (stuckViewed48hCount > 0) healthFlags.push('turnaround_stuck_viewed_48h');
+
+  return {
+    kind: 'ca_webhooks_and_turnaround_health_pack',
+    windowDays,
+    ca: {
+      liveCaEnabled,
+      connections: {
+        totalCount: caTotalCount,
+        activeCount: caActiveCount,
+        disabledCount: caDisabledCount,
+        sandboxCount: caSandboxCount,
+        liveProviderCount: caLiveProviderCount,
+        liveCaGatedCount: caLiveCaGatedCount,
+        testedWorksCount: caTestedWorksCount,
+        failingTestCount: caFailingTestCount,
+        untestedCount: caUntestedCount,
+        byProvider,
+        testStateCounts,
+      },
+      requests: {
+        pendingCount: caPendingCount,
+        stalledOver48hCount: caStalledOver48hCount,
+        signedCount: caSignedCount,
+        rejectedCount: caRejectedCount,
+        expiredCount: caExpiredCount,
+        failedCount: caFailedCount,
+        maxPendingHours: caMaxPendingHours,
+        truncated: caRequestsTruncated,
+      },
+    },
+    webhooks: {
+      totalEndpointsCount,
+      enabledEndpointsCount,
+      disabledEndpointsCount,
+      pausedFailingEndpointsCount,
+      endpointsWithFailuresCount,
+      maxConsecutiveFailures,
+      sampledDeliveriesCount,
+      queuedCount,
+      sentCount,
+      failedCount,
+      droppedCount,
+      failureRatePct,
+      httpStatusBuckets,
+      deliveriesTruncated,
+    },
+    turnaround: {
+      window30d: {
+        windowDays: 30,
+        sentCount: analytics30.overall.sentCount,
+        completedCount: analytics30.overall.completedCount,
+        inProgressCount: analytics30.overall.inProgressCount,
+        declinedCount: analytics30.overall.declinedCount,
+        expiredCount: analytics30.overall.expiredCount,
+        completionRatePct: analytics30.overall.completionRatePct,
+        medianTurnaroundHours: analytics30.overall.medianTurnaroundHours,
+        avgTurnaroundHours: analytics30.overall.avgTurnaroundHours,
+        truncated: analytics30.truncated,
+      },
+      window90d: {
+        windowDays: 90,
+        sentCount: analytics90.overall.sentCount,
+        completedCount: analytics90.overall.completedCount,
+        inProgressCount: analytics90.overall.inProgressCount,
+        declinedCount: analytics90.overall.declinedCount,
+        expiredCount: analytics90.overall.expiredCount,
+        completionRatePct: analytics90.overall.completionRatePct,
+        medianTurnaroundHours: analytics90.overall.medianTurnaroundHours,
+        avgTurnaroundHours: analytics90.overall.avgTurnaroundHours,
+        truncated: analytics90.truncated,
+      },
+      stuckViewed48hCount,
+    },
+    healthFlags,
+    truncated:
+      caRequestsTruncated ||
+      deliveriesTruncated ||
+      analytics30.truncated ||
+      analytics90.truncated,
+  };
+}
+
 function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'renewal_and_expiry_pack': {
@@ -2861,6 +3243,50 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
       }
       return tasks;
     }
+    case 'ca_webhooks_and_turnaround_health_pack': {
+      const tasks: SignVyOpsDraftTaskSpec[] = [];
+      const caIssueCount =
+        pack.ca.connections.failingTestCount +
+        pack.ca.requests.stalledOver48hCount +
+        pack.ca.requests.failedCount;
+      if (caIssueCount > 0) {
+        tasks.push({
+          key: 'sign.ca_health_review',
+          titleVi: `Kiểm tra sức khỏe CA (${pack.ca.connections.failingTestCount} kết nối lỗi test, ${pack.ca.requests.stalledOver48hCount} yêu cầu kẹt >48h, ${pack.ca.requests.failedCount} lỗi)`,
+          titleEn: `Review CA health (${pack.ca.connections.failingTestCount} failing connection test(s), ${pack.ca.requests.stalledOver48hCount} stalled >48h, ${pack.ca.requests.failedCount} failed)`,
+          priority: 'high',
+          count: caIssueCount,
+        });
+      }
+      const whIssueCount =
+        pack.webhooks.pausedFailingEndpointsCount +
+        pack.webhooks.failedCount +
+        (pack.webhooks.pausedFailingEndpointsCount === 0 && pack.webhooks.failedCount === 0
+          ? pack.webhooks.endpointsWithFailuresCount
+          : 0);
+      if (whIssueCount > 0) {
+        tasks.push({
+          key: 'sign.webhook_failures_review',
+          titleVi: `Rà soát lỗi webhook (${pack.webhooks.pausedFailingEndpointsCount} endpoint tạm dừng, ${pack.webhooks.failedCount} lượt giao lỗi trong ${pack.windowDays} ngày)`,
+          titleEn: `Review webhook failures (${pack.webhooks.pausedFailingEndpointsCount} paused endpoint(s), ${pack.webhooks.failedCount} failed deliveries in ${pack.windowDays}d)`,
+          priority:
+            pack.webhooks.pausedFailingEndpointsCount > 0 || pack.webhooks.httpStatusBuckets.s5xx > 0
+              ? 'high'
+              : 'medium',
+          count: whIssueCount,
+        });
+      }
+      if (pack.turnaround.stuckViewed48hCount > 0) {
+        tasks.push({
+          key: 'sign.turnaround_bottleneck_review',
+          titleVi: `Rà soát ${pack.turnaround.stuckViewed48hCount} hồ sơ đã xem chưa ký quá 48 giờ`,
+          titleEn: `Review ${pack.turnaround.stuckViewed48hCount} envelope(s) viewed over 48h without signing`,
+          priority: 'medium',
+          count: pack.turnaround.stuckViewed48hCount,
+        });
+      }
+      return tasks;
+    }
   }
 }
 
@@ -2923,6 +3349,27 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
       return {
         summaryVi: `Duyệt nội bộ, sửa điều khoản & KYC (${pack.windowDays} ngày): ${a.pendingEnvelopesCount} hồ sơ chờ duyệt (${a.stalledOver48hEnvelopesCount} kẹt >48h, ${a.changesRequestedEnvelopesCount} cần sửa); ${r.openRequestsCount} yêu cầu sửa điều khoản đang mở (${r.envelopesWithOpenRedlinesCount} hồ sơ); KYC ${k.mismatchChecksCount} lệch, ${k.needsReviewChecksCount} cần xem, ${k.pendingChecksCount} chờ.`,
         summaryEn: `Approvals, redlines & KYC (${pack.windowDays}d): ${a.pendingEnvelopesCount} pending approvals (${a.stalledOver48hEnvelopesCount} stalled >48h, ${a.changesRequestedEnvelopesCount} changes requested); ${r.openRequestsCount} open redlines (${r.envelopesWithOpenRedlinesCount} envelopes); KYC ${k.mismatchChecksCount} mismatch, ${k.needsReviewChecksCount} needs review, ${k.pendingChecksCount} pending.`,
+      };
+    }
+    case 'ca_webhooks_and_turnaround_health_pack': {
+      const ca = pack.ca;
+      const wh = pack.webhooks;
+      const b = wh.httpStatusBuckets;
+      const t30 = pack.turnaround.window30d;
+      const t90 = pack.turnaround.window90d;
+      const r30Vi = t30.completionRatePct !== null ? `${t30.completionRatePct}%` : 'chưa có';
+      const r30En = t30.completionRatePct !== null ? `${t30.completionRatePct}%` : 'n/a';
+      const r90Vi = t90.completionRatePct !== null ? `${t90.completionRatePct}%` : 'chưa có';
+      const r90En = t90.completionRatePct !== null ? `${t90.completionRatePct}%` : 'n/a';
+      const m30Vi = t30.medianTurnaroundHours !== null ? `${t30.medianTurnaroundHours}h` : 'chưa có';
+      const m30En = t30.medianTurnaroundHours !== null ? `${t30.medianTurnaroundHours}h` : 'n/a';
+      const m90Vi = t90.medianTurnaroundHours !== null ? `${t90.medianTurnaroundHours}h` : 'chưa có';
+      const m90En = t90.medianTurnaroundHours !== null ? `${t90.medianTurnaroundHours}h` : 'n/a';
+      const gateVi = ca.liveCaEnabled ? 'CA công khai mở' : 'CA công khai chờ #62';
+      const gateEn = ca.liveCaEnabled ? 'live CA open' : 'live CA gated #62';
+      return {
+        summaryVi: `CA, webhook & tốc độ ký (${pack.windowDays} ngày): CA ${ca.connections.activeCount}/${ca.connections.totalCount} hoạt động (${ca.connections.failingTestCount} lỗi test, ${ca.requests.pendingCount} chờ/${ca.requests.stalledOver48hCount} >48h, ${gateVi}); Webhook ${wh.failedCount} lỗi (4xx:${b.s4xx}, 429:${b.s429}, 5xx:${b.s5xx}, mạng:${b.otherOrNetwork}; ${wh.pausedFailingEndpointsCount} tạm dừng); Hoàn tất 30n ${r30Vi} (${m30Vi}), 90n ${r90Vi} (${m90Vi}).`,
+        summaryEn: `CA, webhooks & turnaround (${pack.windowDays}d): CA ${ca.connections.activeCount}/${ca.connections.totalCount} active (${ca.connections.failingTestCount} failing test, ${ca.requests.pendingCount} pending/${ca.requests.stalledOver48hCount} >48h, ${gateEn}); Webhooks ${wh.failedCount} failed (4xx:${b.s4xx}, 429:${b.s429}, 5xx:${b.s5xx}, net:${b.otherOrNetwork}; ${wh.pausedFailingEndpointsCount} paused); Completion 30d ${r30En} (${m30En}), 90d ${r90En} (${m90En}).`,
       };
     }
   }
@@ -2997,6 +3444,9 @@ export const signVyOpsDispatch = defineCommand({
         break;
       case 'approvals_redlines_and_kyc_pack':
         pack = await buildApprovalsRedlinesAndKycPack(ctx, windowDays, now);
+        break;
+      case 'ca_webhooks_and_turnaround_health_pack':
+        pack = await buildCaWebhooksAndTurnaroundHealthPack(ctx, windowDays, now);
         break;
     }
 
