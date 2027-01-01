@@ -139,6 +139,32 @@ suite('crm.signals.won_deals on PostgreSQL (#2967)', () => {
     expect(list).toHaveLength(500);
   });
 
+  it('buckets wonOn in the requested IANA timeZone and rejects invalid time zones (#14331)', async () => {
+    const o = await org();
+    const p = await o.party('TZ Party');
+    const won = await o.moveTo(await o.newDeal(p, '1000.00'), 'Thắng');
+    // 2026-11-10T18:30:00Z is 2026-11-11 01:30 in Asia/Ho_Chi_Minh (UTC+7) and 2026-11-10 13:30 in America/New_York (UTC-5).
+    await o.wonAt(won.id, '2026-11-10T18:30:00Z');
+    const vnList = await rt.query<CrmWonDealSignal[]>('crm.signals.won_deals', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(vnList[0]?.wonOn).toBe('2026-11-11');
+    const nyList = await rt.query<CrmWonDealSignal[]>(
+      'crm.signals.won_deals',
+      { timeZone: 'America/New_York' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(nyList[0]?.wonOn).toBe('2026-11-10');
+    await expect(
+      rt.query('crm.signals.won_deals', { timeZone: 'Not/A_Timezone' }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ status: 422 });
+    // Reject numeric offsets because PostgreSQL treats `+07:00` as POSIX UTC-7.
+    await expect(
+      rt.query('crm.signals.won_deals', { timeZone: '+07:00' }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      rt.query('crm.signals.won_deals', { timeZone: 'UTC+07:00' }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ status: 422 });
+  });
+
   it('shows one org only its own deals', async () => {
     const a = await org();
     const b = await org();
