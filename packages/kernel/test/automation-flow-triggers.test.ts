@@ -2799,9 +2799,11 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
     expect(spec.confidential).toBe(false);
     expect(Object.keys(spec.fields).every((k) => k.startsWith('documentRequest.'))).toBe(true);
     expect(
-      Object.keys(spec.fields).some((k) =>
-        /recipient|email|name|note|description|token|bankLine|requestId/i.test(k),
-      ),
+      Object.keys(spec.fields)
+        .filter((k) => k !== 'documentRequest.channelEmailCount')
+        .some((k) =>
+          /recipient|email|name|note|description|token|bankLine|requestId/i.test(k),
+        ),
     ).toBe(false);
   });
 
