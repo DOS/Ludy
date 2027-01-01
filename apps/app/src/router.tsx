@@ -56,6 +56,7 @@ import {
 import { pendingInteraction, rememberInteraction, wellFormedUid } from './lib/oauth-consent.ts';
 import { legacySettingsTab, MOVED_SETTINGS_PAGES, SETTINGS_CARD, SETTINGS_TAB_TO } from './routes/settings/tabs.ts';
 import { inboxCountsInput, parseConversationInboxSearch } from './lib/conversation-inbox.ts';
+import { defaultInboxGetInput, normalizeInboxUuid } from './lib/inbox-prefetch.ts';
 import { OCCASION_IDS } from './lib/social-occasions.ts';
 import { parsePlanSearch } from './lib/social-plan-export.ts';
 import { parseSocialSearch } from './lib/social.ts';
@@ -1375,7 +1376,17 @@ export const inboxRoute = createRoute({
   },
   component: InboxPage,
 });
-export const inboxDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'inbox/$id', component: InboxDetailPage });
+export const inboxDetailRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'inbox/$id',
+  loader: ({ params }) => {
+    const id = normalizeInboxUuid(params.id);
+    if (id) {
+      prefetchActiveOrg(params.slug, orpc.inbox.get.queryOptions({ input: defaultInboxGetInput(id) }));
+    }
+  },
+  component: InboxDetailPage,
+});
 const intakeRoute = createRoute({ getParentRoute: () => orgRoute, path: 'intake', component: IntakePage });
 // ?q= starts the documents and vendors filters, and ?from=&to= sets the journal's range: where the command palette's
 // search results go (#673).
