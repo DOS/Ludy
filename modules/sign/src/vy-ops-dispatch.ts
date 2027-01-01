@@ -3134,6 +3134,16 @@ async function buildVaultSealAndScheduledSendHealthPack(
       .where('e.scheduled_send_at', 'is', null)
       .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .where(
+        sql<boolean>`NOT EXISTS (
+          SELECT 1
+          FROM ludy_sign.signing_event AS se_later
+          WHERE se_later.org_id = se.org_id
+            AND se_later.envelope_id = se.envelope_id
+            AND se_later.event_type IN ('send_scheduled', 'send_schedule_cancelled')
+            AND se_later.seq > se.seq
+        )`,
+      )
       .orderBy('se.envelope_id', 'asc')
       .orderBy('se.seq', 'desc');
 
@@ -3955,8 +3965,8 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
         ? 'self-signed $0'
         : `${s.mode} (${s.expiryStatus}${s.daysUntilExpiry !== null ? `, ${s.daysUntilExpiry}d left` : ''})`;
       return {
-        summaryVi: `Kho hợp đồng, niêm phong & hẹn giờ gửi: ${v.totalEnvelopes} hồ sơ (${v.statusCounts.activeCount} đang ký, ${v.statusCounts.completedCount} hoàn tất; quá hạn ${v.expiring.overdueExpired.count}, 30n ${v.expiring.within30Days.count}, rủi ro Playbook ${v.risks.playbookOpenRiskEnvelopes}, KYC lệch ${v.risks.kycMismatchCount}); Niêm phong: ${sealVi}; Hẹn giờ gửi: ${q.totalScheduledCount} lịch (${q.missedCount} lỡ, ${q.failedOtherCount} lỗi khác, ${q.dueNowCount} đến hạn, ${q.upcomingCount} sắp tới).`,
-        summaryEn: `Vault, seal & scheduled send: ${v.totalEnvelopes} envelopes (${v.statusCounts.activeCount} active, ${v.statusCounts.completedCount} completed; overdue ${v.expiring.overdueExpired.count}, 30d ${v.expiring.within30Days.count}, Playbook risks ${v.risks.playbookOpenRiskEnvelopes}, KYC mismatch ${v.risks.kycMismatchCount}); Seal: ${sealEn}; Scheduled send: ${q.totalScheduledCount} queued (${q.missedCount} missed, ${q.failedOtherCount} other failed, ${q.dueNowCount} due now, ${q.upcomingCount} upcoming).`,
+        summaryVi: `Kho hợp đồng, niêm phong & hẹn giờ gửi: ${v.totalEnvelopes} hồ sơ (${v.statusCounts.activeCount} đang ký, ${v.statusCounts.completedCount} hoàn tất; quá hạn ${v.expiring.overdueExpired.count}, 30n ${v.expiring.within30Days.count}, rủi ro Playbook ${v.risks.playbookOpenRiskEnvelopes}, KYC lệch ${v.risks.kycMismatchCount}); Niêm phong: ${sealVi}; Hẹn giờ gửi: ${q.totalScheduledCount} lịch (${q.missedCount} lỡ, ${q.dueNowCount} đến hạn, ${q.upcomingCount} sắp tới; ${q.failedOtherCount} lỗi khác).`,
+        summaryEn: `Vault, seal & scheduled send: ${v.totalEnvelopes} envelopes (${v.statusCounts.activeCount} active, ${v.statusCounts.completedCount} completed; overdue ${v.expiring.overdueExpired.count}, 30d ${v.expiring.within30Days.count}, Playbook risks ${v.risks.playbookOpenRiskEnvelopes}, KYC mismatch ${v.risks.kycMismatchCount}); Seal: ${sealEn}; Scheduled send: ${q.totalScheduledCount} tracked (${q.missedCount} missed, ${q.dueNowCount} due now, ${q.upcomingCount} upcoming; ${q.failedOtherCount} other failed).`,
       };
     }
   }

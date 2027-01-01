@@ -436,6 +436,35 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
       },
       { actor: { type: 'system', component: 'sign.worker' }, orgId: orgA },
     );
+    // Draft that previously failed, was rescheduled, and then cancelled MUST NOT reappear as missed/failed.
+    const oldFailAt = hoursAgo(60);
+    const envSchedFailReschedCancel = await seedEnvelope({
+      orgId: orgA,
+      userId: ownerA,
+      title: 'SECRET-SCHEDULED-RESCHED-CANCEL',
+      status: 'draft',
+      sourceKind: 'standalone',
+      file: fileA,
+      scheduledSendAt: oldFailAt,
+      scheduledBy: ownerA,
+    });
+    await worker.execute(
+      'sign.envelope.scheduled_send_fail',
+      {
+        envelopeId: envSchedFailReschedCancel,
+        scheduledSendAt: oldFailAt.toISOString(),
+        errorCode: 'SIGN_SCHEDULE_MISSED',
+      },
+      { actor: { type: 'system', component: 'sign.worker' }, orgId: orgA },
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_sign.signing_event (org_id, envelope_id, seq, event_type, actor_type, actor_id, actor_label, document_sha256, payload_json, prev_event_hash, event_hash, occurred_at)
+       SELECT $1, $2, se.seq + 1, 'send_schedule_cancelled', 'user', $3, 'Owner A', $4, '{}'::jsonb, se.event_hash, $5, now()
+       FROM ludy_sign.signing_event se
+       WHERE se.org_id = $1 AND se.envelope_id = $2
+       ORDER BY se.seq DESC LIMIT 1`,
+      [orgA, envSchedFailReschedCancel, ownerA, fileA.sha256, 'd'.repeat(64)],
+    );
     const envSchedDueNow = await seedEnvelope({
       orgId: orgA,
       userId: ownerA,
@@ -595,6 +624,7 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
       envSchedMissed,
       envSchedSweptMissed,
       envSchedSweptChanged,
+      envSchedFailReschedCancel,
       envSchedDueNow,
       envSchedUpcoming,
       envHrCompleted,
@@ -608,6 +638,7 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
       'SECRET-SCHEDULED-MISSED',
       'SECRET-SCHEDULED-SWEPT-MISSED',
       'SECRET-SCHEDULED-SWEPT-CHANGED',
+      'SECRET-SCHEDULED-RESCHED-CANCEL',
       'SECRET-SCHEDULED-DUE-NOW',
       'SECRET-SCHEDULED-UPCOMING',
       'SECRET-HR-CONTRACT-COMPLETED-14337',
@@ -673,12 +704,12 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
     for (const res of [ownerRes, adminRes]) {
       expect(res.pack.kind).toBe('vault_seal_and_scheduled_send_health_pack');
       if (res.pack.kind === 'vault_seal_and_scheduled_send_health_pack') {
-        // Strictly 7 non-confidential envelopes: 1 completed, 1 sent, 5 drafts (3 queued, 2 swept failed).
-        expect(res.pack.vault.totalEnvelopes).toBe(7);
+        // Strictly 8 non-confidential envelopes: 1 completed, 1 sent, 6 drafts (3 queued, 2 swept failed, 1 cancelled after fail).
+        expect(res.pack.vault.totalEnvelopes).toBe(8);
         expect(res.pack.vault.statusCounts).toEqual({
           activeCount: 1,
           completedCount: 1,
-          draftCount: 5,
+          draftCount: 6,
           closedCount: 0,
         });
         expect(res.pack.vault.currencyTotals).toEqual([

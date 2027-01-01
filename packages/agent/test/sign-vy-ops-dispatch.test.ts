@@ -770,6 +770,13 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Chứng thư niêm phong còn bao nhiêu ngày nữa hết hạn?',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'vault_seal_and_scheduled_send_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'BYO seal certificate is expiring',
         language: 'en',
       }),
