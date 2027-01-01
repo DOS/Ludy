@@ -7,10 +7,17 @@ import {
 } from '../src/automation-flow-dsl.ts';
 import { FLOW_STARTER_TEMPLATE_BY_KEY } from '../src/automation-flow-templates.ts';
 import {
+  BANK_BALANCE_DRIFT_BUCKET_KEYS,
   FLOW_TRIGGER_SPECS,
   PAYABLE_OVERDUE_BUCKET_KEYS,
+  SIGN_ATTENTION_REASONS,
+  SIGN_STUCK_VIEWED_HOURS,
+  SIGN_STUCK_VIEWED_MS,
   TAX_DEADLINE_BUCKET_KEYS,
+  bankBalanceDriftBucket,
   evaluateMonthEndWindow,
+  formatBankBalanceDriftBucketLabel,
+  formatBankBalanceLikelyCauseLabel,
   formatMonthEndWindowLabel,
   formatPayableOverdueBucketLabel,
   formatTaxDeadlineBucketLabel,
@@ -607,6 +614,22 @@ describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', (
     expect(tpl!.requiredModules).toEqual(['sign']);
     expect(tpl!.hasAiStep).toBe(false);
     expect(tpl!.triggerConfig).toEqual({ lookbackDays: 14 });
+    expect(tpl!.conditions).toEqual({
+      combinator: 'and',
+      rules: [
+        {
+          kind: 'rule',
+          field: 'envelope.reason',
+          op: 'in',
+          value: ['declined', 'change_request_open'],
+        },
+      ],
+    });
+    const allowlist = FLOW_TRIGGER_SPECS['sign.envelope.attention_needed'].fields;
+    expect(validateConditionFields(tpl!.conditions, allowlist)).toBeNull();
+    expect(evaluateFlowConditions(tpl!.conditions, new Map([['envelope.reason', 'declined']]), allowlist)).toBe(true);
+    expect(evaluateFlowConditions(tpl!.conditions, new Map([['envelope.reason', 'change_request_open']]), allowlist)).toBe(true);
+    expect(evaluateFlowConditions(tpl!.conditions, new Map([['envelope.reason', 'stuck_viewed']]), allowlist)).toBe(false);
     expect(tpl!.titleVi).not.toMatch(/[\u2013\u2014]/);
     expect(tpl!.titleEn).not.toMatch(/[\u2013\u2014]/);
     expect(tpl!.descriptionVi).not.toMatch(/[\u2013\u2014]/);
@@ -623,6 +646,76 @@ describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', (
     const taskDesc = String(steps[0]?.config.description ?? '');
     expect(taskDesc).not.toMatch(/comment|clause|author|title/i);
     expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+
+  it('supports stuck_viewed (>=48h) in sign.envelope.attention_needed and registers sign_stuck_viewed_nudge (#14061)', () => {
+    expect(SIGN_STUCK_VIEWED_HOURS).toBe(48);
+    expect(SIGN_STUCK_VIEWED_MS).toBe(48 * 3_600_000);
+    expect(SIGN_ATTENTION_REASONS).toEqual(['declined', 'change_request_open', 'stuck_viewed']);
+
+    const envId = '00000000-0000-4000-8000-000000014061';
+    const ref = normalizeTriggerEvent('sign.envelope.attention_needed', {
+      envelopeId: envId,
+      reason: 'stuck_viewed',
+      openChangeRequestCount: 0,
+      daysSinceEvent: 2.8,
+      bucket: '20261228',
+      sourceKind: 'crm_quote',
+      comment: 'TOXIC-COUNTERPARTY-COMMENT',
+      clauseExcerpt: 'TOXIC-CLAUSE-EXCERPT',
+      authorLabel: 'Evil Corp',
+      title: 'Confidential Title',
+      email: 'bad@example.com',
+    });
+    expect(ref.recordId).toBe(envId);
+    expect(ref.ids).toEqual({ envelopeId: envId });
+    expect(ref.scalars).toEqual({
+      reason: 'stuck_viewed',
+      openChangeRequestCount: 0,
+      daysSinceEvent: 2,
+      bucket: '20261228',
+    });
+
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('sign_stuck_viewed_nudge');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('sign.envelope.attention_needed');
+    expect(tpl!.category).toBe('sales_contracts');
+    expect(tpl!.requiredModules).toEqual(['sign']);
+    expect(tpl!.hasAiStep).toBe(true);
+    expect(tpl!.triggerConfig).toEqual({});
+
+    const allowlist = FLOW_TRIGGER_SPECS['sign.envelope.attention_needed'].fields;
+    expect(validateConditionFields(tpl!.conditions, allowlist)).toBeNull();
+    expect(tpl!.conditions).toEqual({
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'envelope.reason', op: 'eq', value: 'stuck_viewed' }],
+    });
+    expect(evaluateFlowConditions(tpl!.conditions, new Map([['envelope.reason', 'stuck_viewed']]), allowlist)).toBe(true);
+    expect(evaluateFlowConditions(tpl!.conditions, new Map([['envelope.reason', 'declined']]), allowlist)).toBe(false);
+    expect(evaluateFlowConditions(tpl!.conditions, new Map([['envelope.reason', 'change_request_open']]), allowlist)).toBe(false);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/(?:^|[^\p{L}])Hỏi\s+\p{L}+/iu);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.draft',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.purpose).toBe('internal_note');
+    expect(steps[0]?.config.coworkerKey).toBe('gm');
+    expect(String(steps[0]?.config.fallbackSubject ?? '').length).toBeGreaterThan(0);
+    expect(String(steps[0]?.config.fallbackBody ?? '')).toContain('KHÔNG tự động gửi');
+    const taskDesc = String(steps[1]?.config.description ?? '');
+    expect(taskDesc).not.toMatch(/comment|clause|author|title/i);
+    expect(taskDesc).toContain('KHÔNG tự động gửi');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
   });
 });
 
@@ -1110,5 +1203,397 @@ describe('Wave 42-2 esign_post_seal_handoff_task template (#14045)', () => {
     expect(evalEnv([['envelope.hasDeposit', false]])).toBe(false);
     expect(evalEnv([['envelope.confidential', false]])).toBe(false);
     expect(evalEnv([])).toBe(false);
+  });
+});
+
+describe('Wave 42-5 PDPL-safe hr.journey.overdue trigger and template (#14048)', () => {
+  const ITEM_ID = '00000000-0000-4000-8000-000000000601';
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000602';
+  const EMP_ID = '00000000-0000-4000-8000-000000000603';
+
+  it('marks hr.journey.overdue confidential with strictly non-PII filter fields', () => {
+    const spec = FLOW_TRIGGER_SPECS['hr.journey.overdue'];
+    expect(spec.module).toBe('hr');
+    expect(spec.confidential).toBe(true);
+    expect(Object.keys(spec.fields).sort()).toEqual([
+      'journey.bucket',
+      'journey.daysOverdue',
+      'journey.journeyItemId',
+      'journey.journeyKind',
+      'journey.legalEntityId',
+      'journey.milestone',
+      'journey.ownerRole',
+    ]);
+  });
+
+  it('normalizes hr.journey.overdue (camelCase & snake_case) while stripping titles, descriptions, employeeId, and PII', () => {
+    const res = normalizeTriggerEvent('hr.journey.overdue', {
+      journey_item_id: ITEM_ID,
+      legal_entity_id: ENTITY_ID,
+      journey_kind: 'onboarding',
+      milestone: 'day_30',
+      owner_role: 'it',
+      due_on: '2026-12-20',
+      days_overdue: 10,
+      bucket: 'd7',
+      employeeId: EMP_ID,
+      title: 'Secret Laptop Provisioning',
+      description: 'Sensitive employee note',
+      displayName: 'Nguyen Van Secret',
+      baseWage: '50000000',
+    });
+    expect(res).toEqual({
+      eventType: 'hr.journey.overdue',
+      recordId: ITEM_ID,
+      ids: { journeyItemId: ITEM_ID, legalEntityId: ENTITY_ID },
+      scalars: {
+        journeyKind: 'onboarding',
+        milestone: 'day_30',
+        ownerRole: 'it',
+        dueOn: '2026-12-20',
+        daysOverdue: 10,
+        bucket: 'd7',
+      },
+    });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain(EMP_ID);
+    expect(serialized).not.toContain('Secret Laptop Provisioning');
+    expect(serialized).not.toContain('Sensitive employee note');
+    expect(serialized).not.toContain('Nguyen Van Secret');
+    expect(serialized).not.toContain('50000000');
+
+    // Rejects unknown bucket values.
+    const invalidBucket = normalizeTriggerEvent('hr.journey.overdue', {
+      journeyItemId: ITEM_ID,
+      legalEntityId: ENTITY_ID,
+      bucket: 'd99',
+    });
+    expect(invalidBucket.scalars.bucket).toBeNull();
+  });
+
+  it('registers hr_journey_overdue_followup with hasAiStep=false, static content-free task, link-only notice, and zero Ask Ly copy', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('hr_journey_overdue_followup');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('operations_hr');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('hr.journey.overdue');
+    expect(tpl!.requiredModules).toEqual(['hr']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/Hỏi\s+Ly/i);
+    expect(copy).not.toMatch(/Ask\s+Ly/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(String(steps[0]?.config.title)).not.toContain('{{');
+    expect(String(steps[0]?.config.description)).not.toContain('{{');
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+});
+
+describe('Wave 43-1 kernel.proposal.original_flagged trigger and template (#14060)', () => {
+  const PROPOSAL_ID = '00000000-0000-4000-8000-000000000701';
+  const FILE_ID = '00000000-0000-4000-8000-000000000702';
+
+  it('declares finance module, non-confidential closed flags only, and zero XML/amount fields', () => {
+    const spec = FLOW_TRIGGER_SPECS['kernel.proposal.original_flagged'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).sort()).toEqual([
+      'original.differs',
+      'original.fileId',
+      'original.legalEntityId',
+      'original.needsReview',
+      'original.proposalId',
+      'original.signature',
+    ]);
+  });
+
+  it('normalizes kernel.proposal.original_flagged (camelCase & snake_case) while dropping raw XML, filenames, amounts, and tax codes', () => {
+    const camel = normalizeTriggerEvent('kernel.proposal.original_flagged', {
+      proposalId: PROPOSAL_ID,
+      fileId: FILE_ID,
+      differs: true,
+      signature: 'unverified',
+      rawXml: '<HDon><TgTTTBSo>999999999</TgTTTBSo></HDon>',
+      filename: 'secret-invoice.xml',
+      total: '999999999',
+      taxCode: '0109998887',
+      vendorName: 'Secret Vendor Co',
+    });
+    expect(camel).toEqual({
+      eventType: 'kernel.proposal.original_flagged',
+      recordId: PROPOSAL_ID,
+      ids: { proposalId: PROPOSAL_ID, fileId: FILE_ID },
+      scalars: { differs: true, signature: 'unverified' },
+    });
+    const serialized = JSON.stringify(camel);
+    expect(serialized).not.toContain('HDon');
+    expect(serialized).not.toContain('secret-invoice.xml');
+    expect(serialized).not.toContain('999999999');
+    expect(serialized).not.toContain('0109998887');
+    expect(serialized).not.toContain('Secret Vendor Co');
+
+    const snake = normalizeTriggerEvent('kernel.proposal.original_flagged', {
+      proposal_id: PROPOSAL_ID,
+      file_id: FILE_ID,
+      differs: false,
+      signature: 'none',
+    });
+    expect(snake).toEqual({
+      eventType: 'kernel.proposal.original_flagged',
+      recordId: PROPOSAL_ID,
+      ids: { proposalId: PROPOSAL_ID, fileId: FILE_ID },
+      scalars: { differs: false, signature: 'none' },
+    });
+
+    const invalidSig = normalizeTriggerEvent('kernel.proposal.original_flagged', {
+      proposalId: PROPOSAL_ID,
+      fileId: FILE_ID,
+      differs: true,
+      signature: 'verified',
+    });
+    expect(invalidSig.scalars.signature).toBeNull();
+  });
+
+  it('registers original_invoice_mismatch_recovery with AI summary fallback, R1 task, link-only notice, zero em dashes, and zero Ask copy', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('original_invoice_mismatch_recovery');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('event');
+    expect(tpl!.triggerEvent).toBe('kernel.proposal.original_flagged');
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(copy).not.toContain('\u2014');
+    expect(copy).not.toMatch(/\bHỏi\s+\w+/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+});
+
+describe('Wave 43-4 finance.bank.balance_mismatch trigger & starter template (#14063)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000434';
+
+  it('buckets absolute drift with currency-aware exact decimal boundaries and formats labels without em dashes', () => {
+    expect([...BANK_BALANCE_DRIFT_BUCKET_KEYS]).toEqual([
+      'minor',
+      'moderate',
+      'major',
+      'critical',
+    ]);
+    expect(bankBalanceDriftBucket('999999.99', 'VND')).toBe('minor');
+    expect(bankBalanceDriftBucket('-999999.99', 'VND')).toBe('minor');
+    expect(bankBalanceDriftBucket('1000000', 'VND')).toBe('moderate');
+    expect(bankBalanceDriftBucket('-9999999.99', 'VND')).toBe('moderate');
+    expect(bankBalanceDriftBucket('10000000', 'VND')).toBe('major');
+    expect(bankBalanceDriftBucket('100000000', 'VND')).toBe('critical');
+    expect(bankBalanceDriftBucket('-150000000.50', 'VND')).toBe('critical');
+
+    // Non-VND books use smaller currency-appropriate thresholds.
+    expect(bankBalanceDriftBucket('99.99', 'USD')).toBe('minor');
+    expect(bankBalanceDriftBucket('100', 'USD')).toBe('moderate');
+    expect(bankBalanceDriftBucket('1000', 'USD')).toBe('major');
+    expect(bankBalanceDriftBucket('10000', 'USD')).toBe('critical');
+
+    for (const bucket of BANK_BALANCE_DRIFT_BUCKET_KEYS) {
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'vi', 'VND')).toContain('VND');
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'en', 'VND')).toContain('VND');
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'vi', 'USD')).toContain('USD');
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'en', 'USD')).toContain('USD');
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'vi', 'VND')).not.toMatch(/[\u2013\u2014]/);
+      expect(formatBankBalanceDriftBucketLabel(bucket, 'en', 'USD')).not.toMatch(/[\u2013\u2014]/);
+    }
+    for (const cause of ['manual_voucher', 'duplicate_import', 'missing_statement_page', 'unknown']) {
+      expect(formatBankBalanceLikelyCauseLabel(cause, 'vi')).not.toMatch(/[\u2013\u2014]/);
+      expect(formatBankBalanceLikelyCauseLabel(cause, 'en')).not.toMatch(/[\u2013\u2014]/);
+    }
+  });
+
+  it('normalizes finance.bank.balance_mismatch without trusting caller balances, causes, or bank numbers', () => {
+    const res = normalizeTriggerEvent('finance.bank.balance_mismatch', {
+      legal_entity_id: ENTITY_ID,
+      accountCode: '1121.VCB',
+      statementDate: '2026-12-30',
+      driftBucket: 'moderate',
+      statementBalance: '999999999',
+      ledgerBalance: '111111111',
+      difference: '888888888',
+      likelyCause: 'manual_voucher',
+      manualVoucherCount: 99,
+      bankAccountNumber: '987654321012345',
+      partyName: 'Secret Counterparty',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({
+      accountCode: '1121.VCB',
+      statementDate: '2026-12-30',
+      driftBucket: 'moderate',
+    });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('999999999');
+    expect(serialized).not.toContain('888888888');
+    expect(serialized).not.toContain('987654321012345');
+    expect(serialized).not.toContain('Secret Counterparty');
+
+    const invalid = normalizeTriggerEvent('finance.bank.balance_mismatch', {
+      legalEntityId: ENTITY_ID,
+      statementDate: '30-12-2026',
+      driftBucket: 'arbitrary',
+      accountCode: '   ',
+    });
+    expect(invalid.scalars).toEqual({
+      accountCode: null,
+      statementDate: null,
+      driftBucket: null,
+    });
+
+    const spec = FLOW_TRIGGER_SPECS['finance.bank.balance_mismatch'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('bankMismatch.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) => /iban|swift|party|supplierName|taxCode|accountNumber/i.test(k)),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup bank_balance_mismatch_review template with AI-off fallback and zero ledger writes', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('bank_balance_mismatch_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.bank.balance_mismatch');
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('bankMismatch.accountCode');
+    expect(String(steps[1]?.config.title)).toContain('bankMismatch.driftBucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động');
+    expect(steps.some((s) => /^finance\.(voucher|journal|reverse|bank)/i.test(s.actionType))).toBe(false);
+  });
+});
+
+describe('Wave 43-5 PDPL-safe hr.overtime.cap_warning trigger and template (#14064)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000701';
+  const EMP_ID = '00000000-0000-4000-8000-000000000702';
+
+  it('marks hr.overtime.cap_warning confidential with strictly non-PII aggregate fields', () => {
+    const spec = FLOW_TRIGGER_SPECS['hr.overtime.cap_warning'];
+    expect(spec.module).toBe('hr');
+    expect(spec.confidential).toBe(true);
+    expect(Object.keys(spec.fields).sort()).toEqual([
+      'overtime.annualCapHours',
+      'overtime.bucket',
+      'overtime.legalEntityId',
+      'overtime.nearAnnualCount',
+      'overtime.nearMonthlyCount',
+      'overtime.overAnnualCount',
+      'overtime.overDaily12hCount',
+      'overtime.overMonthlyCount',
+      'overtime.periodMonth',
+    ]);
+  });
+
+  it('normalizes hr.overtime.cap_warning (snake_case) while stripping employeeId, names, CCCD, salary, and OT rows', () => {
+    const res = normalizeTriggerEvent('hr.overtime.cap_warning', {
+      legal_entity_id: ENTITY_ID,
+      period_month: '2026-12',
+      annual_cap_hours: 200,
+      near_monthly_count: 2,
+      over_monthly_count: 1,
+      near_annual_count: 0,
+      over_annual_count: 0,
+      over_daily_12h_count: 1,
+      bucket: 'over',
+      employeeId: EMP_ID,
+      displayName: 'Nguyen Van Secret',
+      reason: 'Confidential shift note',
+      nationalId: 'REDACTED-NAT-ID',
+      baseWage: '45000000',
+    });
+    expect(res).toEqual({
+      eventType: 'hr.overtime.cap_warning',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: {
+        periodMonth: '2026-12',
+        annualCapHours: 200,
+        nearMonthlyCount: 2,
+        overMonthlyCount: 1,
+        nearAnnualCount: 0,
+        overAnnualCount: 0,
+        overDaily12hCount: 1,
+        bucket: 'over',
+      },
+    });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain(EMP_ID);
+    expect(serialized).not.toContain('Nguyen Van Secret');
+    expect(serialized).not.toContain('Confidential shift note');
+    expect(serialized).not.toContain('REDACTED-NAT-ID');
+    expect(serialized).not.toContain('45000000');
+
+    const invalid = normalizeTriggerEvent('hr.overtime.cap_warning', {
+      legalEntityId: ENTITY_ID,
+      periodMonth: '2026-13',
+      annualCapHours: 500,
+      bucket: 'critical',
+    });
+    expect(invalid.scalars.periodMonth).toBeNull();
+    expect(invalid.scalars.annualCapHours).toBeNull();
+    expect(invalid.scalars.bucket).toBeNull();
+  });
+
+  it('registers hr_overtime_cap_warning_review with hasAiStep=false, static content-free task, link-only notice, and zero Ask coworker copy', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('hr_overtime_cap_warning_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('operations_hr');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('hr.overtime.cap_warning');
+    expect(tpl!.requiredModules).toEqual(['hr']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/\bHỏi\s+\w+/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(String(steps[0]?.config.title)).not.toContain('{{');
+    expect(String(steps[0]?.config.description)).not.toContain('{{');
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
   });
 });

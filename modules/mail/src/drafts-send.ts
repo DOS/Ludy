@@ -625,6 +625,7 @@ export const mailDraftSave = defineCommand({
           unread_count: 0,
           is_flagged: false,
           is_important: false,
+          is_important_cleared_at: null,
           has_attachments: (input.attachments?.length ?? 0) > 0,
           has_invoice_candidate: false,
           labels: [],

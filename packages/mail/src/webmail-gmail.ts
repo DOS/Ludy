@@ -224,7 +224,9 @@ export class LudyMailGmailConnector {
       'Ludy-Mail/1',
     );
     if (res.status < 200 || res.status >= 300 || !res.data?.access_token) {
-      const revoked = res.data?.error === 'invalid_grant';
+      // unauthorized_client occurs when switching OAuth clients (e.g. CRM_* -> MAIL_*): prompt reconnect.
+      // Keep invalid_client at 503 so an operator secret rotation never expires healthy mailboxes.
+      const revoked = res.data?.error === 'invalid_grant' || res.data?.error === 'unauthorized_client';
       throw new DomainError('OAUTH_REFRESH_FAILED', revoked ? 401 : 503, 'Gmail token refresh failed');
     }
     const expiresAt = res.data.expires_in

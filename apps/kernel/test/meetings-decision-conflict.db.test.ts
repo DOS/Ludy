@@ -221,13 +221,37 @@ suite('the decision conflict warning (#6097)', () => {
     expect(JSON.stringify(first)).not.toContain('boom');
     expect((await run('recorder', draftM, { budget })).state).toBe('listed');
     // A second ask while the first is running is refused as busy.
-    let release: () => void = () => undefined;
-    const slow: ModelPort = { generate: () => new Promise((resolve) => (release = () => resolve({ text: JSON.stringify({ conflicts: [] }), usage: { inputTokens: 1, outputTokens: 1 } }))) };
+    let modelStarted = false;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = () => {
+        modelStarted = true;
+        resolve();
+      };
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow: ModelPort = {
+      generate: async () => {
+        markStarted();
+        await gate;
+        return { text: JSON.stringify({ conflicts: [] }), usage: { inputTokens: 1, outputTokens: 1 } };
+      },
+    };
     const pending = run('recorder', draftM, { model: slow, budget });
-    await vi.waitFor(() => expect(release).not.toBe(undefined));
-    await new Promise((r) => setTimeout(r, 200));
-    expect(await refuses(run('recorder', draftM, { budget }))).toBe('DECISION_CONFLICT_BUSY');
-    release();
+    const earlyExit = pending.then(
+      (res) => (modelStarted ? undefined : Promise.reject(new Error(`pending resolved before model call started (state: ${res.state})`))),
+      (err: unknown) => (modelStarted ? undefined : Promise.reject(err)),
+    );
+    try {
+      await Promise.race([started, earlyExit]);
+      expect(await refuses(run('recorder', draftM, { budget }))).toBe('DECISION_CONFLICT_BUSY');
+    } finally {
+      release();
+      await pending.catch(() => undefined);
+    }
     expect((await pending).state).toBe('none');
   });
 

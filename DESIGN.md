@@ -64,22 +64,22 @@ colors:
       label-purple: "oklch(0.5 0.18 300)"
       label-pink: "oklch(0.55 0.18 350)"
     dark:
-      background: "oklch(0.175 0.009 285)"
-      foreground: "oklch(1 0 0)"
-      card: "oklch(0.205 0.01 285)"
-      card-foreground: "oklch(1 0 0)"
-      popover: "oklch(0.235 0.012 285)"
-      popover-foreground: "oklch(1 0 0)"
+      background: "oklch(0.238 0.003 260)"
+      foreground: "oklch(0.942 0.002 260)"
+      card: "oklch(0.268 0.003 260)"
+      card-foreground: "oklch(0.942 0.002 260)"
+      popover: "oklch(0.298 0.004 260)"
+      popover-foreground: "oklch(0.942 0.002 260)"
       primary: "oklch(0.75 0.13 293)"
       primary-foreground: "oklch(0.17 0.03 290)"
-      secondary: "oklch(0.225 0.012 285)"
-      secondary-foreground: "oklch(1 0 0)"
-      muted: "oklch(0.228 0.011 285)"
-      muted-foreground: "oklch(0.75 0.012 285)"
-      subtle-foreground: "oklch(0.66 0.012 285)"
-      accent: "oklch(0.26 0.014 285)"
-      accent-foreground: "oklch(1 0 0)"
-      destructive: "oklch(0.73 0.16 20)"
+      secondary: "oklch(0.282 0.004 260)"
+      secondary-foreground: "oklch(0.942 0.002 260)"
+      muted: "oklch(0.278 0.003 260)"
+      muted-foreground: "oklch(0.768 0.005 260)"
+      subtle-foreground: "oklch(0.695 0.006 260)"
+      accent: "oklch(0.31 0.004 260)"
+      accent-foreground: "oklch(0.942 0.002 260)"
+      destructive: "oklch(0.74 0.16 20)"
       success: "oklch(0.8 0.1 172)"
       warning: "oklch(0.83 0.13 80)"
       link: "oklch(0.8 0.11 293)"
@@ -89,24 +89,24 @@ colors:
       brand-spark: "oklch(0.646 0.119 175.1)"
       brand-spark-lip: "oklch(0.504 0.091 176.7)"
       brand-spark-ink: "oklch(1 0 0)"
-      border: "oklch(0.285 0.012 285)"
-      input: "oklch(0.32 0.014 285)"
-      field-border: "oklch(0.54 0.014 285)"
+      border: "oklch(0.325 0.004 260)"
+      input: "oklch(0.355 0.005 260)"
+      field-border: "oklch(0.58 0.006 260)"
       ring: "oklch(0.75 0.13 293)"
       chart-1: "oklch(0.811 0.101 293.6)"
       chart-2: "oklch(0.606 0.219 292.7)"
       chart-3: "oklch(0.541 0.247 293)"
       chart-4: "oklch(0.491 0.241 292.6)"
       chart-5: "oklch(0.475 0.233 288.7)"
-      sidebar: "oklch(0.135 0.007 285)"
-      sidebar-foreground: "oklch(1 0 0)"
+      sidebar: "oklch(0.205 0.002 260)"
+      sidebar-foreground: "oklch(0.942 0.002 260)"
       sidebar-primary: "oklch(0.75 0.13 293)"
       sidebar-primary-foreground: "oklch(0.17 0.03 290)"
-      sidebar-accent: "oklch(0.205 0.01 285)"
-      sidebar-accent-foreground: "oklch(1 0 0)"
-      sidebar-border: "oklch(0.285 0.012 285)"
+      sidebar-accent: "oklch(0.272 0.003 260)"
+      sidebar-accent-foreground: "oklch(0.942 0.002 260)"
+      sidebar-border: "oklch(0.305 0.004 260)"
       sidebar-ring: "oklch(0.75 0.13 293)"
-      scrollbar: "oklch(0.46 0.015 285)"
+      scrollbar: "oklch(0.49 0.005 260)"
       proposal: "oklch(0.78 0.11 245)"
       image-surface: "oklch(1 0 0)"
       label-red: "oklch(0.74 0.15 25)"
@@ -200,14 +200,14 @@ colors:
       scrim: "oklch(0.2 0.02 285 / 0.18)"
       canvas-dot: "oklch(0.85 0.01 290)"
     dark:
-      bg: "oklch(0.175 0.009 285)"
-      surface: "oklch(0.205 0.01 285)"
-      surface-2: "oklch(0.225 0.012 285)"
-      fg: "oklch(0.97 0.003 285)"
-      muted: "oklch(0.75 0.012 285)"
-      subtle: "oklch(0.66 0.012 285)"
-      line: "oklch(0.285 0.012 285)"
-      line-strong: "oklch(0.46 0.015 285)"
+      bg: "oklch(0.238 0.003 260)"
+      surface: "oklch(0.268 0.003 260)"
+      surface-2: "oklch(0.282 0.004 260)"
+      fg: "oklch(0.97 0.002 260)"
+      muted: "oklch(0.768 0.005 260)"
+      subtle: "oklch(0.695 0.006 260)"
+      line: "oklch(0.325 0.004 260)"
+      line-strong: "oklch(0.49 0.005 260)"
       accent: "oklch(0.75 0.13 293)"
       accent-fg: "oklch(0.17 0.03 290)"
       accent-soft: "oklch(0.3 0.06 293)"
@@ -222,7 +222,7 @@ colors:
       brand-spark-ink: "oklch(1 0 0)"
       warn: "oklch(0.83 0.13 80)"
       warn-soft: "oklch(0.31 0.05 75)"
-      bad: "oklch(0.73 0.16 20)"
+      bad: "oklch(0.74 0.16 20)"
       scrim: "oklch(0.08 0.01 285 / 0.5)"
       canvas-dot: "oklch(0.3 0.012 285)"
     roles:
@@ -485,7 +485,7 @@ The mark is interim: the owner is still choosing among the round-2 options of th
 
 ### 3.1 Color
 
-All colors are tokens in [packages/ui/src/styles/globals.css](packages/ui/src/styles/globals.css) (OKLCH, light on `:root`, dark on `.dark`). The marketing site has its own token file, [apps/web/src/app/globals.css](apps/web/src/app/globals.css), with names of its own (`bg`, `surface`, `fg`, `line`, `accent`, `ok`, `warn`, `bad`); its values equal the app's counterparts in both themes, except `fg` (the primary text, softer on the marketing site: light `oklch(0.2 0.02 285)` against the app's `oklch(0.141 0.004 285.8)`, dark `oklch(0.97 0.003 285)` against white) and `bg` in the light theme (the app workspace sheet is pure white `oklch(1 0 0)` nested inside the calm cool-gray `--sidebar` L-frame `oklch(0.955 0.004 290)`, while the marketing site keeps `oklch(0.985 0.003 290)`; dark mode stays identical). The `parity` map of the token block lists the counterparts and `tools/test/design-tokens.test.ts` holds them equal. The exact values of every token, per theme and role, are in the token block at the top of this file; the CSS files stay the source of truth.
+All colors are tokens in [packages/ui/src/styles/globals.css](packages/ui/src/styles/globals.css) (OKLCH, light on `:root`, dark on `.dark`). The marketing site has its own token file, [apps/web/src/app/globals.css](apps/web/src/app/globals.css), with names of its own (`bg`, `surface`, `fg`, `line`, `accent`, `ok`, `warn`, `bad`); its values equal the app's counterparts in both themes, except `fg` (the primary text: softer on the marketing site in light mode, `oklch(0.2 0.02 285)` against the app's `oklch(0.141 0.004 285.8)`, and `oklch(0.97 0.002 260)` against the app's soft off-white `oklch(0.942 0.002 260)` in dark mode) and `bg` in the light theme (the app workspace sheet is pure white `oklch(1 0 0)` nested inside the calm cool-gray `--sidebar` L-frame `oklch(0.955 0.004 290)`, while the marketing site keeps `oklch(0.985 0.003 290)`; dark mode stays identical). The `parity` map of the token block lists the counterparts and `tools/test/design-tokens.test.ts` holds them equal. The exact values of every token, per theme and role, are in the token block at the top of this file; the CSS files stay the source of truth.
 
 Components use token classes only; `pnpm lint` rejects palette classes and literal colors in `apps/app` and `packages/ui` ([tools/ui-colors.mjs](tools/ui-colors.mjs)). `apps/web` follows the same rule by convention until it moves onto `@ludy/ui`.
 
@@ -511,7 +511,7 @@ Roles (app token names; the marketing counterparts are in the token block):
 Rules:
 
 - About 90 percent of any screen is neutral. The accent marks what to do next; semantic colors mark state.
-- Neutrals carry a slight hue bias toward the accent. No pure mid-grey.
+- Neutrals carry a slight hue bias toward the accent in light mode; dark mode uses calm neutral graphite (hue `260`, chroma `0.002-0.006`, [#14099](https://github.com/DOS/Ludy/issues/14099)). No pure mid-grey.
 - No gradients on text, buttons or backgrounds. No radial glows, no glass blur as decoration, no colored shadows.
 - Both themes are designed, not inverted: check contrast and the accent separately in each. Light is the default everywhere (the owner's decision, 2026-10-19): the app opens light and lets each user pick light, dark or system (next to the language switch and in the command palette; applied before first paint by `apps/app/public/assets/theme-boot.js`); the marketing site is light unless the visitor turns dark on with its toggle. The marketing site offers only light and dark (it is another origin, so the app's setting does not reach it); only the app can follow the system, when the user chooses "system".
 - `proposal`: AI-proposed data nobody has approved yet. Use the `proposal` badge variant and a dashed `border-proposal` outline (the AI Inbox journal card does), never the accent, so principle 2 has one consistent look.
@@ -567,7 +567,7 @@ Never more than 12px on a container, never pill on a primary action. Radius foll
 ### 3.5 Elevation
 
 - Hairline borders define surfaces. Shadows are reserved for things that float: popovers, menus, dialogs, toasts, the command palette. One shadow style per level, neutral, never colored.
-- Dark mode uses explicit OKLCH surface tiers (`sidebar` `0.135` outer L-frame -> `background` `0.175` inset workspace sheet -> `card` `0.205` -> `popover` `0.235`, while `muted` `0.228` stays clearly distinct from hover/selection `accent` `0.26`), paired with `--specular-top` (`inset 0 1px 0`) subtle top-edge light on floating surfaces.
+- Dark mode uses explicit neutral graphite OKLCH surface tiers (`sidebar` `0.205` outer L-frame -> `background` `0.238` inset workspace sheet -> `card` `0.268` -> `popover` `0.298`, while `muted` `0.278` stays clearly distinct from hover/selection `accent` `0.31`, [#14099](https://github.com/DOS/Ludy/issues/14099)), paired with `--specular-top` (`inset 0 1px 0`) subtle top-edge light on floating surfaces.
 - Never combine a hairline border or ring with a wide soft shadow on the same element: a floating element takes its hairline and at most `shadow-sm`. In the app, per component, the dialogs, command palette, toasts and pickers take the hairline alone and a deal card takes its border alone. The marketing site's product mockups (the sample command palette and the phone frame) are not covered by the test yet. `packages/ui/test/no-border-with-shadow.test.ts` fails on the combination.
 
 ### 3.6 Motion & Modern Web Guidance

@@ -8,7 +8,7 @@ import {
   FLOW_SCHEDULE_TRIGGER_EVENTS,
   type FlowTriggerEvent,
 } from '@ludy/kernel-contract';
-import type { FlowDispatchResult, FlowScheduleCandidatesResult } from '@ludy/kernel';
+import type { FlowDispatchResult, FlowMarkSweptResult, FlowScheduleCandidatesEvalResult } from '@ludy/kernel';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const ACTOR = { type: 'system' as const, component: 'kernel.flows' };
@@ -134,8 +134,9 @@ export async function sweepAutomationFlowSchedules(
   }
 
   const deadline = Date.now() + timeBudgetMs;
+  const needsRotation = rows.length >= maxFlows;
   // Group targets by org_id preserving fair listing order so flows within the same org run
-  // sequentially (preventing parallel schedule_candidates calls from over-subscribing the org's
+  // sequentially (preventing parallel schedule evaluations from over-subscribing the org's
   // MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG cap while other runs sit in waiting_ai) while distinct
   // orgs still sweep concurrently up to `concurrency`.
   const orgBuckets: Array<{ readonly orgId: string; readonly flowIds: string[] }> = [];
@@ -155,6 +156,31 @@ export async function sweepAutomationFlowSchedules(
   let candidatesEnqueued = 0;
   let failures = 0;
   let budgetExceeded = false;
+  const deferredRotationStamps: Array<{ readonly orgId: string; readonly flowIds: string[]; readonly sweptAt: string }> = [];
+
+  const markFlowsSwept = async (orgId: string, flowIds: readonly string[], sweptAt: string): Promise<void> => {
+    if (flowIds.length === 0) return;
+    try {
+      await deps.runtime.execute<FlowMarkSweptResult>(
+        'kernel.flow.mark_swept',
+        { flowIds: [...flowIds], sweptAt },
+        { actor: ACTOR, orgId },
+      );
+    } catch (markErr: unknown) {
+      failures += 1;
+      const code =
+        typeof markErr === 'object' && markErr !== null && 'code' in markErr && typeof markErr.code === 'string'
+          ? markErr.code
+          : markErr instanceof Error
+            ? markErr.name
+            : typeof markErr;
+      console.warn('[automation-flows] schedule sweep mark_swept failed', {
+        orgId,
+        flowCount: flowIds.length,
+        error: code,
+      });
+    }
+  };
 
   const worker = async (): Promise<void> => {
     while (cursor < orgBuckets.length) {
@@ -170,77 +196,123 @@ export async function sweepAutomationFlowSchedules(
       // Track total active + newly enqueued runs for this org across all its due flows in this tick.
       let orgUsedSlots = 0;
       let orgEnqueuedThisTick = 0;
-      for (const flowId of bucket.flowIds) {
-        if (Date.now() >= deadline) {
-          budgetExceeded = true;
-          return;
-        }
-        const remainingOrgCapacity = Math.max(
-          0,
-          FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG - orgUsedSlots,
-        );
-        if (remainingOrgCapacity === 0) break;
-        flowsChecked += 1;
-        try {
-          const res = await deps.runtime.execute<FlowScheduleCandidatesResult>(
-            'kernel.flow.schedule_candidates',
-            { flowId, limit: Math.min(candidatesPerFlow, remainingOrgCapacity) },
-            { actor: ACTOR, orgId: bucket.orgId },
+      let orgCapacitySaturated = false;
+      const cronFlowIdsToStamp: string[] = [];
+      const otherFlowIdsToStamp: string[] = [];
+      let earliestSweptAt: string | null = null;
+      const recordSweptAt = (iso: string) => {
+        if (!earliestSweptAt || iso < earliestSweptAt) earliestSweptAt = iso;
+      };
+      try {
+        for (const flowId of bucket.flowIds) {
+          if (Date.now() >= deadline) {
+            budgetExceeded = true;
+            return;
+          }
+          const remainingOrgCapacity = Math.max(
+            0,
+            FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG - orgUsedSlots,
           );
-          if (typeof res.orgActive === 'number') {
-            // Reconcile DB active runs + already-enqueued jobs from earlier flows in this sweep.
-            orgUsedSlots = Math.max(orgUsedSlots, res.orgActive + orgEnqueuedThisTick);
+          if (remainingOrgCapacity === 0) {
+            // Leave unevaluated sibling flows ahead next tick by rotating already-evaluated flows.
+            orgCapacitySaturated = true;
+            break;
           }
-          for (const candidate of res.candidates) {
-            if (Date.now() >= deadline) {
-              budgetExceeded = true;
-              return;
+          flowsChecked += 1;
+          try {
+            // Read-only pre-check: empty ticks write zero audit_event rows (#14101).
+            const res = await deps.runtime.query<FlowScheduleCandidatesEvalResult>(
+              'kernel.flow.schedule_candidates_eval',
+              { flowId, limit: Math.min(candidatesPerFlow, remainingOrgCapacity) },
+              { actor: ACTOR, orgId: bucket.orgId },
+            );
+            if (typeof res.orgActive === 'number') {
+              // Reconcile DB active runs + already-enqueued jobs from earlier flows in this sweep.
+              orgUsedSlots = Math.max(orgUsedSlots, res.orgActive + orgEnqueuedThisTick);
+              if (
+                !res.shouldStampSwept &&
+                res.orgActive >= FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG
+              ) {
+                orgCapacitySaturated = true;
+              }
             }
-            if (orgUsedSlots >= FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG) break;
-            try {
-              await deps.enqueueRun({
-                orgId: bucket.orgId,
-                flowId,
-                triggerEventId: candidate.triggerEventId,
-                triggerEventType: candidate.triggerEventType,
-                rawPayload: candidate.rawPayload,
-                idempotencyKey: candidate.idempotencyKey,
-                deferOnConcurrencyCap: false,
-              });
-              orgUsedSlots += 1;
-              orgEnqueuedThisTick += 1;
-              candidatesEnqueued += 1;
-            } catch (enqueueErr: unknown) {
-              failures += 1;
-              const code =
-                typeof enqueueErr === 'object' &&
-                enqueueErr !== null &&
-                'code' in enqueueErr &&
-                typeof enqueueErr.code === 'string'
-                  ? enqueueErr.code
-                  : enqueueErr instanceof Error
-                    ? enqueueErr.name
-                    : typeof enqueueErr;
-              console.warn('[automation-flows] schedule sweep candidate enqueue failed', {
-                orgId: bucket.orgId,
-                flowId,
-                error: code,
-              });
+            if (res.shouldStampSwept) {
+              recordSweptAt(res.evaluatedAt);
+              if (res.triggerEvent === 'schedule.cron') {
+                cronFlowIdsToStamp.push(flowId);
+              } else {
+                otherFlowIdsToStamp.push(flowId);
+              }
             }
+            for (const candidate of res.candidates) {
+              if (Date.now() >= deadline) {
+                budgetExceeded = true;
+                return;
+              }
+              if (orgUsedSlots >= FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG) break;
+              try {
+                await deps.enqueueRun({
+                  orgId: bucket.orgId,
+                  flowId,
+                  triggerEventId: candidate.triggerEventId,
+                  triggerEventType: candidate.triggerEventType,
+                  rawPayload: candidate.rawPayload,
+                  idempotencyKey: candidate.idempotencyKey,
+                  deferOnConcurrencyCap: false,
+                });
+                orgUsedSlots += 1;
+                orgEnqueuedThisTick += 1;
+                candidatesEnqueued += 1;
+              } catch (enqueueErr: unknown) {
+                failures += 1;
+                const code =
+                  typeof enqueueErr === 'object' &&
+                  enqueueErr !== null &&
+                  'code' in enqueueErr &&
+                  typeof enqueueErr.code === 'string'
+                    ? enqueueErr.code
+                    : enqueueErr instanceof Error
+                      ? enqueueErr.name
+                      : typeof enqueueErr;
+                console.warn('[automation-flows] schedule sweep candidate enqueue failed', {
+                  orgId: bucket.orgId,
+                  flowId,
+                  error: code,
+                });
+              }
+            }
+          } catch (err: unknown) {
+            failures += 1;
+            const code =
+              typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
+                ? err.code
+                : err instanceof Error
+                  ? err.name
+                  : typeof err;
+            console.warn('[automation-flows] schedule sweep flow failed', {
+              orgId: bucket.orgId,
+              flowId,
+              error: code,
+            });
           }
-        } catch (err: unknown) {
-          failures += 1;
-          const code =
-            typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
-              ? err.code
-              : err instanceof Error
-                ? err.name
-                : typeof err;
-          console.warn('[automation-flows] schedule sweep flow failed', {
-            orgId: bucket.orgId,
-            flowId,
-            error: code,
-          });
+        }
+      } finally {
+        const sweptAt = earliestSweptAt ?? new Date().toISOString();
+        const mustStampOther = needsRotation || budgetExceeded || orgCapacitySaturated;
+        if (cronFlowIdsToStamp.length > 0) {
+          const batch = mustStampOther
+            ? [...cronFlowIdsToStamp, ...otherFlowIdsToStamp]
+            : cronFlowIdsToStamp;
+          await markFlowsSwept(bucket.orgId, batch, sweptAt);
+          if (!mustStampOther && otherFlowIdsToStamp.length > 0) {
+            deferredRotationStamps.push({ orgId: bucket.orgId, flowIds: otherFlowIdsToStamp, sweptAt });
+          }
+        } else if (otherFlowIdsToStamp.length > 0) {
+          if (mustStampOther) {
+            await markFlowsSwept(bucket.orgId, otherFlowIdsToStamp, sweptAt);
+          } else {
+            deferredRotationStamps.push({ orgId: bucket.orgId, flowIds: otherFlowIdsToStamp, sweptAt });
+          }
         }
       }
     }
@@ -248,6 +320,14 @@ export async function sweepAutomationFlowSchedules(
 
   const lanes = Array.from({ length: Math.min(concurrency, orgBuckets.length) }, () => worker());
   await Promise.all(lanes);
+
+  // If the time budget was hit mid-tick, advance last_swept_at for earlier checked orgs
+  // so unreached orgs move to the front on the next tick.
+  if (budgetExceeded && deferredRotationStamps.length > 0) {
+    for (const entry of deferredRotationStamps) {
+      await markFlowsSwept(entry.orgId, entry.flowIds, entry.sweptAt);
+    }
+  }
 
   return { flowsChecked, candidatesEnqueued, budgetExceeded, failures };
 }

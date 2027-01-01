@@ -85,9 +85,10 @@ async function prepare(page: Page, tag: string): Promise<Screen[]> {
   ];
 
   await test.step('the template settings card, then its form open, are scanned too', async () => {
-    await page.goto(`/${slug}/settings/apps`);
+    await page.goto(`/${slug}/meetings?settings=1`);
     const card = page.getByTestId('minutes-templates-card');
     await expect(card).toBeVisible();
+    await waitForMotionSettled(page);
     await card.getByRole('button', { name: 'Thêm mẫu' }).click();
     // Opening the form moves the focus into it (WCAG 2.4.3).
     await expect(card.getByLabel('Tên mẫu')).toBeFocused();
@@ -99,14 +100,13 @@ async function prepare(page: Page, tag: string): Promise<Screen[]> {
     await expect(card.getByRole('button', { name: 'Sửa', exact: true })).toHaveAccessibleDescription('Giao ban truy cập');
     await card.getByRole('button', { name: 'Thêm mẫu' }).click();
     screens.push({
-      name: 'settings (template form open)',
-      path: `/${slug}/settings/apps`,
+      name: 'meetings settings (template form open)',
+      path: `/${slug}/meetings?settings=1`,
       ready: async (p) => {
         const c = p.getByTestId('minutes-templates-card');
         await expect(c).toBeVisible();
         await c.getByRole('button', { name: 'Thêm mẫu' }).click();
         await expect(c.getByLabel('Tên mẫu')).toBeVisible();
-        // Reset scroll so no app switch sits half-clipped beneath the sticky GlobalTopBar during the axe target-size audit.
         await p.evaluate(() => window.scrollTo(0, 0));
       },
     });

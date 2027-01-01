@@ -315,7 +315,7 @@ describe('Messenger timeline and right sidebar avatar wiring (#13882)', () => {
     expect(memberBlobCalls).toHaveLength(0);
   });
 
-  it('shows Change photo link to settings/security#profile-avatar on viewer own profile panel', () => {
+  it('shows Change photo link to settings/general#profile-avatar on viewer own profile panel', () => {
     const commonProps = {
       slug: 'acme',
       channel: CHANNEL,
@@ -358,7 +358,7 @@ describe('Messenger timeline and right sidebar avatar wiring (#13882)', () => {
       'vi',
     );
     expect(ownViHtml).toContain('data-testid="messenger-own-avatar-link"');
-    expect(ownViHtml).toContain('href="/$slug/settings/security#profile-avatar"');
+    expect(ownViHtml).toContain('href="/$slug/settings/general#profile-avatar"');
     expect(ownViHtml).toContain('min-h-11');
     expect(ownViHtml).toContain('Đổi ảnh đại diện');
     expect(ownViHtml).not.toContain('messenger-own-avatar-slot');

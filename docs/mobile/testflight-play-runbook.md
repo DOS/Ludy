@@ -60,7 +60,37 @@ If `EXPO_TOKEN` or `EXPO_PUBLIC_EAS_PROJECT_ID` is missing or blank, the `eas-bu
 ## 4. Android (Play internal track)
 
 1. Google Play Console account and an app record for `vn.ludy.app`.
-2. `eas build --platform android --profile production`; upload the AAB to the internal testing track (the first upload is manual in the Console), then `eas submit --platform android`.
+2. `eas build --platform android --profile production`; upload the AAB to the internal testing track (the first upload is manual in the Console), then submit subsequent builds via the keyless GitHub Actions workflow below or `eas submit --platform android`.
+
+### 4a. Keyless GitHub Actions submit workflow (Google Play Internal Testing only)
+
+After the first manual `.aab` upload establishes `vn.ludy.app` in Google Play Console, `.github/workflows/mobile-play-internal-submit.yml` (`workflow_dispatch` only) uploads a finished EAS Cloud Android `.aab` to the **internal** testing track via Google Cloud OIDC Workload Identity Federation (WIF), with zero static service-account `.json` keys and zero edits to `apps/mobile/eas.json` (`submit.production` remains `{}`).
+
+Prerequisites inside the protected `mobile-release` GitHub Environment (`main` branch only, required reviewers enabled):
+
+1. `GCP_WORKLOAD_IDENTITY_PROVIDER`: full WIF provider resource path configured for this repository.
+2. `GCP_PLAY_SERVICE_ACCOUNT`: service-account identifier granted Play Console release permission for `vn.ludy.app`.
+3. `EXPO_TOKEN` and `EXPO_PUBLIC_EAS_PROJECT_ID` (already shared with `mobile-eas-build.yml`).
+
+Manual workflow commands (enforced on `refs/heads/main` and hard-restricted to the `internal` track):
+
+```bash
+# Dry-run: validate inputs, EAS build metadata, and AAB package name without WIF auth or Play API calls
+gh workflow run mobile-play-internal-submit.yml --ref main \
+  -f eas_build_id=<EAS_BUILD_UUID> \
+  -f release_status=draft \
+  -f dry_run=true
+
+# Upload to Google Play Internal Testing as a draft release (recommended first check)
+gh workflow run mobile-play-internal-submit.yml --ref main \
+  -f eas_build_id=<EAS_BUILD_UUID> \
+  -f release_status=draft \
+  -f release_name="0.1.0 internal"
+```
+
+The workflow isolates `eas-cli` in a `fetch-aab` job without `id-token: write`, verifies the build (`app.id`, `buildProfile: production`, `distribution: STORE`) and `.aab` (`BundleConfig.pb` and `<manifest package="vn.ludy.app">`), hands the artifact to a separate `submit` job with a SHA-256 digest check, requests a short-lived WIF access token (`create_credentials_file: false`), and removes temporary files when each job finishes.
+
+**Version code prerequisite before every subsequent build:** `apps/mobile/eas.json` sets `appVersionSource: "local"` and `autoIncrement: false`, and `apps/mobile/app.config.ts` does not yet set `android.versionCode` (so Expo defaults to `1`). Before building a follow-up `.aab` to upload after the first manual Console upload, increment `android.versionCode` (strictly greater than the highest uploaded `versionCode` in Google Play Console) and verify it in the built manifest or Play Console before running the workflow; Google Play rejects duplicate version codes.
 
 ## 5. Acceptance on real phones
 

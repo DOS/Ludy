@@ -1,0 +1,329 @@
+name: mobile-play-internal-submit
+
+# Ludy Mobile (@ludy/mobile) manual, keyless Google Play Internal Testing submit workflow (#14151):
+# - Triggered strictly by hand (`workflow_dispatch`). No push, pull_request, or schedule triggers.
+# - Hard-restricted to `refs/heads/main`, GitHub Environment `mobile-release`, and the `internal` testing track ONLY.
+# - Strict OIDC isolation across 3 jobs:
+#   1. `validate`: secret-free input and branch guard check (no environment, no `id-token`).
+#   2. `fetch-aab`: installs `@ludy/mobile` deps, runs `eas build:view`, downloads and verifies the `.aab`
+#      (package `vn.ludy.app`, `BundleConfig.pb`, `production` + `STORE`), and hands it off with a SHA-256 digest.
+#      Has NO `id-token: write`, so third-party npm code (`eas-cli`) can never request an OIDC token.
+#   3. `submit`: skipped when `dry_run=true`. Runs on a fresh runner with zero npm installs and zero `eas-cli`,
+#      verifies the `.aab` SHA-256 digest, authenticates via keyless Google Cloud OIDC Workload Identity Federation
+#      (`id-token: write`, `google-github-actions/auth`, `create_credentials_file: false`), and uploads to the
+#      `internal` track using zero-dependency `tools/ci/play-internal-submit.mjs`.
+# - Zero static service-account `.json` keys, zero secrets/IDs/emails in repo, and never touches `apps/mobile/eas.json`
+#   (`submit.production` stays `{}`) or `mobile-eas-build.yml`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      eas_build_id:
+        description: UUID of the finished Android production EAS Cloud build to submit to Google Play Internal Testing
+        type: string
+        required: true
+      release_status:
+        description: Google Play release status on the internal track (draft is safest; completed publishes to internal testers)
+        type: choice
+        options: [draft, completed]
+        default: draft
+      release_name:
+        description: Optional Google Play internal release label (max 50 characters, no control characters)
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: Validate inputs, EAS metadata, and AAB package name without starting the OIDC submit job
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-play-internal-submit
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate submit inputs and branch guard (no secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+
+      - name: Validate workflow inputs, main-only ref guard, and dry-run plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          INPUT_EAS_BUILD_ID: ${{ inputs.eas_build_id }}
+          INPUT_RELEASE_STATUS: ${{ inputs.release_status }}
+          INPUT_RELEASE_NAME: ${{ inputs.release_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != 'workflow_dispatch' ]; then
+            echo "::error::mobile-play-internal-submit runs only via workflow_dispatch (got $EVENT)"
+            exit 1
+          fi
+          if [ "$REF" != 'refs/heads/main' ]; then
+            echo "::error::mobile-play-internal-submit runs only from refs/heads/main (got $REF)"
+            exit 1
+          fi
+          args=(
+            tools/ci/play-internal-submit.mjs
+            --dry-run
+            --eas-build-id "$INPUT_EAS_BUILD_ID"
+            --track internal
+            --status "$INPUT_RELEASE_STATUS"
+          )
+          if [ -n "$INPUT_RELEASE_NAME" ]; then
+            args+=(--release-name "$INPUT_RELEASE_NAME")
+          fi
+          node "${args[@]}" > /dev/null
+          {
+            echo "### Google Play internal submit validation passed"
+            echo ""
+            echo "- ref: \`$REF\`"
+            echo "- track: \`internal\` (hard-restricted)"
+            echo "- status: \`$INPUT_RELEASE_STATUS\`"
+            echo "- dry_run: \`$INPUT_DRY_RUN\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  fetch-aab:
+    name: Fetch and verify EAS Android App Bundle (no OIDC)
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: mobile-release
+    permissions:
+      contents: read
+    outputs:
+      aab_sha256: ${{ steps.digest.outputs.aab_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Re-validate guards and required EAS secrets
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          INPUT_EAS_BUILD_ID: ${{ inputs.eas_build_id }}
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_EAS_PROJECT_ID: ${{ secrets.EXPO_PUBLIC_EAS_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != 'workflow_dispatch' ] || [ "$REF" != 'refs/heads/main' ]; then
+            echo "::error::fetch-aab runs only via workflow_dispatch on refs/heads/main"
+            exit 1
+          fi
+          uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+          if ! [[ "$INPUT_EAS_BUILD_ID" =~ $uuid_re ]]; then
+            echo "::error::eas_build_id must be a valid UUID."
+            exit 1
+          fi
+          if [ -z "${EXPO_TOKEN:-}" ] || [[ "${EXPO_TOKEN}" =~ [[:space:]] ]]; then
+            echo "::error::Missing or whitespace-containing EXPO_TOKEN secret in mobile-release environment."
+            exit 1
+          fi
+          if ! [[ "${EXPO_PUBLIC_EAS_PROJECT_ID:-}" =~ $uuid_re ]]; then
+            echo "::error::Missing or invalid EXPO_PUBLIC_EAS_PROJECT_ID UUID secret in mobile-release environment."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+
+      - name: Install pnpm
+        run: npm install -g pnpm@10.34.7 --no-fund --no-audit
+
+      - name: Install mobile dependencies for EAS config resolution
+        run: pnpm install --frozen-lockfile --filter "@ludy/mobile..." --filter "ludy-monorepo"
+
+      - name: Fetch EAS build metadata
+        working-directory: apps/mobile
+        env:
+          EXPO_NO_TELEMETRY: '1'
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_EAS_PROJECT_ID: ${{ secrets.EXPO_PUBLIC_EAS_PROJECT_ID }}
+          INPUT_EAS_BUILD_ID: ${{ inputs.eas_build_id }}
+        run: |
+          set -euo pipefail
+          npx --yes --package=eas-cli@28.5.0 eas build:view \
+            "$INPUT_EAS_BUILD_ID" \
+            --json > "$RUNNER_TEMP/eas-build.json"
+
+      - name: Download and verify Android App Bundle
+        id: digest
+        env:
+          INPUT_EAS_BUILD_ID: ${{ inputs.eas_build_id }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          EXPO_PUBLIC_EAS_PROJECT_ID: ${{ secrets.EXPO_PUBLIC_EAS_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          node tools/ci/play-internal-submit.mjs \
+            --download-only \
+            --eas-build-id "$INPUT_EAS_BUILD_ID" \
+            --project-id "$EXPO_PUBLIC_EAS_PROJECT_ID" \
+            --build-metadata "$RUNNER_TEMP/eas-build.json" \
+            --out "$RUNNER_TEMP/ludy-internal.aab"
+          sha=$(sha256sum "$RUNNER_TEMP/ludy-internal.aab" | awk '{print $1}')
+          echo "aab_sha256=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$INPUT_DRY_RUN" = 'true' ]; then
+            {
+              echo "### Google Play internal submit dry-run passed"
+              echo ""
+              echo "- verified package: \`vn.ludy.app\` (\`production\` / \`STORE\`)"
+              echo "- aab sha256: \`$sha\`"
+              echo "- OIDC WIF auth and Play upload: skipped (\`dry_run=true\`)"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload verified AAB for isolated submit job
+        if: ${{ inputs.dry_run != true }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-play-internal-aab
+          path: ${{ runner.temp }}/ludy-internal.aab
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Remove temporary build metadata and AAB
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ludy-internal.aab" "$RUNNER_TEMP/eas-build.json"
+
+  submit:
+    name: Submit AAB to Google Play internal track (keyless WIF)
+    needs: fetch-aab
+    if: >-
+      inputs.dry_run != true &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: mobile-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Re-validate guards and raw WIF secrets
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          INPUT_EAS_BUILD_ID: ${{ inputs.eas_build_id }}
+          INPUT_RELEASE_STATUS: ${{ inputs.release_status }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          EXPECTED_SHA256: ${{ needs.fetch-aab.outputs.aab_sha256 }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_PLAY_SERVICE_ACCOUNT: ${{ secrets.GCP_PLAY_SERVICE_ACCOUNT }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != 'workflow_dispatch' ] || [ "$REF" != 'refs/heads/main' ] || [ "$INPUT_DRY_RUN" = 'true' ]; then
+            echo "::error::submit job runs only via non-dry-run workflow_dispatch on refs/heads/main"
+            exit 1
+          fi
+          uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+          if ! [[ "$INPUT_EAS_BUILD_ID" =~ $uuid_re ]]; then
+            echo "::error::eas_build_id must be a valid UUID."
+            exit 1
+          fi
+          case "$INPUT_RELEASE_STATUS" in
+            draft|completed) ;;
+            *)
+              echo "::error::release_status must be draft or completed."
+              exit 1
+              ;;
+          esac
+          sha_re='^[0-9a-f]{64}$'
+          if ! [[ "$EXPECTED_SHA256" =~ $sha_re ]]; then
+            echo "::error::Missing or invalid aab_sha256 output from fetch-aab."
+            exit 1
+          fi
+          wif_re='^projects/[0-9]+/locations/global/workloadIdentityPools/[A-Za-z0-9-]+/providers/[A-Za-z0-9-]+$'
+          if ! [[ "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}" =~ $wif_re ]]; then
+            echo "::error::Missing or invalid GCP_WORKLOAD_IDENTITY_PROVIDER secret in mobile-release environment."
+            exit 1
+          fi
+          sa_re='^[A-Za-z0-9-]+@[A-Za-z0-9-]+\.iam\.gserviceaccount\.com$'
+          if ! [[ "${GCP_PLAY_SERVICE_ACCOUNT:-}" =~ $sa_re ]]; then
+            echo "::error::Missing or invalid GCP_PLAY_SERVICE_ACCOUNT secret in mobile-release environment."
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-play-internal-aab
+          path: ${{ runner.temp }}
+
+      - name: Verify downloaded AAB SHA-256 digest
+        env:
+          EXPECTED_SHA256: ${{ needs.fetch-aab.outputs.aab_sha256 }}
+        run: |
+          set -euo pipefail
+          actual=$(sha256sum "$RUNNER_TEMP/ludy-internal.aab" | awk '{print $1}')
+          if [ "$actual" != "$EXPECTED_SHA256" ]; then
+            echo "::error::AAB SHA-256 digest mismatch between fetch-aab and submit"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+
+      - name: Authenticate to Google Cloud via keyless OIDC WIF
+        id: gcp-auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_PLAY_SERVICE_ACCOUNT }}
+          token_format: 'access_token'
+          access_token_scopes: 'https://www.googleapis.com/auth/androidpublisher'
+          access_token_lifetime: '600s'
+          create_credentials_file: false
+
+      - name: Upload AAB to Google Play internal track
+        env:
+          INPUT_EAS_BUILD_ID: ${{ inputs.eas_build_id }}
+          INPUT_RELEASE_STATUS: ${{ inputs.release_status }}
+          INPUT_RELEASE_NAME: ${{ inputs.release_name }}
+          GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          args=(
+            tools/ci/play-internal-submit.mjs
+            --eas-build-id "$INPUT_EAS_BUILD_ID"
+            --track internal
+            --status "$INPUT_RELEASE_STATUS"
+            --aab "$RUNNER_TEMP/ludy-internal.aab"
+          )
+          if [ -n "$INPUT_RELEASE_NAME" ]; then
+            args+=(--release-name "$INPUT_RELEASE_NAME")
+          fi
+          node "${args[@]}"
+          {
+            echo "### Google Play internal submit finished"
+            echo ""
+            echo "- track: \`internal\`"
+            echo "- status: \`$INPUT_RELEASE_STATUS\`"
+            echo "- auth: \`keyless OIDC WIF (isolated job, no static JSON key)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove temporary AAB
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ludy-internal.aab"

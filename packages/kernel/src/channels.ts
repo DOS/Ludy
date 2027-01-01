@@ -2391,6 +2391,24 @@ export const posRecordState = defineCommand({
       }
     }
     const prev = decodePosStatusState(row.status, row.status_reason);
+    // Reject stale concurrent sync writes before acquiring preview locks or touching ludy_kernel.file,
+    // so an older pull finishing later never overwrites newer lastSyncedAt, lastOrderCount, lastPeriodYm, or previewSha256.
+    if (input.lastSyncedAt !== undefined && prev.lastSyncedAt !== null) {
+      const incomingSyncMs = Date.parse(input.lastSyncedAt);
+      const prevSyncMs = Date.parse(prev.lastSyncedAt);
+      if (Number.isFinite(incomingSyncMs) && Number.isFinite(prevSyncMs) && incomingSyncMs < prevSyncMs) {
+        return { updated: false, reason: 'stale_sync' as const };
+      }
+    }
+    // Reject stale non-sync test/failure writes older than the stored lastTestedAt so a slow failing job
+    // never clobbers a newer test or sync outcome.
+    if (input.lastSyncedAt === undefined && input.lastTestedAt !== undefined && prev.lastTestedAt !== null) {
+      const incomingTestMs = Date.parse(input.lastTestedAt);
+      const prevTestMs = Date.parse(prev.lastTestedAt);
+      if (Number.isFinite(incomingTestMs) && Number.isFinite(prevTestMs) && incomingTestMs < prevTestMs) {
+        return { updated: false, reason: 'stale_test' as const };
+      }
+    }
     // Serialize concurrent file registration and unlinking for the same org + preview SHA-256 (sorted order avoids deadlocks).
     if (input.previewSha256) {
       await acquirePosPreviewLocks(ctx.trx, ctx.orgId, [input.previewSha256, prev.previewSha256]);
@@ -2414,9 +2432,17 @@ export const posRecordState = defineCommand({
         .onConflict((oc) => oc.columns(['org_id', 'sha256']).doNothing())
         .execute();
     }
+    const incomingTestMs = input.lastTestedAt !== undefined ? Date.parse(input.lastTestedAt) : null;
+    const prevTestMs = prev.lastTestedAt !== null ? Date.parse(prev.lastTestedAt) : null;
+    const keepPrevTest =
+      incomingTestMs !== null &&
+      prevTestMs !== null &&
+      Number.isFinite(incomingTestMs) &&
+      Number.isFinite(prevTestMs) &&
+      incomingTestMs < prevTestMs;
     const next: PosStoredStatusState = {
-      lastTestState: input.lastTestState !== undefined ? input.lastTestState : prev.lastTestState,
-      lastTestedAt: input.lastTestedAt !== undefined ? input.lastTestedAt : prev.lastTestedAt,
+      lastTestState: !keepPrevTest && input.lastTestState !== undefined ? input.lastTestState : prev.lastTestState,
+      lastTestedAt: !keepPrevTest && input.lastTestedAt !== undefined ? input.lastTestedAt : prev.lastTestedAt,
       lastSyncedAt: input.lastSyncedAt !== undefined ? input.lastSyncedAt : prev.lastSyncedAt,
       lastOrderCount: input.lastOrderCount !== undefined ? input.lastOrderCount : prev.lastOrderCount,
       lastPeriodYm: input.lastPeriodYm !== undefined ? input.lastPeriodYm : prev.lastPeriodYm,

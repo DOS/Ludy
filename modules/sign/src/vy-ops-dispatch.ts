@@ -777,12 +777,12 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
           count: pack.pulse.stuckViewed48hCount,
         });
       }
-      const instTotal = pack.installments.overdueCount + pack.installments.dueSoon7dCount;
+      const instTotal = pack.installments.overdueCount + pack.installments.dueInHorizonCount;
       if (instTotal > 0) {
         tasks.push({
           key: 'sign.installments_review',
-          titleVi: `Nhắc thanh toán đợt hợp đồng (${pack.installments.overdueCount} quá hạn, ${pack.installments.dueSoon7dCount} trong 7 ngày)`,
-          titleEn: `Review contract installment reminders (${pack.installments.overdueCount} overdue, ${pack.installments.dueSoon7dCount} due in 7d)`,
+          titleVi: `Nhắc thanh toán đợt hợp đồng (${pack.installments.overdueCount} quá hạn, ${pack.installments.dueInHorizonCount} trong ${pack.horizonDays} ngày)`,
+          titleEn: `Review contract installment reminders (${pack.installments.overdueCount} overdue, ${pack.installments.dueInHorizonCount} due in ${pack.horizonDays}d)`,
           priority: pack.installments.overdueCount > 0 ? 'high' : 'medium',
           count: instTotal,
         });
@@ -807,9 +807,13 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
     case 'stuck_signers_and_installments_pack': {
       const convVi = pack.pulse.conversionRatePct !== null ? `${pack.pulse.conversionRatePct}%` : 'chưa có';
       const convEn = pack.pulse.conversionRatePct !== null ? `${pack.pulse.conversionRatePct}%` : 'n/a';
+      const dueWindowSuffixVi =
+        pack.horizonDays === 7 ? '' : `; ${pack.installments.dueSoon7dCount} trong 7 ngày`;
+      const dueWindowSuffixEn =
+        pack.horizonDays === 7 ? '' : ` (${pack.installments.dueSoon7dCount} within 7d)`;
       return {
-        summaryVi: `Người ký kẹt & đợt thanh toán (${pack.windowDays} ngày): ${pack.pulse.completedCount}/${pack.pulse.sentCount} hoàn tất (${convVi}), ${pack.pulse.stuckViewed48hCount} hồ sơ đã xem chưa ký quá 48h, ${pack.installments.overdueCount} đợt quá hạn và ${pack.installments.dueSoon7dCount} đợt sắp đến hạn (7 ngày).`,
-        summaryEn: `Stuck signers & installments (${pack.windowDays}d): ${pack.pulse.completedCount}/${pack.pulse.sentCount} completed (${convEn}), ${pack.pulse.stuckViewed48hCount} stuck viewed >48h, ${pack.installments.overdueCount} overdue installments and ${pack.installments.dueSoon7dCount} due in 7d.`,
+        summaryVi: `Người ký kẹt & đợt thanh toán (${pack.windowDays} ngày): ${pack.pulse.completedCount}/${pack.pulse.sentCount} hoàn tất (${convVi}), ${pack.pulse.stuckViewed48hCount} hồ sơ đã xem chưa ký quá 48h, ${pack.installments.overdueCount} đợt quá hạn và ${pack.installments.dueInHorizonCount} đợt sắp đến hạn (${pack.horizonDays} ngày${dueWindowSuffixVi}).`,
+        summaryEn: `Stuck signers & installments (${pack.windowDays}d): ${pack.pulse.completedCount}/${pack.pulse.sentCount} completed (${convEn}), ${pack.pulse.stuckViewed48hCount} stuck viewed >48h, ${pack.installments.overdueCount} overdue installments and ${pack.installments.dueInHorizonCount} due in ${pack.horizonDays}d${dueWindowSuffixEn}.`,
       };
     }
   }

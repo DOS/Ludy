@@ -163,7 +163,8 @@ suite('the cash-flow forecast (#4391)', () => {
     await sale(o, p, '1', day(-10), '300000');
     await sale(o, p, '2', day(-25), '700000');
     await sale(o, p, '3', day(-45), '400000');
-    const f = await forecast(o);
+    // Exclude derived provisional CIT estimates (#6773, covered in finance-cash-forecast-tax.db.test.ts) so Q4/quarter-boundary rollovers do not deduct 20% CIT from this receivable allocation test.
+    const f = await forecast(o, { includeTaxEstimates: false });
     expect(f.overdueReceiptsNotCounted).toBe('400000');
     expect(at(f, day(4))).toBe('1000000');
     expect(at(f, day(5))).toBe('1700000');
@@ -171,7 +172,7 @@ suite('the cash-flow forecast (#4391)', () => {
     expect(f.checkpoints[0]).toMatchObject({ days: 30, receipts: '1000000', payments: '0', balance: '2000000' });
     // 1,000,000 arrives today: the 131 balance falls to 400,000, laid over the newest invoices first (300,000 of the first, 100,000 of the second), so the overdue one is settled and drops out.
     await entry(o, TODAY, [{ account: '112', debit: '1000000' }, { account: '131', credit: '1000000', party: p }]);
-    const paid = await forecast(o);
+    const paid = await forecast(o, { includeTaxEstimates: false });
     expect(paid.overdueReceiptsNotCounted).toBe('0');
     expect(paid.openingCash).toBe('2000000');
     expect(at(paid, day(5))).toBe('2100000');
@@ -186,7 +187,8 @@ suite('the cash-flow forecast (#4391)', () => {
     await sale(o, p, '1', day(-30), '400000');
     await entry(o, day(-2), [{ account: '131', debit: '600000', party: p }, { account: '511', credit: '600000' }], o.entity, { number: '2', direction: 'sale', party: p, total: '600000', invoiceDate: day(-20) });
     // As of 5 days ago the 131 balance is 400,000, so only the first invoice may take it: it is due on day(0), not on day(10) (the late-posted one's date).
-    const f = await forecast(o, { asOf: day(-5) });
+    // Exclude derived provisional CIT estimates (#6773) so quarter-end day(-30) dates cannot deduct CIT on day(0).
+    const f = await forecast(o, { asOf: day(-5), includeTaxEstimates: false });
     expect(at(f, day(-1))).toBe('1000000');
     expect(at(f, day(0))).toBe('1400000');
   });

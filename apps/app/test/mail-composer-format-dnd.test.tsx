@@ -658,10 +658,10 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
 
   const SHARE = 'button[data-testid="mail-composer-share-btn"]';
 
-  it('shares a draft and lets its author take it back without firing duplicate onDraftChange', async () => {
+  it('shares a draft and lets its author take it back after confirmation without firing duplicate onDraftChange', async () => {
     const onSaveDraft = vi.fn();
     const onDraftChange = vi.fn();
-    const container = await render(
+    const { container, root } = await renderWithRoot(
       <MailComposer
         initialDraft={SAMPLE_DRAFT}
         shareable
@@ -671,52 +671,132 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
       />,
     );
     const badge = () => container.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent;
+    const shareBtn = () => container.querySelector(SHARE)!;
 
     await act(async () => {
-      clickNode(container.querySelector(SHARE)!);
+      // Rapid same-tick double-click before re-render must still fire only one save (#14074).
+      clickNode(shareBtn());
+      clickNode(shareBtn());
     });
-    // Saved at once, not reported as shared before the server confirms it, and no duplicate debounced change.
+    // Saved at once, and no duplicate debounced change; once idle without confirmation the author may still revert (#14074).
     expect(onSaveDraft).toHaveBeenCalledTimes(1);
     expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'shared' }));
     expect(onDraftChange).not.toHaveBeenCalled();
     expect(badge()).toBe('Chưa lưu quyền xem');
+    expect(shareBtn().disabled).toBe(false);
+
+    // Server confirms shared visibility: author can take it back.
+    await act(async () => {
+      root.render(
+        <MailComposer
+          initialDraft={{ ...SAMPLE_DRAFT, visibility: 'shared', confirmedVisibility: 'shared' }}
+          shareable
+          onSend={() => undefined}
+          onSaveDraft={onSaveDraft}
+          onDraftChange={onDraftChange}
+        />,
+      );
+    });
+    expect(badge()).toBe('Nháp chung');
+    expect(shareBtn().disabled).toBe(false);
 
     await act(async () => {
-      clickNode(container.querySelector(SHARE)!);
+      clickNode(shareBtn());
     });
     expect(onSaveDraft).toHaveBeenCalledTimes(2);
     expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'author_only' }));
     expect(onDraftChange).not.toHaveBeenCalled();
+    expect(badge()).toBe('Chưa lưu quyền xem');
+    expect(shareBtn().disabled).toBe(false);
+
+    await act(async () => {
+      root.render(
+        <MailComposer
+          initialDraft={{ ...SAMPLE_DRAFT, visibility: 'author_only', confirmedVisibility: 'author_only' }}
+          shareable
+          onSend={() => undefined}
+          onSaveDraft={onSaveDraft}
+          onDraftChange={onDraftChange}
+        />,
+      );
+    });
     expect(badge()).toBe('Nháp riêng tư');
+    expect(shareBtn().disabled).toBe(false);
   });
 
-  it('keeps visibility unconfirmed while a save is still in flight after share then take-back (#13989)', async () => {
+  it('keeps visibility locked while saving and lets the author revert after a failed save (#13989, #14074)', async () => {
     const onSaveDraft = vi.fn();
+    // New local drafts start at draftVersion 1 with draftId null, matching the app.
+    const unsavedDraft: MailComposerDraft = { ...SAMPLE_DRAFT, draftId: null, draftVersion: 1 };
     const { container, root } = await renderWithRoot(
       <MailComposer
-        initialDraft={SAMPLE_DRAFT}
+        initialDraft={unsavedDraft}
         shareable
-        saving
+        saving={false}
         onSend={() => undefined}
         onSaveDraft={onSaveDraft}
       />,
     );
     const badge = () => container.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent;
+    const shareBtn = () => container.querySelector(SHARE)!;
 
     await act(async () => {
-      clickNode(container.querySelector(SHARE)!);
+      clickNode(shareBtn());
+      root.render(
+        <MailComposer
+          initialDraft={unsavedDraft}
+          shareable
+          saving
+          onSend={() => undefined}
+          onSaveDraft={onSaveDraft}
+        />,
+      );
     });
     expect(badge()).toBe('Chưa lưu quyền xem');
+    expect(shareBtn().disabled).toBe(true);
+    expect(onSaveDraft).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      clickNode(container.querySelector(SHARE)!);
+      clickNode(shareBtn());
     });
-    expect(badge()).toBe('Chưa lưu quyền xem');
+    expect(onSaveDraft).toHaveBeenCalledTimes(1);
 
+    // Save finishes without confirming shared (e.g. network or 5xx error): badge stays unconfirmed
+    // AND the toggle unlocks so the author can revert back to private (#14074).
     await act(async () => {
       root.render(
         <MailComposer
-          initialDraft={{ ...SAMPLE_DRAFT, confirmedVisibility: 'author_only' }}
+          initialDraft={unsavedDraft}
+          shareable
+          saving={false}
+          onSend={() => undefined}
+          onSaveDraft={onSaveDraft}
+        />,
+      );
+    });
+    expect(badge()).toBe('Chưa lưu quyền xem');
+    expect(shareBtn().disabled).toBe(false);
+
+    await act(async () => {
+      clickNode(shareBtn());
+    });
+    expect(onSaveDraft).toHaveBeenCalledTimes(2);
+    expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'author_only' }));
+    // Until the server confirms the revert, keep badge unconfirmed even when
+    // local visibility matches the stale confirmedVisibility (#14074).
+    expect(badge()).toBe('Chưa lưu quyền xem');
+
+    // First server save keeps draftVersion at 1 while assigning draftId: must confirm and unlock.
+    await act(async () => {
+      root.render(
+        <MailComposer
+          initialDraft={{
+            ...unsavedDraft,
+            draftId: 'draft-1',
+            draftVersion: 1,
+            visibility: 'author_only',
+            confirmedVisibility: 'author_only',
+          }}
           shareable
           saving={false}
           onSend={() => undefined}

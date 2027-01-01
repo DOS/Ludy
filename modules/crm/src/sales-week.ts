@@ -465,7 +465,8 @@ export async function loadSalesWeekSummary(
         )::int AS median_reply_minutes,
         (SELECT pg_catalog.count(*)::int FROM recent) AS threads
       FROM recent r
-      -- Two branches, so a chat's week is a range on conversation_message_recent_idx (org_id, conversation_id, sent_at).
+      -- Two branches, so a chat's week is a range on conversation_message_recent_idx (org_id, conversation_id, sent_at)
+      -- and an email's week is a range on conversation_message_inbound_received_idx (org_id, conversation_id, received_at).
       CROSS JOIN LATERAL (
         SELECT d.org_id, d.conversation_id, d.seq, d.sent_at AS at
         FROM ludy_kernel.conversation_message d
@@ -493,7 +494,7 @@ export async function loadSalesWeekSummary(
       ) m
       -- Order turns by effective time (at, seq) with separate top-1 inbound/outbound branches.
       -- Direct messages and outbound email replies use conversation_message_recent_idx (sent_at);
-      -- an inbound email received_at index is tracked separately to keep this hotfix migration-free (#13694).
+      -- inbound email turns use conversation_message_inbound_received_idx (received_at, seq) WHERE direction = 'in' (#13725).
       LEFT JOIN LATERAL (
         SELECT sub.direction
         FROM (

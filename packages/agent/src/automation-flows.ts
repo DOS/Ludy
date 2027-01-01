@@ -570,7 +570,12 @@ function localizeFlowInstallmentBucket(bucket: string, language: FlowAiLanguage)
   }
 }
 
-function localizeFlowEnvelopeSourceKind(sourceKind: string, language: FlowAiLanguage): string {
+function localizeFlowEnvelopeSourceKind(
+  sourceKind: string,
+  language: FlowAiLanguage,
+  envelopeStatus?: string | null,
+): string {
+  const isCompleted = envelopeStatus === 'completed';
   if (language === 'en') {
     switch (sourceKind) {
       case 'crm_quote':
@@ -578,7 +583,7 @@ function localizeFlowEnvelopeSourceKind(sourceKind: string, language: FlowAiLang
       case 'crm_order':
         return 'sales order contract';
       default:
-        return 'signed contract';
+        return isCompleted ? 'signed contract' : 'contract document';
     }
   }
   switch (sourceKind) {
@@ -587,7 +592,7 @@ function localizeFlowEnvelopeSourceKind(sourceKind: string, language: FlowAiLang
     case 'crm_order':
       return 'hợp đồng đơn hàng';
     default:
-      return 'hợp đồng đã ký';
+      return isCompleted ? 'hợp đồng đã ký' : 'hồ sơ hợp đồng';
   }
 }
 
@@ -626,7 +631,11 @@ function buildFlowInstallmentReminderRequest(req: FlowAiDraftRequest): {
     req.language === 'en'
       ? `Installment #${installmentSeq} (${bucketLabel})`
       : `Đợt ${installmentSeq} (${bucketLabel})`;
-  const title = localizeFlowEnvelopeSourceKind(rawSourceKind, req.language);
+  const rawEnvelopeStatus =
+    typeof req.facts['envelope.status'] === 'string'
+      ? plainLine(req.facts['envelope.status'], 32).toLowerCase()
+      : null;
+  const title = localizeFlowEnvelopeSourceKind(rawSourceKind, req.language, rawEnvelopeStatus);
   const paymentCode =
     req.language === 'en'
       ? '(add memo before sending)'

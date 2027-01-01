@@ -127,9 +127,10 @@ export function VyLyDispatchPanel({
       onSuccess: (res) => {
         setOutcome(res);
         setValidationError(null);
-        if (res.status === 'empty') {
+        if (res.status === 'empty' || (res.dispatched && res.result.failedCount > 0)) {
           setIntentKey(createIdempotencyKey());
-        } else if (res.status === 'prepared') {
+        }
+        if (res.status === 'prepared') {
           void qc.invalidateQueries({ queryKey: orpc.vy.outputs.list.key() });
           void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
           void qc.invalidateQueries({ queryKey: orpc.inbox.list.key() });
@@ -630,7 +631,7 @@ export function VyLyDispatchPanel({
 
           {outcome ? (
             <div
-              role="status"
+              role={outcome.dispatched && outcome.result.failedCount > 0 ? 'alert' : 'status'}
               data-testid="vy-ly-dispatch-outcome"
               className="min-w-0 space-y-2 rounded-md border border-border/70 bg-background p-2.5 text-xs"
             >
@@ -674,67 +675,103 @@ export function VyLyDispatchPanel({
                     {t('choosePack')}
                   </Button>
                 </>
-              ) : (
-                <>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge
-                      variant={
-                        outcome.status === 'empty'
-                          ? 'outline'
-                          : outcome.status === 'prepared'
-                            ? 'proposal'
-                            : 'secondary'
-                      }
-                    >
-                      {outcome.status === 'empty'
-                        ? t('status.empty')
-                        : outcome.status === 'prepared'
-                          ? t('status.prepared')
-                          : t('status.reused')}
-                    </Badge>
-                    <Badge variant="outline">{t(`ai.${outcome.ai}`)}</Badge>
-                    {outcome.tainted ? (
-                      <Badge variant="outline">{t('taintedBadge')}</Badge>
-                    ) : null}
-                  </div>
-                  <p className="font-medium text-foreground">{t(`packs.${outcome.result.kind}`)}</p>
-                  <p className="break-words text-muted-foreground">{outcome.rationale}</p>
-                  {outcome.status === 'empty' ? (
-                    <p data-testid="vy-ly-dispatch-empty-note" className="break-words text-muted-foreground">
-                      {t('emptyNote')}
-                    </p>
-                  ) : (
-                    <div className="space-y-1">
-                      <p className="font-medium text-foreground tabular-nums">
-                        {t('summaryLine', {
-                          count: String(outcome.result.itemCount),
-                          amount: f.money(outcome.result.totalAmount, outcome.result.currency),
-                        })}
-                      </p>
-                      <p className="break-words text-subtle-foreground">{t('noSideEffects')}</p>
+              ) : (() => {
+                const failedCount = outcome.result.failedCount;
+                const failedOnly = outcome.status === 'empty' && failedCount > 0;
+                const hasAiReviewInput =
+                  outcome.ai === 'used' ||
+                  Boolean(outcome.cashRiskNote) ||
+                  Boolean(outcome.taxRiskExplanationNote);
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={
+                          failedOnly
+                            ? 'destructive'
+                            : outcome.status === 'empty'
+                              ? 'outline'
+                              : outcome.status === 'prepared'
+                                ? 'proposal'
+                                : 'secondary'
+                        }
+                      >
+                        {failedOnly
+                          ? t('status.failed')
+                          : outcome.status === 'empty'
+                            ? t('status.empty')
+                            : outcome.status === 'prepared'
+                              ? t('status.prepared')
+                              : t('status.reused')}
+                      </Badge>
+                      <Badge variant="outline">{t(`ai.${outcome.ai}`)}</Badge>
+                      {outcome.tainted ? (
+                        <Badge
+                          variant="outline"
+                          data-testid={
+                            hasAiReviewInput
+                              ? 'vy-ly-dispatch-ai-review-badge'
+                              : 'vy-ly-dispatch-deterministic-review-badge'
+                          }
+                        >
+                          {hasAiReviewInput ? t('taintedBadge') : t('deterministicReviewBadge')}
+                        </Badge>
+                      ) : null}
                     </div>
-                  )}
-                  {outcomeIds.length > 0 ? (
-                    <ul className="space-y-1 pt-1" data-testid="vy-ly-dispatch-proposal-links">
-                      {outcomeIds.map((proposalId) => (
-                        <li key={proposalId} className="min-w-0">
-                          <Link
-                            to="/$slug/inbox/$id"
-                            params={{ slug, id: proposalId }}
-                            className={cn(
-                              'inline-flex max-w-full items-center gap-1 rounded-sm text-xs font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                              PHONE_TARGET,
-                            )}
+                    <p className="font-medium text-foreground">{t(`packs.${outcome.result.kind}`)}</p>
+                    <p className="break-words text-muted-foreground">{outcome.rationale}</p>
+                    {failedOnly ? (
+                      <p
+                        data-testid="vy-ly-dispatch-failed-note"
+                        className="break-words text-destructive"
+                      >
+                        {t('failedNote', { count: failedCount })}
+                      </p>
+                    ) : outcome.status === 'empty' ? (
+                      <p data-testid="vy-ly-dispatch-empty-note" className="break-words text-muted-foreground">
+                        {t('emptyNote')}
+                      </p>
+                    ) : (
+                      <div className="space-y-1">
+                        <p className="font-medium text-foreground tabular-nums">
+                          {t('summaryLine', {
+                            count: String(outcome.result.itemCount),
+                            amount: f.money(outcome.result.totalAmount, outcome.result.currency),
+                          })}
+                        </p>
+                        {failedCount > 0 ? (
+                          <p
+                            data-testid="vy-ly-dispatch-failed-note"
+                            className="break-words text-destructive"
                           >
-                            <NavIcon name="inbox" className="size-3.5 shrink-0" />
-                            <span className="truncate">{t('openProposalInInbox')}</span>
-                          </Link>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </>
-              )}
+                            {t('partialFailedNote', { count: failedCount })}
+                          </p>
+                        ) : null}
+                        <p className="break-words text-subtle-foreground">{t('noSideEffects')}</p>
+                      </div>
+                    )}
+                    {outcomeIds.length > 0 ? (
+                      <ul className="space-y-1 pt-1" data-testid="vy-ly-dispatch-proposal-links">
+                        {outcomeIds.map((proposalId) => (
+                          <li key={proposalId} className="min-w-0">
+                            <Link
+                              to="/$slug/inbox/$id"
+                              params={{ slug, id: proposalId }}
+                              className={cn(
+                                'inline-flex max-w-full items-center gap-1 rounded-sm text-xs font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                                PHONE_TARGET,
+                              )}
+                            >
+                              <NavIcon name="inbox" className="size-3.5 shrink-0" />
+                              <span className="truncate">{t('openProposalInInbox')}</span>
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </>
+                );
+              })()}
             </div>
           ) : null}
         </div>

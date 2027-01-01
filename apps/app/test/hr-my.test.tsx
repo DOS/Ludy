@@ -2,12 +2,13 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  HrLeaveRequestView,
-  HrPayslip,
-  HrSelfLeaveBalanceResult,
-  HrSelfPayslipSummary,
-  HrSelfProfile,
+import {
+  vietnamToday,
+  type HrLeaveRequestView,
+  type HrPayslip,
+  type HrSelfLeaveBalanceResult,
+  type HrSelfPayslipSummary,
+  type HrSelfProfile,
 } from '@ludy/kernel-contract';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
@@ -131,7 +132,7 @@ describe('HR self-service portal UI (#4300)', () => {
       managesDepartmentCount: 1,
       managedDepartments: [{ id: DEPT_ID, legalEntityId: LE_ID, name: 'Kỹ thuật', code: 'ENG' }],
     };
-    const year = new Date().toISOString().slice(0, 4);
+    const year = vietnamToday().slice(0, 4);
     const balance: HrSelfLeaveBalanceResult = {
       linked: true,
       employeeId: EMP_ID,

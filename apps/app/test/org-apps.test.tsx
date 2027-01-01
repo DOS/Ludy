@@ -58,7 +58,8 @@ describe('Settings Apps', () => {
     expect(html.indexOf('org-app-crm')).toBeLessThan(html.indexOf('data-testid="org-app-group-marketing"'));
     expect(html).not.toContain('org-app-group-finance');
     expect(html).not.toContain('org-app-group-crm');
-    expect(html).toContain(en.orgApps.hint.slice(0, 30));
+    expect(html).toContain('data-slot="info-popover-trigger"');
+    expect(html).toContain(`aria-label="${en.orgApps.title.replaceAll('&', '&amp;')}"`);
     expect(html.match(/role="switch"/g)).toHaveLength(3);
     expect(html).not.toContain('role="checkbox"');
     expect(html).toContain('aria-label="Use Finance"');
@@ -70,7 +71,7 @@ describe('Settings Apps', () => {
     expect(html).not.toContain('>Social<');
   });
 
-  it('separates each top-level app into its own bordered block with uniform left padding and right-aligned switches (#4508)', () => {
+  it('uses flat divide-y sections without nested borders, uniform left padding, and right-aligned switches (#4508, #14097)', () => {
     const html = render(true, [
       app('notes'),
       app('meetings'),
@@ -79,9 +80,8 @@ describe('Settings Apps', () => {
       app('hr'),
       app('sign', { entitled: false }),
     ]);
-    // Separated blocks (6 standalone/top-level apps after #13691 split), never one merged list or jagged pl-7 indentation.
-    expect(html).toContain('space-y-3');
-    expect(html.split('rounded-lg border')).toHaveLength(7);
+    expect(html).toContain('divide-y divide-border/70');
+    expect(html).not.toContain('rounded-lg border');
     expect(html).not.toContain('pl-7');
     expect(html.match(/max-md:min-h-11/g)).toHaveLength(6);
     expect(html.match(/max-md:min-w-11/g)).toHaveLength(6);

@@ -6,7 +6,7 @@
 // ("nguyen" finds "Nguyễn"); the tabs in the FilterBar open the member's own views and the org's shared ones. Owners,
 // admins and members add a contact or company in the Clarify 2-column modal (components/add-contact-panel.tsx); rows
 // navigate directly to dedicated 2-column detail pages (/$slug/contacts/$contactId and /$slug/companies/$companyId).
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -53,6 +53,17 @@ import { DataTable, Empty, ErrorText, LoadError, ScreenTitle, TableSkeleton } fr
 import { ViewTabs, type SavedView, type ViewPreset, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import {
+  defaultContactGetInput,
+  normalizeCrmId,
+  prefetchCrmEntity,
+  scheduleIdleCrmWarm,
+  selectIdleWarmContactIds,
+} from '../lib/crm-prefetch.ts';
+import { captureCurrentOrg } from '../lib/project-optimistic.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import {
   CONTACT_CSV_FILTERED_MAX,
   buildContactsCsv,
@@ -293,9 +304,84 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
       typeof slug === 'string' && slug.length > 0 && previousQuery?.queryKey.at(-1) === slug ? previousData : undefined,
   });
   const rows = contacts.data?.pages.flatMap((p) => p.items) ?? [];
+  const activeQueryClient = useQueryClient();
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(activeQueryClient);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const showingArchived = bar.archived === true;
+  const listReadyForWarm =
+    section === 'list' &&
+    orgMatchesSlug &&
+    !appliedTooManyFilters &&
+    !showingArchived &&
+    !contacts.isPending &&
+    !contacts.isFetching &&
+    !contacts.isPlaceholderData &&
+    !contacts.error &&
+    Array.isArray(contacts.data?.pages);
+  const idleWarmIds = useMemo(
+    () => selectIdleWarmContactIds(contacts.data?.pages.flatMap((p) => p.items) ?? []),
+    [contacts.data],
+  );
+  const idleWarmKey = idleWarmIds.join(',');
+  const idleWarmIdsRef = useRef(idleWarmIds);
+  idleWarmIdsRef.current = idleWarmIds;
+
+  // Hover/focus intent prefetching is already handled by router.tsx (`defaultPreload: 'intent'`, 120 ms),
+  // whose `contactDetailRoute` / `companyDetailRoute` loaders prefetch `crm.contacts.get`.
+  // Here we idle-warm `crm.contacts.get` for up to 2 top non-erased rows on the active list.
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (!originSlug || captureCurrentOrg() !== originSlug) return;
+
+    const handle = scheduleIdleCrmWarm({
+      ids: targets,
+      isCancelled: () => {
+        if (activeSlugRef.current !== originSlug) return true;
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return true;
+        return captureCurrentOrg() !== originSlug;
+      },
+      onWarm: (targetId) => {
+        const normalizedId = normalizeCrmId(targetId);
+        if (!normalizedId) return Promise.resolve();
+        if (activeSlugRef.current !== originSlug) return Promise.resolve();
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return Promise.resolve();
+        return prefetchCrmEntity(
+          {
+            queryClient: activeQueryClient,
+            orgSlug: originSlug,
+            getCurrentOrg: () => {
+              if (getCacheEpoch(activeQueryClient) !== originEpoch) return null;
+              return captureCurrentOrg();
+            },
+            getQueryOptions: (id) =>
+              orpc.crm.contacts.get.queryOptions({ input: defaultContactGetInput(id) }),
+            getEpoch: () => getCacheEpoch(activeQueryClient),
+            ignoreInvalidatedWithinStaleTime: true,
+          },
+          normalizedId,
+        );
+      },
+    });
+    return () => handle.cancel();
+  }, [
+    activeQueryClient,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    cacheEpoch,
+    filterResetKey,
+    idleWarmKey,
+  ]);
   const members = org.data?.members ?? [];
   const baseCurrency = org.data?.baseCurrency ?? 'VND';
-  const showingArchived = bar.archived === true;
   const filterPending = contacts.isPlaceholderData || bar.search.trim() !== searchTerm || (bar.tag ?? '').trim() !== tagTerm;
   const actionsDisabled = filterPending || tooManyFilters;
   const isBulkSelectable = (c: Contact) => !c.erasedAt;

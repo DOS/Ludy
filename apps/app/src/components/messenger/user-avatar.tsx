@@ -14,7 +14,7 @@ const AVATAR_TONES = [
   'border border-primary/30 bg-primary/15 text-primary',
   'border border-success/35 bg-success/15 text-success',
   'border border-proposal/35 bg-proposal/15 text-proposal',
-  'border border-brand-spark/35 bg-brand-spark/15 text-brand-spark',
+  'border border-brand-spark/35 bg-brand-spark/15 text-foreground',
   'border border-link/30 bg-link/15 text-link',
   'border border-warning/40 bg-warning/15 text-foreground',
 ] as const;

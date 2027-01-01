@@ -196,8 +196,8 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
       expect(html).not.toContain('Việc nhóm');
       expect(html).not.toContain('Team tasks');
       expect(html).not.toContain('Cộng tác</p>');
-      expect(html).not.toContain('Thành viên và quyền');
-      expect(html).not.toContain('Members and roles');
+      expect(html).not.toContain('Thành viên &amp; quyền');
+      expect(html).not.toContain('Members &amp; roles');
       expect(html).not.toMatch(/<section[^>]*aria-label="[^"]*(Cộng tác|Tài chính|CRM|Marketing|Cài đặt|Settings)/);
       // And no app or Settings rail button is marked as active.
       expect(html).not.toContain('aria-current="true"');
@@ -218,7 +218,7 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
       const drawerHtml = shell('/acme/settings', locale, undefined, undefined, { mode: 'drawer' });
       const settingsLabel = locale === 'vi' ? 'Cài đặt' : 'Settings';
       const orgLabel = locale === 'vi' ? 'Tổ chức' : 'Organization';
-      const membersLabel = locale === 'vi' ? 'Thành viên và quyền' : 'Members and roles';
+      const membersLabel = locale === 'vi' ? 'Thành viên &amp; quyền' : 'Members &amp; roles';
       expect(drawerHtml).toContain(`aria-label="${settingsLabel}"`);
       expect(drawerHtml).toMatch(new RegExp(`href="/acme/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="min-w-0 flex-1 truncate">${settingsLabel}</span>`, 's'));
       expect(drawerHtml).toMatch(new RegExp(`href="/acme/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>${orgLabel}</span>`, 's'));
@@ -234,16 +234,16 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     expect(topBar('/acme/settings/members', 'vi')).not.toContain('data-testid="topbar-settings-link"');
     const membersDesktopHtml = shell('/acme/settings/members', 'vi');
     expect(membersDesktopHtml).not.toContain('data-testid="rail-settings-link"');
-    expect(membersDesktopHtml).toMatch(/href="\/acme\/settings\/members"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Thành viên và quyền<\/span>/s);
+    expect(membersDesktopHtml).toMatch(/href="\/acme\/settings\/members"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Thành viên &amp; quyền<\/span>/s);
     const onNavigate = vi.fn();
     const membersDrawerHtml = shell('/acme/settings/members', 'vi', undefined, onNavigate, { mode: 'drawer' });
     expect(membersDrawerHtml).toMatch(/href="\/acme\/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="min-w-0 flex-1 truncate">Cài đặt<\/span>/s);
-    expect(membersDrawerHtml).toMatch(/href="\/acme\/settings\/members"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Thành viên và quyền<\/span>/s);
+    expect(membersDrawerHtml).toMatch(/href="\/acme\/settings\/members"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Thành viên &amp; quyền<\/span>/s);
     expect(membersDrawerHtml).not.toMatch(/href="\/acme\/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Tổ chức<\/span>/s);
     expect(membersDrawerHtml).toContain('min-h-11');
     // Every Settings sub-page link calls onNavigate to close the mobile drawer, while the Cài đặt rail anchor stays outside <Link> and keeps it open.
     const settingsLinks = state.links.filter((l) => l.to.startsWith('/$slug/settings'));
-    expect(settingsLinks).toHaveLength(8);
+    expect(settingsLinks).toHaveLength(10);
     for (const link of settingsLinks) {
       expect(typeof link.onClick).toBe('function');
       (link.onClick as (event: { defaultPrevented: boolean; button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }) => void)({
@@ -257,15 +257,19 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     }
     expect(onNavigate).toHaveBeenCalledTimes(settingsLinks.length);
 
-    // Filtered by installed modules: without finance, its Settings items are omitted; Bán hàng (with the booking cards) and Tài khoản của tôi are everyone's (lean nav F9, #4799).
+    // Filtered by installed modules: without finance, its Settings items are omitted; Personal tabs and Organization items stay (#14097).
     const kernelOnlyHtml = shell('/acme/settings', 'vi', ['kernel']);
+    expect(kernelOnlyHtml).toContain('Chung &amp; Giao diện');
+    expect(kernelOnlyHtml).toContain('Thông báo');
+    expect(kernelOnlyHtml).toContain('Bảo mật &amp; Thiết bị');
+    expect(kernelOnlyHtml).toContain('Phím tắt &amp; Giới thiệu');
     expect(kernelOnlyHtml).toContain('Tổ chức');
-    expect(kernelOnlyHtml).toContain('Thành viên và quyền');
+    expect(kernelOnlyHtml).toContain('Thành viên &amp; quyền');
     expect(kernelOnlyHtml).toContain('Bán hàng');
-    expect(kernelOnlyHtml).toContain('Tài khoản của tôi');
     expect(kernelOnlyHtml).not.toContain('Báo giá');
-    expect(kernelOnlyHtml).not.toContain('Kế toán và thuế');
+    expect(kernelOnlyHtml).not.toContain('Kế toán &amp; thuế');
     expect(kernelOnlyHtml).toContain('Kết nối');
+    expect(kernelOnlyHtml).toContain('Dữ liệu &amp; quyền riêng tư');
   });
 
   it('still shows the menu of the app a screen belongs to, and shows the active app in the App Switcher', () => {
@@ -510,6 +514,9 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
       'riskControl',
       'salesInvoices',
       'salesOrders',
+      'settingsAbout',
+      'settingsGeneral',
+      'settingsNotifications',
       'settingsSecurity',
       'signSettings',
       'signTemplates',

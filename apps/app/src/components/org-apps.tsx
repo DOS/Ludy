@@ -14,6 +14,7 @@ import { Switch } from '@ludy/ui/components/switch';
 import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { InfoTip } from './info-tip.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 
 // The modules that hold connections or public addresses, whose confirmation says what stays and pauses.
@@ -114,16 +115,21 @@ export function OrgAppsCard() {
     );
   };
   return (
-    <Card className="block space-y-3 p-3" data-testid="org-apps">
-      <div>
-        <h2 className="text-sm font-medium text-muted-foreground">{t('title')}</h2>
-        <p className="mt-0.5 text-xs text-subtle-foreground">{t('hint')}</p>
+    <Card className="block p-0" data-testid="org-apps">
+      <div className="flex items-center justify-between gap-2 border-b border-border px-5 py-3.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
+          <InfoTip label={t('title')}>
+            <p>{t('hint')}</p>
+          </InfoTip>
+        </div>
+        {!canChange && <p className="shrink-0 text-xs text-subtle-foreground">{t('readOnly')}</p>}
       </div>
-      <div className="space-y-1">
+      <div className="divide-y divide-border/70">
         {sections.map((section) => {
           if (section.kind === 'single') {
             return (
-              <ul key={section.row.id} className="overflow-hidden rounded-lg border">
+              <ul key={section.row.id} className="px-2 py-1">
                 {renderRow(section.row, true)}
               </ul>
             );
@@ -135,18 +141,21 @@ export function OrgAppsCard() {
               data-testid={`org-app-group-${section.appId}`}
               role="group"
               aria-labelledby={labelId}
-              className="overflow-hidden rounded-lg border"
+              className="py-1"
             >
-              <p id={labelId} className="border-b bg-muted/40 px-3 py-0.5 text-xs font-medium text-muted-foreground">
+              <p id={labelId} className="px-5 pt-2 pb-1 text-xs font-medium text-subtle-foreground">
                 {tNav(`apps.${section.appId}`)}
               </p>
-              <ul className="divide-y">{section.rows.map((row) => renderRow(row, false))}</ul>
+              <ul className="divide-y divide-border/50 px-2">{section.rows.map((row) => renderRow(row, false))}</ul>
             </div>
           );
         })}
       </div>
-      {!canChange && <p className="text-xs text-subtle-foreground">{t('readOnly')}</p>}
-      {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
+      {set.error && (
+        <div className="border-t border-border px-5 py-3">
+          <ErrorText>{errorMessage(set.error)}</ErrorText>
+        </div>
+      )}
       {target && (
         <ConfirmDialog
           open

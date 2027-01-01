@@ -149,8 +149,28 @@ describe('which cards each tab of Settings holds', () => {
     expect(html.indexOf('Nhắc duyệt đề xuất')).toBeGreaterThan(html.indexOf('data-card="members"'));
   });
 
-  it('Ứng dụng: the switches, the retention of conversations and the minutes templates', () => {
-    expect(cardsOf(render('SettingsAppsPage'))).toEqual(['org-apps', 'conversation-retention', 'minutes-templates']);
+  it('General & Appearance: profile avatar, visual theme preview cards, and language selector (#14097)', () => {
+    const html = render('SettingsGeneralPage');
+    expect(html).toContain('data-testid="profile-avatar-card"');
+    expect(html).toContain('data-testid="settings-appearance-card"');
+    expect(html).toContain('data-testid="settings-theme-light"');
+    expect(html).toContain('data-testid="settings-theme-dark"');
+    expect(html).toContain('data-testid="settings-theme-system"');
+    expect(html).toContain('data-testid="settings-language-vi"');
+    expect(html).toContain('data-testid="settings-language-en"');
+  });
+
+  it('Notifications: hosts notification preferences directly on its own Personal page (#14097)', () => {
+    const html = render('SettingsNotificationsPage');
+    expect(cardsOf(html)).toEqual(['notification-preferences']);
+  });
+
+  it('Shortcuts & About: lists only real global shortcuts and About Ludy metadata (#14097)', () => {
+    const html = render('SettingsAboutPage');
+    expect(html).toContain('data-testid="settings-shortcuts-card"');
+    expect(html).toContain('data-testid="settings-about-card"');
+    expect(html).toContain('AGPL-3.0-only');
+    expect(html).toContain('https://github.com/DOS/Ludy');
   });
 
   // Bán hàng holds the pages Bán hàng, Báo giá and Lịch hẹn as three collapsible DisclosureCard sections (lean nav F9, #4799; Wave 1F #7820).
@@ -217,31 +237,19 @@ describe('which cards each tab of Settings holds', () => {
     }
   });
 
-  it('Tài khoản của tôi: the security cards, open, devices and notification preferences, closed until the address names one of them', () => {
+  it('Security & Devices: two-factor and sessions open by default, devices collapsed until #meeting-platforms (#14097)', () => {
     const html = render('SettingsSecurityPage');
     expect(sections(html)).toEqual([
-      { id: 'security', open: true },
       { id: 'devices', open: false },
-      { id: 'notifications', open: false },
     ]);
-    expect(cardsOf(html)).not.toContain('notification-preferences');
+    expect(cardsOf(html)).toEqual(['two-factor', 'my-sessions']);
     loc.hash = '#meeting-platforms';
     try {
       const devicesNamed = render('SettingsSecurityPage');
-      expect(sections(devicesNamed).map((s) => s.open), '#meeting-platforms').toEqual([false, true, false]);
-      expect(cardsOf(devicesNamed)).toEqual(['meeting-platforms', 'extension-devices', 'org-extension-devices']);
+      expect(sections(devicesNamed).map((s) => s.open), '#meeting-platforms').toEqual([true]);
+      expect(cardsOf(devicesNamed)).toEqual(['two-factor', 'my-sessions', 'meeting-platforms', 'extension-devices', 'org-extension-devices']);
     } finally {
       loc.hash = '';
-    }
-    for (const hash of ['#notification-settings', '#daily-brief-mail']) {
-      loc.hash = hash;
-      try {
-        const named = render('SettingsSecurityPage');
-        expect(sections(named).map((s) => s.open), hash).toEqual([false, false, true]);
-        expect(cardsOf(named).at(-1), hash).toBe('notification-preferences');
-      } finally {
-        loc.hash = '';
-      }
     }
   });
 
@@ -279,26 +287,27 @@ describe('which cards each tab of Settings holds', () => {
     }
   });
 
-  it('Bảo mật tài khoản: the person\'s own second factor and sessions open, and devices in their collapsible section', () => {
+  it('Bảo mật & Thiết bị: the person\'s own second factor and sessions open, and devices in their collapsible section', () => {
     expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions']);
     loc.hash = '#meeting-platforms';
     try {
-      expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['meeting-platforms', 'extension-devices', 'org-extension-devices']);
-      expect(cardsOf(render('SettingsSecurityPage', 'member'))).toEqual(['meeting-platforms', 'extension-devices']);
+      expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions', 'meeting-platforms', 'extension-devices', 'org-extension-devices']);
+      expect(cardsOf(render('SettingsSecurityPage', 'member'))).toEqual(['two-factor', 'my-sessions', 'meeting-platforms', 'extension-devices']);
     } finally {
       loc.hash = '';
     }
   });
 
-  it('Dữ liệu và xóa tổ chức: the owner deletes the org, others are told who can', () => {
+  it('Dữ liệu & quyền riêng tư: includes conversation retention for managers with social, and offboarding for owners (#14097)', () => {
     const owner = render('SettingsDataPage', 'owner');
-    expect(cardsOf(owner)).toEqual(['offboarding']);
+    expect(cardsOf(owner)).toEqual(['conversation-retention', 'offboarding']);
     expect(owner).toContain('href="/$slug/personal-data"');
     expect(owner).toContain('href="/$slug/audit"');
     const admin = render('SettingsDataPage', 'admin');
-    expect(cardsOf(admin)).toEqual([]);
+    expect(cardsOf(admin)).toEqual(['conversation-retention']);
     expect(admin).toContain('Chỉ chủ sở hữu mới xóa được tổ chức.');
     const member = render('SettingsDataPage', 'member');
+    expect(cardsOf(member)).toEqual([]);
     expect(member).not.toContain('href="/$slug/audit"');
     expect(member).toContain('Chỉ chủ sở hữu mới xóa được tổ chức.');
   });
@@ -306,7 +315,7 @@ describe('which cards each tab of Settings holds', () => {
   it('leaves out the cards of an app that is off', () => {
     modules.current = ['kernel'];
     try {
-      expect(cardsOf(render('SettingsAppsPage'))).toEqual(['org-apps']);
+      expect(cardsOf(render('SettingsDataPage'))).toEqual(['offboarding']);
       // Without crm the page holds the booking section alone, open: the working hours.
       expect(cardsOf(render('SettingsSalesPage'))).toEqual(['working-hours']);
       expect(cardsOf(render('SettingsOrgPage'))).toEqual([]);
@@ -314,7 +323,7 @@ describe('which cards each tab of Settings holds', () => {
       expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions']);
       loc.hash = '#meeting-platforms';
       try {
-        expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['extension-devices', 'org-extension-devices']);
+        expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions', 'extension-devices', 'org-extension-devices']);
       } finally {
         loc.hash = '';
       }
@@ -326,12 +335,13 @@ describe('which cards each tab of Settings holds', () => {
 });
 
 describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
-  it('lists the cards of a tab in one column, never a two-column grid', () => {
-    for (const page of ['SettingsOrgPage', 'SettingsMembersPage', 'SettingsAppsPage', 'SettingsSalesPage', 'SettingsAccountingPage', 'SettingsConnectionsPage', 'SettingsSecurityPage'] as const) {
+  it('lists the cards of a tab in one column, never a two-column grid, and hides redundant org-name subtitle under h1', () => {
+    for (const page of ['SettingsGeneralPage', 'SettingsNotificationsPage', 'SettingsSecurityPage', 'SettingsAboutPage', 'SettingsOrgPage', 'SettingsMembersPage', 'SettingsSalesPage', 'SettingsAccountingPage', 'SettingsConnectionsPage', 'SettingsDataPage'] as const) {
       const html = render(page);
       expect(html, page).toContain('data-slot="page-canvas"');
       expect(html, page).toContain('class="grid w-full min-w-0 max-w-4xl grid-cols-1 gap-6 *:min-w-0"');
       expect(html, page).not.toContain('lg:grid-cols-2');
+      expect(html, page).not.toContain('data-testid="page-header-subtitle"');
     }
   });
 
@@ -373,7 +383,7 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
     expect(localHtml).not.toContain('org-slug-synced-hint');
 
     const localAdmin = render('SettingsOrgPage', 'admin', 'vi', false);
-    expect(localAdmin).toContain('<dd class="break-all font-mono text-foreground">acme</dd>');
+    expect(localAdmin).toContain('<dd class="mt-0.5 break-all font-mono text-foreground">acme</dd>');
     expect(localAdmin).not.toContain('data-testid="org-slug-edit"');
 
     const syncedVi = render('SettingsOrgPage', 'owner', 'vi', true);

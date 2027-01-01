@@ -132,10 +132,16 @@ async function executeRecordState(
   connectionId: string,
   ifVersion: string,
   options: { readonly actor: typeof SYSTEM; readonly orgId: string },
-): Promise<'updated' | 'expired' | 'skipped'> {
+): Promise<'updated' | 'expired' | 'skipped' | 'stale_sync' | 'stale_test'> {
   try {
-    const saved = await deps.runtime.execute<{ updated: boolean }>('kernel.pos.record_state', payload, options);
-    return saved.updated ? 'updated' : 'skipped';
+    const saved = await deps.runtime.execute<{ updated: boolean; reason?: 'stale_sync' | 'stale_test' }>(
+      'kernel.pos.record_state',
+      payload,
+      options,
+    );
+    if (saved.updated) return 'updated';
+    if (saved.reason === 'stale_sync' || saved.reason === 'stale_test') return saved.reason;
+    return 'skipped';
   } catch (error) {
     if (error instanceof DomainError && error.code === 'CHANNEL_OWNER_LEFT') {
       await deps.runtime.execute(
@@ -176,8 +182,10 @@ export async function runPosConnectionTest(deps: PosJobDeps, job: Pick<PosJob, '
     },
   };
 
+  // Capture test start time BEFORE the upstream probe so a slow test that starts before
+  // a newer test/sync and finishes later never overwrites newer lastTestState/lastTestedAt.
+  const testStartedAt = (deps.connectorOptions?.now?.() ?? new Date()).toISOString();
   let state: PosTestState;
-  let checkedAt: string;
   try {
     const result = await testPosConnection({
       broker: deps.broker,
@@ -186,10 +194,8 @@ export async function runPosConnectionTest(deps: PosJobDeps, job: Pick<PosJob, '
       ...(deps.connectorOptions ? { connectorOptions: deps.connectorOptions } : {}),
     });
     state = result.state;
-    checkedAt = result.checkedAt;
   } catch (error) {
     state = mapErrorToTestState(error).state;
-    checkedAt = (deps.connectorOptions?.now?.() ?? new Date()).toISOString();
   }
 
   // Atomically check live credential digest under FOR UPDATE inside kernel.pos.record_state.
@@ -200,13 +206,14 @@ export async function runPosConnectionTest(deps: PosJobDeps, job: Pick<PosJob, '
       expectedConnectedBy: row.connectedBy,
       expectedCredentialDigest: startDigest,
       lastTestState: state,
-      lastTestedAt: checkedAt,
+      lastTestedAt: testStartedAt,
     },
     row.id,
     row.updatedAt,
     options,
   );
   if (recorded === 'expired') return { state: 'expired' };
+  if (recorded === 'stale_sync' || recorded === 'stale_test') return { state: 'skipped', reason: recorded };
   if (recorded === 'skipped') return { state: 'skipped', reason: 'credential_changed' };
   return { state };
 }
@@ -263,13 +270,14 @@ export async function runPosConnectionSync(
         expectedConnectedBy: row.connectedBy,
         expectedCredentialDigest: startDigest,
         lastTestState: failureState,
-        lastTestedAt: (deps.connectorOptions?.now?.() ?? new Date()).toISOString(),
+        lastTestedAt: pullStartedAt,
       },
       row.id,
       row.updatedAt,
       options,
     );
     if (recorded === 'expired') return { state: 'expired' };
+    if (recorded === 'stale_sync' || recorded === 'stale_test') return { state: 'skipped', reason: recorded };
     if (recorded === 'skipped') return { state: 'skipped', reason: 'credential_changed' };
     return { state: failureState };
   }
@@ -288,13 +296,14 @@ export async function runPosConnectionSync(
         expectedConnectedBy: row.connectedBy,
         expectedCredentialDigest: startDigest,
         lastTestState: 'invalid_response',
-        lastTestedAt: syncResult.sync.syncedAt,
+        lastTestedAt: pullStartedAt,
       },
       row.id,
       row.updatedAt,
       options,
     );
     if (recorded === 'expired') return { state: 'expired' };
+    if (recorded === 'stale_sync' || recorded === 'stale_test') return { state: 'skipped', reason: recorded };
     if (recorded === 'skipped') return { state: 'skipped', reason: 'credential_changed' };
     return { state: 'invalid_response' };
   }
@@ -310,7 +319,7 @@ export async function runPosConnectionSync(
         expectedConnectedBy: row.connectedBy,
         expectedCredentialDigest: startDigest,
         lastTestState: 'unreachable',
-        lastTestedAt: syncResult.sync.syncedAt,
+        lastTestedAt: pullStartedAt,
       },
       row.id,
       row.updatedAt,
@@ -339,6 +348,7 @@ export async function runPosConnectionSync(
     options,
   );
   if (recorded === 'expired') return { state: 'expired' };
+  if (recorded === 'stale_sync' || recorded === 'stale_test') return { state: 'skipped', reason: recorded };
   if (recorded === 'skipped') return { state: 'skipped', reason: 'credential_changed' };
   return {
     state: 'ok',
