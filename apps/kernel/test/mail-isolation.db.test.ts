@@ -1243,6 +1243,59 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(afterMultiFlush.rows[0]!.provider_message_id).toBe('imap:Sent:9:8');
     expect(afterMultiFlush.rows[0]!.provider_uid).toBe('8');
     expect(afterMultiFlush.rows[0]!.pii_erased_at).not.toBeNull();
+
+    // Flag update targeting a duplicate UID (Sent Items UID 7) propagates to the kept message row (Sent UID 8).
+    await withAdmin((c) =>
+      c.query('UPDATE ludy_mail.message SET is_read = false WHERE org_id = $1 AND id = $2', [orgId, draft.message.id]),
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [],
+        messages: [],
+        flagUpdates: [{ providerFolderId: 'Sent Items', providerUid: 7, isRead: true }],
+      },
+      syncSys,
+    );
+    const afterFlag = await withAdmin((c) =>
+      c.query<{ is_read: boolean }>('SELECT is_read FROM ludy_mail.message WHERE org_id = $1 AND id = $2', [
+        orgId,
+        draft.message.id,
+      ]),
+    );
+    expect(afterFlag.rows[0]!.is_read).toBe(true);
+
+    // UIDVALIDITY reset on Sent promotes the PDPL-erased row onto the surviving cross-folder alias
+    // (Sent Items UID 7) before dropping old-epoch Sent UIDs, so erased data cannot resurrect.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          {
+            providerFolderId: 'Sent',
+            name: 'Sent',
+            kind: 'sent',
+            sortOrder: 20,
+            imapUidvalidity: 99,
+            uidvalidityReset: true,
+          },
+        ],
+        messages: [],
+      },
+      syncSys,
+    );
+    const afterReset = await withAdmin((c) =>
+      c.query<{ id: string; provider_message_id: string; provider_uid: string; pii_erased_at: Date | null }>(
+        'SELECT id, provider_message_id, provider_uid, pii_erased_at FROM ludy_mail.message WHERE org_id = $1 AND id = $2',
+        [orgId, draft.message.id],
+      ),
+    );
+    expect(afterReset.rows).toHaveLength(1);
+    expect(afterReset.rows[0]!.provider_message_id).toBe('imap:Sent Items:12:7');
+    expect(afterReset.rows[0]!.provider_uid).toBe('7');
+    expect(afterReset.rows[0]!.pii_erased_at).not.toBeNull();
   });
 
   it('finds email without accents, by word start, domain and recipient, and never what the caller cannot read (#13745)', async () => {

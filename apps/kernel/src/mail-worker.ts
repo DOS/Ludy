@@ -170,7 +170,7 @@ export function createSentCopyScheduler(options: SentCopySchedulerOptions = {}):
   const activeHosts = new Set<string>();
   const pendingByHost = new Map<string, number>();
   const queue: SentCopyScheduleRequest[] = [];
-  const inFlight = new Set<Promise<void>>();
+  const inFlight = new Map<Promise<void>, string>();
 
   const start = (req: SentCopyScheduleRequest): void => {
     activeTotal += 1;
@@ -184,7 +184,7 @@ export function createSentCopyScheduler(options: SentCopySchedulerOptions = {}):
         inFlight.delete(task);
         pump();
       });
-    inFlight.add(task);
+    inFlight.set(task, req.messageId);
   };
 
   const pump = (): void => {
@@ -219,7 +219,7 @@ export function createSentCopyScheduler(options: SentCopySchedulerOptions = {}):
         (bytes > 0 && pendingBytes + bytes > maxPendingBytes)
       ) {
         console.warn(
-          `[mail-send] no copy saved in the IMAP Sent folder for ${req.messageId.slice(0, 8)}: BACKLOG_FULL`,
+          `[mail-send] Sent folder copy backlog full for ${req.messageId.slice(0, 8)}, saving inline`,
         );
         return false;
       }
@@ -243,13 +243,18 @@ export function createSentCopyScheduler(options: SentCopySchedulerOptions = {}):
       if (inFlight.size === 0) return;
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        Promise.allSettled(inFlight),
+        Promise.allSettled(inFlight.keys()),
         new Promise<void>((resolve) => {
           timer = setTimeout(resolve, Math.max(0, timeoutMs));
           timer.unref?.();
         }),
       ]);
       if (timer) clearTimeout(timer);
+      for (const messageId of inFlight.values()) {
+        console.warn(
+          `[mail-send] no copy saved in the IMAP Sent folder for ${messageId.slice(0, 8)}: SHUTDOWN_TIMEOUT`,
+        );
+      }
     },
   };
 }
@@ -1808,9 +1813,36 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
   // here can cost the copy, but never makes a delivered email look unclear.
   if (ctx.provider === 'imap_smtp' && activeSecret.kind === 'imap_smtp') {
     const imapConfig = imapConfigFromContext(ctx);
-    const saveTask = async () => {
+    const saveWith = async (cfg: WebmailImapSmtpConfig, sec: WebmailImapSmtpSecret) => {
       try {
-        await deps.mailProviders.imapSmtp.saveSentCopy(imapConfig, activeSecret, sentCopyRaw);
+        await deps.mailProviders.imapSmtp.saveSentCopy(cfg, sec, sentCopyRaw);
+      } catch (error) {
+        const reason = error instanceof DomainError || error instanceof EgressError ? error.code : 'UNKNOWN';
+        console.warn(`[mail-send] no copy saved in the IMAP Sent folder for ${messageId.slice(0, 8)}: ${reason}`);
+      }
+    };
+    // Deferred copies do not hold decrypted IMAP passwords in memory and re-check mailbox liveness before connecting.
+    const deferredSaveTask = async () => {
+      try {
+        const freshCtx = await deps.runtime.query<MailMailboxWorkerContextView | null>(
+          'mail.mailbox.worker_context',
+          { mailboxId: ctx.mailboxId, purpose: 'sync' },
+          { actor: SYSTEM_SEND_ACTOR, orgId },
+        );
+        if (
+          !freshCtx ||
+          freshCtx.status !== 'active' ||
+          freshCtx.provider !== 'imap_smtp' ||
+          freshCtx.imapHost?.toLowerCase() !== imapConfig.imapHost.toLowerCase() ||
+          freshCtx.imapPort !== imapConfig.imapPort
+        ) {
+          return;
+        }
+        const freshSecret = unsealMailboxSecret(deps.broker, orgId, freshCtx);
+        if (!freshSecret || freshSecret.kind !== 'imap_smtp') {
+          return;
+        }
+        await saveWith(imapConfigFromContext(freshCtx), freshSecret);
       } catch (error) {
         const reason = error instanceof DomainError || error instanceof EgressError ? error.code : 'UNKNOWN';
         console.warn(`[mail-send] no copy saved in the IMAP Sent folder for ${messageId.slice(0, 8)}: ${reason}`);
@@ -1821,14 +1853,14 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
         hostKey: imapConfig.imapHost.toLowerCase(),
         messageId,
         estimatedBytes: Buffer.byteLength(sentCopyRaw, 'utf8'),
-        run: saveTask,
+        run: deferredSaveTask,
       });
       if (!scheduled) {
         // Fall back inline when the scheduler backlog is full so bursts never drop a Sent copy (#13943).
-        await saveTask();
+        await saveWith(imapConfig, activeSecret);
       }
     } else {
-      await saveTask();
+      await saveWith(imapConfig, activeSecret);
     }
   }
 }

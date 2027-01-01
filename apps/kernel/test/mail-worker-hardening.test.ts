@@ -2739,6 +2739,47 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     await running;
     expect(copyFinished).toBe(true);
 
+    // Deferred copy re-checks mailbox liveness and skips saveSentCopy if the mailbox disconnected while queued.
+    let disconnectedCopyCalls = 0;
+    let currentStatus: 'active' | 'disconnected' = 'active';
+    const disconnectedScheduled: Array<() => Promise<void>> = [];
+    await runMailSendJob(
+      {
+        runtime: {
+          async query() {
+            return { ...ctxView, status: currentStatus };
+          },
+          async execute(name: string) {
+            if (name === 'mail.message.begin_send') return beginSendPlan;
+            if (name === 'mail.message.record_send') return { messageId: MESSAGE_ID, status: 'sent' };
+            throw new Error(`unexpected execute ${name}`);
+          },
+        } as unknown as Runtime,
+        store: makeMemoryStore(),
+        broker,
+        mailProviders: {
+          imapSmtp: {
+            provider: 'imap_smtp' as const,
+            async sendRaw() {
+              return { providerMessageId: 'smtp-13943-d', providerThreadId: null };
+            },
+            async saveSentCopy() {
+              disconnectedCopyCalls += 1;
+            },
+          } as unknown as LudyMailImapSmtpConnector,
+          sandbox: new LudyMailSandboxConnector(),
+        },
+        scheduleSentCopy(req) {
+          disconnectedScheduled.push(req.run);
+          return true;
+        },
+      },
+      { orgId: ORG_ID, messageId: MESSAGE_ID },
+    );
+    currentStatus = 'disconnected';
+    await disconnectedScheduled[0]!();
+    expect(disconnectedCopyCalls).toBe(0);
+
     // Fallback path when scheduler returns false: saveSentCopy runs inline so no copy is dropped.
     let inlineCopyCalls = 0;
     await runMailSendJob(

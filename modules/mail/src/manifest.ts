@@ -66,6 +66,17 @@ export const mailManifest = defineModule({
         'created_at',
         'updated_at',
       ]),
+      imap_duplicate_uid: columns([
+        'org_id',
+        'id',
+        'mailbox_id',
+        'folder_id',
+        'duplicate_uid',
+        'kept_folder_id',
+        'kept_uid',
+        'created_at',
+        'updated_at',
+      ]),
       mailbox_account: columns(
         [
           'org_id',
