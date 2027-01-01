@@ -869,13 +869,31 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'Kiểm tra quyết toán thuế TNCN',
       }),
     ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    // Monthly English PIT reconciliation against GL 3335 must stay on bhxh_gl_reconcile_pack.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check monthly PIT reconciliation against GL 3335 for October 2026',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-10' });
+    // Explicit tax year takes precedence over relative year words.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu quyết toán thuế TNCN năm 2024 với năm trước',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
     // Deadline phrases and relative "this month" must not hijack tax year in filing season.
     for (const promptText of [
       'Quyết toán thuế TNCN, hạn nộp tháng 3/2027',
+      'Quyết toán thuế TNCN, hạn chót tháng 3 năm 2027',
+      'Quyết toán thuế TNCN, hạn nộp là ngày 31 tháng 3 năm 2027',
       'Quyết toán thuế TNCN, hạn nộp ngày 31 tháng 3 năm 2027',
       'Quyết toán thuế TNCN trước ngày 31/3/2027',
       'Quyết toán thuế TNCN trong tháng này',
       'annual PIT reconciliation, deadline March 31, 2027',
+      'annual PIT reconciliation, deadline is March 31, 2027',
     ]) {
       expect(
         deterministicHrVyOpsPlanFallback({

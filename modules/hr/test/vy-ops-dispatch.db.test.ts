@@ -2000,6 +2000,24 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     }
     expect(JSON.stringify(prevDecRes)).not.toContain('777777');
 
+    // Case 5b: Zero opening balance with a late-posted prior-year solo accrual in January.
+    const latePostRt = makeGlRuntime({
+      '2026': { openingCredit: '0', credit: '6777777', debit: '6777777', closingCredit: '0' },
+      '2026-01': { openingCredit: '0', credit: '3777777', debit: '3777777', closingCredit: '0' },
+      '2026-02': { openingCredit: '0', credit: '3000000', debit: '3000000', closingCredit: '0' },
+    });
+    const latePostRes = await latePostRt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: safeOrgId, idempotencyKey: `hr-vy-pit-late-${randomUUID().slice(0, 8)}` },
+    );
+    expect(latePostRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (latePostRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(latePostRes.pack.totals.annualDelta).toBeNull();
+      expect(latePostRes.pack.months.find((m) => m.month === '2026-01')!.delta).toBeNull();
+    }
+    expect(JSON.stringify(latePostRes)).not.toContain('777777');
+
     // Case 6: Multi-payer months (2026-01 & 2026-02 with 2 employees each) + solo December (543219.00),
     // so totalsSuppressed is false and glAvailable is true. Both posted-unpaid and unposted solo December
     // must null all 8 GL-derived totals and keep 543219 absent from the serialized result.

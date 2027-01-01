@@ -101,7 +101,7 @@ const TIMESHEET_SIGNOFF_RE =
 // Matches annual/Q1 PIT reconciliation (05/QTT-TNCN, 08/UQ-QTT, 03/TNCN) without colliding
 // with monthly 05/KK-TNCN / C12 / BHXH reconciliation unless both are explicitly named.
 const PIT_ANNUAL_RECONCILE_RE =
-  /(?:05\/qtt[- ]?tncn|08\/uq[- ]?qtt|03\/tncn|quyet\s+toan\s+(?:thue\s+)?(?:tncn|pit|thu\s+nhap\s+ca\s+nhan)\b|doi\s+chieu\s+(?:thue\s+)?(?:tncn|pit|thu\s+nhap\s+ca\s+nhan)\s+(?:nam|hang\s+nam)\b|(?:annual\s+)?(?:pit|personal\s+income\s+tax)\s+(?:reconcil|finaliz|settlement)|year[- ]end\s+(?:pit|personal\s+income\s+tax)|q1\s+(?:pit|personal\s+income\s+tax)\s+(?:reconcil|finaliz))/;
+  /(?:05\/qtt[- ]?tncn|08\/uq[- ]?qtt|03\/tncn|quyet\s+toan\s+(?:thue\s+)?(?:tncn|pit|thu\s+nhap\s+ca\s+nhan)\b|doi\s+chieu\s+(?:thue\s+)?(?:tncn|pit|thu\s+nhap\s+ca\s+nhan)\s+(?:nam|hang\s+nam)\b|(?:annual|year[- ]end|q1)\s+(?:pit|personal\s+income\s+tax)\s+reconcil|(?:annual\s+)?(?:pit|personal\s+income\s+tax)\s+(?:finaliz|settlement)|year[- ]end\s+(?:pit|personal\s+income\s+tax)|q1\s+(?:pit|personal\s+income\s+tax)\s+(?:reconcil|finaliz))/;
 const BHXH_GL_EXPLICIT_RE =
   /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:so cai|bao hiem|bhxh|bhyt|bhtn|kpcd)|\b(?:bhxh|bhyt|bhtn|kpcd)\b|\b(?:334|338[2-6x]?|141)\b)/;
 const BHXH_GL_ACCOUNT_CODE_RE =
@@ -369,8 +369,10 @@ function extractHorizonDays(text: string): number | null {
   return null;
 }
 
-const PIT_DEADLINE_CLAUSE_RE =
-  /(?:\b(?:han\s+nop|han|truoc(?:\s+(?:ngay|thang))?|deadline|due(?:\s+(?:date|by|on))?|before|by)\b\s*[:,-]?\s*(?:ngay\s+(?:3[01]|[12]\d|0?[1-9])\s+thang\s+(?:1[0-2]|0?[1-9])\s+nam\s+20[2-9]\d(?!\d)|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s+(?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)?(?:\s*,\s*|\s+)20[2-9]\d(?!\d)|(?:3[01]|[12]\d|0?[1-9])\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?:\s*,\s*|\s+)20[2-9]\d(?!\d)|(?:ngay\s+)?(?:3[01]|[12]\d|0?[1-9])[/-](?:1[0-2]|0?[1-9])[/-]20[2-9]\d(?!\d)|20[2-9]\d-(?:1[0-2]|0[1-9])(?:-(?:3[01]|[12]\d|0[1-9]))?(?!\d)|(?:thang\s+)?(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*20[2-9]\d(?!\d)|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s+20[2-9]\d(?!\d)|(?:thang\s+)(?:1[0-2]|0?[1-9])(?!\d)|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b))/gi;
+// Strip full calendar dates and month-year expressions regardless of preceding words so
+// filing-deadline dates never masquerade as the PIT reconciliation tax year.
+const PIT_FULL_DATE_RE =
+  /(?:\bngay\s+(?:3[01]|[12]\d|0?[1-9])\s+thang\s+(?:1[0-2]|0?[1-9])\s+nam\s+20[2-9]\d(?!\d)|\bthang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*20[2-9]\d(?!\d)|\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s+(?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)?(?:\s*,\s*|\s+)20[2-9]\d(?!\d)|\b(?:3[01]|[12]\d|0?[1-9])\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?:\s*,\s*|\s+)20[2-9]\d(?!\d)|\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s+20[2-9]\d(?!\d)|\b(?:3[01]|[12]\d|0?[1-9])[/-](?:1[0-2]|0?[1-9])[/-]20[2-9]\d(?!\d)|\b20[2-9]\d-(?:1[0-2]|0[1-9])(?:-(?:3[01]|[12]\d|0[1-9]))?(?!\d)|\b(?:1[0-2]|0?[1-9])\/20[2-9]\d(?!\d))/gi;
 
 function defaultPitAnnualTaxYearMonth(todayIso: string): string {
   const curYear = Number(todayIso.slice(0, 4));
@@ -384,18 +386,18 @@ function defaultPitAnnualTaxYearMonth(todayIso: string): string {
 function extractTaxYearMonth(normalizedText: string, todayIso: string): string | null {
   const curYear = Number(todayIso.slice(0, 4));
   if (!Number.isInteger(curYear)) return null;
+  // Prefer an explicit tax-year label ("nam 2024", "for 2024", "year 2024", "ky 2024", "fy 2024")
+  // over relative words like "nam truoc" or "last year" (e.g. "nam 2024 voi nam truoc").
+  const labelledYear = normalizedText.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
+  if (labelledYear) {
+    return `${labelledYear[1]}-12`;
+  }
   if (/(?:\bnam\s+ngoai\b|\bnam\s+truoc\b|\blast\s+year\b|\bprevious\s+year\b)/.test(normalizedText)) {
     const prev = curYear - 1;
     if (prev >= 2020 && prev <= 2099) return `${prev}-12`;
   }
   if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(normalizedText)) {
     if (curYear >= 2020 && curYear <= 2099) return `${curYear}-12`;
-  }
-  // Prefer a year explicitly tied to a tax-year label ("nam 2025", "for 2025", "year 2025", "ky 2025", "fy 2025")
-  // over a year inside a deadline date (e.g. "han nop thang 3/2026").
-  const labelledYear = normalizedText.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
-  if (labelledYear) {
-    return `${labelledYear[1]}-12`;
   }
   const bareYear = normalizedText.match(/(?<![/\d-])(20[2-9]\d)(?![-\d/])/);
   if (bareYear) {
@@ -509,9 +511,9 @@ function extractSignals(
     matchedTopics.length === 1 &&
     matchedTopics[0] === 'pit_annual_reconcile_pack'
   ) {
-    // Strip filing deadline clauses and ignore relative/year-less months so only an explicit
-    // tax year overrides defaultPitAnnualTaxYearMonth(todayIso).
-    const pitNorm = text.replace(PIT_DEADLINE_CLAUSE_RE, ' ');
+    // Strip full calendar dates and month-year phrases and ignore relative/year-less months
+    // so only an explicit tax year overrides defaultPitAnnualTaxYearMonth(todayIso).
+    const pitNorm = text.replace(PIT_FULL_DATE_RE, ' ');
     extractedMonth = extractTaxYearMonth(pitNorm, todayIso);
   } else {
     extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso, language);

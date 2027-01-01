@@ -1882,13 +1882,11 @@ async function buildPitAnnualReconcilePack(
         AND ${legalEntityScopeSql('cp.legal_entity_id')}
     `.execute(ctx.trx),
   ];
-  // Guard opening/closing/annual GL and monthly GL debits when GL 3335 has an opening balance
-  // and any prior-year month (or prior year overall) had a single-taxpayer cohort, covering
-  // unpaid quarterly/prior-month balances carried into the current tax year.
+  // Guard opening/closing/annual GL and monthly GL figures whenever GL is available and any
+  // prior-year month had a single-taxpayer cohort (covers both unpaid opening balances and
+  // late-posted prior-year accruals booked in January with a zero opening balance).
   let prevYearUnsafe = false;
-  const hasOpeningBalance =
-    !money(core.gl3335OpeningCredit).isZero() || !money(core.gl3335OpeningDebit).isZero();
-  if (hasOpeningBalance) {
+  if (core.glAvailable) {
     const prevFrom = `${taxYear - 1}-01`;
     const prevTo = `${taxYear - 1}-12`;
     const prevEmpMonthRes = await sql<{ month: string; cnt: string }>`
