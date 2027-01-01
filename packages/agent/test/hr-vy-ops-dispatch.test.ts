@@ -1404,7 +1404,40 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'Kiểm tra CTV và hoa hồng tháng 2026-10',
       }).kind,
     ).toBeNull();
-    // Ensure unrelated journey/attendance prompts remain unaffected.
+    // Ensure unrelated journey/attendance/budget prompts remain unaffected and word boundaries hold.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tập trung chi phí nhân sự theo phòng ban tháng 2026-10',
+      }).kind,
+    ).toBe('payroll_budget_and_dept_cost_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Offboarding, expenses & commission',
+        language: 'en',
+      }).kind,
+    ).toBe('offboarding_expenses_and_commission_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Review expense claims pending approval for 2026-10',
+        language: 'en',
+      }).kind,
+    ).toBe('offboarding_expenses_and_commission_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Review expense approval and leave requests for 2026-10',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra khoa hong tháng 2026-10',
+      }).kind,
+    ).toBeNull();
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,

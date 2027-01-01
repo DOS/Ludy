@@ -703,7 +703,7 @@ function OffboardingExpensesCommissionBadges({
           {t('offboardingExpensesCommission.commissionsApprovedBadge', {
             count: String(salesCommissions.buckets.totalApproved.lineCount),
             amount: salesCommissions.buckets.totalApproved.amount ?? '0',
-            currency: pack.currency,
+            currency: 'VND',
           })}
         </Badge>
       )}

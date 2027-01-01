@@ -107,6 +107,7 @@ import {
   parseIsoCalendarDate,
   payrollCurrencyMinorUnits,
   toMoney,
+  type LeaveEntry,
 } from '@ludy/l10n-vn';
 import {
   DomainError,
@@ -140,6 +141,7 @@ import {
   aggregateOffboardingHubTotals,
   classifyCert03Readiness,
   classifyD02DecreaseReadiness,
+  deriveOffboardingBlockers,
   nextMonth,
 } from './offboarding-hub.ts';
 import { computeBudgetForecastSnapshot, type ComputedBudgetForecastInternal } from './payroll-budget.ts';
@@ -158,6 +160,12 @@ import {
   monthDateRange,
   resolveEffectivePolicyFromRows,
 } from './staff-expenses.ts';
+import {
+  computeOffboardingSettlementFromData,
+  loadOpenSalaryAdvancesByEmployee,
+  loadPendingTimesheetCountsByEmployee,
+  safeParsePayrollInputs,
+} from './stage8d.ts';
 import {
   computeTimesheetPeriodAggregateCore,
   type TimesheetPeriodAggregateCoreResult,
@@ -4031,6 +4039,9 @@ async function buildOffboardingExpensesCommissionPack(
     pendingExitJourneyItemsCount: 0,
     pendingLeaveRequestsCount: 0,
     pendingAttendanceCorrectionsCount: 0,
+    unconfirmedTimesheetsCount: 0,
+    openSalaryAdvancesCount: 0,
+    unsyncedSettlementCount: 0,
     cert03IssuedCount: 0,
     cert03EligibleCount: 0,
     cert03MissingTaxCodeCount: 0,
@@ -4047,24 +4058,34 @@ async function buildOffboardingExpensesCommissionPack(
       journeyRows,
       leaveRows,
       corrRows,
+      unconfirmedTimesheetCounts,
+      openAdvancesByEmp,
+      employmentRows,
+      leaveEntryRows,
+      settlementTaskRows,
       pitRows,
       c12ConfirmedRow,
+      runRows,
       finalPayAggRes,
     ] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.employee_asset_handover')
         .select(['employee_id', sql<number>`pg_catalog.count(*)::int`.as('n')])
         .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
         .where('employee_id', 'in', empIds)
         .where('status', '=', 'assigned')
+        .where(legalEntityScopeSql('legal_entity_id'))
         .groupBy('employee_id')
         .execute(),
       ctx.trx
         .selectFrom('ludy_hr.offboarding_task')
         .select(['employee_id', sql<number>`pg_catalog.count(*)::int`.as('n')])
         .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
         .where('employee_id', 'in', empIds)
         .where('status', '=', 'pending')
+        .where(legalEntityScopeSql('legal_entity_id'))
         .groupBy('employee_id')
         .execute(),
       ctx.trx
@@ -4083,17 +4104,54 @@ async function buildOffboardingExpensesCommissionPack(
         .selectFrom('ludy_hr.leave_request')
         .select(['employee_id', sql<number>`pg_catalog.count(*)::int`.as('n')])
         .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
         .where('employee_id', 'in', empIds)
         .where('status', 'in', ['pending_l1', 'pending_final'])
+        .where(legalEntityScopeSql('legal_entity_id'))
         .groupBy('employee_id')
         .execute(),
       ctx.trx
         .selectFrom('ludy_hr.attendance_correction_request')
         .select(['employee_id', sql<number>`pg_catalog.count(*)::int`.as('n')])
         .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
         .where('employee_id', 'in', empIds)
         .where('status', 'in', ['pending', 'pending_l1', 'pending_final'])
+        .where(legalEntityScopeSql('legal_entity_id'))
         .groupBy('employee_id')
+        .execute(),
+      loadPendingTimesheetCountsByEmployee(ctx, entityId, empIds),
+      loadOpenSalaryAdvancesByEmployee(ctx, empIds, entityId),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_employment')
+        .select(['employee_id', 'effective_from', 'base_wage', 'contract_type'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', empIds)
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .orderBy('effective_from', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_leave_entry')
+        .select(['employee_id', 'month', 'kind', 'days', 'approved'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', empIds)
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.offboarding_task')
+        .select(['employee_id', 'note'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', empIds)
+        .where('category', '=', 'settlement')
+        .where('status', '=', 'completed')
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
         .execute(),
       ctx.trx
         .selectFrom('ludy_hr.pit_finalization_item')
@@ -4115,6 +4173,18 @@ async function buildOffboardingExpensesCommissionPack(
         .where(legalEntityScopeSql('legal_entity_id'))
         .limit(1)
         .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['id', 'month', 'status', 'created_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('month', '<=', nxtMonth)
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .orderBy('month', 'desc')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(120)
+        .execute(),
       // Aggregate latest target-month pay line per disclosed exit in SQL (frozen preferred over draft).
       sql<{
         non_zero_contributors: number;
@@ -4161,86 +4231,119 @@ async function buildOffboardingExpensesCommissionPack(
       `.execute(ctx.trx),
     ]);
 
+    const runIds = runRows.map((r) => r.id);
+    const payLineRows =
+      runIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_hr.payroll_line')
+            .select([
+              'run_id',
+              'employee_id',
+              'kind',
+              'gross',
+              'employee_insurance',
+              'employer_insurance',
+              'union_fee',
+              'taxable_income',
+              'pit',
+              'inputs',
+              'breakdown',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', entityId)
+            .where('run_id', 'in', runIds)
+            .where('employee_id', 'in', empIds)
+            .where('status', '=', 'calculated')
+            .where(legalEntityScopeSql('legal_entity_id'))
+            .execute();
+
+    const termsByEmp = new Map<string, typeof employmentRows>();
+    const startedOnByEmp = new Map<string, string>();
+    const contractsByEmp = new Map<string, DeclarationContractTerm[]>();
+    for (const t of employmentRows) {
+      const list = termsByEmp.get(t.employee_id) ?? [];
+      list.push(t);
+      termsByEmp.set(t.employee_id, list);
+      const eff = isoDate(t.effective_from);
+      if (!startedOnByEmp.has(t.employee_id)) startedOnByEmp.set(t.employee_id, eff);
+      const cList = contractsByEmp.get(t.employee_id) ?? [];
+      cList.push({ effectiveFrom: eff, contractType: t.contract_type as DeclarationContractType });
+      contractsByEmp.set(t.employee_id, cList);
+    }
+
+    const leaveEntriesByEmp = new Map<
+      string,
+      Array<{ month: string; kind: LeaveEntry['kind']; days: string; approved: boolean }>
+    >();
+    for (const row of leaveEntryRows) {
+      const list = leaveEntriesByEmp.get(row.employee_id) ?? [];
+      list.push({
+        month: row.month,
+        kind: row.kind as LeaveEntry['kind'],
+        days: row.days,
+        approved: row.approved,
+      });
+      leaveEntriesByEmp.set(row.employee_id, list);
+    }
+
+    const settlementTasksByEmp = new Map<string, Array<{ note: string | null }>>();
+    for (const t of settlementTaskRows) {
+      const list = settlementTasksByEmp.get(t.employee_id) ?? [];
+      list.push({ note: t.note });
+      settlementTasksByEmp.set(t.employee_id, list);
+    }
+
+    const runById = new Map(runRows.map((r) => [r.id, r]));
+    const frozenPayLinesByEmp = new Map<string, Array<{ month: string; inputs: unknown; breakdown: unknown }>>();
+    const payLineByEmpMonth = new Map<string, { runStatus: string; inputs: unknown }>();
+    for (const line of payLineRows) {
+      const run = runById.get(line.run_id);
+      if (!run || line.kind !== 'pay') continue;
+      if (run.status !== 'draft') {
+        const hist = frozenPayLinesByEmp.get(line.employee_id) ?? [];
+        hist.push({ month: run.month, inputs: line.inputs, breakdown: line.breakdown });
+        frozenPayLinesByEmp.set(line.employee_id, hist);
+      }
+      const key = `${line.employee_id}:${run.month}`;
+      const existing = payLineByEmpMonth.get(key);
+      const isFrozen = (OFFBOARDING_FROZEN_RUN_STATUSES as readonly string[]).includes(run.status);
+      const existingFrozen =
+        existing !== undefined &&
+        (OFFBOARDING_FROZEN_RUN_STATUSES as readonly string[]).includes(existing.runStatus);
+      if (!existing || (isFrozen && !existingFrozen)) {
+        payLineByEmpMonth.set(key, { runStatus: run.status, inputs: line.inputs });
+      }
+    }
+
     const c12Confirmed = Boolean(c12ConfirmedRow);
     const d02DecreaseListedIds = new Set<string>();
     if (c12Confirmed) {
-      const [employmentRows, frozenRuns] = await Promise.all([
-        ctx.trx
-          .selectFrom('ludy_hr.payroll_employment')
-          .select(['employee_id', 'effective_from', 'contract_type'])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', entityId)
-          .where('employee_id', 'in', empIds)
-          .where(legalEntityScopeSql('legal_entity_id'))
-          .orderBy('effective_from', 'asc')
-          .orderBy('created_at', 'asc')
-          .orderBy('id', 'asc')
-          .execute(),
-        ctx.trx
-          .selectFrom('ludy_hr.payroll_run')
-          .select(['id', 'month', 'status'])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', entityId)
-          .where('month', 'in', [prevMonth, month])
-          .where('status', 'in', [...OFFBOARDING_FROZEN_RUN_STATUSES])
-          .where(legalEntityScopeSql('legal_entity_id'))
-          .execute(),
-      ]);
-      const frozenRunIds = frozenRuns.map((r) => r.id);
-      const frozenLinesRaw =
-        frozenRunIds.length === 0
-          ? []
-          : await ctx.trx
-              .selectFrom('ludy_hr.payroll_line')
-              .select([
-                'run_id',
-                'employee_id',
-                'kind',
-                'gross',
-                'employee_insurance',
-                'employer_insurance',
-                'union_fee',
-                'taxable_income',
-                'pit',
-                'breakdown',
-              ])
-              .where('org_id', '=', ctx.orgId)
-              .where('legal_entity_id', '=', entityId)
-              .where('run_id', 'in', frozenRunIds)
-              .where('employee_id', 'in', empIds)
-              .where('status', '=', 'calculated')
-              .where(legalEntityScopeSql('legal_entity_id'))
-              .execute();
-      if (frozenLinesRaw.length > 0) {
-        const runMonthById = new Map(frozenRuns.map((r) => [r.id, r.month]));
-        const approvedMonths = [...new Set(frozenRuns.map((r) => r.month))].sort();
-        const startedOnByEmp = new Map<string, string>();
-        const contractsByEmp = new Map<string, DeclarationContractTerm[]>();
-        for (const t of employmentRows) {
-          const eff = isoDate(t.effective_from);
-          if (!startedOnByEmp.has(t.employee_id)) startedOnByEmp.set(t.employee_id, eff);
-          const list = contractsByEmp.get(t.employee_id) ?? [];
-          list.push({ effectiveFrom: eff, contractType: t.contract_type as DeclarationContractType });
-          contractsByEmp.set(t.employee_id, list);
-        }
-        const declLines: DeclarationLine[] = [];
-        for (const l of frozenLinesRaw) {
-          const rm = runMonthById.get(l.run_id);
-          if (!rm) continue;
-          declLines.push({
-            month: rm,
-            employeeId: l.employee_id,
-            kind: l.kind as 'pay' | 'adjustment',
-            gross: String(l.gross ?? '0'),
-            employeeInsurance: String(l.employee_insurance ?? '0'),
-            employerInsurance: String(l.employer_insurance ?? '0'),
-            unionFee: String(l.union_fee ?? '0'),
-            taxableIncome: String(l.taxable_income ?? '0'),
-            pit: String(l.pit ?? '0'),
-            breakdown: parseD02BreakdownForVyOps(l.breakdown, l.kind),
-            adjustsMonth: null,
-          });
-        }
+      const approvedMonthsSet = new Set(
+        runRows
+          .filter((r) => (OFFBOARDING_FROZEN_RUN_STATUSES as readonly string[]).includes(r.status))
+          .map((r) => r.month),
+      );
+      const declLines: DeclarationLine[] = [];
+      for (const l of payLineRows) {
+        const run = runById.get(l.run_id);
+        if (!run || !(OFFBOARDING_FROZEN_RUN_STATUSES as readonly string[]).includes(run.status)) continue;
+        if (run.month !== month && run.month !== prevMonth) continue;
+        declLines.push({
+          month: run.month,
+          employeeId: l.employee_id,
+          kind: l.kind as 'pay' | 'adjustment',
+          gross: String(l.gross ?? '0'),
+          employeeInsurance: String(l.employee_insurance ?? '0'),
+          employerInsurance: String(l.employer_insurance ?? '0'),
+          unionFee: String(l.union_fee ?? '0'),
+          taxableIncome: String(l.taxable_income ?? '0'),
+          pit: String(l.pit ?? '0'),
+          breakdown: parseD02BreakdownForVyOps(l.breakdown, l.kind),
+          adjustsMonth: null,
+        });
+      }
+      if (declLines.length > 0) {
         const persons: DeclarationPerson[] = disclosedExits.map((e) => ({
           employeeId: e.id,
           name: e.id,
@@ -4260,10 +4363,10 @@ async function buildOffboardingExpensesCommissionPack(
           employer: { name: entityId, taxCode: null, address: null },
           persons,
           lines: declLines.filter((l) => l.month === month),
-          previousLines: approvedMonths.includes(prevMonth)
+          previousLines: approvedMonthsSet.has(prevMonth)
             ? declLines.filter((l) => l.month === prevMonth && l.kind === 'pay')
             : null,
-          approvedMonths,
+          approvedMonths: [...new Set([month, prevMonth].filter((m) => approvedMonthsSet.has(m)))].sort(),
         });
         for (const r of d02Doc.sheets[0]?.rows ?? []) {
           if (r.movement === 'Giảm lao động' && typeof r.name === 'string') {
@@ -4285,17 +4388,47 @@ async function buildOffboardingExpensesCommissionPack(
       if (p.certificate_03_issued) pitIssuedByEmp.add(p.employee_id);
     }
 
+    const currentMonth = asOf.slice(0, 7);
+    const settlementToday = month < currentMonth ? monthEnd(month) : asOf;
     let pendingExitJourneyItemsCount = 0;
-    // Reuse classifyCert03Readiness, classifyD02DecreaseReadiness, and aggregateOffboardingHubTotals
-    // with zero-PII synthetic rows (no real names, IDs, or individual amounts).
+    let unsyncedSettlementCount = 0;
+    // Reuse classifyCert03Readiness, classifyD02DecreaseReadiness, deriveOffboardingBlockers,
+    // and aggregateOffboardingHubTotals with zero-PII synthetic rows (no real names, IDs, or individual amounts).
     const syntheticRows: HrOffboardingHubEmployeeRow[] = disclosedExits.map((emp) => {
       const endedOn = isoDate(emp.ended_on!);
+      const settlement = computeOffboardingSettlementFromData({
+        termsAsc: termsByEmp.get(emp.id) ?? [],
+        leaveRows: leaveEntriesByEmp.get(emp.id) ?? [],
+        payLines: frozenPayLinesByEmp.get(emp.id) ?? [],
+        endedOn: emp.ended_on,
+        today: settlementToday,
+        allowEndBeforeStartFallback: true,
+        settlementTasks: settlementTasksByEmp.get(emp.id) ?? [],
+      });
+      const targetMonth = endedOn.slice(0, 7);
+      const payLine = payLineByEmpMonth.get(`${emp.id}:${targetMonth}`) ?? null;
+      let syncedLeaveAmount = '0';
+      let syncedSeveranceAmount = '0';
+      if (payLine) {
+        const parsedInputs = safeParsePayrollInputs(payLine.inputs);
+        syncedLeaveAmount = toMoney(money(parsedInputs.offboardingLeavePayout ?? '0'));
+        syncedSeveranceAmount = toMoney(money(parsedInputs.offboardingSeverance ?? '0'));
+      }
+      const leaveEstDec = money(settlement.estimatedLeavePayoutAmount);
+      const sevEstDec = money(settlement.severanceAmount);
+      const settlementSynced =
+        payLine !== null &&
+        ((leaveEstDec.isZero() && sevEstDec.isZero()) ||
+          (money(syncedLeaveAmount).gte(leaveEstDec) && money(syncedSeveranceAmount).gte(sevEstDec)));
+
       const unreturnedAssetsCount = assetByEmp.get(emp.id) ?? 0;
       const pendingTasksCount = taskByEmp.get(emp.id) ?? 0;
       const pendingJourneyCount = journeyByEmp.get(emp.id) ?? 0;
       pendingExitJourneyItemsCount += pendingJourneyCount;
       const pendingLeaveRequestsCount = leaveByEmp.get(emp.id) ?? 0;
       const pendingAttendanceCorrectionsCount = corrByEmp.get(emp.id) ?? 0;
+      const unconfirmedTimesheetsCount = unconfirmedTimesheetCounts.get(emp.id) ?? 0;
+      const openSalaryAdvancesCount = openAdvancesByEmp.get(emp.id)?.count ?? 0;
       const cert03Readiness = classifyCert03Readiness({
         certificate03Issued: pitIssuedByEmp.has(emp.id),
         hasTaxCode: emp.has_tax_code === true,
@@ -4309,13 +4442,22 @@ async function buildOffboardingExpensesCommissionPack(
         d02DecreaseListed: d02DecreaseListedIds.has(emp.id),
         c12Confirmed,
       });
-      const blockers: HrOffboardingHubEmployeeRow['blockers'] = [];
-      if (unreturnedAssetsCount > 0) blockers.push('unreturned_assets');
-      if (pendingTasksCount > 0 || pendingJourneyCount > 0) blockers.push('pending_tasks');
-      if (pendingLeaveRequestsCount > 0) blockers.push('pending_leave');
-      if (pendingAttendanceCorrectionsCount > 0) blockers.push('pending_attendance_corrections');
-      if (cert03Readiness === 'missing_tax_code') blockers.push('missing_tax_code');
-      if (d02DecreaseReadiness === 'needs_insurance_no') blockers.push('missing_insurance_no');
+      const blockers = deriveOffboardingBlockers({
+        unreturnedAssetsCount,
+        pendingTasksCount: pendingTasksCount + pendingJourneyCount,
+        pendingLeaveRequestsCount,
+        pendingAttendanceCorrectionsCount,
+        unconfirmedTimesheetsCount,
+        openSalaryAdvancesCount,
+        cert03Readiness,
+        d02DecreaseReadiness,
+        leavePayoutEstimate: settlement.estimatedLeavePayoutAmount,
+        severanceEstimate: settlement.severanceAmount,
+        settlementSynced,
+      });
+      if (blockers.includes('settlement_not_synced')) {
+        unsyncedSettlementCount += 1;
+      }
       return {
         employeeId: '00000000-0000-0000-0000-000000000000',
         displayName: '',
@@ -4334,19 +4476,21 @@ async function buildOffboardingExpensesCommissionPack(
         payrollRunId: null,
         payrollRunStatus: null,
         payrollLineId: null,
-        settlementSynced: true,
+        settlementSynced,
         unreturnedAssetsCount,
         pendingTasksCount,
         pendingLeaveRequestsCount,
         pendingAttendanceCorrectionsCount,
-        unconfirmedTimesheetsCount: 0,
-        openSalaryAdvancesCount: 0,
+        unconfirmedTimesheetsCount,
+        openSalaryAdvancesCount,
         blockingItemsCount:
           unreturnedAssetsCount +
           pendingTasksCount +
           pendingJourneyCount +
           pendingLeaveRequestsCount +
-          pendingAttendanceCorrectionsCount,
+          pendingAttendanceCorrectionsCount +
+          unconfirmedTimesheetsCount +
+          openSalaryAdvancesCount,
         cert03Readiness,
         d02DecreaseReadiness,
         d02DecreaseListed: d02DecreaseListedIds.has(emp.id),
@@ -4374,6 +4518,9 @@ async function buildOffboardingExpensesCommissionPack(
       pendingExitJourneyItemsCount,
       pendingLeaveRequestsCount: agg.totals.pendingLeaveRequestsCount,
       pendingAttendanceCorrectionsCount: agg.totals.pendingAttendanceCorrectionsCount,
+      unconfirmedTimesheetsCount: agg.totals.unconfirmedTimesheetsCount,
+      openSalaryAdvancesCount: agg.totals.openSalaryAdvancesCount,
+      unsyncedSettlementCount,
       cert03IssuedCount: agg.totals.cert03IssuedCount,
       cert03EligibleCount: agg.totals.cert03EligibleCount,
       cert03MissingTaxCodeCount: agg.totals.cert03MissingTaxCodeCount,
@@ -4504,7 +4651,7 @@ async function buildOffboardingExpensesCommissionPack(
     claimCount: raw.claimCount,
     employeeCount: raw.employeeCount,
     suppressed,
-    amount: suppressed ? null : formatContractorPackMoney(raw.amountSum, 'VND'),
+    amount: suppressed ? null : formatContractorPackMoney(raw.amountSum, currency),
   });
 
   // Soft-cap checks (reusing loadActivePolicyRows + computeMonthlySoftCapBuckets) and
@@ -4535,6 +4682,7 @@ async function buildOffboardingExpensesCommissionPack(
         AND e.erased_at IS NULL
         AND ${legalEntityScopeSql('c.legal_entity_id')}
       GROUP BY c.legal_entity_id, c.work_location_id, c.category, c.status
+      ORDER BY c.legal_entity_id ASC, c.work_location_id ASC NULLS FIRST, c.category ASC, c.status ASC
       LIMIT 500
     `.execute(ctx.trx),
     sql<{
@@ -4604,7 +4752,9 @@ async function buildOffboardingExpensesCommissionPack(
       .execute(),
   ]);
 
-  const expensesTruncated = dupProbeRows.length >= OFFBOARDING_EXPENSES_DUP_LIMIT;
+  const expensesTruncated =
+    dupProbeRows.length >= OFFBOARDING_EXPENSES_DUP_LIMIT ||
+    softCapSpendRows.rows.length >= 500;
   let missingVatAboveThresholdCount = 0;
   if (!isGlobalPack) {
     for (const c of dupProbeRows) {
@@ -4675,6 +4825,7 @@ async function buildOffboardingExpensesCommissionPack(
       expenseOn: c.expense_on,
       receiptSha256: c.receipt_sha256,
     })),
+    { legalEntityId: entityId, excludeErased: true },
   );
   let duplicateFlaggedCount = 0;
   let invoiceTupleDuplicateCount = 0;
@@ -5184,16 +5335,13 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
     }
     case 'offboarding_expenses_and_commission_pack': {
       const tasks: HrVyOpsDraftTaskSpec[] = [];
-      const offboardingIssues =
-        pack.offboarding.blockedCount +
-        pack.offboarding.cert03MissingTaxCodeCount +
-        pack.offboarding.d02NeedsInsuranceNoCount;
+      const offboardingIssues = pack.offboarding.blockedCount;
       if (offboardingIssues > 0) {
         tasks.push({
           key: 'offboarding.settlement_review',
           titleVi: `Rà soát sẵn sàng quyết toán nghỉ việc (${offboardingIssues} mục ẩn danh)`,
           titleEn: `Review offboarding settlement readiness (${offboardingIssues} anonymized items)`,
-          priority: pack.offboarding.blockedCount > 0 ? 'high' : 'medium',
+          priority: 'high',
           count: offboardingIssues,
         });
       }
@@ -5201,20 +5349,18 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
         pack.staffExpenses.buckets.submitted.claimCount +
         pack.staffExpenses.buckets.approvedUnsettled.claimCount +
         pack.staffExpenses.softCapAlertCount +
-        pack.staffExpenses.softCapExceededCount +
         pack.staffExpenses.duplicateFlaggedCount +
         pack.staffExpenses.missingVatAboveThresholdCount;
-      if (expenseIssues > 0 || pack.staffExpenses.softCapsSuppressed) {
+      if (expenseIssues > 0) {
         const high =
           pack.staffExpenses.softCapExceededCount > 0 ||
           pack.staffExpenses.duplicateFlaggedCount > 0;
-        const count = Math.max(expenseIssues, 1);
         tasks.push({
           key: 'staff_expenses.review',
-          titleVi: `Rà soát hoàn ứng chi phí & cảnh báo trùng/hạn mức (${count} mục ẩn danh)`,
-          titleEn: `Review staff expense claims and soft-cap/duplicate flags (${count} anonymized items)`,
+          titleVi: `Rà soát hoàn ứng chi phí & cảnh báo trùng/hạn mức (${expenseIssues} mục ẩn danh)`,
+          titleEn: `Review staff expense claims and soft-cap/duplicate flags (${expenseIssues} anonymized items)`,
           priority: high ? 'high' : 'medium',
-          count,
+          count: expenseIssues,
         });
       }
       const commissionIssues =

@@ -1221,6 +1221,9 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
         pendingExitJourneyItemsCount: 0,
         pendingLeaveRequestsCount: 0,
         pendingAttendanceCorrectionsCount: 0,
+        unconfirmedTimesheetsCount: 0,
+        openSalaryAdvancesCount: 0,
+        unsyncedSettlementCount: 0,
         cert03IssuedCount: 0,
         cert03EligibleCount: 0,
         cert03MissingTaxCodeCount: 1,
@@ -1274,11 +1277,12 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
       kind: 'offboarding_expenses_and_commission_pack',
       pack: {
         ...oecSuppressedPack,
+        currency: 'USD',
         offboarding: {
           ...oecSuppressedPack.offboarding,
           employeeCount: 2,
           settlementSuppressed: false,
-          estimatedFinalPayNet: '30000000',
+          estimatedFinalPayNet: '3000.00',
         },
         staffExpenses: {
           ...oecSuppressedPack.staffExpenses,
@@ -1286,11 +1290,11 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
           softCapAlertCount: 1,
           softCapExceededCount: 1,
           buckets: {
-            draft: { claimCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
-            submitted: { claimCount: 2, employeeCount: 2, suppressed: false, amount: '1500000' },
-            approvedUnsettled: { claimCount: 2, employeeCount: 2, suppressed: false, amount: '2000000' },
-            approvedSettled: { claimCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
-            totalActive: { claimCount: 4, employeeCount: 3, suppressed: false, amount: '3500000' },
+            draft: { claimCount: 0, employeeCount: 0, suppressed: false, amount: '0.00' },
+            submitted: { claimCount: 2, employeeCount: 2, suppressed: false, amount: '15.00' },
+            approvedUnsettled: { claimCount: 2, employeeCount: 2, suppressed: false, amount: '20.50' },
+            approvedSettled: { claimCount: 0, employeeCount: 0, suppressed: false, amount: '0.00' },
+            totalActive: { claimCount: 4, employeeCount: 3, suppressed: false, amount: '35.50' },
           },
         },
         salesCommissions: {
@@ -1357,8 +1361,8 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     });
     await flush();
     const unsuppressedBadges = container.querySelector('[data-testid="vy-hr-ops-offboarding-expenses-badges"]');
-    expect(unsuppressedBadges!.textContent).toContain('Ước tính lương cuối: 30000000 VND');
-    expect(unsuppressedBadges!.textContent).toContain('Chi phí đang mở: 4 (3500000 VND)');
+    expect(unsuppressedBadges!.textContent).toContain('Ước tính lương cuối: 3000.00 USD');
+    expect(unsuppressedBadges!.textContent).toContain('Chi phí đang mở: 4 (35.50 USD)');
     expect(unsuppressedBadges!.textContent).toContain('Hạn mức mềm: 1 cảnh báo / 1 vượt');
     expect(unsuppressedBadges!.textContent).toContain('Hoa hồng đã duyệt: 4 (11000000 VND)');
   });

@@ -123,13 +123,13 @@ const CONTRACTORS_RECRUITING_RE =
 const CONTRACTORS_RECRUITING_PROBATION_COLLISION_RE =
   /(?:(?:phu\s+luc|bang\s+ke|mau)\s+05[- ]?2(?:\/bk[- ]?qtt[- ]?tncn)?\b|\boffer\s+(?:sap\s+)?het\s+han\b)/g;
 const OFFBOARDING_EXPENSES_COMMISSION_RE =
-  /(?:quyet\s+toan\s+nghi\s+viec|offboarding\s+settlement|hoan\s+ung(?:\s+chi\s+phi)?|chi\s+phi\s+nhan\s+vien|quy\s+lat\s+vat|petty\s+cash|staff\s+expenses?|expense\s+claims?|duplicate\s+(?:receipts?|expenses?|invoices?)|trung\s+(?:hoa\s+don|bien\s+lai|chi\s+phi)|soft[- ]?cap|hoa\s+hong(?:\s+ban\s+hang)?|truy\s+thu\s+hoa\s+hong|sales\s+commissions?|commission\s+(?:statements?|clawbacks?|approvals?)|clawbacks?)/;
+  /(?:offboarding\s*,?\s+expenses?\s+(?:&|and)\s+commissions?|quyet\s+toan\s+nghi\s+viec|offboarding\s+settlement|\bhoan\s+ung(?:\s+chi\s+phi)?\b|chi\s+phi\s+nhan\s+vien|quy\s+lat\s+vat|petty\s+cash|staff\s+expenses?|expense\s+claims?|\bexpenses?\b|duplicate\s+(?:receipts?|expenses?|invoices?)|(?<!tap\s)\btrung\s+(?:hoa\s+don|bien\s+lai|chi\s+phi)\b|\bsoft[- ]?cap\b|\bhoa\s+hong(?:\s+ban\s+hang)?\b|truy\s+thu\s+hoa\s+hong|sales\s+commissions?|\bcommissions?\b|\bclawbacks?\b)/;
 // Strip pack #11 compound phrases that share a generic word with JOURNEY_RE ("nghi viec", "offboarding")
 // or ATTENDANCE_RE ("approval") while keeping genuine dual-intent prompts ambiguous.
 const OFFBOARDING_EXPENSES_JOURNEY_COLLISION_RE =
-  /(?:quyet\s+toan\s+nghi\s+viec|offboarding\s+settlement)/g;
-const OFFBOARDING_EXPENSES_ATTENDANCE_COLLISION_RE =
-  /(?:commission\s+approvals?)/g;
+  /(?:offboarding\s*,?\s+expenses?\s+(?:&|and)\s+commissions?|quyet\s+toan\s+nghi\s+viec|offboarding\s+settlement)/g;
+const ATTENDANCE_EXPLICIT_NON_APPROVAL_RE =
+  /(?:cham cong|nghi phep|tang ca|\bot\b|correction|don tu|duyet don|doi ca|cong tac(?!\s+vien)|triage|leave\s+requests?|overtime\s+requests?|time\s*off|attendance\s+correction|shift\s+swap|business\s+trip)/;
 
 export const zHrVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(HR_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -496,17 +496,17 @@ function extractSignals(
   if (PROBATION_CONTRACT_RE.test(textWithoutPack10Collisions)) {
     matchedTopics.push('probation_contract_renewal_pack');
   }
+  const matchedOffboardingExpenses = OFFBOARDING_EXPENSES_COMMISSION_RE.test(text);
   const textWithoutPack11JourneyCollisions = text.replace(OFFBOARDING_EXPENSES_JOURNEY_COLLISION_RE, ' ');
   if (JOURNEY_RE.test(textWithoutPack11JourneyCollisions)) {
     matchedTopics.push('onboarding_offboarding_gaps_pack');
   }
-  const textWithoutPack11AttendanceCollisions = text.replace(
-    OFFBOARDING_EXPENSES_ATTENDANCE_COLLISION_RE,
-    ' ',
-  );
+  const attendanceMatched = matchedOffboardingExpenses
+    ? ATTENDANCE_EXPLICIT_NON_APPROVAL_RE.test(text)
+    : ATTENDANCE_RE.test(text);
   if (
-    ATTENDANCE_RE.test(textWithoutPack11AttendanceCollisions) &&
-    (!matchedTimesheet || ATTENDANCE_TRIAGE_EXPLICIT_RE.test(textWithoutPack11AttendanceCollisions))
+    attendanceMatched &&
+    (!matchedTimesheet || ATTENDANCE_TRIAGE_EXPLICIT_RE.test(text))
   ) {
     matchedTopics.push('attendance_approval_triage_pack');
   }
@@ -516,7 +516,7 @@ function extractSignals(
   if (matchedPitAnnual) matchedTopics.push('pit_annual_reconcile_pack');
   if (matchedBudgetDeptCost) matchedTopics.push('payroll_budget_and_dept_cost_pack');
   if (CONTRACTORS_RECRUITING_RE.test(text)) matchedTopics.push('contractors_and_recruiting_pipeline_pack');
-  if (OFFBOARDING_EXPENSES_COMMISSION_RE.test(text)) {
+  if (matchedOffboardingExpenses) {
     matchedTopics.push('offboarding_expenses_and_commission_pack');
   }
 
@@ -915,7 +915,10 @@ export function validateHrVyOpsDispatchPlanOutput(
         ? (output.month ??
           (output.kind === 'pit_annual_reconcile_pack'
             ? (facts.explicitMonth ?? defaultPitAnnualTaxYearMonth(facts.todayIso))
-            : facts.defaultMonth))
+            : output.kind === 'contractors_and_recruiting_pipeline_pack' ||
+                output.kind === 'offboarding_expenses_and_commission_pack'
+              ? (facts.explicitMonth ?? facts.defaultMonth)
+              : facts.defaultMonth))
         : null,
       horizonDays: output.kind === 'probation_contract_renewal_pack' ? (output.horizonDays ?? 30) : 30,
       journeyFilter: output.kind === 'onboarding_offboarding_gaps_pack' ? (output.journeyFilter ?? 'all') : 'all',
