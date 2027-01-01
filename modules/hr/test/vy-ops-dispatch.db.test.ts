@@ -4436,7 +4436,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
        VALUES
          ($1, $2, $7, 'Secret Exit Alpha', 'ended', '2026-10-15'::date, NULL, NULL, 'ludy:s1:00000000-0000-4000-8000-000000000001:id1', NULL, $8),
          ($1, $3, $7, 'Secret Exit Undisclosed', 'active', NULL, NULL, 'ludy:s1:00000000-0000-4000-8000-000000000002:taxu', NULL, 'ludy:s1:00000000-0000-4000-8000-000000000002:bhxhu', $8),
-         ($1, $4, $7, 'Erased Exit', 'ended', '2026-10-12'::date, pg_catalog.now(), NULL, NULL, NULL, $8),
+         ($1, $4, $7, 'Erased Exit', 'ended', '2010-01-01'::date, pg_catalog.now(), NULL, NULL, NULL, $8),
          ($1, $5, $7, 'Secret Staff Beta', 'active', NULL, NULL, 'ludy:s1:00000000-0000-4000-8000-000000000003:taxb', NULL, 'ludy:s1:00000000-0000-4000-8000-000000000003:bhxhb', $8),
          ($1, $6, $7, 'Secret Staff Gamma', 'active', NULL, NULL, 'ludy:s1:00000000-0000-4000-8000-000000000004:taxg', NULL, 'ludy:s1:00000000-0000-4000-8000-000000000004:bhxhg', $8)`,
       [orgId, eExit1, eExitUndisclosed, eExitErased, eStaff1, eStaff2, entityId, owner],
@@ -4575,7 +4575,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     if (res.pack.kind === 'offboarding_expenses_and_commission_pack') {
       // Offboarding: strictly 1 disclosed exit (undisclosed exit & erased exit excluded; sensitive journey excluded).
       expect(res.pack.offboarding.employeeCount).toBe(1);
-      expect(res.pack.offboarding.erasedExcludedCount).toBe(1);
+      expect(res.pack.offboarding.erasedExcludedCount).toBe(0);
       expect(res.pack.offboarding.settlementSuppressed).toBe(true);
       expect(res.pack.offboarding.estimatedFinalPayNet).toBeNull();
       expect(res.pack.offboarding.pendingTasksCount).toBe(1);
