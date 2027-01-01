@@ -15,6 +15,7 @@ import {
 const MAX_DISCARDED_SESSIONS = 64;
 const MAX_DISCARDED_CHAINS = 64;
 const MAX_LINEAGE_SESSIONS = 128;
+const MAX_PARKED_ENTRIES = 64;
 
 export interface AttachmentErrorStashEntry extends SessionAttachmentFailureState {
   /** Logical draft chain token shared across A->B->A->B mailbox switch cycles when known. */
@@ -50,9 +51,11 @@ export type AttachmentErrorStashAction =
       sessionId: number;
       activeSessionId: number;
       activeDraftId: string | null | undefined;
+      activeChainToken?: number | null | undefined;
       activeHasLiveDraft: boolean;
       draftId: string | null | undefined;
       mailboxId: string | null | undefined;
+      chainToken?: number | null | undefined;
       file: AttachmentFileIdentity;
     }
   | { type: 'clearActive' }
@@ -89,6 +92,11 @@ export type AttachmentErrorStashAction =
       activeHasLiveDraft: boolean;
       draftId: string | null | undefined;
       mailboxId: string | null | undefined;
+      /**
+       * When false, skip creating a `mailbox:<id>` fallback if the draft is unsaved and has
+       * neither a parked draft nor an in-flight first save.
+       */
+      allowMailboxStash?: boolean | undefined;
       reason: string;
     }
   | {
@@ -257,6 +265,20 @@ function toStashEntry(
     : failureState;
 }
 
+function setParkedEntry(
+  map: Map<string, AttachmentErrorStashEntry>,
+  key: string,
+  entry: AttachmentErrorStashEntry,
+): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, entry);
+  while (map.size > MAX_PARKED_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 function canClaimMailboxEntry(
   state: AttachmentErrorStashState,
   mbEntry: AttachmentErrorStashEntry,
@@ -268,11 +290,13 @@ function canClaimMailboxEntry(
     // Only pull a mailbox fallback into an already-saved draft when both share the same chain token.
     return targetChainToken !== null && mbChain !== null && targetChainToken === mbChain;
   }
-  // For an unsaved draft, refuse only when both sides carry distinct explicit chain tokens.
-  if (targetChainToken !== null && mbChain !== null && targetChainToken !== mbChain) {
-    return false;
+  // For an unsaved draft with a chain token, require the mailbox entry to carry that exact chain
+  // so a chainless orphan from a closed draft can never bleed into it.
+  if (targetChainToken !== null) {
+    return mbChain !== null && mbChain === targetChainToken;
   }
-  return true;
+  // If the incoming unsaved draft has no chain token, refuse claiming a chained entry.
+  return mbChain === null;
 }
 
 /**
@@ -314,33 +338,40 @@ export function reduceAttachmentErrorStash(
           const cleared = clearSessionAttachmentFailure(entry, entry.sessionId, action.file);
           const map = ensureParked();
           if (cleared) {
-            map.set(draftKey, toStashEntry(cleared, entry.chainToken));
+            setParkedEntry(map, draftKey, toStashEntry(cleared, entry.chainToken));
           } else {
             map.delete(draftKey);
           }
         }
       }
+      const originChain = resolveChainToken(state, action.sessionId, action.chainToken);
       const mbKey = attachmentStashKey(null, action.mailboxId);
       if (mbKey) {
         const entry = state.parked.get(mbKey);
-        if (entry && entryMatchesLineage(state, entry, action.sessionId, null)) {
+        if (entry && entryMatchesLineage(state, entry, action.sessionId, originChain)) {
           const cleared = clearSessionAttachmentFailure(entry, entry.sessionId, action.file);
           const map = ensureParked();
           if (cleared) {
-            map.set(mbKey, toStashEntry(cleared, entry.chainToken));
+            setParkedEntry(map, mbKey, toStashEntry(cleared, entry.chainToken));
           } else {
             map.delete(mbKey);
           }
         }
       }
 
+      const activeChain = resolveChainToken(state, action.activeSessionId, action.activeChainToken);
+      const matchesActiveByDraftId = Boolean(action.draftId) && action.activeDraftId === action.draftId;
+      const matchesActiveByChain =
+        !action.activeDraftId &&
+        originChain !== null &&
+        activeChain !== null &&
+        originChain === activeChain;
       let nextActive = state.active;
       if (
         state.active &&
         state.active.sessionId === action.activeSessionId &&
         action.activeHasLiveDraft &&
-        Boolean(action.draftId) &&
-        action.activeDraftId === action.draftId
+        (matchesActiveByDraftId || matchesActiveByChain)
       ) {
         nextActive = clearSessionAttachmentFailure(state.active, action.activeSessionId, action.file);
       }
@@ -450,9 +481,9 @@ export function reduceAttachmentErrorStash(
           existing &&
           !entryMatchesLineage(updatedState, existing, action.outgoingSessionId, resolvedChain)
         ) {
-          map.set(targetKey, incoming);
+          setParkedEntry(map, targetKey, incoming);
         } else {
-          map.set(targetKey, mergeStashEntries(existing, incoming, resolvedChain));
+          setParkedEntry(map, targetKey, mergeStashEntries(existing, incoming, resolvedChain));
         }
       } else if (!hasOutgoingFailures && action.clearIfEmpty && targetKey) {
         const existing = state.parked.get(targetKey);
@@ -481,10 +512,17 @@ export function reduceAttachmentErrorStash(
       const startChain = resolveChainToken(state, action.startSessionId, null);
       if (isLineageDiscarded(state, action.startSessionId, startChain)) return state;
       const activeChain = resolveChainToken(state, action.activeSessionId, action.activeChainToken);
+      const hasConflictingDraftIds = Boolean(
+        action.draftId && action.activeDraftId && action.draftId !== action.activeDraftId,
+      );
       const matchesSameChain =
-        startChain !== null && activeChain !== null && startChain === activeChain;
+        !hasConflictingDraftIds &&
+        startChain !== null &&
+        activeChain !== null &&
+        startChain === activeChain;
       const matchesLiveDraft =
         action.activeHasLiveDraft &&
+        !hasConflictingDraftIds &&
         ((Boolean(action.draftId) && action.activeDraftId === action.draftId) ||
           action.activeSessionId === action.startSessionId ||
           matchesSameChain);
@@ -502,6 +540,10 @@ export function reduceAttachmentErrorStash(
         return { ...state, active: nextActive };
       }
 
+      if (!action.draftId && action.allowMailboxStash === false) {
+        return state;
+      }
+
       const key = attachmentStashKey(action.draftId, action.mailboxId);
       if (!key) return state;
       const existing = state.parked.get(key);
@@ -516,47 +558,23 @@ export function reduceAttachmentErrorStash(
       }
       if (!updated) return state;
       const nextParked = new Map(state.parked);
-      nextParked.set(key, toStashEntry(updated, startChain ?? (reuseExisting ? existing.chainToken : null)));
+      setParkedEntry(
+        nextParked,
+        key,
+        toStashEntry(updated, startChain ?? (reuseExisting ? existing.chainToken : null)),
+      );
       return { ...state, parked: nextParked };
     }
 
     case 'promote': {
       const mbKey = attachmentStashKey(null, action.mailboxId);
       const draftKey = attachmentStashKey(action.draftId, null);
-      if (!mbKey || !draftKey) return state;
-      const mbEntry = state.parked.get(mbKey);
-      if (!mbEntry) return state;
+      if (!draftKey) return state;
 
       const originChain =
         action.originSessionId !== undefined
           ? resolveChainToken(state, action.originSessionId, action.chainToken)
           : (action.chainToken ?? null);
-
-      const matchesOrigin = entryMatchesLineage(
-        state,
-        mbEntry,
-        action.originSessionId,
-        originChain,
-      );
-
-      if (
-        action.originSessionId !== undefined &&
-        isLineageDiscarded(state, action.originSessionId, originChain)
-      ) {
-        if (!matchesOrigin) return state;
-        const nextParked = new Map(state.parked);
-        nextParked.delete(mbKey);
-        return { ...state, parked: nextParked };
-      }
-
-      if (action.requireMatchingSession && !matchesOrigin) {
-        return state;
-      }
-
-      const nextParked = new Map(state.parked);
-      nextParked.delete(mbKey);
-      const existingDraftEntry = nextParked.get(draftKey);
-      const merged = mergeStashEntries(existingDraftEntry, mbEntry, originChain ?? mbEntry.chainToken);
 
       const activeChain =
         action.activeSessionId !== undefined
@@ -572,11 +590,24 @@ export function reduceAttachmentErrorStash(
                 (originChain !== null && activeChain !== null && originChain === activeChain)))),
       );
 
-      if (matchesActiveDraft && action.activeSessionId !== undefined) {
+      const mbEntry = mbKey ? state.parked.get(mbKey) : undefined;
+      if (!mbEntry) {
+        if (
+          action.originSessionId !== undefined &&
+          isLineageDiscarded(state, action.originSessionId, originChain)
+        ) {
+          return state;
+        }
+        const existingDraftEntry = state.parked.get(draftKey);
+        if (!existingDraftEntry || !matchesActiveDraft || action.activeSessionId === undefined) {
+          return state;
+        }
+        const nextParked = new Map(state.parked);
         nextParked.delete(draftKey);
         const liveBase =
           state.active && state.active.sessionId === action.activeSessionId ? state.active : null;
-        const mergedLive = mergeFailureStates(liveBase, merged, action.activeSessionId);
+        // Order older parked draft entries first so newer live active reasons win on fileKey collisions.
+        const mergedLive = mergeFailureStates(existingDraftEntry, liveBase, action.activeSessionId);
         return {
           ...state,
           active: mergedLive,
@@ -584,7 +615,46 @@ export function reduceAttachmentErrorStash(
         };
       }
 
-      nextParked.set(draftKey, merged);
+      const matchesOrigin = entryMatchesLineage(
+        state,
+        mbEntry,
+        action.originSessionId,
+        originChain,
+      );
+
+      if (
+        action.originSessionId !== undefined &&
+        isLineageDiscarded(state, action.originSessionId, originChain)
+      ) {
+        if (!matchesOrigin || !mbKey) return state;
+        const nextParked = new Map(state.parked);
+        nextParked.delete(mbKey);
+        return { ...state, parked: nextParked };
+      }
+
+      if (action.requireMatchingSession && !matchesOrigin) {
+        return state;
+      }
+
+      const nextParked = new Map(state.parked);
+      if (mbKey) nextParked.delete(mbKey);
+      const existingDraftEntry = nextParked.get(draftKey);
+      const merged = mergeStashEntries(existingDraftEntry, mbEntry, originChain ?? mbEntry.chainToken);
+
+      if (matchesActiveDraft && action.activeSessionId !== undefined) {
+        nextParked.delete(draftKey);
+        const liveBase =
+          state.active && state.active.sessionId === action.activeSessionId ? state.active : null;
+        // Order older promoted entries first so newer live active reasons win on fileKey collisions.
+        const mergedLive = mergeFailureStates(merged, liveBase, action.activeSessionId);
+        return {
+          ...state,
+          active: mergedLive,
+          parked: nextParked,
+        };
+      }
+
+      setParkedEntry(nextParked, draftKey, merged);
       return { ...state, parked: nextParked };
     }
 
@@ -652,11 +722,12 @@ export function reduceAttachmentErrorStash(
         return nextParked;
       };
 
-      let combined: SessionAttachmentFailureState | null = prevActive;
+      // Accumulate parked entries first, then merge live active last so newer active reasons win.
+      let parkedCombined: SessionAttachmentFailureState | null = null;
       if (draftKey) {
         const draftEntry = state.parked.get(draftKey);
         if (draftEntry) {
-          combined = mergeFailureStates(combined, draftEntry, action.nextSessionId);
+          parkedCombined = mergeFailureStates(parkedCombined, draftEntry, action.nextSessionId);
           ensureParked().delete(draftKey);
         }
       }
@@ -671,10 +742,11 @@ export function reduceAttachmentErrorStash(
             resolvedChain,
           )
         ) {
-          combined = mergeFailureStates(combined, mbEntry, action.nextSessionId);
+          parkedCombined = mergeFailureStates(parkedCombined, mbEntry, action.nextSessionId);
           ensureParked().delete(mbKey);
         }
       }
+      const combined = mergeFailureStates(parkedCombined, prevActive, action.nextSessionId);
       return {
         ...state,
         active: rebindSessionAttachmentFailures(combined, action.nextSessionId),

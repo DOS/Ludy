@@ -565,4 +565,288 @@ describe('reduceAttachmentErrorStash', () => {
     expect(state.active?.sessionId).toBe(3);
     expect(state.active?.failures.map((e) => e.filename)).toEqual(['live.pdf', 'parked.pdf']);
   });
+
+  it('does not cross-contaminate when an unparked switch is followed by a parked switch or conflicting draft ids', () => {
+    const fA = file('draft-a-missing.pdf', 100, 1);
+    const state = applyAll(createAttachmentErrorStashState(), [
+      // Draft A (S1) leaves mb-1 -> mb-2 unparked (no chainToken passed).
+      {
+        type: 'park',
+        outgoingSessionId: 1,
+        draftId: 'draft-a',
+        mailboxId: 'mb-1',
+        chainToken: null,
+        clearIfEmpty: true,
+        allowMailboxFallback: true,
+      },
+      // Draft B (S2) parks with chainToken 1 and returns as S3.
+      {
+        type: 'park',
+        outgoingSessionId: 2,
+        draftId: 'draft-b',
+        mailboxId: 'mb-2',
+        chainToken: 1,
+        clearIfEmpty: true,
+        allowMailboxFallback: true,
+      },
+      {
+        type: 'restore',
+        nextSessionId: 3,
+        draftId: 'draft-b',
+        mailboxId: 'mb-2',
+        chainToken: 1,
+        allowMailboxFallback: true,
+      },
+      // Draft A's upload loop aborts and stashes under draft-a: must not leak onto live draft-b.
+      {
+        type: 'stashUnattached',
+        files: [fA],
+        startSessionId: 1,
+        activeSessionId: 3,
+        activeDraftId: 'draft-b',
+        activeChainToken: 1,
+        activeHasLiveDraft: true,
+        draftId: 'draft-a',
+        mailboxId: 'mb-1',
+        reason: 'Aborted on switch',
+      },
+    ]);
+
+    expect(state.active).toBeNull();
+    expect(state.parked.get('draft:draft-a')?.failures.map((e) => e.filename)).toEqual([
+      'draft-a-missing.pdf',
+    ]);
+  });
+
+  it('never lets a chained unsaved draft claim a chainless orphan mailbox entry', () => {
+    const fOrphan = file('orphan.pdf', 150, 1);
+    const state = applyAll(createAttachmentErrorStashState(), [
+      // Chainless orphan parked under mailbox:mb-1.
+      {
+        type: 'stashUnattached',
+        files: [fOrphan],
+        startSessionId: 1,
+        activeSessionId: 2,
+        activeDraftId: null,
+        activeHasLiveDraft: false,
+        draftId: null,
+        mailboxId: 'mb-1',
+        allowMailboxStash: true,
+        reason: 'Orphan abort',
+      },
+      // New unsaved draft C (S3, chainToken 42) leaves mb-1 -> mb-2 with no failures, then returns.
+      {
+        type: 'park',
+        outgoingSessionId: 3,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: 42,
+        clearIfEmpty: true,
+        allowMailboxFallback: true,
+      },
+      {
+        type: 'restore',
+        nextSessionId: 4,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: 42,
+        allowMailboxFallback: true,
+      },
+    ]);
+
+    expect(state.active).toBeNull();
+    expect(state.parked.get('mailbox:mb-1')?.failures.map((e) => e.filename)).toEqual(['orphan.pdf']);
+  });
+
+  it('skips creating a mailbox fallback orphan when allowMailboxStash is false', () => {
+    const fSkipped = file('closed-unsaved.pdf', 150, 1);
+    const state = reduceAttachmentErrorStash(createAttachmentErrorStashState(), {
+      type: 'stashUnattached',
+      files: [fSkipped],
+      startSessionId: 1,
+      activeSessionId: 2,
+      activeDraftId: null,
+      activeHasLiveDraft: false,
+      draftId: null,
+      mailboxId: 'mb-1',
+      allowMailboxStash: false,
+      reason: 'Aborted after close',
+    });
+
+    expect(state.parked.size).toBe(0);
+    expect(state.active).toBeNull();
+  });
+
+  it('keeps newer live active failure reason on fileKey collisions during promote and rebind', () => {
+    const fShared = file('shared.pdf', 500, 10);
+
+    // Promote case: S3 has newer live failure while mailbox:mb-1 holds an older reason for the same file.
+    const afterPromote = applyAll(createAttachmentErrorStashState(), [
+      { type: 'record', sessionId: 1, activeSessionId: 1, file: fShared, reason: 'Older MB reason' },
+      {
+        type: 'park',
+        outgoingSessionId: 1,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: 88,
+        clearIfEmpty: true,
+        allowMailboxFallback: true,
+      },
+      {
+        type: 'restore',
+        nextSessionId: 3,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: 88,
+        allowMailboxFallback: true,
+      },
+      // Re-record older reason in mailbox stash via late abort from S1, while S3 records newer live reason.
+      {
+        type: 'stashUnattached',
+        files: [fShared],
+        startSessionId: 1,
+        activeSessionId: 3,
+        activeDraftId: null,
+        activeChainToken: null,
+        activeHasLiveDraft: false,
+        draftId: null,
+        mailboxId: 'mb-1',
+        reason: 'Older abort reason',
+      },
+      { type: 'record', sessionId: 3, activeSessionId: 3, file: fShared, reason: 'Newer live reason' },
+      {
+        type: 'promote',
+        mailboxId: 'mb-1',
+        draftId: 'draft-a',
+        originSessionId: 1,
+        chainToken: 88,
+        requireMatchingSession: true,
+        activeSessionId: 3,
+        activeDraftId: null,
+        activeChainToken: 88,
+        activeHasLiveDraft: true,
+      },
+    ]);
+
+    expect(afterPromote.active?.failures).toHaveLength(1);
+    expect(afterPromote.active?.failures[0]?.reason).toBe('Newer live reason');
+
+    // Rebind case: live active reason beats parked draft reason for the same file.
+    const afterRebind = applyAll(createAttachmentErrorStashState(), [
+      {
+        type: 'stashUnattached',
+        files: [fShared],
+        startSessionId: 1,
+        activeSessionId: 2,
+        activeDraftId: null,
+        activeHasLiveDraft: false,
+        draftId: 'draft-a',
+        mailboxId: 'mb-1',
+        reason: 'Older parked reason',
+      },
+      { type: 'record', sessionId: 2, activeSessionId: 2, file: fShared, reason: 'Newer live reason' },
+      {
+        type: 'rebind',
+        fromSessionId: 2,
+        nextSessionId: 3,
+        draftId: 'draft-a',
+        mailboxId: 'mb-1',
+      },
+    ]);
+
+    expect(afterRebind.active?.failures).toHaveLength(1);
+    expect(afterRebind.active?.failures[0]?.reason).toBe('Newer live reason');
+  });
+
+  it('clears a retried file from live active state across A->B->A before draftId is written back', () => {
+    const fRetry = file('retry.pdf', 300, 1);
+    const state = applyAll(createAttachmentErrorStashState(), [
+      { type: 'record', sessionId: 1, activeSessionId: 1, file: fRetry, reason: 'Temp error' },
+      {
+        type: 'park',
+        outgoingSessionId: 1,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: 66,
+        clearIfEmpty: true,
+        allowMailboxFallback: true,
+      },
+      {
+        type: 'restore',
+        nextSessionId: 3,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: 66,
+        allowMailboxFallback: true,
+      },
+      {
+        type: 'clearFile',
+        sessionId: 1,
+        activeSessionId: 3,
+        activeDraftId: null,
+        activeChainToken: 66,
+        activeHasLiveDraft: true,
+        draftId: 'draft-a',
+        mailboxId: 'mb-1',
+        chainToken: 66,
+        file: fRetry,
+      },
+    ]);
+
+    expect(state.active).toBeNull();
+  });
+
+  it('caps parked entries FIFO at 64 to keep memory bounded', () => {
+    const actions: AttachmentErrorStashAction[] = [];
+    for (let i = 0; i < 70; i += 1) {
+      actions.push({
+        type: 'stashUnattached',
+        files: [file(`f-${i}.pdf`, 100 + i, i)],
+        startSessionId: i + 1,
+        activeSessionId: 999,
+        activeDraftId: null,
+        activeHasLiveDraft: false,
+        draftId: `draft-${i}`,
+        mailboxId: 'mb-1',
+        reason: 'Err',
+      });
+    }
+    const state = applyAll(createAttachmentErrorStashState(), actions);
+    expect(state.parked.size).toBe(64);
+    expect(state.parked.has('draft:draft-0')).toBe(false);
+    expect(state.parked.has('draft:draft-69')).toBe(true);
+  });
+
+  it('folds existing draft:<id> into live active state on promote even when mailbox:<id> is already empty', () => {
+    const fParked = file('already-on-draft.pdf', 300, 1);
+    const state = applyAll(createAttachmentErrorStashState(), [
+      {
+        type: 'stashUnattached',
+        files: [fParked],
+        startSessionId: 1,
+        activeSessionId: 3,
+        activeDraftId: null,
+        activeHasLiveDraft: false,
+        draftId: 'draft-a',
+        mailboxId: 'mb-1',
+        reason: 'Late abort',
+      },
+      {
+        type: 'promote',
+        mailboxId: 'mb-1',
+        draftId: 'draft-a',
+        originSessionId: 1,
+        chainToken: 77,
+        requireMatchingSession: true,
+        activeSessionId: 3,
+        activeDraftId: null,
+        activeChainToken: 77,
+        activeHasLiveDraft: true,
+      },
+    ]);
+
+    expect(state.parked.has('draft:draft-a')).toBe(false);
+    expect(state.active?.sessionId).toBe(3);
+    expect(state.active?.failures.map((e) => e.filename)).toEqual(['already-on-draft.pdf']);
+  });
 });
