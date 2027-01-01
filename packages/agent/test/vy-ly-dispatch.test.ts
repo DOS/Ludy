@@ -3044,6 +3044,15 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }).kind,
     ).toBeNull();
 
+    // Bare next fiscal year (e.g. FY2027 with March/June year-end in Nov 2026) defers to server.
+    const nextFiscalYear = deterministicVyLyDispatchPlanFallback({
+      ...midQuarterFacts,
+      language: 'en',
+      taskText: 'Working capital for 2027',
+    });
+    expect(nextFiscalYear.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(nextFiscalYear.month).toBe('2027');
+
     // Dual customer + supplier wording routes to Pack #11 instead of generic AP/AR conflict.
     const bothSides = deterministicVyLyDispatchPlanFallback({
       ...baseFacts,
@@ -3148,5 +3157,34 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }),
       'wc-inv-key-0001',
     );
+
+    // Explicit YYYY-MM-DD as-of date is preserved instead of snapping to month-end period.
+    execute.mockClear();
+    await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        executeReadTool,
+        config: null,
+      },
+      {
+        taskText: 'Working capital and inventory health as of 2026-11-15',
+        idempotencyKey: 'wc-inv-asof-0001',
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'working_capital_and_inventory_health_pack',
+        asOfDate: '2026-11-15',
+      }),
+      'wc-inv-asof-0001',
+    );
+    expect((execute.mock.calls[0]?.[1] as Record<string, unknown>)?.period).toBeUndefined();
   });
 });

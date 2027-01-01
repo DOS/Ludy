@@ -669,6 +669,28 @@ function periodStartMonth(period: string): string {
   return period;
 }
 
+// Defer bare YYYY+1 checks to the server because non-calendar fiscal years (e.g. March/June end)
+// are named after their ending calendar year and may already have started.
+function isWcInventoryPeriodGuaranteedFuture(period: string, currentMonth: string): boolean {
+  if (/^\d{4}$/.test(period)) {
+    return Number(period) > Number(currentMonth.slice(0, 4)) + 1;
+  }
+  return periodStartMonth(period) > currentMonth;
+}
+
+function extractExplicitWcAsOfDate(rawText: string): string | null {
+  const cleaned = sanitizeTaskText(rawText)
+    .replace(
+      /\b(?:nghi\s+dinh|nghị\s+định|thong\s+tu|thông\s+tư|luat|luật|quyet\s+dinh|quyết\s+định|cong\s+van|công\s+văn|nd|nđ|tt|qd|qđ|cv)\s*(?:so\s+|số\s+)?\d{1,4}\/\d{4}(?:\/[\p{L}0-9-]+)?\b/giu,
+      ' ',
+    )
+    .replace(/\[DPHTK:[^\]]*\]/gi, ' ');
+  const matches = [
+    ...new Set(cleaned.match(/\b20\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])\b/g) ?? []),
+  ].filter((d) => zIsoDateStr.safeParse(d).success);
+  return matches.length === 1 ? matches[0]! : null;
+}
+
 function periodEndMonth(period: string): string {
   const q = period.match(/^(\d{4})-Q([1-4])$/);
   if (!q) return period;
@@ -1092,7 +1114,10 @@ export function deterministicVyLyDispatchPlanFallback(
       };
     }
     const targetPeriod = parsedPeriod.period;
-    if (targetPeriod !== null && periodStartMonth(targetPeriod) > facts.todayIso.slice(0, 7)) {
+    if (
+      targetPeriod !== null &&
+      isWcInventoryPeriodGuaranteedFuture(targetPeriod, facts.todayIso.slice(0, 7))
+    ) {
       return {
         kind: null,
         month: null,
@@ -1480,14 +1505,14 @@ export function validateVyLyDispatchPlanOutput(
       return { kind: 'none', reason: 'ambiguous_month' };
     }
     if (taskPeriod.period !== null) {
-      if (periodStartMonth(taskPeriod.period) > currentMonth) {
+      if (isWcInventoryPeriodGuaranteedFuture(taskPeriod.period, currentMonth)) {
         return { kind: 'none', reason: 'unended_period' };
       }
       if (output.month !== taskPeriod.period) {
         month = taskPeriod.period;
         finalRationale = wcInventoryRationale(taskPeriod.period);
       }
-    } else if (month !== null && periodStartMonth(month) > currentMonth) {
+    } else if (month !== null && isWcInventoryPeriodGuaranteedFuture(month, currentMonth)) {
       return { kind: 'none', reason: 'unended_period' };
     }
     if (month !== null) {
@@ -2012,11 +2037,17 @@ export async function orchestrateVyToLyDispatch(
         taintedAiInput: planRes.tainted,
       };
     } else if (planRes.plan.kind === 'working_capital_and_inventory_health_pack') {
+      const explicitAsOf = extractExplicitWcAsOfDate(input.taskText);
+      const useExplicitAsOf =
+        explicitAsOf !== null &&
+        (planRes.plan.month === null || planRes.plan.month === explicitAsOf.slice(0, 7));
       dispatchInput = {
         kind: 'working_capital_and_inventory_health_pack',
-        ...(planRes.plan.month
-          ? { period: planRes.plan.month }
-          : { asOfDate: input.todayIso }),
+        ...(useExplicitAsOf
+          ? { asOfDate: explicitAsOf }
+          : planRes.plan.month
+            ? { period: planRes.plan.month }
+            : { asOfDate: input.todayIso }),
         ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
         lang: language,
         idempotencyKey: input.idempotencyKey,

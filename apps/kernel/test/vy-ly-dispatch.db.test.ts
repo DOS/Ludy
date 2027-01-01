@@ -2857,7 +2857,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
 
     // Seed confidential customer, supplier, overdue AR, open AP, dead stock SKU (200d old), and TK 2294 provision.
     const secretCustomerName = 'VIP Secret Customer Co W47';
-    const secretCustomerTax = '0311122233';
+    const secretCustomerTax = '0311122234';
     const secretSupplierName = 'Secret Vendor Holdings W47';
     const secretSkuCode = 'SKU-SECRET-99';
     const secretSkuName = 'Confidential Flagship Hardware';
@@ -2946,8 +2946,8 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         [orgId, itemId, entityId, secretSkuCode, secretSkuName],
       );
       await c.query(
-        `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, amount)
-         VALUES ($1, $2, $3, $4::date, 10, 'manual', 20000000::numeric)`,
+        `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, is_opening, amount)
+         VALUES ($1, $2, $3, $4::date, 10, 'manual', true, 20000000::numeric)`,
         [orgId, entityId, itemId, oldReceiptDate],
       );
       await c.query('COMMIT');
