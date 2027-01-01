@@ -86,6 +86,7 @@ import {
 } from './lib/query-cache-idb.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
 import { bumpCacheEpoch } from './lib/cache-epoch.ts';
+import { invalidateAllMailPrefetch } from './lib/mail-prefetch.ts';
 import { browserTimeZone } from './lib/my-work.ts';
 import { readMyWorkDisplayPrefs } from './lib/my-work-display-prefs.ts';
 import { projectsInstalled } from './lib/projects.ts';
@@ -1032,6 +1033,7 @@ async function enterOrg(slug: string) {
     cancelPendingHydration();
     revokeOrgAccessConfirmation(queryClient);
     bumpCacheEpoch(queryClient);
+    invalidateAllMailPrefetch(queryClient);
     await queryClient.cancelQueries();
     queryClient.clear();
     setCurrentOrg(slug);
