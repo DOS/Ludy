@@ -3683,6 +3683,7 @@ setting_value_nonempty() {
 zero_downtime_upstream_includes_port() {
   local upstream="$1" port="$2" tok='' matched=0
   local -a toks=()
+  [[ "$upstream" != *$'\n'* && "$upstream" != *$'\r'* ]] || return 1
   [[ "$port" =~ ^[0-9]+$ ]] || return 1
   port=$((10#$port))
   read -ra toks <<<"$upstream"
@@ -3698,11 +3699,12 @@ zero_downtime_upstream_includes_port() {
 
 # Enforces IPv4 loopback address parity with docker-compose.yml / compose.pilot.yml bindings and deploy.sh probes (#14147):
 # every token in LUDY_UPSTREAM must be canonical `127.0.0.1:<port>` (optional `http://` prefix) matching either primary
-# or standby port, and both distinct ports must appear.
+# or standby port, and both distinct ports must appear. Rejects newlines/CRs so `read -ra` cannot truncate trailing entries.
 zero_downtime_upstream_valid() {
   local upstream="$1" primary_port="$2" rolling_port="$3" tok='' hp_port='' p_num r_num
   local -a toks=()
   [ -n "$upstream" ] || return 1
+  [[ "$upstream" != *$'\n'* && "$upstream" != *$'\r'* ]] || return 1
   valid_port "$primary_port" || return 1
   valid_port "$rolling_port" || return 1
   p_num=$((10#$primary_port))
@@ -3723,14 +3725,26 @@ zero_downtime_upstream_valid() {
     zero_downtime_upstream_includes_port "$upstream" "$r_num"
 }
 
-# Returns 0 when an unprivileged host-local process cannot bind the standby loopback port (#14147),
-# 1 when Linux exposes net.ipv4.ip_unprivileged_port_start <= port (unreserved), and 2 when unknown (non-Linux).
+rolling_upstream_configured() {
+  local upstream=''
+  local -a toks=()
+  upstream="$(setting_value LUDY_UPSTREAM '')"
+  [ -n "$upstream" ] || return 1
+  if [[ "$upstream" == *$'\n'* || "$upstream" == *$'\r'* ]]; then
+    return 0
+  fi
+  read -ra toks <<<"$upstream"
+  ((${#toks[@]} > 1))
+}
+
+# Returns 0 when an unprivileged host-local process cannot bind the given loopback port (#14147),
+# 1 when Linux exposes net.ipv4.ip_unprivileged_port_start <= port (unreserved, even for port < 1024 since Linux
+# allows lowering the threshold to 0), and 2 when the threshold cannot be determined.
 # Note: net.ipv4.ip_local_reserved_ports only blocks ephemeral allocation, not explicit bind().
 standby_port_is_reserved() {
   local port="$1" start=''
   valid_port "$port" || return 1
   port=$((10#$port))
-  if ((port < 1024)); then return 0; fi
   if command -v sysctl >/dev/null 2>&1; then
     start="$(sysctl -n net.ipv4.ip_unprivileged_port_start 2>/dev/null || true)"
     if [[ "$start" =~ ^[0-9]+$ ]]; then
@@ -3748,11 +3762,61 @@ standby_port_is_reserved() {
   return 2
 }
 
+# Verifies both primary and standby loopback ports are reserved against unprivileged host-local binds (#14147).
+# Fails closed on Linux when unreserved OR when net.ipv4.ip_unprivileged_port_start cannot be read.
+check_rolling_ports_reserved() {
+  local primary_port="$1" rolling_port="$2" p_num r_num need_start port rc label
+  valid_port "$primary_port" || {
+    err 'PORT must be a port between 1 and 65535'
+    return 1
+  }
+  valid_port "$rolling_port" || {
+    err 'API_ROLLING_PORT must be a port between 1 and 65535'
+    return 1
+  }
+  p_num=$((10#$primary_port))
+  r_num=$((10#$rolling_port))
+  need_start=$((p_num > r_num ? p_num + 1 : r_num + 1))
+  for label in "primary:$p_num" "standby:$r_num"; do
+    port="${label#*:}"
+    label="${label%%:*}"
+    rc=0
+    standby_port_is_reserved "$port" || rc=$?
+    if ((rc == 1)); then
+      err "$label port 127.0.0.1:$port is not reserved against unprivileged host-local binds (net.ipv4.ip_unprivileged_port_start <= $port); reserve both ports with net.ipv4.ip_unprivileged_port_start=$need_start in /etc/sysctl.d/90-ludy-loopback.conf and run 'sudo sysctl --system'"
+      return 1
+    elif ((rc == 2)) && [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
+      err "cannot verify net.ipv4.ip_unprivileged_port_start for $label port 127.0.0.1:$port on Linux; failing closed until sysctl / procfs is readable"
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Tri-state check for whether an `api-rolling` container is currently running (#14147):
+#   0 = confirmed running, 1 = confirmed not running, 2 = cannot verify (Docker error).
+# Falls back to Docker Compose labels when the active release's compose files do not define api-rolling (e.g. during
+# recovery back to a legacy release after primary api failed).
 rolling_standby_running() {
-  local running_svcs=''
-  has_rolling_service || return 1
-  running_svcs="$(dc_rolling ps --status running --services 2>/dev/null)" || return 1
-  grep -qx api-rolling <<<"$running_svcs"
+  local running_svcs='' proj='' ps_out='' id='' oneoff=''
+  if has_rolling_service; then
+    running_svcs="$(dc_rolling ps --status running --services 2>/dev/null)" || return 2
+    grep -qx api-rolling <<<"$running_svcs"
+    return $?
+  fi
+  proj="$(compose_project 2>/dev/null)" || return 2
+  ps_out="$(docker ps \
+    --filter status=running \
+    --filter "label=com.docker.compose.project=$proj" \
+    --filter label=com.docker.compose.service=api-rolling \
+    --format '{{.ID}} {{.Label "com.docker.compose.oneoff"}}' 2>/dev/null)" || return 2
+  while read -r id oneoff; do
+    [ "${oneoff,,}" = true ] && continue
+    if [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+      return 0
+    fi
+  done <<<"$ps_out"
+  return 1
 }
 
 zero_downtime_enabled() {
@@ -3930,12 +3994,7 @@ roll_api_rolling() {
     proj="$(compose_project_from_yaml "$cfg" 2>/dev/null || true)"
   fi
   verify_rolling_parity "$cfg" "$expected_image" "${proj:-ludy}" || return 1
-  local reserve_rc=0
-  standby_port_is_reserved "$rolling_port" || reserve_rc=$?
-  if ((reserve_rc == 1)); then
-    err "standby port 127.0.0.1:$((10#$rolling_port)) is not reserved against unprivileged host-local binds (net.ipv4.ip_unprivileged_port_start <= $((10#$rolling_port))); reserve it with net.ipv4.ip_unprivileged_port_start=$((10#$rolling_port + 1)) (or higher, above both PORT and API_ROLLING_PORT) in /etc/sysctl.d/90-ludy-loopback.conf and run 'sudo sysctl --system', or use a privileged API_ROLLING_PORT (< 1024)"
-    return 1
-  fi
+  check_rolling_ports_reserved "$primary_port" "$rolling_port" || return 1
   upstream="$(setting_value LUDY_UPSTREAM '')"
   if ! zero_downtime_upstream_valid "$upstream" "$primary_port" "$rolling_port"; then
     log "WARNING: LUDY_UPSTREAM does not list IPv4 loopback 127.0.0.1:$((10#$primary_port)) and 127.0.0.1:$((10#$rolling_port)) only; Caddy will not safely fail over until updated and recreated"
@@ -3947,11 +4006,15 @@ roll_api_rolling() {
   # `lb_policy first`, so stop the unready-but-listening primary so Caddy actually routes to the healthy standby.
   # Never trust /readyz on the standby port unless the api-rolling container itself is running (#14147).
   _keep_standby_serving_primary_failed() {
-    local msg="$1"
-    if rolling_standby_running && smoke_body "$rolling_url/readyz" '"ready":true' 2>/dev/null; then
+    local msg="$1" standby_rc=0
+    rolling_standby_running || standby_rc=$?
+    if ((standby_rc == 0)) && smoke_body "$rolling_url/readyz" '"ready":true' 2>/dev/null; then
       dc stop api >/dev/null 2>&1 || true
       err "$msg; stopped unready primary api and left healthy standby api-rolling running so live traffic keeps serving"
       ROLLING_STANDBY_SERVING=1
+    elif ((standby_rc == 2)); then
+      err "$msg; could not verify standby api-rolling container state (left both untouched for operator inspection)"
+      ROLLING_STANDBY_SERVING=0
     else
       err "$msg; standby api-rolling is also unready (left both untouched for operator inspection)"
       ROLLING_STANDBY_SERVING=0
@@ -3960,7 +4023,13 @@ roll_api_rolling() {
     ROLLING_PRIMARY_TOUCHED=0
   }
 
-  if ! smoke_body "$primary_url/readyz" '"ready":true' 2>/dev/null && rolling_standby_running && smoke_body "$rolling_url/readyz" '"ready":true' 2>/dev/null; then
+  local reuse_rc=0
+  rolling_standby_running || reuse_rc=$?
+  if ((reuse_rc == 2)); then
+    err 'cannot verify running status of standby api-rolling; aborting before touching primary api'
+    return 1
+  fi
+  if ((reuse_rc == 0)) && ! smoke_body "$primary_url/readyz" '"ready":true' 2>/dev/null && smoke_body "$rolling_url/readyz" '"ready":true' 2>/dev/null; then
     reuse_standby=1
     log "zero-downtime API reload: primary $primary_url is unready while standby $rolling_url is ready; preserving standby and recreating primary first"
   fi
@@ -4026,9 +4095,13 @@ roll_api() {
     if ! wait_ready "$rec_primary_url"; then
       rec_rolling_port="$(setting_value_nonempty API_ROLLING_PORT 8081)"
       rec_rolling_url="http://127.0.0.1:$((10#$rec_rolling_port))"
-      if valid_port "$rec_rolling_port" && rolling_standby_running && smoke_body "$rec_rolling_url/readyz" '"ready":true' 2>/dev/null; then
+      local rec_standby_rc=0
+      rolling_standby_running || rec_standby_rc=$?
+      if valid_port "$rec_rolling_port" && ((rec_standby_rc == 0)) && smoke_body "$rec_rolling_url/readyz" '"ready":true' 2>/dev/null; then
         dc stop api >/dev/null 2>&1 || true
         err 'recovered primary api did not become ready on loopback; stopped unready primary api and left healthy standby api-rolling running'
+      elif ((rec_standby_rc == 2)); then
+        err 'recovered primary api did not become ready on loopback; could not verify standby api-rolling container state (left both untouched for operator inspection)'
       else
         err 'recovered primary api did not become ready on loopback; standby api-rolling is also unready (left both untouched for operator inspection)'
       fi
@@ -4057,12 +4130,17 @@ roll_api() {
         return 0
       fi
       if [ "${ROLLING_RECOVERY:-0}" = 1 ] && [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ]; then
-        local fb_primary='' fb_rolling=''
+        local fb_primary='' fb_rolling='' fb_standby_rc=0
         fb_primary="$(primary_api_port)"
         fb_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+        rolling_standby_running || fb_standby_rc=$?
+        if ((fb_standby_rc == 2)); then
+          err 'recovery fallback: cannot verify standby api-rolling container state; refusing to force-recreate or stop standby'
+          return 1
+        fi
         if valid_port "$fb_primary" && valid_port "$fb_rolling" &&
+          ((fb_standby_rc == 0)) &&
           ! smoke_body "http://127.0.0.1:$((10#$fb_primary))/readyz" '"ready":true' 2>/dev/null &&
-          rolling_standby_running &&
           smoke_body "http://127.0.0.1:$((10#$fb_rolling))/readyz" '"ready":true' 2>/dev/null; then
           log 'recovery fallback: primary is unready while standby is ready; keeping standby running until recovered primary passes loopback /readyz'
           ROLLING_STANDBY_SERVING=1
@@ -4107,6 +4185,13 @@ roll_services() {
   if has_service crove-extract && ! has_service ludy-extract; then remove_orphan_service ludy-extract || return 1; fi
   if has_service crove-media && ! has_service ludy-media; then remove_orphan_service ludy-media || return 1; fi
   for s in "${infra[@]}"; do if [ "$s" != auth ]; then rest+=("$s"); fi; done
+  # Fail before recreating Caddy with multi-upstream LUDY_UPSTREAM if loopback ports are unreserved (#14147).
+  if [ "${ROLLING_RECOVERY:-0}" != 1 ] && { zero_downtime_enabled || rolling_upstream_configured; }; then
+    local pre_primary='' pre_rolling=''
+    pre_primary="$(primary_api_port)"
+    pre_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+    check_rolling_ports_reserved "$pre_primary" "$pre_rolling" || return 1
+  fi
   if ((${#rest[@]} > 0)); then
     log "starting ${rest[*]}"
     up "${rest[@]}" || return 1
@@ -6603,6 +6688,18 @@ do_deploy() {
     done <<<"$app_specs"
   done
 
+  # Check loopback port reservation BEFORE starting db, running migrations, or recreating Caddy (#14147).
+  if zero_downtime_enabled || rolling_upstream_configured; then
+    local deploy_primary='' deploy_rolling=''
+    deploy_primary="$(primary_api_port)"
+    deploy_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+    if ! check_rolling_ports_reserved "$deploy_primary" "$deploy_rolling"; then
+      restore_pre_activate "$current"
+      record "deploy $name failed: loopback upstream ports not reserved"
+      die "$EXIT_USAGE" 'cannot deploy with multi-upstream LUDY_UPSTREAM or LUDY_ZERO_DOWNTIME=1 until both PORT and API_ROLLING_PORT are reserved (see above); nothing running was changed'
+    fi
+  fi
+
   clear_pre_activate_snap
   log 'starting the database'
   if ! up db; then
@@ -6966,11 +7063,7 @@ do_reload_api() {
   if ! zero_downtime_upstream_valid "$reload_upstream" "$reload_primary" "$reload_rolling"; then
     die "$EXIT_USAGE" "reload-api requires LUDY_UPSTREAM to contain only IPv4 loopback upstreams 127.0.0.1:$((10#$reload_primary)) and 127.0.0.1:$((10#$reload_rolling)) (IPv6 [::1] and localhost are rejected; update .env and recreate Caddy first)"
   fi
-  local reload_reserve_rc=0
-  standby_port_is_reserved "$reload_rolling" || reload_reserve_rc=$?
-  if ((reload_reserve_rc == 1)); then
-    die "$EXIT_USAGE" "standby port 127.0.0.1:$((10#$reload_rolling)) is not reserved against unprivileged host-local binds (net.ipv4.ip_unprivileged_port_start <= $((10#$reload_rolling))); reserve it in /etc/sysctl.d/90-ludy-loopback.conf or use a privileged API_ROLLING_PORT (< 1024)"
-  fi
+  check_rolling_ports_reserved "$reload_primary" "$reload_rolling" || die "$EXIT_USAGE" 'loopback upstream port reservation check failed (see above)'
   if ! roll_api_rolling "$LUDY_IMAGE" "$reload_cfg" "${reload_proj:-ludy}"; then
     record 'reload-api failed'
     if [ "${ROLLING_STANDBY_SERVING:-0}" = 1 ]; then

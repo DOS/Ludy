@@ -189,6 +189,9 @@ if [ "${1:-}" = ps ]; then
   if ((has_status_filter == 1)); then
     if ((status_running == 1)); then
       for item in ${STUB_RUNNING_CONTAINERS:-}; do printf '%s\n' "$item"; done
+      if [ "$svc" = api-rolling ] && { [ -n "${STUB_ROLLING_RUNNING:-}" ] || [ -f "$STUB_LOG.rolling_up" ]; }; then
+        printf 'cid-rolling-live False\n'
+      fi
     fi
     if ((status_paused == 1)); then
       for item in ${STUB_PAUSED_CONTAINERS:-}; do printf '%s\n' "$item"; done
@@ -737,6 +740,7 @@ case "$sub" in
     echo "${STUB_PLAIN_ROWS-0}"
     ;;
   ps)
+    [ -z "${STUB_COMPOSE_PS_FAIL:-}" ] || exit 1
     # The worker is down while the image in STUB_WORKER_DOWN_DIGEST is the active release.
     if [ -n "${STUB_WORKER_DOWN_DIGEST:-}" ] && grep -q "$STUB_WORKER_DOWN_DIGEST" "$STUB_DEPLOY_DIR/docker-compose.override.yml"; then
       echo api
