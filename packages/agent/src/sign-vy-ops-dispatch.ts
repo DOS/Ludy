@@ -68,10 +68,11 @@ const RENEWAL_EXPIRY_RE =
 const POST_SEAL_RE =
   /(?:sau niem phong|niem phong|ban giao|post[- ]?seal|handoff|xuat hoa don hop dong|kickoff du an|dong bo crm|sealed)/;
 const STUCK_INSTALLMENTS_RE =
-  /(?:nguoi ky ket|da xem chua ky|chua ky|qua 48|48\s*h|48\s*gio|stuck signer|conversion|ti le ky|ty le ky|dot thanh toan|moc thanh toan|installment(?:\s+milestones?)?|payment\s+milestones?|nhac thanh toan|qua han thanh toan)/;
-const PAYMENT_MILESTONE_PHRASE_RE = /\b(?:payment|installment)\s+milestones?\b|moc\s+thanh\s+toan/g;
+  /(?:nguoi ky ket|da xem chua ky|chua ky|qua 48|48\s*h|48\s*gio|stuck signer|conversion|ti le ky|ty le ky|dot thanh toan|moc thanh toan|installment(?:\s+milestones?)?|payment\s+milestones?|milestone\s+(?:payments?|installments?)|nhac thanh toan|qua han thanh toan)/;
+const PAYMENT_MILESTONE_PHRASE_RE =
+  /\b(?:payment|installment)\s+milestones?\b|\bmilestone\s+(?:payments?|installments?)\b|moc\s+thanh\s+toan/g;
 const OBLIGATIONS_MILESTONES_RE =
-  /(?:nghia vu|de xuat cho duyet|pending proposal|obligation|milestone)/;
+  /(?:nghia vu|moc hop dong|de xuat cho duyet|pending proposal|obligation|milestone)/;
 
 export const zSignVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(SIGN_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
