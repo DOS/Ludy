@@ -1827,6 +1827,8 @@ interface PitSnapshotRow {
   annual_con_pit: string;
   prior_emp_count: number;
   prior_con_count: number;
+  prior_emp_pit: string;
+  prior_con_pit: string;
   has_solo_prev_year_month: boolean;
   has_solo_prior_month: boolean;
   months: PitSnapshotMonthRow[] | string;
@@ -1927,7 +1929,9 @@ async function buildPitAnnualReconcilePack(
         (SELECT COALESCE(pg_catalog.sum(pit), 0)::text FROM emp_lines WHERE month >= ${fromMonth}) AS annual_emp_pit,
         (SELECT COALESCE(pg_catalog.sum(pit_amount), 0)::text FROM con_payouts WHERE month >= ${fromMonth}) AS annual_con_pit,
         (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM emp_lines WHERE month < ${fromMonth} AND pit <> 0) AS prior_emp_count,
-        (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM con_payouts WHERE month < ${fromMonth} AND pit_amount <> 0) AS prior_con_count
+        (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM con_payouts WHERE month < ${fromMonth} AND pit_amount <> 0) AS prior_con_count,
+        (SELECT COALESCE(pg_catalog.sum(pit), 0)::text FROM emp_lines WHERE month < ${fromMonth}) AS prior_emp_pit,
+        (SELECT COALESCE(pg_catalog.sum(pit_amount), 0)::text FROM con_payouts WHERE month < ${fromMonth}) AS prior_con_pit
     ),
     prior_emp_month AS (
       SELECT month, pg_catalog.count(DISTINCT employee_id)::int AS emp_count
@@ -1978,6 +1982,8 @@ async function buildPitAnnualReconcilePack(
       ac.annual_con_pit,
       ac.prior_emp_count,
       ac.prior_con_count,
+      ac.prior_emp_pit,
+      ac.prior_con_pit,
       ps.has_solo_prev_year_month,
       ps.has_solo_prior_month,
       COALESCE(
@@ -2012,6 +2018,9 @@ async function buildPitAnnualReconcilePack(
   const annualConCount = Number(snapshot?.annual_con_count ?? 0);
   const priorEmpCount = Number(snapshot?.prior_emp_count ?? 0);
   const priorConCount = Number(snapshot?.prior_con_count ?? 0);
+  const priorTotalPitDec = money(snapshot?.prior_emp_pit ?? '0').plus(
+    money(snapshot?.prior_con_pit ?? '0'),
+  );
   const hasSoloPrevYearMonth = Boolean(snapshot?.has_solo_prev_year_month ?? false);
   const hasSoloPriorMonth = Boolean(snapshot?.has_solo_prior_month ?? false);
 
@@ -2023,9 +2032,12 @@ async function buildPitAnnualReconcilePack(
   // - the immediately preceding year had a solo monthly cohort (covers late-posted Jan accruals
   //   even with a zero opening balance), OR
   // - opening GL 3335 is non-zero and ANY prior period (< taxYear-01) has a solo monthly cohort,
-  //   solo cumulative cohort, or < 2 distinct prior contributors.
-  const hasOpeningBalance =
-    !money(core.gl3335OpeningCredit).isZero() || !money(core.gl3335OpeningDebit).isZero();
+  //   solo cumulative cohort, < 2 distinct prior contributors, non-zero opening debit, or opening
+  //   credit that does not reconcile to the full prior withheld total (prevents partial pre-year
+  //   settlements from splitting a 2-person prior cohort).
+  const openingCreditDec = money(core.gl3335OpeningCredit);
+  const openingDebitDec = money(core.gl3335OpeningDebit);
+  const hasOpeningBalance = !openingCreditDec.isZero() || !openingDebitDec.isZero();
   const prevYearUnsafe =
     core.glAvailable &&
     (hasSoloPrevYearMonth ||
@@ -2033,7 +2045,9 @@ async function buildPitAnnualReconcilePack(
         (hasSoloPriorMonth ||
           priorEmpCount === 1 ||
           priorConCount === 1 ||
-          priorEmpCount + priorConCount < 2)));
+          priorEmpCount + priorConCount < 2 ||
+          !openingDebitDec.isZero() ||
+          !openingCreditDec.equals(priorTotalPitDec))));
 
   const states = core.months.map((row) => {
     const snap = snapshotByMonth.get(row.month);
@@ -2148,12 +2162,24 @@ async function buildPitAnnualReconcilePack(
       return !glCreditDec.isZero() && !glCreditDec.equals(money(s.row.expectedPit));
     }) ||
       !glAnnualCreditDec.equals(expectedAnnualPostedPitDec));
-  // Guard against partial debit/remittance subsets (e.g. A+B accrued, only A remitted) so
-  // gl3335Debit, closing balances, and unpaidRemaining never split a 2-person cohort into A and B.
-  const hasPartialDebit =
+  // Guard against a debit posted against an unposted month (credit = 0, expectedPit > 0, debit != 0),
+  // e.g. A remitted before the accrual is posted, leaving annualDebit = A and unpaidRemaining = B.
+  const hasUnpostedDebit =
     core.glAvailable &&
-    (states.some((s) => s.row.status === 'partial_payment') ||
-      (glAnnualDebitDec.isPositive() && glAnnualDebitDec.lessThan(expectedAnnualPostedPitDec)));
+    states.some((s) => {
+      const glCreditDec = money(s.row.gl3335Credit);
+      const glDebitDec = money(s.row.gl3335Debit);
+      return glCreditDec.isZero() && !glDebitDec.isZero() && !money(s.row.expectedPit).isZero();
+    });
+  // Guard annual settlement (including opening balance): a non-zero annual debit that does not
+  // equal openingCredit + expectedAnnualPostedPit (e.g. paying current PIT + only A's arrears, or
+  // paying only A's current PIT) suppresses annual debit, closing balances, and unpaidRemaining,
+  // while normal next-month remittance (Jan accrued/debit 0, Feb debit = full Jan) stays visible.
+  const totalSettleableDec = openingCreditDec.plus(expectedAnnualPostedPitDec);
+  const hasAnnualPartialDebit =
+    core.glAvailable &&
+    (glAnnualDebitDec.isNegative() ||
+      (glAnnualDebitDec.isPositive() && !glAnnualDebitDec.equals(totalSettleableDec)));
   // Because PIT for month M is normally remitted via GL 3335 debit in M+1 (or posted late),
   // null GL 3335 credit/debit/delta on every month row whenever any month or total is suppressed,
   // when a prior period had a solo/unproven cohort, or when GL credit differs from expected PIT.
@@ -2165,6 +2191,8 @@ async function buildPitAnnualReconcilePack(
   // ledger sums, remittance timing, or a partial posting subset never reconstruct a solo taxpayer.
   const suppressAnnualGl =
     !core.glAvailable || anyMonthSuppressed || prevYearUnsafe || hasGlCreditMismatch;
+  const suppressAnnualDebit = suppressAnnualGl || hasAnnualPartialDebit || hasUnpostedDebit;
+  const suppressMonthDebit = suppressAllMonthGl || hasAnnualPartialDebit || hasUnpostedDebit;
 
   let mismatchMonths = 0;
   let unpostedMonths = 0;
@@ -2203,7 +2231,8 @@ async function buildPitAnnualReconcilePack(
       contractorPit: suppressed ? null : row.contractorPit,
       expectedPit: suppressed ? null : row.expectedPit,
       gl3335Credit: suppressAllMonthGl || suppressed ? null : row.gl3335Credit,
-      gl3335Debit: suppressAllMonthGl || hasPartialDebit || suppressed ? null : row.gl3335Debit,
+      gl3335Debit:
+        suppressMonthDebit || row.status === 'partial_payment' || suppressed ? null : row.gl3335Debit,
       delta: suppressAllMonthGl || suppressed ? null : row.delta,
     };
   });
@@ -2213,7 +2242,7 @@ async function buildPitAnnualReconcilePack(
   const unpaidRemainingDec = rawUnpaidDec.isPositive() ? rawUnpaidDec : money(0);
   const status = classifyPitAnnualStatus({
     expectedPit: expectedTotalPitDec,
-    glOpeningCredit: money(core.gl3335OpeningCredit),
+    glOpeningCredit: openingCreditDec,
     glCredit: glAnnualCreditDec,
     glDebit: glAnnualDebitDec,
   });
@@ -2248,11 +2277,11 @@ async function buildPitAnnualReconcilePack(
           gl3335OpeningCredit: suppressAnnualGl ? null : core.gl3335OpeningCredit,
           gl3335OpeningDebit: suppressAnnualGl ? null : core.gl3335OpeningDebit,
           gl3335AnnualCredit: suppressAnnualGl ? null : core.gl3335AnnualCredit,
-          gl3335AnnualDebit: suppressAnnualGl || hasPartialDebit ? null : core.gl3335AnnualDebit,
-          gl3335ClosingCredit: suppressAnnualGl || hasPartialDebit ? null : core.gl3335ClosingCredit,
-          gl3335ClosingDebit: suppressAnnualGl || hasPartialDebit ? null : core.gl3335ClosingDebit,
+          gl3335AnnualDebit: suppressAnnualDebit ? null : core.gl3335AnnualDebit,
+          gl3335ClosingCredit: suppressAnnualDebit ? null : core.gl3335ClosingCredit,
+          gl3335ClosingDebit: suppressAnnualDebit ? null : core.gl3335ClosingDebit,
           annualDelta: suppressAnnualGl ? null : toMoney(annualDeltaDec),
-          unpaidRemaining: suppressAnnualGl || hasPartialDebit ? null : toMoney(unpaidRemainingDec),
+          unpaidRemaining: suppressAnnualDebit ? null : toMoney(unpaidRemainingDec),
         },
     discrepancies: {
       mismatchMonths,
