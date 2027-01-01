@@ -21,6 +21,9 @@ import {
   type WebmailSentLookupResult,
   type WebmailSyncBatchResult,
   type WebmailSyncedRawMessage,
+  type WebmailWritebackMovedMessage,
+  type WebmailWritebackRequest,
+  type WebmailWritebackResult,
 } from './webmail-types.ts';
 
 export const LUDY_MAIL_GMAIL_SCOPES = [
@@ -873,5 +876,206 @@ export class LudyMailGmailConnector {
       providerMessageId: hit.id,
       providerThreadId: hit.threadId ?? null,
     };
+  }
+
+  /**
+   * Pushes read/unread, star/unstar, and folder/label move changes to Gmail (#13642).
+   * Uses `threads.modify` when the thread ID is native to Gmail, falling back to per-message
+   * `messages.modify` otherwise. Treats 404 (deleted upstream) as an idempotent no-op.
+   */
+  async applyThreadChanges(
+    accessToken: string,
+    request: WebmailWritebackRequest,
+  ): Promise<WebmailWritebackResult> {
+    const moveTo = request.moveTo ?? null;
+    const flagOnlyAdd = new Set<string>();
+    const flagOnlyRemove = new Set<string>();
+    if (request.isFlagged === true) flagOnlyAdd.add('STARRED');
+    else if (request.isFlagged === false) flagOnlyRemove.add('STARRED');
+
+    const baseAddSet = new Set<string>(flagOnlyAdd);
+    const baseRemoveSet = new Set<string>(flagOnlyRemove);
+    if (request.isRead === true) {
+      baseRemoveSet.add('UNREAD');
+    } else if (request.isRead === false) {
+      baseAddSet.add('UNREAD');
+    }
+
+    const moveAddSet = new Set<string>(baseAddSet);
+    const moveRemoveSet = new Set<string>(baseRemoveSet);
+    const moveOnlyAddSet = new Set<string>(flagOnlyAdd);
+    const moveOnlyRemoveSet = new Set<string>(flagOnlyRemove);
+    if (moveTo) {
+      const addMoveLabels = (add: Set<string>, rem: Set<string>) => {
+        if (moveTo.folderKind === 'inbox') {
+          add.add('INBOX');
+          rem.add('SPAM');
+          rem.add('TRASH');
+        } else if (moveTo.folderKind === 'archive') {
+          rem.add('INBOX');
+          rem.add('SPAM');
+          rem.add('TRASH');
+        } else if (moveTo.folderKind === 'spam') {
+          add.add('SPAM');
+          rem.add('INBOX');
+          rem.add('TRASH');
+        } else if (moveTo.folderKind === 'trash') {
+          add.add('TRASH');
+          rem.add('INBOX');
+          rem.add('SPAM');
+        } else if (moveTo.folderKind === 'custom' && moveTo.providerFolderId !== 'ARCHIVE') {
+          add.add(moveTo.providerFolderId);
+          rem.add('INBOX');
+          rem.add('SPAM');
+          rem.add('TRASH');
+        }
+        for (const pfid of moveTo.removeProviderFolderIds ?? []) {
+          if (pfid !== moveTo.providerFolderId && !GMAIL_IGNORED_LABELS.has(pfid)) {
+            rem.add(pfid);
+          }
+        }
+        for (const msg of request.messages) {
+          if (
+            msg.folderKind === 'custom' &&
+            msg.providerFolderId !== moveTo.providerFolderId &&
+            !GMAIL_IGNORED_LABELS.has(msg.providerFolderId)
+          ) {
+            rem.add(msg.providerFolderId);
+          }
+        }
+      };
+      addMoveLabels(moveAddSet, moveRemoveSet);
+      addMoveLabels(moveOnlyAddSet, moveOnlyRemoveSet);
+    }
+
+    for (const label of flagOnlyAdd) flagOnlyRemove.delete(label);
+    for (const label of baseAddSet) baseRemoveSet.delete(label);
+    for (const label of moveAddSet) moveRemoveSet.delete(label);
+    for (const label of moveOnlyAddSet) moveOnlyRemoveSet.delete(label);
+
+    const callModify = async (
+      url: string,
+      label: string,
+      addLabelIds: string[],
+      removeLabelIds: string[],
+    ): Promise<boolean> => {
+      if (addLabelIds.length === 0 && removeLabelIds.length === 0) return true;
+      const res = await providerOAuthJsonRequest<{
+        id?: string;
+        error?: { status?: string; errors?: Array<{ reason?: string }> };
+      }>(
+        'gmail',
+        url,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            'content-type': 'application/json',
+          },
+          body: Buffer.from(JSON.stringify({ addLabelIds, removeLabelIds }), 'utf8'),
+        },
+        this.requestFn,
+        this.egressOverrides,
+        'Ludy-Mail/1',
+      );
+      if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+      if (res.status === 404) return false;
+      if (res.status < 200 || res.status >= 300) {
+        const reason = res.data?.error?.errors?.[0]?.reason ?? '';
+        const retryable403 =
+          res.status === 403 &&
+          (reason === '' ||
+            reason === 'rateLimitExceeded' ||
+            reason === 'userRateLimitExceeded' ||
+            reason === 'quotaExceeded' ||
+            reason === 'dailyLimitExceeded' ||
+            reason === 'backendError');
+        const permanent =
+          res.status >= 400 &&
+          res.status < 500 &&
+          res.status !== 408 &&
+          res.status !== 429 &&
+          !retryable403;
+        throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, `Gmail ${label} modify failed (HTTP ${res.status})`, {
+          permanent,
+          httpStatus: res.status,
+        });
+      }
+      return true;
+    };
+
+    const movedMessages: WebmailWritebackMovedMessage[] = [];
+    const flagAdd = [...flagOnlyAdd];
+    const flagRemove = [...flagOnlyRemove];
+    const baseAdd = [...baseAddSet];
+    const baseRemove = [...baseRemoveSet];
+    const moveAdd = [...moveAddSet];
+    const moveRemove = [...moveRemoveSet];
+    const moveOnlyAdd = [...moveOnlyAddSet];
+    const moveOnlyRemove = [...moveOnlyRemoveSet];
+
+    // Only pure flag updates (no move, no read) use threads.modify: read and move changes always
+    // use per-message modify so unseen replies arriving after the user's action are never touched (#13642).
+    if (!moveTo && request.isRead == null) {
+      if (flagAdd.length === 0 && flagRemove.length === 0) {
+        return { movedMessages: [] };
+      }
+      const canUseThreadModify =
+        request.providerThreadId.length > 0 &&
+        !request.providerThreadId.includes(':') &&
+        !request.providerThreadId.startsWith('draft-');
+      if (canUseThreadModify) {
+        await callModify(
+          `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(request.providerThreadId)}/modify`,
+          'thread',
+          flagAdd,
+          flagRemove,
+        );
+        return { movedMessages };
+      }
+      for (const msg of request.messages) {
+        if (!msg.providerMessageId) continue;
+        await callModify(
+          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(msg.providerMessageId)}/modify`,
+          'message',
+          flagAdd,
+          flagRemove,
+        );
+      }
+      return { movedMessages };
+    }
+
+    for (const msg of request.messages) {
+      if (!msg.providerMessageId) continue;
+      const shouldMove =
+        moveTo !== null &&
+        msg.eligibleForMove !== false &&
+        (msg.folderKind !== 'sent' || moveTo.folderKind === 'trash' || moveTo.folderKind === 'spam');
+      const shouldApplyRead = request.isRead != null && msg.eligibleForRead !== false;
+      const addIds = shouldMove
+        ? shouldApplyRead
+          ? moveAdd
+          : moveOnlyAdd
+        : shouldApplyRead
+          ? baseAdd
+          : flagAdd;
+      const removeIds = shouldMove
+        ? shouldApplyRead
+          ? moveRemove
+          : moveOnlyRemove
+        : shouldApplyRead
+          ? baseRemove
+          : flagRemove;
+      const ok = await callModify(
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(msg.providerMessageId)}/modify`,
+        'message',
+        addIds,
+        removeIds,
+      );
+      if (ok && shouldMove) {
+        movedMessages.push({ messageId: msg.messageId });
+      }
+    }
+    return { movedMessages };
   }
 }

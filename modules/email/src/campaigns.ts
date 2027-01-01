@@ -83,6 +83,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadAudienceRow, resolveSubscribedAudienceCandidates } from './audiences.ts';
+import type { EmailOrgCapDeferReason } from './cap-defer.ts';
 import { effectiveSpfInclude, effectiveSpfOk, hasPendingSpfRecheck, resolveFrom, type SenderDomainState } from './domain.ts';
 import {
   buildRankedCampaignLinkBreakdown,
@@ -761,6 +762,51 @@ export function setContextEmailQuota(ctx: CommandContext, quota: SoftHardQuota |
 
 export function getContextEmailQuota(ctx: CommandContext): SoftHardQuota | null {
   return contextEmailQuotas.get(ctx) ?? null;
+}
+
+export async function isOrgEmailDeferActive(
+  ctx: CommandContext,
+  reason: EmailOrgCapDeferReason,
+  now: Date,
+): Promise<boolean> {
+  const setting = await readMarketingSetting(ctx);
+  if (reason === 'guard_paused') {
+    return setting.guardPausedAt !== null;
+  }
+  if (reason === 'daily_cap') {
+    const effectiveDailyCap = Math.min(setting.warmupDailyCap, setting.maxDailyCap);
+    const { start: todayStart, end: todayEnd } = vietnamDayBounds(vietnamToday(now));
+    const { rows } = await sql<{ cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS cnt
+        FROM ludy_kernel.mail_message m
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.stream = 'marketing'
+         AND m.source = ANY(${[...EMAIL_MARKETING_GUARD_SOURCES]}::text[])
+         AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+         AND m.created_at >= ${todayStart}
+         AND m.created_at < ${todayEnd}`.execute(ctx.trx);
+    return Number(rows[0]?.cnt ?? '0') >= effectiveDailyCap;
+  }
+  const commercialQuota = getContextEmailQuota(ctx);
+  if (commercialQuota && commercialQuota.hard !== null) {
+    const commercialUsed = await countMonthlyBillableOutboundEmails(ctx.trx, ctx.orgId, now, { includeQueued: true });
+    if (commercialUsed >= commercialQuota.hard) {
+      return true;
+    }
+  }
+  const effectiveMonthlyCap = setting.monthlySendCap ?? defaultMonthlySendCap();
+  const monthStart = vietnamDayBounds(`${vietnamMonth(now)}-01`).start;
+  const nextMonthStart = vietnamDayBounds(`${vietnamMonth(new Date(monthStart.getTime() + 32 * 86_400_000))}-01`).start;
+  const { rows } = await sql<{ cnt: string }>`
+    SELECT pg_catalog.count(*)::text AS cnt
+      FROM ludy_kernel.mail_message m
+     WHERE m.org_id = ${ctx.orgId}::uuid
+       AND m.stream = 'marketing'
+       AND m.source = ANY(${[...EMAIL_MARKETING_GUARD_SOURCES]}::text[])
+       AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+       AND m.created_at >= ${monthStart}
+       AND m.created_at < ${nextMonthStart}`.execute(ctx.trx);
+  return Number(rows[0]?.cnt ?? '0') >= effectiveMonthlyCap;
 }
 
 export async function progressWarmupIfDueInTx(
@@ -3052,9 +3098,9 @@ export const emailGuardResume = defineCommand({
       .executeTakeFirstOrThrow()) as MarketingSettingRow;
 
     // Bounded recovery for any legacy or rolling-deploy guard-paused sequence enrollments
-    // (last 14 days, no active or newer enrollment, active approved sequence with remaining
-    // steps, contact still non-erased and subscribed). Spread over 1..60 min so dispatch
-    // re-runs full live consent, suppression, reply, and cap checks (#13305).
+    // (last 14 days, active tenant with email app enabled, no active or newer enrollment,
+    // active approved sequence with remaining steps, contact still non-erased and subscribed).
+    // Spread over 1..60 min so dispatch re-runs full live consent, suppression, reply, and cap checks (#13305, #13350).
     const { rows: recoveredRows } = await sql<{ id: string }>`
       WITH candidates AS (
         SELECT DISTINCT ON (e.sequence_id, e.contact_point_id)
@@ -3063,6 +3109,9 @@ export const emailGuardResume = defineCommand({
         JOIN ludy_email.sequence s
           ON s.org_id = e.org_id
          AND s.id = e.sequence_id
+        JOIN ludy_kernel.tenant t
+          ON t.org_id = e.org_id
+         AND t.status = 'active'
         JOIN ludy_kernel.contact_point cp
           ON cp.org_id = e.org_id
          AND cp.id = e.contact_point_id
@@ -3077,6 +3126,7 @@ export const emailGuardResume = defineCommand({
           AND COALESCE(e.stopped_at, e.updated_at) >= ${ctx.now}::timestamptz - interval '14 days'
           AND s.status = 'active'
           AND s.approved_content_hash IS NOT NULL
+          AND ludy_kernel.org_app_on(e.org_id, 'email')
           AND EXISTS (
             SELECT 1
               FROM ludy_email.sequence_step st
@@ -3113,6 +3163,7 @@ export const emailGuardResume = defineCommand({
         FROM candidates c
        WHERE e.org_id = ${ctx.orgId}::uuid
          AND e.id = c.id
+         AND e.status = 'paused'
       RETURNING e.id`.execute(ctx.trx);
 
     const setting = settingView(updated);

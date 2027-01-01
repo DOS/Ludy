@@ -21,6 +21,8 @@ import {
   VOUCHER_COMMAND,
   VOUCHER_KIND,
   VY_LY_DRAFT_PROPOSAL_KIND,
+  VY_LY_DRAFT_REDACTED_TITLE,
+  isRedactedVyLyDraft,
   VY_ROUTINE_MAX_PER_ORG,
   addCalendarDays,
   columns,
@@ -4151,7 +4153,19 @@ export const vyRoutineRunProposals = defineQuery({
     const decidedItems: VyRoutineRunProposalItem[] = [];
 
     for (const row of linkedRows) {
-      const preview = extractRoutineProposalPreview(row.kind, row.payload, orgBookCurrency);
+      const redactedVyLyDraft = isRedactedVyLyDraft(row.kind, ctx.role);
+      const preview = redactedVyLyDraft
+        ? {
+            total: null,
+            currency: null,
+            issueDate: null,
+            sellerName: null,
+            failedChecks: 0,
+            warnChecks: 0,
+            anomalyChecks: 0,
+            signatureStatus: null,
+          }
+        : extractRoutineProposalPreview(row.kind, row.payload, orgBookCurrency);
       const isSingleApprovalOnly = SINGLE_APPROVAL_SET.has(row.command);
       let canApprove = false;
       let approveRefusalCode: string | null = null;
@@ -4182,7 +4196,7 @@ export const vyRoutineRunProposals = defineQuery({
         kind: row.kind,
         command: row.command,
         status: row.status,
-        title: row.title,
+        title: redactedVyLyDraft ? VY_LY_DRAFT_REDACTED_TITLE : row.title,
         revision: row.revision,
         coworkerKey: row.coworker_key,
         stepId: row.step_id,

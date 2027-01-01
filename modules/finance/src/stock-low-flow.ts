@@ -65,6 +65,7 @@ const flowStockLowCandidatesInput = z.strictObject({
   legalEntityIds: z.array(zId).max(500).optional(),
   leadDays: zStockLeadDays.optional(),
   limit: z.number().int().min(1).max(50).default(25),
+  offset: z.number().int().min(0).max(5000).default(0),
   excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
   filterItemId: zId.optional(),
   filterBucket: z.enum(STOCK_LOW_BUCKET_KEYS).nullable().optional(),
@@ -130,6 +131,7 @@ async function findFlowStockLowCandidates(
   const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
   const hasExactFilter = Boolean(input.filterItemId || input.filterBucket);
   const results: FlowStockLowCandidate[] = [];
+  let remainingSkip = input.offset;
 
   for (const entity of entityIds) {
     const remaining = input.limit - results.length;
@@ -152,7 +154,7 @@ async function findFlowStockLowCandidates(
       legalEntityId: entity,
       leadDays,
       today,
-      limit: remaining,
+      limit: remainingSkip + remaining,
       suppliers: false,
       filter: (candidate) => {
         if (input.filterItemId && candidate.itemId !== input.filterItemId) return false;
@@ -170,11 +172,18 @@ async function findFlowStockLowCandidates(
         const bucketCmp = STOCK_LOW_BUCKET_PRIORITY[bucketA] - STOCK_LOW_BUCKET_PRIORITY[bucketB];
         if (bucketCmp !== 0) return bucketCmp;
         if (a.coverDays !== b.coverDays) return a.coverDays - b.coverDays;
-        return a.code.localeCompare(b.code);
+        const codeCmp = a.code.localeCompare(b.code);
+        if (codeCmp !== 0) return codeCmp;
+        return a.itemId.localeCompare(b.itemId);
       },
     });
 
-    for (const item of items) {
+    const pageItems = remainingSkip > 0 ? items.slice(remainingSkip) : items;
+    if (remainingSkip > 0) {
+      remainingSkip = Math.max(0, remainingSkip - items.length);
+    }
+
+    for (const item of pageItems) {
       if (results.length >= input.limit) break;
       const bucket = stockLowBucket(item.coverDays, item.onHand);
       const runKey = compactStockLowRunKey(entity, item.itemId, today, bucket);

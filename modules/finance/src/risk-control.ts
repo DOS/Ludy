@@ -7,6 +7,7 @@ import type { MemberRole } from '@ludy/db';
 import {
   RISK_CONTROL_DEFAULT_STALE_DAYS,
   RISK_CONTROL_ITEM_LIMIT,
+  vyLyDraftTitleForRole,
   zFinanceRiskControlSummaryInput,
   type FinanceRiskControlSummary,
   type FinanceRiskControlSummaryInput,
@@ -105,6 +106,7 @@ export const financeRiskControlSummaryQuery = defineQuery({
 
     const proposalResult = await sql<{
       proposal_id: string;
+      kind: string;
       command: string;
       title: string;
       created_at: Date | string;
@@ -112,6 +114,7 @@ export const financeRiskControlSummaryQuery = defineQuery({
     }>`
       SELECT
         p.id AS proposal_id,
+        p.kind,
         p.command,
         p.title,
         p.created_at,
@@ -170,7 +173,7 @@ export const financeRiskControlSummaryQuery = defineQuery({
     const pendingProposals: RiskControlProposalInput[] = proposalRows.map((row) => ({
       proposalId: row.proposal_id,
       command: row.command,
-      title: row.title,
+      title: vyLyDraftTitleForRole(row.kind, row.title, ctx.role),
       createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
     }));
 

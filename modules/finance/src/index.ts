@@ -229,6 +229,41 @@ import {
 } from './stock-lot-flow.ts';
 export type { FlowStockLotExpiringCandidate, StockLotExpiringBucketKey } from './stock-lot-flow.ts';
 export { compactStockLotExpiringRunKey, STOCK_LOT_EXPIRING_BUCKET_KEYS } from './stock-lot-flow.ts';
+import {
+  fctFlowCommands,
+  fctFlowQueries,
+} from './fct-flow.ts';
+export type {
+  FlowFctUnassessedDueCandidate,
+  FlowFctUnassessedDueEntry,
+  FctUnassessedDueBucketKey,
+} from './fct-flow.ts';
+export { compactFctUnassessedRunKey, FCT_UNASSESSED_DUE_BUCKET_KEYS } from './fct-flow.ts';
+import {
+  missingInvoicesFlowCommands,
+  missingInvoicesFlowQueries,
+} from './missing-invoices-flow.ts';
+export type {
+  FlowMissingInvoicesCandidate,
+  FlowMissingInvoicesEntry,
+  MissingInvoicesBucketKey,
+} from './missing-invoices-flow.ts';
+export {
+  compactMissingInvoicesRunKey,
+  MISSING_INVOICES_BUCKET_KEYS,
+} from './missing-invoices-flow.ts';
+import {
+  documentRequestOverdueFlowQueries,
+} from './document-request-flow.ts';
+export type {
+  FlowDocumentRequestOverdueCandidate,
+  FlowDocumentRequestOverdueEntry,
+  DocumentRequestOverdueBucketKey,
+} from './document-request-flow.ts';
+export {
+  compactDocumentRequestOverdueRunKey,
+  DOCUMENT_REQUEST_OVERDUE_BUCKET_KEYS,
+} from './document-request-flow.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
@@ -963,7 +998,7 @@ export { type FinancialStatements, type StatementLine, type UnmappedRow } from '
 export { type FinanceAging } from './aging.ts';
 export { type FinancePartyRanking } from './party-ranking.ts';
 
-export const financeCommands: FinanceCommandList = [exportReceivableReview, recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, ...openingInvoiceCommands, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, booksConfigureGlobal, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, ...bankVoucherLinkCommands, ...bankFeeSettlementCommands, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, flowPrepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...taxFilingReceiptCommands, ...taxRiskExplanationCommands, ...ownerTaxBriefCommands, ...carryForwardCommands, ...taxAuditDossierCommands, ...fctCommands, ...portalSyncCommands, ...taxDeadlineFlowCommands, ...payableOverdueFlowCommands, ...advanceOverdueFlowCommands, ...bankBalanceMismatchFlowCommands, ...stockLowFlowCommands, ...fxRevaluationFlowCommands, ...depreciationFlowCommands, ...recurringSalesFlowCommands, ...stockLotFlowCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...periodArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...misaMasterCatalogCommands, ...cashForecastItemCommands, ...expenseBudgetCommands, ...costingTargetCommands, ...employeeAdvanceCommands, ...recurringExpenseCommands, ...recurringSalesInvoiceCommands, ...citYearInputCommands, ...categorizationCommands, ...intakeCommands(), ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...documentRequestCommands, ...periodReviewCommands, ...balanceConfirmationCommands, ...paymentCollectionCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...stockCostingCommands, ...stockWarehouseCommands, ...stockTransferCommands, ...stockLotCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...exportTemplateCommands, ...integrationProbeCommands, ...marketplaceConnectionCommands, ...marketplaceStockWritebackCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...disbursementCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentVietQrCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...tt58ProfileCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, ...partnerApiCommands, ...financePartnerCommands, ...costingOverheadCommands, ...closeAutopilotCommands, ...expenseCatRuleCommands, ...vyLyDispatchCommands, ...customsCommands, unusualEntriesReview];
+export const financeCommands: FinanceCommandList = [exportReceivableReview, recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, ...openingInvoiceCommands, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, booksConfigureGlobal, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, ...bankVoucherLinkCommands, ...bankFeeSettlementCommands, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, flowPrepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...taxFilingReceiptCommands, ...taxRiskExplanationCommands, ...ownerTaxBriefCommands, ...carryForwardCommands, ...taxAuditDossierCommands, ...fctCommands, ...portalSyncCommands, ...taxDeadlineFlowCommands, ...payableOverdueFlowCommands, ...advanceOverdueFlowCommands, ...bankBalanceMismatchFlowCommands, ...stockLowFlowCommands, ...fxRevaluationFlowCommands, ...depreciationFlowCommands, ...recurringSalesFlowCommands, ...stockLotFlowCommands, ...fctFlowCommands, ...missingInvoicesFlowCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...periodArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...misaMasterCatalogCommands, ...cashForecastItemCommands, ...expenseBudgetCommands, ...costingTargetCommands, ...employeeAdvanceCommands, ...recurringExpenseCommands, ...recurringSalesInvoiceCommands, ...citYearInputCommands, ...categorizationCommands, ...intakeCommands(), ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...documentRequestCommands, ...periodReviewCommands, ...balanceConfirmationCommands, ...paymentCollectionCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...stockCostingCommands, ...stockWarehouseCommands, ...stockTransferCommands, ...stockLotCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...exportTemplateCommands, ...integrationProbeCommands, ...marketplaceConnectionCommands, ...marketplaceStockWritebackCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...disbursementCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentVietQrCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...tt58ProfileCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, ...partnerApiCommands, ...financePartnerCommands, ...costingOverheadCommands, ...closeAutopilotCommands, ...expenseCatRuleCommands, ...vyLyDispatchCommands, ...customsCommands, unusualEntriesReview];
 
 export const financeQueries: FinanceQueryList = [
   ...booksHealthQueries,
@@ -1056,6 +1091,9 @@ export const financeQueries: FinanceQueryList = [
   ...depreciationFlowQueries,
   ...recurringSalesFlowQueries,
   ...stockLotFlowQueries,
+  ...fctFlowQueries,
+  ...missingInvoicesFlowQueries,
+  ...documentRequestOverdueFlowQueries,
   ...recurringSalesInvoiceQueries,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,

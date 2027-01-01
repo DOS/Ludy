@@ -11,8 +11,18 @@ import {
   zMailSyncImapStateView,
   zMailSyncOutlookStateInput,
   zMailSyncOutlookStateView,
+  zMailSyncWritebackAckInput,
+  zMailSyncWritebackAckResult,
+  zMailSyncWritebackFailInput,
+  zMailSyncWritebackFailResult,
+  zMailSyncWritebackPendingInput,
+  zMailSyncWritebackPendingView,
+  type MailFolderKind,
   type MailSyncImapStateView,
   type MailSyncOutlookStateView,
+  type MailSyncWritebackAckResult,
+  type MailSyncWritebackFailResult,
+  type MailSyncWritebackPendingView,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { isValidRfc5322Email } from './drafts-send.ts';
@@ -33,7 +43,7 @@ const MAX_TRIAGE_EMITS_PER_SYNC = 50;
 // Mail filed long ago in the user's own folders is history: triaging it on first sync would only spend AI budget.
 const CUSTOM_FOLDER_TRIAGE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
-function normalizeImapProviderMessageId(
+export function normalizeImapProviderMessageId(
   providerFolderId: string,
   uidvalidity: string | null | undefined,
   uid: string,
@@ -115,7 +125,7 @@ export const mailSyncImapState = defineQuery({
 
     const folders = await ctx.trx
       .selectFrom('ludy_mail.folder')
-      .select(['id', 'provider_folder_id', 'kind', 'imap_uidvalidity', 'imap_uidnext', 'imap_highestmodseq'])
+      .select(['id', 'provider_folder_id', 'kind', 'name', 'sort_order', 'imap_uidvalidity', 'imap_uidnext', 'imap_highestmodseq'])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', input.mailboxId)
       .orderBy('sort_order', 'asc')
@@ -165,6 +175,8 @@ export const mailSyncImapState = defineQuery({
         folderId: f.id,
         providerFolderId: f.provider_folder_id,
         kind: f.kind,
+        name: f.name,
+        sortOrder: f.sort_order,
         imapUidvalidity: f.imap_uidvalidity != null ? Number(f.imap_uidvalidity) : null,
         imapUidnext: f.imap_uidnext != null ? Number(f.imap_uidnext) : null,
         imapHighestmodseq: f.imap_highestmodseq != null ? String(f.imap_highestmodseq) : null,
@@ -264,16 +276,29 @@ export const mailSyncApply = defineCommand({
     const folderUidvalidityById = new Map<string, string | null>();
     const existingFolders = await ctx.trx
       .selectFrom('ludy_mail.folder')
-      .select(['id', 'provider_folder_id', 'kind', 'imap_uidvalidity'])
+      .select([
+        'id',
+        'provider_folder_id',
+        'kind',
+        'name',
+        'sort_order',
+        'imap_uidvalidity',
+        'imap_uidnext',
+        'imap_highestmodseq',
+        'delta_link',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailbox.id)
       .execute();
+    const existingFolderByProvider = new Map<string, (typeof existingFolders)[number]>();
     for (const f of existingFolders) {
       folderIdByProvider.set(f.provider_folder_id, f.id);
       folderProviderById.set(f.id, f.provider_folder_id);
       folderKindById.set(f.id, f.kind);
       folderUidvalidityById.set(f.id, f.imap_uidvalidity != null ? String(f.imap_uidvalidity) : null);
+      existingFolderByProvider.set(f.provider_folder_id, f);
     }
+    let folderStructureChanged = false;
 
     const affectedThreads = new Set<string>();
     const newlySyncedInboundThreads = new Set<string>();
@@ -588,18 +613,60 @@ export const mailSyncApply = defineCommand({
     };
 
     for (const folder of input.folders) {
+      const normalizedProviderId = folder.providerFolderId.slice(0, 256);
+      const normalizedName = folder.name.slice(0, 200);
+      const nextUidvalidity =
+        folder.imapUidvalidity !== undefined
+          ? folder.imapUidvalidity != null
+            ? String(folder.imapUidvalidity)
+            : null
+          : undefined;
+      const nextUidnext =
+        folder.imapUidnext !== undefined
+          ? folder.imapUidnext != null
+            ? String(folder.imapUidnext)
+            : null
+          : undefined;
+      const nextHighestmodseq = folder.imapHighestmodseq;
+      const nextDeltaLink = folder.deltaLink;
+      const existing = existingFolderByProvider.get(normalizedProviderId);
+      const existingUidvalidity =
+        existing?.imap_uidvalidity != null ? String(existing.imap_uidvalidity) : null;
+      const existingUidnext =
+        existing?.imap_uidnext != null ? String(existing.imap_uidnext) : null;
+      const metadataChanged =
+        !existing ||
+        existing.kind !== folder.kind ||
+        existing.name !== normalizedName ||
+        existing.sort_order !== folder.sortOrder ||
+        folder.uidvalidityReset === true;
+      const watermarkChanged =
+        !existing ||
+        (nextUidvalidity !== undefined && existingUidvalidity !== nextUidvalidity) ||
+        (nextUidnext !== undefined && existingUidnext !== nextUidnext) ||
+        (nextHighestmodseq !== undefined && existing.imap_highestmodseq !== nextHighestmodseq) ||
+        (nextDeltaLink !== undefined && existing.delta_link !== nextDeltaLink);
+
+      if (metadataChanged) {
+        folderStructureChanged = true;
+      }
+      if (existing && !metadataChanged && !watermarkChanged) {
+        folderIdByProvider.set(folder.providerFolderId, existing.id);
+        continue;
+      }
+
       const upsertedFolder = await ctx.trx
         .insertInto('ludy_mail.folder')
         .values({
           org_id: ctx.orgId,
           mailbox_id: mailbox.id,
           kind: folder.kind,
-          name: folder.name.slice(0, 200),
-          provider_folder_id: folder.providerFolderId.slice(0, 256),
-          imap_uidvalidity: folder.imapUidvalidity != null ? String(folder.imapUidvalidity) : null,
-          imap_uidnext: folder.imapUidnext != null ? String(folder.imapUidnext) : null,
-          imap_highestmodseq: folder.imapHighestmodseq ?? null,
-          delta_link: folder.deltaLink ?? null,
+          name: normalizedName,
+          provider_folder_id: normalizedProviderId,
+          imap_uidvalidity: nextUidvalidity ?? null,
+          imap_uidnext: nextUidnext ?? null,
+          imap_highestmodseq: nextHighestmodseq ?? null,
+          delta_link: nextDeltaLink ?? null,
           sort_order: folder.sortOrder,
           created_at: ctx.now,
           updated_at: ctx.now,
@@ -607,16 +674,12 @@ export const mailSyncApply = defineCommand({
         .onConflict((oc) =>
           oc.columns(['org_id', 'mailbox_id', 'provider_folder_id']).doUpdateSet({
             kind: folder.kind,
-            name: folder.name.slice(0, 200),
+            name: normalizedName,
             sort_order: folder.sortOrder,
-            ...(folder.imapUidvalidity !== undefined
-              ? { imap_uidvalidity: folder.imapUidvalidity != null ? String(folder.imapUidvalidity) : null }
-              : {}),
-            ...(folder.imapUidnext !== undefined
-              ? { imap_uidnext: folder.imapUidnext != null ? String(folder.imapUidnext) : null }
-              : {}),
-            ...(folder.imapHighestmodseq !== undefined ? { imap_highestmodseq: folder.imapHighestmodseq } : {}),
-            ...(folder.deltaLink !== undefined ? { delta_link: folder.deltaLink } : {}),
+            ...(nextUidvalidity !== undefined ? { imap_uidvalidity: nextUidvalidity } : {}),
+            ...(nextUidnext !== undefined ? { imap_uidnext: nextUidnext } : {}),
+            ...(nextHighestmodseq !== undefined ? { imap_highestmodseq: nextHighestmodseq } : {}),
+            ...(nextDeltaLink !== undefined ? { delta_link: nextDeltaLink } : {}),
             updated_at: ctx.now,
           }),
         )
@@ -626,9 +689,20 @@ export const mailSyncApply = defineCommand({
       folderIdByProvider.set(folder.providerFolderId, upsertedFolder.id);
       folderProviderById.set(upsertedFolder.id, folder.providerFolderId);
       folderKindById.set(upsertedFolder.id, folder.kind);
-      if (folder.imapUidvalidity !== undefined) {
-        folderUidvalidityById.set(upsertedFolder.id, folder.imapUidvalidity != null ? String(folder.imapUidvalidity) : null);
+      if (nextUidvalidity !== undefined) {
+        folderUidvalidityById.set(upsertedFolder.id, nextUidvalidity);
       }
+      existingFolderByProvider.set(normalizedProviderId, {
+        id: upsertedFolder.id,
+        provider_folder_id: normalizedProviderId,
+        kind: folder.kind,
+        name: normalizedName,
+        sort_order: folder.sortOrder,
+        imap_uidvalidity: nextUidvalidity !== undefined ? nextUidvalidity : (existing?.imap_uidvalidity ?? null),
+        imap_uidnext: nextUidnext !== undefined ? nextUidnext : (existing?.imap_uidnext ?? null),
+        imap_highestmodseq: nextHighestmodseq !== undefined ? nextHighestmodseq : (existing?.imap_highestmodseq ?? null),
+        delta_link: nextDeltaLink !== undefined ? nextDeltaLink : (existing?.delta_link ?? null),
+      });
 
       // On IMAP UIDVALIDITY reset, first promote kept messages that still have a surviving alias in another
       // folder so PDPL erasure flags, stored HTML, and links survive; then drop remaining old-epoch aliases and UIDs.
@@ -746,6 +820,33 @@ export const mailSyncApply = defineCommand({
     const pruneCustomIfAllGoneThreads = new Set<string>();
     const threadsToMarkImportant = new Set<string>();
     const threadsToResetImportantClear = new Set<string>();
+    const threadPendingCache = new Map<
+      string,
+      { move: boolean; moveAt: Date | null; read: boolean; readAt: Date | null; flag: boolean }
+    >();
+    const getThreadPending = async (
+      threadId: string,
+    ): Promise<{ move: boolean; moveAt: Date | null; read: boolean; readAt: Date | null; flag: boolean }> => {
+      const cached = threadPendingCache.get(threadId);
+      if (cached) return cached;
+      const row = await ctx.trx
+        .selectFrom('ludy_mail.thread')
+        .select(['pending_move_folder_id', 'pending_move_at', 'pending_read', 'pending_read_at', 'pending_flag'])
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('id', '=', threadId)
+        .forUpdate()
+        .executeTakeFirst();
+      const state = {
+        move: row?.pending_move_folder_id != null,
+        moveAt: row?.pending_move_at ?? null,
+        read: row?.pending_read != null,
+        readAt: row?.pending_read_at ?? null,
+        flag: row?.pending_flag != null,
+      };
+      threadPendingCache.set(threadId, state);
+      return state;
+    };
 
     let upserted = 0;
     for (const msg of input.messages) {
@@ -765,7 +866,7 @@ export const mailSyncApply = defineCommand({
 
       let existingMsg = await ctx.trx
         .selectFrom('ludy_mail.message')
-        .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'external_call_key', 'pii_erased_at', 'provider_uid'])
+        .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'created_at', 'external_call_key', 'pii_erased_at', 'provider_uid'])
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', mailbox.id)
         .where('provider_message_id', '=', msg.providerMessageId)
@@ -777,7 +878,7 @@ export const mailSyncApply = defineCommand({
       if (!existingMsg && msg.direction === 'outbound' && msg.rfcMessageId) {
         existingMsg = await ctx.trx
           .selectFrom('ludy_mail.message')
-          .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'external_call_key', 'pii_erased_at', 'provider_uid'])
+          .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'created_at', 'external_call_key', 'pii_erased_at', 'provider_uid'])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('status', 'in', ['queued', 'sending', 'ambiguous', 'sent'])
@@ -786,6 +887,7 @@ export const mailSyncApply = defineCommand({
         if (existingMsg) matchedByRfcMessageId = true;
       }
 
+      let matchedMovedCandidate = false;
       // Reconcile a moved message whose provider assigned a new id (e.g. Outlook moving across folders):
       // when the old id is being deleted in the same sync batch (or a pending chunk of it) and both live
       // in the same conversation, update the existing row in place so message id, thread id, attachments,
@@ -805,6 +907,7 @@ export const mailSyncApply = defineCommand({
             'm.folder_id',
             'm.status',
             'm.sent_at',
+            'm.created_at',
             'm.external_call_key',
             'm.pii_erased_at',
             'm.provider_uid',
@@ -819,6 +922,7 @@ export const mailSyncApply = defineCommand({
           .execute();
         if (movedCandidates.length === 1) {
           existingMsg = movedCandidates[0];
+          matchedMovedCandidate = true;
         }
       }
 
@@ -875,6 +979,33 @@ export const mailSyncApply = defineCommand({
               }),
             )
             .execute();
+          // Merge true flags from the duplicate Sent copy onto the kept message/thread immediately
+          // so CONDSTORE servers that do not bump highestmodseq never lose read/starred state (#14329).
+          // Keep PDPL erasure fields untouched and guard with NOT_DETACHED_TOMBSTONE (#14289).
+          if (msg.isRead === true) {
+            const readRes = await ctx.trx
+              .updateTable('ludy_mail.message')
+              .set({ is_read: true, updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('mailbox_id', '=', mailbox.id)
+              .where('id', '=', existingMsg.id)
+              .where('is_read', '=', false)
+              .where(NOT_DETACHED_TOMBSTONE)
+              .executeTakeFirst();
+            if (readRes.numUpdatedRows > 0n) {
+              affectedThreads.add(keptThreadId);
+            }
+          }
+          if (msg.isFlagged === true) {
+            await ctx.trx
+              .updateTable('ludy_mail.thread')
+              .set({ is_flagged: true, updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('mailbox_id', '=', mailbox.id)
+              .where('id', '=', keptThreadId)
+              .where('is_flagged', '=', false)
+              .execute();
+          }
           if (
             (existingKind === 'custom' || primaryKind === 'custom') &&
             !(await isThreadOnlyInSpamOrTrash(keptThreadId))
@@ -922,6 +1053,7 @@ export const mailSyncApply = defineCommand({
             'folder_id',
             'status',
             'sent_at',
+            'created_at',
             'external_call_key',
             'pii_erased_at',
             'provider_uid',
@@ -1039,6 +1171,7 @@ export const mailSyncApply = defineCommand({
             'subject',
             'body_text',
             'sent_at',
+            'created_at',
             'external_call_key',
             'pii_erased_at',
             'provider_uid',
@@ -1336,11 +1469,17 @@ export const mailSyncApply = defineCommand({
           .onConflict((oc) => oc.columns(['org_id', 'mailbox_id', 'provider_thread_id']).doUpdateSet({ updated_at: ctx.now }))
           .returning('id')
           .executeTakeFirstOrThrow();
-      } else if (msg.isFlagged || msg.labels.length > 0) {
+      }
+      const pendingState = isExistingThread
+        ? await getThreadPending(threadRow.id)
+        : { move: false, moveAt: null, read: false, readAt: null, flag: false };
+      if (!isExistingThread) {
+        threadPendingCache.set(threadRow.id, pendingState);
+      } else if ((msg.isFlagged && !pendingState.flag) || msg.labels.length > 0) {
         await ctx.trx
           .updateTable('ludy_mail.thread')
           .set({
-            ...(msg.isFlagged ? { is_flagged: true } : {}),
+            ...(msg.isFlagged && !pendingState.flag ? { is_flagged: true } : {}),
             ...(msg.labels.length > 0 ? { labels: msg.labels.slice(0, 50) } : {}),
             updated_at: ctx.now,
           })
@@ -1365,14 +1504,24 @@ export const mailSyncApply = defineCommand({
           existingMsg.status === 'ambiguous' ||
           (matchedErasedTombstone && existingMsg.status === 'failed');
         const wasPiiErased = existingMsg.pii_erased_at != null;
+        const suppressReadForUpsert =
+          pendingState.read && (pendingState.readAt === null || existingMsg.created_at <= pendingState.readAt);
+        const suppressFolderForUpsert =
+          !matchedMovedCandidate &&
+          pendingState.move &&
+          (pendingState.moveAt === null || existingMsg.created_at <= pendingState.moveAt);
+        const suppressProviderIdForUpsert =
+          !reconciledPendingSend && suppressFolderForUpsert && existingMsg.folder_id !== primaryFolderId;
         await ctx.trx
           .updateTable('ludy_mail.message')
           .set({
             thread_id: threadRow.id,
-            folder_id: primaryFolderId,
-            provider_message_id: msg.providerMessageId,
-            is_read: msg.isRead,
-            provider_uid: msg.providerUid != null ? String(msg.providerUid) : null,
+            ...(suppressFolderForUpsert ? {} : { folder_id: primaryFolderId }),
+            ...(suppressProviderIdForUpsert ? {} : { provider_message_id: msg.providerMessageId }),
+            ...(suppressReadForUpsert ? {} : { is_read: msg.isRead }),
+            ...(suppressProviderIdForUpsert
+              ? {}
+              : { provider_uid: msg.providerUid != null ? String(msg.providerUid) : null }),
             // Never restore sanitized_html_key or remote-image flags on a PDPL-erased message.
             // Never clear stored HTML when a headers-only stub (e.g. > 25 MiB) or placeholder arrives without HTML (#13943).
             ...(wasPiiErased
@@ -1590,7 +1739,8 @@ export const mailSyncApply = defineCommand({
       }
 
       const skipPromotedPlacement =
-        matchedInboundSystemPromotion && (await isThreadOnlyInSpamOrTrash(effectiveThreadId));
+        (pendingState.move && existingMsg !== undefined) ||
+        (matchedInboundSystemPromotion && (await isThreadOnlyInSpamOrTrash(effectiveThreadId)));
       if (!skipPromotedPlacement) {
         for (const fid of folderIds) {
           await ctx.trx
@@ -1680,99 +1830,163 @@ export const mailSyncApply = defineCommand({
       }
     }
 
-    for (const delUid of input.deletedProviderUids) {
-      const fid = folderIdByProvider.get(delUid.providerFolderId);
-      if (!fid) continue;
-      const delUidStr = String(delUid.uid);
-
-      // If this deleted UID was itself a duplicate alias, drop the alias row and mark its folder for pruning
-      // if no other message or alias remains there (#13850).
-      const deletedAlias = await ctx.trx
-        .selectFrom('ludy_mail.imap_duplicate_uid as d')
-        .innerJoin('ludy_mail.message as km', (join) =>
-          join
-            .onRef('km.org_id', '=', 'd.org_id')
-            .onRef('km.mailbox_id', '=', 'd.mailbox_id')
-            .onRef('km.folder_id', '=', 'd.kept_folder_id')
-            .onRef('km.provider_uid', '=', 'd.kept_uid'),
-        )
-        .select('km.thread_id')
-        .where('d.org_id', '=', ctx.orgId)
-        .where('d.mailbox_id', '=', mailbox.id)
-        .where('d.folder_id', '=', fid)
-        .where('d.duplicate_uid', '=', delUidStr)
-        .executeTakeFirst();
-      await ctx.trx
-        .deleteFrom('ludy_mail.imap_duplicate_uid')
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('folder_id', '=', fid)
-        .where('duplicate_uid', '=', delUidStr)
-        .execute();
-      if (deletedAlias) {
-        markPruneCandidate(deletedAlias.thread_id, fid);
-        affectedThreads.add(deletedAlias.thread_id);
+    if (input.deletedProviderUids.length > 0) {
+      const deletedUidPairs = new Map<string, { folderId: string; uidStr: string }>();
+      for (const delUid of input.deletedProviderUids) {
+        const fid = folderIdByProvider.get(delUid.providerFolderId);
+        if (!fid) continue;
+        const uidStr = String(delUid.uid);
+        deletedUidPairs.set(`${fid}:${uidStr}`, { folderId: fid, uidStr });
       }
-
-      // If surviving non-deleted duplicate aliases point to this kept UID, promote one deterministically onto the
-      // existing message row instead of deleting it, so PDPL erasure flags, stored HTML, thread, stars,
-      // and links are never lost or resurrected (#13943).
-      if (await promoteKeptUidToAlias({ keptFolderId: fid, keptUidStr: delUidStr })) {
-        continue;
-      }
-      await ctx.trx
-        .deleteFrom('ludy_mail.imap_duplicate_uid')
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('kept_folder_id', '=', fid)
-        .where('kept_uid', '=', delUidStr)
-        .execute();
-
-      const erasedToDetach = await ctx.trx
-        .selectFrom('ludy_mail.message')
-        .select([
-          'id',
-          'thread_id',
-          'folder_id',
-          'provider_message_id',
-          'rfc_message_id',
-          'from_address',
-          'sent_at',
-          'provider_uid',
-        ])
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('folder_id', '=', fid)
-        .where('provider_uid', '=', delUidStr)
-        .where('status', '<>', 'draft')
-        .where('pii_erased_at', 'is not', null)
-        .execute();
-      if (erasedToDetach.length > 0) {
-        await detachErasedMessages(erasedToDetach.map((r) => r.id));
-        deleted += erasedToDetach.length;
-        for (const row of erasedToDetach) {
-          affectedThreads.add(row.thread_id);
-          markPruneCandidate(row.thread_id, row.folder_id);
-          pruneCustomIfAllGoneThreads.add(row.thread_id);
-          recordRemovedImapRow(row);
+      if (deletedUidPairs.size > 0) {
+        const allDelFolderIds: string[] = [];
+        const allDelUids: string[] = [];
+        for (const pair of deletedUidPairs.values()) {
+          allDelFolderIds.push(pair.folderId);
+          allDelUids.push(pair.uidStr);
         }
-      }
-      const removed = await ctx.trx
-        .deleteFrom('ludy_mail.message')
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('folder_id', '=', fid)
-        .where('provider_uid', '=', delUidStr)
-        .where('status', '<>', 'draft')
-        .where('pii_erased_at', 'is', null)
-        .returning(['thread_id', 'folder_id', 'provider_message_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
-        .execute();
-      deleted += removed.length;
-      for (const row of removed) {
-        affectedThreads.add(row.thread_id);
-        markPruneCandidate(row.thread_id, row.folder_id);
-        pruneCustomIfAllGoneThreads.add(row.thread_id);
-        recordRemovedImapRow(row);
+
+        // Drop deleted UIDs that are themselves duplicate aliases in one set-based CTE and mark their
+        // folders for pruning if no other message or alias remains there (#13850).
+        const deletedAliases = await sql<{ folder_id: string; thread_id: string }>`
+          WITH deleted_alias AS (
+            DELETE FROM ludy_mail.imap_duplicate_uid d
+            USING ROWS FROM (pg_catalog.unnest(${allDelFolderIds}::uuid[]), pg_catalog.unnest(${allDelUids}::bigint[])) AS del(folder_id, uid)
+            WHERE d.org_id = ${ctx.orgId}::uuid
+              AND d.mailbox_id = ${mailbox.id}::uuid
+              AND d.folder_id = del.folder_id
+              AND d.duplicate_uid = del.uid
+            RETURNING d.org_id, d.mailbox_id, d.folder_id, d.kept_folder_id, d.kept_uid
+          )
+          SELECT DISTINCT da.folder_id, km.thread_id
+          FROM deleted_alias da
+          JOIN ludy_mail.message km
+            ON km.org_id = da.org_id
+           AND km.mailbox_id = da.mailbox_id
+           AND km.folder_id = da.kept_folder_id
+           AND km.provider_uid = da.kept_uid`.execute(ctx.trx);
+        for (const row of deletedAliases.rows) {
+          markPruneCandidate(row.thread_id, row.folder_id);
+          affectedThreads.add(row.thread_id);
+        }
+
+        // Query only deleted (folder_id, uid) pairs that actually have surviving duplicate aliases and run
+        // deterministic promotion strictly for those kept messages (#13943).
+        const keptWithAliases = await sql<{
+          kept_folder_id: string;
+          kept_uid: string;
+        }>`
+          SELECT DISTINCT d.kept_folder_id, d.kept_uid
+          FROM ludy_mail.imap_duplicate_uid d
+          JOIN ROWS FROM (pg_catalog.unnest(${allDelFolderIds}::uuid[]), pg_catalog.unnest(${allDelUids}::bigint[])) AS del(folder_id, uid)
+            ON d.kept_folder_id = del.folder_id
+           AND d.kept_uid = del.uid
+          WHERE d.org_id = ${ctx.orgId}::uuid
+            AND d.mailbox_id = ${mailbox.id}::uuid
+          ORDER BY d.kept_folder_id, d.kept_uid`.execute(ctx.trx);
+
+        const promotedKeys = new Set<string>();
+        for (const kept of keptWithAliases.rows) {
+          const keptUidStr = String(kept.kept_uid);
+          if (
+            await promoteKeptUidToAlias({
+              keptFolderId: kept.kept_folder_id,
+              keptUidStr,
+            })
+          ) {
+            promotedKeys.add(`${kept.kept_folder_id}:${keptUidStr}`);
+          }
+        }
+
+        // For non-promoted deleted pairs, drop any dangling kept-side alias rows, detach PDPL-erased
+        // tombstones (preserving non-PII match fields), and delete non-erased rows in batched statements.
+        const nonPromotedFolderIds: string[] = [];
+        const nonPromotedUids: string[] = [];
+        for (const [key, pair] of deletedUidPairs) {
+          if (promotedKeys.has(key)) continue;
+          nonPromotedFolderIds.push(pair.folderId);
+          nonPromotedUids.push(pair.uidStr);
+        }
+
+        if (nonPromotedFolderIds.length > 0) {
+          if (keptWithAliases.rows.length > promotedKeys.size) {
+            const unpromotedFolderIds: string[] = [];
+            const unpromotedUids: string[] = [];
+            for (const kept of keptWithAliases.rows) {
+              const keptUidStr = String(kept.kept_uid);
+              const key = `${kept.kept_folder_id}:${keptUidStr}`;
+              if (!promotedKeys.has(key)) {
+                unpromotedFolderIds.push(kept.kept_folder_id);
+                unpromotedUids.push(keptUidStr);
+              }
+            }
+            await sql`
+              DELETE FROM ludy_mail.imap_duplicate_uid d
+              USING ROWS FROM (pg_catalog.unnest(${unpromotedFolderIds}::uuid[]), pg_catalog.unnest(${unpromotedUids}::bigint[])) AS del(folder_id, uid)
+              WHERE d.org_id = ${ctx.orgId}::uuid
+                AND d.mailbox_id = ${mailbox.id}::uuid
+                AND d.kept_folder_id = del.folder_id
+                AND d.kept_uid = del.uid`.execute(ctx.trx);
+          }
+
+          const erasedToDetach = await sql<{
+            id: string;
+            thread_id: string;
+            folder_id: string;
+            provider_message_id: string | null;
+            rfc_message_id: string | null;
+            from_address: string | null;
+            sent_at: Date | null;
+            provider_uid: string | null;
+          }>`
+            SELECT m.id, m.thread_id, m.folder_id, m.provider_message_id, m.rfc_message_id,
+                   m.from_address, m.sent_at, m.provider_uid::text AS provider_uid
+            FROM ludy_mail.message m
+            JOIN ROWS FROM (pg_catalog.unnest(${nonPromotedFolderIds}::uuid[]), pg_catalog.unnest(${nonPromotedUids}::bigint[])) AS del(folder_id, uid)
+              ON m.folder_id = del.folder_id
+             AND m.provider_uid = del.uid
+            WHERE m.org_id = ${ctx.orgId}::uuid
+              AND m.mailbox_id = ${mailbox.id}::uuid
+              AND m.status <> 'draft'
+              AND m.pii_erased_at IS NOT NULL`.execute(ctx.trx);
+          if (erasedToDetach.rows.length > 0) {
+            await detachErasedMessages(erasedToDetach.rows.map((r) => r.id));
+            deleted += erasedToDetach.rows.length;
+            for (const row of erasedToDetach.rows) {
+              affectedThreads.add(row.thread_id);
+              markPruneCandidate(row.thread_id, row.folder_id);
+              pruneCustomIfAllGoneThreads.add(row.thread_id);
+              recordRemovedImapRow(row);
+            }
+          }
+
+          const removed = await sql<{
+            thread_id: string;
+            folder_id: string;
+            provider_message_id: string | null;
+            rfc_message_id: string | null;
+            from_address: string | null;
+            sent_at: Date | null;
+            provider_uid: string | null;
+          }>`
+            DELETE FROM ludy_mail.message m
+            USING ROWS FROM (pg_catalog.unnest(${nonPromotedFolderIds}::uuid[]), pg_catalog.unnest(${nonPromotedUids}::bigint[])) AS del(folder_id, uid)
+            WHERE m.org_id = ${ctx.orgId}::uuid
+              AND m.mailbox_id = ${mailbox.id}::uuid
+              AND m.folder_id = del.folder_id
+              AND m.provider_uid = del.uid
+              AND m.status <> 'draft'
+              AND m.pii_erased_at IS NULL
+            RETURNING m.thread_id, m.folder_id, m.provider_message_id, m.rfc_message_id,
+                      m.from_address, m.sent_at, m.provider_uid::text AS provider_uid`.execute(ctx.trx);
+          deleted += removed.rows.length;
+          for (const row of removed.rows) {
+            affectedThreads.add(row.thread_id);
+            markPruneCandidate(row.thread_id, row.folder_id);
+            pruneCustomIfAllGoneThreads.add(row.thread_id);
+            recordRemovedImapRow(row);
+          }
+        }
       }
     }
 
@@ -1929,17 +2143,44 @@ export const mailSyncApply = defineCommand({
             )
           RETURNING f.id`.execute(ctx.trx);
         prunedFolderCount = deletedFolders.rows.length;
+        if (prunedFolderCount > 0) {
+          const prunedIds = deletedFolders.rows.map((r) => r.id);
+          const clearedPending = await sql<{ id: string }>`
+            UPDATE ludy_mail.thread
+            SET pending_move_folder_id = NULL,
+                pending_move_gen = NULL,
+                pending_move_at = NULL,
+                pending_move_remove_labels = '{}'::text[],
+                writeback_cursor_at = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN NULL ELSE writeback_cursor_at END,
+                writeback_cursor_id = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN NULL ELSE writeback_cursor_id END,
+                writeback_attempts = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN 0 ELSE writeback_attempts END,
+                writeback_next_attempt_at = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN NULL ELSE writeback_next_attempt_at END,
+                writeback_last_error = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN NULL ELSE writeback_last_error END,
+                updated_at = ${ctx.now}
+            WHERE org_id = ${ctx.orgId}::uuid
+              AND mailbox_id = ${mailbox.id}::uuid
+              AND pending_move_folder_id = ANY(${prunedIds}::uuid[])
+            RETURNING id`.execute(ctx.trx);
+          for (const row of clearedPending.rows) {
+            threadPendingCache.delete(row.id);
+          }
+        }
       }
     }
 
     let flagUpdated = 0;
+    const resolvedFlagUpdates: Array<{
+      upd: (typeof input.flagUpdates)[number];
+      target: { id: string; thread_id: string; created_at: Date };
+      resolvedViaDuplicateAlias: boolean;
+    }> = [];
     for (const upd of input.flagUpdates) {
-      let target: { id: string; thread_id: string } | undefined;
+      let target: { id: string; thread_id: string; created_at: Date } | undefined;
       let resolvedViaDuplicateAlias = false;
       if (upd.providerMessageId) {
         target = await ctx.trx
           .selectFrom('ludy_mail.message')
-          .select(['id', 'thread_id'])
+          .select(['id', 'thread_id', 'created_at'])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('provider_message_id', '=', upd.providerMessageId)
@@ -1949,7 +2190,7 @@ export const mailSyncApply = defineCommand({
         if (fid) {
           target = await ctx.trx
             .selectFrom('ludy_mail.message')
-            .select(['id', 'thread_id'])
+            .select(['id', 'thread_id', 'created_at'])
             .where('org_id', '=', ctx.orgId)
             .where('mailbox_id', '=', mailbox.id)
             .where('folder_id', '=', fid)
@@ -1967,7 +2208,7 @@ export const mailSyncApply = defineCommand({
             if (alias) {
               target = await ctx.trx
                 .selectFrom('ludy_mail.message')
-                .select(['id', 'thread_id'])
+                .select(['id', 'thread_id', 'created_at'])
                 .where('org_id', '=', ctx.orgId)
                 .where('mailbox_id', '=', mailbox.id)
                 .where('folder_id', '=', alias.kept_folder_id)
@@ -1979,13 +2220,59 @@ export const mailSyncApply = defineCommand({
         }
       }
       if (!target) continue;
+      resolvedFlagUpdates.push({ upd, target, resolvedViaDuplicateAlias });
+    }
+
+    // Batch-lock and load pending writeback flags for all affected threads in one statement (no N+1).
+    const uncachedFlagThreadIds = [
+      ...new Set(
+        resolvedFlagUpdates
+          .map((item) => item.target.thread_id)
+          .filter((tid) => !threadPendingCache.has(tid)),
+      ),
+    ];
+    if (uncachedFlagThreadIds.length > 0) {
+      const lockedThreads = await ctx.trx
+        .selectFrom('ludy_mail.thread')
+        .select(['id', 'pending_move_folder_id', 'pending_move_at', 'pending_read', 'pending_read_at', 'pending_flag'])
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('id', 'in', uncachedFlagThreadIds)
+        .forUpdate()
+        .execute();
+      for (const row of lockedThreads) {
+        threadPendingCache.set(row.id, {
+          move: row.pending_move_folder_id != null,
+          moveAt: row.pending_move_at ?? null,
+          read: row.pending_read != null,
+          readAt: row.pending_read_at ?? null,
+          flag: row.pending_flag != null,
+        });
+      }
+    }
+
+    for (const { upd, target, resolvedViaDuplicateAlias } of resolvedFlagUpdates) {
+      const pendingState = threadPendingCache.get(target.thread_id) ?? {
+        move: false,
+        moveAt: null,
+        read: false,
+        readAt: null,
+        flag: false,
+      };
+      const suppressReadForPending =
+        pendingState.read && (pendingState.readAt === null || target.created_at <= pendingState.readAt);
 
       // On non-CONDSTORE servers, sweeps send absolute false values for untouched duplicate copies;
       // let only the kept UID clear is_read or is_flagged while allowing duplicates to set true (#13943).
+      // Also preserve local pending writebacks so a stale sync never undoes an in-flight read/star/move (#13642).
       const nextIsRead =
-        upd.isRead !== undefined && (!resolvedViaDuplicateAlias || upd.isRead) ? upd.isRead : undefined;
+        !suppressReadForPending && upd.isRead !== undefined && (!resolvedViaDuplicateAlias || upd.isRead)
+          ? upd.isRead
+          : undefined;
       const nextIsFlagged =
-        upd.isFlagged !== undefined && (!resolvedViaDuplicateAlias || upd.isFlagged) ? upd.isFlagged : undefined;
+        !pendingState.flag && upd.isFlagged !== undefined && (!resolvedViaDuplicateAlias || upd.isFlagged)
+          ? upd.isFlagged
+          : undefined;
 
       if (nextIsRead !== undefined) {
         await ctx.trx
@@ -2007,7 +2294,7 @@ export const mailSyncApply = defineCommand({
           .where('id', '=', target.thread_id)
           .execute();
       }
-      if (upd.providerFolderIds && upd.providerFolderIds.length > 0) {
+      if (!pendingState.move && upd.providerFolderIds && upd.providerFolderIds.length > 0) {
         const newFolderIds: string[] = [];
         for (const pfid of upd.providerFolderIds) {
           newFolderIds.push(await resolveOrCreateFolderId(pfid));
@@ -2208,7 +2495,7 @@ export const mailSyncApply = defineCommand({
     for (const threadId of affectedThreads) {
       await recomputeThreadMetadata(ctx, mailbox.id, threadId);
     }
-    if (affectedThreads.size > 0 || input.folders.length > 0 || prunedFolderCount > 0) {
+    if (affectedThreads.size > 0 || folderStructureChanged || prunedFolderCount > 0) {
       await refreshFolderUnreadCounts(ctx, mailbox.id);
     }
 
@@ -2269,5 +2556,657 @@ export const mailSyncApply = defineCommand({
   },
 });
 
+const MAX_WRITEBACK_ATTEMPTS = 12;
+const WRITEBACK_LEASE_SECONDS = 300;
+const WRITEBACK_MAX_MESSAGES_PER_THREAD = 500;
+
+function sanitizeWritebackErrorCode(raw: string): string {
+  const cleaned = raw.trim().replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 128);
+  return cleaned.length > 0 ? cleaned : 'MAILBOX_WRITEBACK_FAILED';
+}
+
+type ClaimedWritebackThreadRow = {
+  id: string;
+  writeback_gen: string;
+  provider_thread_id: string;
+  pending_move_folder_id: string | null;
+  pending_move_gen: string | null;
+  pending_move_at: Date | null;
+  pending_move_remove_labels: string[];
+  target_folder_kind: string | null;
+  target_provider_folder_id: string | null;
+  pending_read: boolean | null;
+  pending_read_gen: string | null;
+  pending_read_at: Date | null;
+  pending_flag: boolean | null;
+  pending_flag_gen: string | null;
+  writeback_cursor_at: Date | null;
+  writeback_cursor_id: string | null;
+  writeback_attempts: number;
+};
+
+export const mailSyncWritebackClaim = defineCommand({
+  name: 'mail.sync.writeback_claim',
+  input: zMailSyncWritebackPendingInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<MailSyncWritebackPendingView> => {
+    requireSystemMailActor(ctx);
+    const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
+    const leaseUntil = new Date(ctx.now.getTime() + WRITEBACK_LEASE_SECONDS * 1000);
+
+    const threads = await sql<ClaimedWritebackThreadRow>`
+      WITH due AS (
+        SELECT t.id
+        FROM ludy_mail.thread t
+        WHERE t.org_id = ${ctx.orgId}::uuid
+          AND t.mailbox_id = ${input.mailboxId}::uuid
+          AND (
+            t.pending_move_folder_id IS NOT NULL
+            OR t.pending_read IS NOT NULL
+            OR t.pending_flag IS NOT NULL
+          )
+          AND (
+            t.writeback_next_attempt_at IS NULL
+            OR t.writeback_next_attempt_at <= ${ctx.now}::timestamptz
+          )
+          AND (
+            t.writeback_lease_until IS NULL
+            OR t.writeback_lease_until <= ${ctx.now}::timestamptz
+          )
+        ORDER BY t.writeback_next_attempt_at ASC NULLS FIRST, t.updated_at ASC, t.id ASC
+        LIMIT ${limit}
+        FOR UPDATE SKIP LOCKED
+      ),
+      claimed AS (
+        UPDATE ludy_mail.thread t
+        SET writeback_lease_until = ${leaseUntil}::timestamptz
+        FROM due
+        WHERE t.org_id = ${ctx.orgId}::uuid
+          AND t.mailbox_id = ${input.mailboxId}::uuid
+          AND t.id = due.id
+        RETURNING t.id,
+                  t.writeback_gen::text AS writeback_gen,
+                  t.provider_thread_id,
+                  t.pending_move_folder_id,
+                  t.pending_move_gen::text AS pending_move_gen,
+                  t.pending_move_at,
+                  t.pending_move_remove_labels,
+                  t.pending_read,
+                  t.pending_read_gen::text AS pending_read_gen,
+                  t.pending_read_at,
+                  t.pending_flag,
+                  t.pending_flag_gen::text AS pending_flag_gen,
+                  t.writeback_cursor_at,
+                  t.writeback_cursor_id,
+                  t.writeback_attempts
+      )
+      SELECT c.*,
+             f.kind AS target_folder_kind,
+             f.provider_folder_id AS target_provider_folder_id
+      FROM claimed c
+      LEFT JOIN ludy_mail.folder f
+        ON f.org_id = ${ctx.orgId}::uuid
+       AND f.mailbox_id = ${input.mailboxId}::uuid
+       AND f.id = c.pending_move_folder_id`.execute(ctx.trx);
+
+    if (threads.rows.length === 0) {
+      return zMailSyncWritebackPendingView.parse({ items: [] });
+    }
+
+    const items: MailSyncWritebackPendingView['items'] = [];
+    for (const t of threads.rows) {
+      let msgQuery = ctx.trx
+        .selectFrom('ludy_mail.message as m')
+        .innerJoin('ludy_mail.folder as f', (join) =>
+          join
+            .onRef('f.org_id', '=', 'm.org_id')
+            .onRef('f.mailbox_id', '=', 'm.mailbox_id')
+            .onRef('f.id', '=', 'm.folder_id'),
+        )
+        .select([
+          'm.id',
+          'm.folder_id',
+          'f.kind as folder_kind',
+          'f.provider_folder_id',
+          'f.imap_uidvalidity',
+          'm.provider_message_id',
+          'm.provider_uid',
+          'm.rfc_message_id',
+          'm.created_at',
+        ])
+        .where('m.org_id', '=', ctx.orgId)
+        .where('m.mailbox_id', '=', input.mailboxId)
+        .where('m.thread_id', '=', t.id)
+        .where('m.status', 'in', ['received', 'sent'])
+        .where(NOT_DETACHED_TOMBSTONE_M);
+
+      if (t.writeback_cursor_at !== null && t.writeback_cursor_id !== null) {
+        msgQuery = msgQuery.where(
+          sql<boolean>`(m.created_at, m.id) > (${t.writeback_cursor_at}::timestamptz, ${t.writeback_cursor_id}::uuid)`,
+        );
+      }
+
+      const msgRows = await msgQuery
+        .orderBy('m.created_at', 'asc')
+        .orderBy('m.id', 'asc')
+        .limit(WRITEBACK_MAX_MESSAGES_PER_THREAD + 1)
+        .execute();
+
+      const hasMoreMessages = msgRows.length > WRITEBACK_MAX_MESSAGES_PER_THREAD;
+      const pageRows = hasMoreMessages ? msgRows.slice(0, WRITEBACK_MAX_MESSAGES_PER_THREAD) : msgRows;
+      const lastPageRow = hasMoreMessages ? pageRows[pageRows.length - 1] : undefined;
+      const nextMessageCursor = lastPageRow
+        ? { createdAt: lastPageRow.created_at.toISOString(), id: lastPageRow.id }
+        : null;
+
+      // Load IMAP duplicate UID aliases for messages in this thread so read/flag writebacks
+      // update duplicate copies too and non-CONDSTORE sweeps never re-enable stale flags.
+      const uidPairs = pageRows
+        .filter((m) => m.provider_uid != null)
+        .map((m) => ({ folderId: m.folder_id, uid: String(m.provider_uid) }));
+      const dupMap = new Map<string, Array<{ providerFolderId: string; uid: number; expectedUidvalidity: number | null }>>();
+      if (uidPairs.length > 0 && (t.pending_read !== null || t.pending_flag !== null)) {
+        const dupRows = await sql<{
+          kept_folder_id: string;
+          kept_uid: string;
+          provider_folder_id: string;
+          duplicate_uid: string;
+          imap_uidvalidity: string | null;
+        }>`
+          SELECT d.kept_folder_id,
+                 d.kept_uid::text AS kept_uid,
+                 df.provider_folder_id,
+                 d.duplicate_uid::text AS duplicate_uid,
+                 df.imap_uidvalidity::text AS imap_uidvalidity
+          FROM ludy_mail.imap_duplicate_uid d
+          JOIN ROWS FROM (
+            pg_catalog.unnest(${uidPairs.map((p) => p.folderId)}::uuid[]),
+            pg_catalog.unnest(${uidPairs.map((p) => p.uid)}::bigint[])
+          ) AS k(folder_id, uid)
+            ON d.kept_folder_id = k.folder_id
+           AND d.kept_uid = k.uid
+          JOIN ludy_mail.folder df
+            ON df.org_id = d.org_id
+           AND df.mailbox_id = d.mailbox_id
+           AND df.id = d.folder_id
+          WHERE d.org_id = ${ctx.orgId}::uuid
+            AND d.mailbox_id = ${input.mailboxId}::uuid`.execute(ctx.trx);
+        for (const dup of dupRows.rows) {
+          const dupUid = Number(dup.duplicate_uid);
+          if (!Number.isSafeInteger(dupUid) || dupUid <= 0) continue;
+          const dupUv = dup.imap_uidvalidity != null ? Number(dup.imap_uidvalidity) : null;
+          const key = `${dup.kept_folder_id}:${dup.kept_uid}`;
+          const list = dupMap.get(key) ?? [];
+          if (list.length < 20) {
+            list.push({
+              providerFolderId: dup.provider_folder_id,
+              uid: dupUid,
+              expectedUidvalidity: dupUv !== null && Number.isSafeInteger(dupUv) ? dupUv : null,
+            });
+            dupMap.set(key, list);
+          }
+        }
+      }
+
+      const messages: MailSyncWritebackPendingView['items'][number]['messages'] = [];
+      for (const m of pageRows) {
+        const parsedUid = m.provider_uid != null ? Number(m.provider_uid) : null;
+        const safeUid = parsedUid !== null && Number.isSafeInteger(parsedUid) && parsedUid > 0 ? parsedUid : null;
+        if (m.provider_message_id === null && safeUid === null) continue;
+        const parsedUv = m.imap_uidvalidity != null ? Number(m.imap_uidvalidity) : null;
+        const eligibleForMove = t.pending_move_at === null || m.created_at <= t.pending_move_at;
+        const eligibleForRead = t.pending_read_at === null || m.created_at <= t.pending_read_at;
+        messages.push({
+          messageId: m.id,
+          folderId: m.folder_id,
+          folderKind: m.folder_kind as MailFolderKind,
+          providerFolderId: m.provider_folder_id,
+          providerMessageId: m.provider_message_id,
+          providerUid: safeUid,
+          expectedUidvalidity: parsedUv !== null && Number.isSafeInteger(parsedUv) ? parsedUv : null,
+          rfcMessageId: m.rfc_message_id ?? null,
+          eligibleForMove,
+          eligibleForRead,
+          duplicateUids: safeUid !== null ? (dupMap.get(`${m.folder_id}:${safeUid}`) ?? []) : [],
+        });
+      }
+
+      items.push({
+        threadId: t.id,
+        writebackGen: Number(t.writeback_gen),
+        providerThreadId: t.provider_thread_id,
+        pendingMoveFolderId: t.pending_move_folder_id,
+        pendingMoveGen: t.pending_move_gen != null ? Number(t.pending_move_gen) : null,
+        targetFolderKind: (t.target_folder_kind as MailFolderKind | null) ?? null,
+        targetProviderFolderId: t.target_provider_folder_id,
+        targetFolderMissing: t.pending_move_folder_id !== null && t.target_provider_folder_id === null,
+        removeProviderFolderIds: (t.pending_move_remove_labels ?? []).slice(0, 50),
+        pendingRead: t.pending_read,
+        pendingReadGen: t.pending_read_gen != null ? Number(t.pending_read_gen) : null,
+        pendingFlag: t.pending_flag,
+        pendingFlagGen: t.pending_flag_gen != null ? Number(t.pending_flag_gen) : null,
+        attempts: t.writeback_attempts,
+        hasMoreMessages,
+        nextMessageCursor,
+        messages,
+      });
+    }
+
+    return zMailSyncWritebackPendingView.parse({ items });
+  },
+});
+
+export const mailSyncWritebackAck = defineCommand({
+  name: 'mail.sync.writeback_ack',
+  input: zMailSyncWritebackAckInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<MailSyncWritebackAckResult> => {
+    requireSystemMailActor(ctx);
+
+    if (input.refreshedCredential) {
+      const tokenExpiresAt = input.refreshedCredential.tokenExpiresAt
+        ? new Date(input.refreshedCredential.tokenExpiresAt)
+        : null;
+      await sql`
+        SELECT ludy_mail.mailbox_credential_put(
+          ${input.mailboxId}::uuid,
+          ${input.refreshedCredential.keyId}::text,
+          pg_catalog.decode(${input.refreshedCredential.envelope}, 'base64'),
+          ${tokenExpiresAt}::timestamptz
+        )`.execute(ctx.trx);
+    }
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .select([
+        'id',
+        'provider_thread_id',
+        'writeback_gen',
+        'pending_move_folder_id',
+        'pending_move_gen',
+        'pending_read',
+        'pending_read_gen',
+        'pending_flag',
+        'pending_flag_gen',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('id', '=', input.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!thread) {
+      return zMailSyncWritebackAckResult.parse({
+        mailboxId: input.mailboxId,
+        threadId: input.threadId,
+        clearedMove: false,
+        clearedRead: false,
+        clearedFlag: false,
+        updatedMessages: 0,
+      });
+    }
+
+    const moveMatches =
+      input.appliedMoveGen != null &&
+      thread.pending_move_gen != null &&
+      Number(thread.pending_move_gen) === input.appliedMoveGen;
+    const readMatches =
+      input.appliedReadGen != null &&
+      thread.pending_read_gen != null &&
+      Number(thread.pending_read_gen) === input.appliedReadGen;
+    const flagMatches =
+      input.appliedFlagGen != null &&
+      thread.pending_flag_gen != null &&
+      Number(thread.pending_flag_gen) === input.appliedFlagGen;
+
+    let updatedMessages = 0;
+    let threadProviderId = thread.provider_thread_id;
+    // Always persist provider-confirmed message folder/ID/UID changes even if a newer user move superseded
+    // appliedMoveGen, so the follow-up move uses the provider's current message ID and folder (#13642).
+    if (input.movedFolderId && input.movedMessages.length > 0) {
+      const targetFolder = await ctx.trx
+        .selectFrom('ludy_mail.folder')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', input.mailboxId)
+        .where('id', '=', input.movedFolderId)
+        .executeTakeFirst();
+
+      if (targetFolder) {
+        for (const moved of input.movedMessages) {
+          const existing = await ctx.trx
+            .selectFrom('ludy_mail.message')
+            .select(['id', 'folder_id', 'provider_message_id', 'provider_uid', 'rfc_message_id', 'from_address'])
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', input.mailboxId)
+            .where('thread_id', '=', input.threadId)
+            .where('id', '=', moved.messageId)
+            .executeTakeFirst();
+          if (!existing) continue;
+
+          // Never pair a stale IMAP source UID with a different folder's UIDVALIDITY (#13642).
+          if (
+            existing.provider_uid != null &&
+            existing.folder_id !== targetFolder.id &&
+            (moved.providerUid === undefined || moved.providerUid === null)
+          ) {
+            continue;
+          }
+
+          const patch: {
+            folder_id: string;
+            provider_message_id?: string;
+            provider_uid?: string | null;
+            updated_at: Date;
+          } = {
+            folder_id: targetFolder.id,
+            updated_at: ctx.now,
+          };
+
+          if (moved.providerMessageId !== undefined && moved.providerMessageId !== existing.provider_message_id) {
+            const conflict = await ctx.trx
+              .selectFrom('ludy_mail.message')
+              .select('id')
+              .where('org_id', '=', ctx.orgId)
+              .where('mailbox_id', '=', input.mailboxId)
+              .where('provider_message_id', '=', moved.providerMessageId)
+              .where('id', '<>', existing.id)
+              .executeTakeFirst();
+            if (!conflict) {
+              patch.provider_message_id = moved.providerMessageId;
+            }
+          }
+
+          if (moved.providerUid !== undefined) {
+            if (moved.providerUid === null) {
+              patch.provider_uid = null;
+            } else {
+              const nextUidStr = String(moved.providerUid);
+              const conflict = await ctx.trx
+                .selectFrom('ludy_mail.message')
+                .select('id')
+                .where('org_id', '=', ctx.orgId)
+                .where('mailbox_id', '=', input.mailboxId)
+                .where('folder_id', '=', targetFolder.id)
+                .where('provider_uid', '=', nextUidStr)
+                .where('id', '<>', existing.id)
+                .executeTakeFirst();
+              // Another worker's sync already imported the moved message at the destination UID:
+              // skip mutating this row to avoid creating a NULL-UID duplicate; next sync reconciles (#13642).
+              if (conflict) continue;
+              patch.provider_uid = nextUidStr;
+            }
+          }
+
+          await ctx.trx
+            .updateTable('ludy_mail.message')
+            .set(patch)
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existing.id)
+            .execute();
+
+          // Rekey single-root IMAP threads when the root message moves so the next folder sync keeps
+          // the moved message attached to the same thread (preserving CRM/task links and AI data) (#13642).
+          if (
+            patch.provider_message_id &&
+            existing.provider_message_id &&
+            threadProviderId.startsWith('imap:') &&
+            threadProviderId === existing.provider_message_id
+          ) {
+            const nextThreadKey =
+              existing.rfc_message_id && existing.from_address
+                ? imapMovedThreadKey(existing.rfc_message_id, existing.from_address)
+                : patch.provider_message_id.slice(0, 256);
+            if (nextThreadKey !== threadProviderId) {
+              const rekeyed = await sql<{ id: string }>`
+                UPDATE ludy_mail.thread t
+                SET provider_thread_id = ${nextThreadKey},
+                    updated_at = ${ctx.now}
+                WHERE t.org_id = ${ctx.orgId}::uuid
+                  AND t.mailbox_id = ${input.mailboxId}::uuid
+                  AND t.id = ${input.threadId}::uuid
+                  AND t.provider_thread_id = ${threadProviderId}
+                  AND NOT EXISTS (
+                    SELECT 1 FROM ludy_mail.thread t2
+                    WHERE t2.org_id = t.org_id
+                      AND t2.mailbox_id = t.mailbox_id
+                      AND t2.provider_thread_id = ${nextThreadKey}
+                  )
+                RETURNING t.id`.execute(ctx.trx);
+              if (rekeyed.rows.length > 0) {
+                threadProviderId = nextThreadKey;
+              }
+            }
+          }
+
+          if (
+            existing.provider_uid != null &&
+            patch.provider_uid != null &&
+            (existing.folder_id !== targetFolder.id || existing.provider_uid !== patch.provider_uid)
+          ) {
+            await ctx.trx
+              .deleteFrom('ludy_mail.imap_duplicate_uid')
+              .where('org_id', '=', ctx.orgId)
+              .where('mailbox_id', '=', input.mailboxId)
+              .where('folder_id', '=', targetFolder.id)
+              .where('duplicate_uid', '=', patch.provider_uid)
+              .execute();
+            await ctx.trx
+              .updateTable('ludy_mail.imap_duplicate_uid')
+              .set({
+                kept_folder_id: targetFolder.id,
+                kept_uid: patch.provider_uid,
+                updated_at: ctx.now,
+              })
+              .where('org_id', '=', ctx.orgId)
+              .where('mailbox_id', '=', input.mailboxId)
+              .where('kept_folder_id', '=', existing.folder_id)
+              .where('kept_uid', '=', existing.provider_uid)
+              .execute();
+          }
+
+          updatedMessages += 1;
+        }
+      }
+    }
+
+    const nextPendingMove = moveMatches ? null : thread.pending_move_folder_id;
+    const nextPendingRead = readMatches ? null : thread.pending_read;
+    const nextPendingFlag = flagMatches ? null : thread.pending_flag;
+    const allCleared = nextPendingMove === null && nextPendingRead === null && nextPendingFlag === null;
+
+    const genStillCurrent =
+      input.expectedWritebackGen == null || Number(thread.writeback_gen) === input.expectedWritebackGen;
+    const nextCursorPatch =
+      genStillCurrent && input.nextMessageCursor !== undefined
+        ? {
+            writeback_cursor_at: input.nextMessageCursor ? new Date(input.nextMessageCursor.createdAt) : null,
+            writeback_cursor_id: input.nextMessageCursor ? input.nextMessageCursor.id : null,
+          }
+        : {};
+
+    if (moveMatches || readMatches || flagMatches) {
+      await ctx.trx
+        .updateTable('ludy_mail.thread')
+        .set({
+          ...(moveMatches
+            ? {
+                pending_move_folder_id: null,
+                pending_move_gen: null,
+                pending_move_at: null,
+                pending_move_remove_labels: [],
+              }
+            : {}),
+          ...(readMatches ? { pending_read: null, pending_read_gen: null, pending_read_at: null } : {}),
+          ...(flagMatches ? { pending_flag: null, pending_flag_gen: null } : {}),
+          ...nextCursorPatch,
+          ...(genStillCurrent ? { writeback_lease_until: null } : {}),
+          ...(allCleared
+            ? {
+                writeback_cursor_at: null,
+                writeback_cursor_id: null,
+                writeback_attempts: 0,
+                writeback_next_attempt_at: null,
+                writeback_last_error: null,
+              }
+            : {}),
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.threadId)
+        .execute();
+    } else if (genStillCurrent) {
+      await ctx.trx
+        .updateTable('ludy_mail.thread')
+        .set({
+          ...nextCursorPatch,
+          writeback_lease_until: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.threadId)
+        .execute();
+    }
+
+    return zMailSyncWritebackAckResult.parse({
+      mailboxId: input.mailboxId,
+      threadId: input.threadId,
+      clearedMove: moveMatches,
+      clearedRead: readMatches,
+      clearedFlag: flagMatches,
+      updatedMessages,
+    });
+  },
+});
+
+export const mailSyncWritebackFail = defineCommand({
+  name: 'mail.sync.writeback_fail',
+  input: zMailSyncWritebackFailInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<MailSyncWritebackFailResult> => {
+    requireSystemMailActor(ctx);
+
+    if (input.refreshedCredential) {
+      const tokenExpiresAt = input.refreshedCredential.tokenExpiresAt
+        ? new Date(input.refreshedCredential.tokenExpiresAt)
+        : null;
+      await sql`
+        SELECT ludy_mail.mailbox_credential_put(
+          ${input.mailboxId}::uuid,
+          ${input.refreshedCredential.keyId}::text,
+          pg_catalog.decode(${input.refreshedCredential.envelope}, 'base64'),
+          ${tokenExpiresAt}::timestamptz
+        )`.execute(ctx.trx);
+    }
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .select([
+        'id',
+        'writeback_gen',
+        'pending_move_folder_id',
+        'pending_move_gen',
+        'pending_read',
+        'pending_read_gen',
+        'pending_flag',
+        'pending_flag_gen',
+        'writeback_attempts',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('id', '=', input.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!thread) {
+      return zMailSyncWritebackFailResult.parse({
+        mailboxId: input.mailboxId,
+        threadId: input.threadId,
+        attempts: 0,
+        gaveUp: false,
+        nextAttemptAt: null,
+      });
+    }
+
+    const attempts = thread.writeback_attempts + 1;
+    const errorCode = sanitizeWritebackErrorCode(input.errorCode);
+    const giveUp = input.permanent === true || attempts >= MAX_WRITEBACK_ATTEMPTS;
+
+    const clearMove =
+      giveUp &&
+      input.appliedMoveGen != null &&
+      thread.pending_move_gen != null &&
+      Number(thread.pending_move_gen) === input.appliedMoveGen;
+    const clearRead =
+      giveUp &&
+      input.appliedReadGen != null &&
+      thread.pending_read_gen != null &&
+      Number(thread.pending_read_gen) === input.appliedReadGen;
+    const clearFlag =
+      giveUp &&
+      input.appliedFlagGen != null &&
+      thread.pending_flag_gen != null &&
+      Number(thread.pending_flag_gen) === input.appliedFlagGen;
+
+    const stillPending =
+      (clearMove ? null : thread.pending_move_folder_id) !== null ||
+      (clearRead ? null : thread.pending_read) !== null ||
+      (clearFlag ? null : thread.pending_flag) !== null;
+
+    const clearedAny = clearMove || clearRead || clearFlag;
+    const nextAttempts = (giveUp && !stillPending) || clearedAny ? 0 : attempts;
+    const backoffSeconds = Math.min(30 * 2 ** Math.min(attempts - 1, 10), 3600);
+    const nextAttemptAt =
+      stillPending && !giveUp
+        ? new Date(ctx.now.getTime() + backoffSeconds * 1000)
+        : stillPending
+          ? new Date(ctx.now.getTime() + (clearedAny ? 60_000 : backoffSeconds * 1000))
+          : null;
+
+    await ctx.trx
+      .updateTable('ludy_mail.thread')
+      .set({
+        ...(clearMove
+          ? {
+              pending_move_folder_id: null,
+              pending_move_gen: null,
+              pending_move_at: null,
+              pending_move_remove_labels: [],
+            }
+          : {}),
+        ...(clearRead ? { pending_read: null, pending_read_gen: null, pending_read_at: null } : {}),
+        ...(clearFlag ? { pending_flag: null, pending_flag_gen: null } : {}),
+        writeback_lease_until: null,
+        writeback_attempts: nextAttempts,
+        writeback_next_attempt_at: nextAttemptAt,
+        writeback_last_error: errorCode,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.threadId)
+      .execute();
+
+    return zMailSyncWritebackFailResult.parse({
+      mailboxId: input.mailboxId,
+      threadId: input.threadId,
+      attempts: nextAttempts,
+      gaveUp: giveUp,
+      nextAttemptAt: nextAttemptAt ? nextAttemptAt.toISOString() : null,
+    });
+  },
+});
+
 export const syncQueries = [mailSyncImapState, mailSyncOutlookState] as const;
-export const syncCommands = [mailMailboxSyncNow, mailSyncApply] as const;
+export const syncCommands = [
+  mailMailboxSyncNow,
+  mailSyncApply,
+  mailSyncWritebackClaim,
+  mailSyncWritebackAck,
+  mailSyncWritebackFail,
+] as const;

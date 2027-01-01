@@ -66,6 +66,7 @@ export interface LoyaltyCampaignFacts {
   tierLabels: readonly string[];
   minLtv: string | null;
   repeatBuyer: boolean | null;
+  matchMode?: 'all' | 'any';
   currency: string;
   sellerName: string;
 }
@@ -282,27 +283,49 @@ export function composeLoyaltyCampaign(
   words: LoyaltyCampaignWords,
 ): { subject: string; preheader: string; body: string } {
   const hasTierLabels = facts.tierLabels.length > 0;
+  const hasMinLtv = Boolean(facts.minLtv);
+  const hasRepeatBuyer = facts.repeatBuyer !== null;
+  const activeConditionCount = Number(hasTierLabels) + Number(hasMinLtv) + Number(hasRepeatBuyer);
+  const isOrSegment = facts.matchMode === 'any' && activeConditionCount > 1;
   const tierSummary = facts.tierLabels.join(', ');
   const lines: string[] = [words.lead, ''];
   if (facts.locale === 'en') {
-    const audienceLine = hasTierLabels
-      ? `Dedicated to: ${tierSummary} members of ${facts.sellerName}`
-      : facts.repeatBuyer === true
-        ? `Dedicated to: Repeat buyers of ${facts.sellerName}`
-        : `Dedicated to: Selected customers of ${facts.sellerName}`;
-    lines.push(audienceLine);
-    if (facts.minLtv) {
-      lines.push(`Minimum spend threshold: ${formatLoyaltyAmount(facts.minLtv, facts.currency, 'en')}`);
+    if (isOrSegment) {
+      const parts: string[] = [];
+      if (hasTierLabels) parts.push(`${tierSummary} tier`);
+      if (facts.minLtv) parts.push(`minimum spend ${formatLoyaltyAmount(facts.minLtv, facts.currency, 'en')}`);
+      if (facts.repeatBuyer === true) parts.push('repeat buyers');
+      else if (facts.repeatBuyer === false) parts.push('non-repeat buyers');
+      lines.push(`Dedicated to: Customers matching any of (${parts.join(' or ')}) at ${facts.sellerName}`);
+    } else {
+      const audienceLine = hasTierLabels
+        ? `Dedicated to: ${tierSummary} members of ${facts.sellerName}`
+        : facts.repeatBuyer === true
+          ? `Dedicated to: Repeat buyers of ${facts.sellerName}`
+          : `Dedicated to: Selected customers of ${facts.sellerName}`;
+      lines.push(audienceLine);
+      if (facts.minLtv) {
+        lines.push(`Minimum spend threshold: ${formatLoyaltyAmount(facts.minLtv, facts.currency, 'en')}`);
+      }
     }
   } else {
-    const audienceLine = hasTierLabels
-      ? `Dành riêng cho: Khách hàng hạng ${tierSummary} của ${facts.sellerName}`
-      : facts.repeatBuyer === true
-        ? `Dành riêng cho: Khách hàng mua lại của ${facts.sellerName}`
-        : `Dành riêng cho: Khách hàng thuộc phân khúc đã chọn của ${facts.sellerName}`;
-    lines.push(audienceLine);
-    if (facts.minLtv) {
-      lines.push(`Mức chi tiêu từ: ${formatLoyaltyAmount(facts.minLtv, facts.currency, 'vi')}`);
+    if (isOrSegment) {
+      const parts: string[] = [];
+      if (hasTierLabels) parts.push(`hạng ${tierSummary}`);
+      if (facts.minLtv) parts.push(`chi tiêu từ ${formatLoyaltyAmount(facts.minLtv, facts.currency, 'vi')}`);
+      if (facts.repeatBuyer === true) parts.push('khách hàng mua lại');
+      else if (facts.repeatBuyer === false) parts.push('khách hàng chưa mua lại');
+      lines.push(`Dành riêng cho: Khách hàng đạt một trong các điều kiện (${parts.join(' hoặc ')}) của ${facts.sellerName}`);
+    } else {
+      const audienceLine = hasTierLabels
+        ? `Dành riêng cho: Khách hàng hạng ${tierSummary} của ${facts.sellerName}`
+        : facts.repeatBuyer === true
+          ? `Dành riêng cho: Khách hàng mua lại của ${facts.sellerName}`
+          : `Dành riêng cho: Khách hàng thuộc phân khúc đã chọn của ${facts.sellerName}`;
+      lines.push(audienceLine);
+      if (facts.minLtv) {
+        lines.push(`Mức chi tiêu từ: ${formatLoyaltyAmount(facts.minLtv, facts.currency, 'vi')}`);
+      }
     }
   }
   lines.push('', words.closing);

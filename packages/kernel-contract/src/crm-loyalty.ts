@@ -214,6 +214,7 @@ export const zLoyaltyCampaignSuggestInput = z.strictObject({
   loyaltyTiers: z.array(zLoyaltyTierCode).min(1).max(LOYALTY_TIERS_MAX).optional(),
   minLtv: zLoyaltyAmount.optional(),
   repeatBuyer: z.boolean().optional(),
+  matchMode: z.enum(['all', 'any']).optional(),
   locale: z.enum(['vi', 'en']).optional(),
 });
 export type LoyaltyCampaignSuggestInput = z.infer<typeof zLoyaltyCampaignSuggestInput>;

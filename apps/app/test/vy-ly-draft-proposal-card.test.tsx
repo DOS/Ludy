@@ -524,3 +524,299 @@ describe('VyLyDraftProposalCard working capital & inventory health (#14273)', ()
     expect(mismatchDioHtml).not.toContain('19d');
   });
 });
+
+type TaxFilingDraft = Extract<InboxVyLyDraftPreview, { draftType: 'tax_filing_and_purchase_reconcile_pack' }>;
+
+function makeTaxFilingDraft(overrides: Partial<TaxFilingDraft> = {}): TaxFilingDraft {
+  return {
+    draftType: 'tax_filing_and_purchase_reconcile_pack',
+    legalEntityId: '22222222-2222-4222-8222-222222222222',
+    dispatchKey: 'tax-filing-pack-01',
+    period: '2026-Q4',
+    citQuarter: '2026-Q4',
+    asOfDate: '2026-12-31',
+    currency: 'VND',
+    localizationPack: 'vn',
+    regime: 'tt133',
+    vnTaxScanSkipped: false,
+    missingInvoices: {
+      skippedReason: null,
+      periodsScanned: 4,
+      periodsSkippedTooLarge: 0,
+      listDoneCount: 2,
+      missingCount: 3,
+      missingTotal: '11000000',
+      missingTotalUnknownCount: 1,
+    },
+    citEstimate: {
+      skippedReason: null,
+      quarterEnded: true,
+      profitYtd: '50000000',
+      profitQuarter: '20000000',
+      ratePercent: '20',
+      estimateYtd: '10000000',
+      estimateQuarter: '4000000',
+      booked3334YearCredit: '2000000',
+      booked3334Balance: '2000000',
+      priorYearTrueUps: '0',
+      toBook: '8000000',
+    },
+    fct: {
+      skippedReason: null,
+      draftCount: 1,
+      postedCount: 1,
+      voidedCount: 0,
+      assessedTaxTotal: '1500000',
+      assessedCitTotal: '750000',
+      assessedVatTotal: '750000',
+      unassessedCandidateCount: 2,
+      unassessedCandidateTotal: '25000000',
+      filingStatus: 'not_filed',
+    },
+    receipts: {
+      storedKindCount: 2,
+      totalKindCount: 7,
+      statuses: [
+        { returnKind: 'vat_01_gtgt', basisPeriod: '2026-Q4', status: 'receipt_stored', receiptCount: 1, latestSubmittedOn: '2027-01-20' },
+        { returnKind: 'vat_01_cnkd', basisPeriod: '2026-Q4', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+        { returnKind: 'pit_05_kk', basisPeriod: '2026-Q4', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+        { returnKind: 'pit_05_qtt', basisPeriod: '2026', status: 'receipt_stored', receiptCount: 1, latestSubmittedOn: '2027-03-15' },
+        { returnKind: 'cit_03_tndn', basisPeriod: '2026', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+        { returnKind: 'fs_annual', basisPeriod: '2026', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+        { returnKind: 'fct_01_ntnn', basisPeriod: '2026-Q4', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+      ],
+    },
+    reviewBrief: null,
+    totalAmount: '45500000',
+    itemCount: 7,
+    taintedAiInput: false,
+    ...overrides,
+  };
+}
+
+describe('VyLyDraftProposalCard tax filing & purchase reconcile (#14299)', () => {
+  it('renders missing portal invoices, CIT estimate vs TK 3334, FCT exposure, and all 7 return_kind receipt statuses in VI and EN', () => {
+    const viHtml = renderCard('vi', makeTaxFilingDraft());
+    expect(viHtml).toContain('vy-ly-tax-filing-section');
+    expect(viHtml).toContain('2026-Q4');
+    expect(viHtml).toContain('GTGT 01/GTGT');
+    expect(viHtml).toContain('Hộ kinh doanh 01/CNKD');
+    expect(viHtml).toContain('Thuế nhà thầu 01/NTNN');
+    expect(viHtml).toContain('Đã lưu biên nhận');
+    expect(viHtml).toContain('/$slug/portal-invoices');
+    expect(viHtml).toContain('/$slug/accounting/fct');
+    expect(viHtml).toContain('/$slug/accounting/tax-calendar');
+    expect(viHtml).not.toContain('\u2014');
+    expect(viHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const enHtml = renderCard('en', makeTaxFilingDraft());
+    expect(enHtml).toContain('Missing portal purchase invoices (2026-Q4)');
+    expect(enHtml).toContain('Receipt stored');
+    expect(enHtml).toContain('FCT 01/NTNN');
+    expect(enHtml).not.toContain('\u2014');
+    expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const householdHtml = renderCard(
+      'vi',
+      makeTaxFilingDraft({
+        citEstimate: {
+          skippedReason: 'household',
+          quarterEnded: null,
+          profitYtd: null,
+          profitQuarter: null,
+          ratePercent: null,
+          estimateYtd: null,
+          estimateQuarter: null,
+          booked3334YearCredit: null,
+          booked3334Balance: null,
+          priorYearTrueUps: null,
+          toBook: null,
+        },
+      }),
+    );
+    expect(householdHtml).toContain('Bỏ qua (hộ kinh doanh)');
+  });
+});
+
+type CloseIntelDraft = Extract<InboxVyLyDraftPreview, { draftType: 'close_intelligence_and_cap_guard_pack' }>;
+
+function makeCloseIntelDraft(overrides: Partial<CloseIntelDraft> = {}): CloseIntelDraft {
+  return {
+    draftType: 'close_intelligence_and_cap_guard_pack',
+    legalEntityId: '22222222-2222-4222-8222-222222222222',
+    dispatchKey: 'ci-pack-0001',
+    month: '2026-11',
+    asOfDate: '2026-11-30',
+    currency: 'VND',
+    localizationPack: 'vn',
+    regime: 'tt99',
+    varianceMemo: {
+      status: 'ok',
+      hasData: true,
+      skippedReason: null,
+      materialCount: 1,
+      moderateCount: 1,
+      alignedCount: 2,
+      zeroBaselineCount: 0,
+      missingSourceCount: 0,
+      totalCount: 4,
+      maxAbsDeltaAmount: '12000000',
+      flaggedItems: [
+        {
+          lineKey: 'vat_output',
+          category: 'vat_output',
+          materiality: 'material',
+          sourceStatus: 'compared',
+          taxOrBaselineAmount: '10000000',
+          glOrCurrentAmount: '22000000',
+          deltaAmount: '12000000',
+          deltaPct: '120',
+        },
+        {
+          lineKey: 'mom_revenue',
+          category: 'flux_mom',
+          materiality: 'material',
+          sourceStatus: 'compared',
+          taxOrBaselineAmount: '80000000',
+          glOrCurrentAmount: '100000000',
+          deltaAmount: '20000000',
+          deltaPct: '25',
+        },
+        {
+          lineKey: 'mom_expense',
+          category: 'flux_mom',
+          materiality: 'moderate',
+          sourceStatus: 'compared',
+          taxOrBaselineAmount: '55000000',
+          glOrCurrentAmount: '60000000',
+          deltaAmount: '5000000',
+          deltaPct: '9.09',
+        },
+      ],
+    },
+    cashflowTaxTrends: {
+      status: 'ok',
+      hasData: true,
+      lookbackMonths: 6,
+      windowStartPeriod: '2026-06',
+      windowEndPeriod: '2026-11',
+      periodsInWindow: 6,
+      periodsWithData: 3,
+      highCount: 1,
+      mediumCount: 0,
+      lowCount: 1,
+      totalAlertCount: 2,
+      maxNegativeNetStreak: 2,
+      currentNegativeNetStreak: 1,
+      latestEndingCash: '50000000',
+      totalNetCashflow: '-15000000',
+      totalVatPayable: '10000000',
+      latestDsoDays: '45.2',
+      latestDpoDays: '30.5',
+      alertCodes: ['NEGATIVE_ENDING_CASH'],
+    },
+    closeSummary: {
+      dataCompleteness: 'partial',
+      skippedReason: null,
+      revenueTotal: '100000000',
+      otherIncomeTotal: '0',
+      cogsOrExpenseTotal: '60000000',
+      interimProfitLoss: '40000000',
+      vatPayable: '5000000',
+      vatCreditCarriedForward: '0',
+      pitPayable: '0',
+      citPayable: '8000000',
+      fctPayable: '0',
+      totalTaxPayable: '13000000',
+      periodLocked: false,
+      riskBand: 'needs_review',
+      hardBlockers: 0,
+      highCount: 0,
+      mediumCount: 1,
+      filingStatus: 'not_filed',
+      missingSourceCount: 1,
+      internalWarningCount: 1,
+      draftSha256: 'b'.repeat(64),
+    },
+    capitalizationGuard: {
+      totalCandidates: 1,
+      tscdCount: 1,
+      prepaidCount: 0,
+      totalAtRisk: '45000000',
+      tscdExposure: '45000000',
+      prepaidExposure: '0',
+      tscdThreshold: '30000000',
+      prepaidMinThreshold: '10000000',
+      truncated: false,
+    },
+    tbRollForward: {
+      trackedAccountCount: 7,
+      completeCount: 0,
+      carriedForwardCount: 0,
+      needsEvidenceCount: 1,
+      needsNewEvidenceCount: 0,
+      partialSettlementCheckCount: 0,
+      settledCount: 0,
+      noBalanceCount: 6,
+      attentionRequiredCount: 1,
+      totalEvidenceCount: 0,
+      anyTruncated: false,
+      attentionAccounts: [
+        {
+          accountCode: '131',
+          displayAccountCode: '131',
+          folderStatus: 'needs_evidence',
+          balanceChange: 'new_balance',
+          currentClosingNet: '100000000',
+          deltaNet: '100000000',
+        },
+      ],
+    },
+    stockClose1381: {
+      balance1381: '2500000',
+      applies: true,
+    },
+    reviewBrief: null,
+    totalAmount: '59500000',
+    itemCount: 5,
+    taintedAiInput: false,
+    ...overrides,
+  };
+}
+
+describe('VyLyDraftProposalCard close intelligence & cap guard (#14335)', () => {
+  it('renders variance memo, trends, close summary, cap guard, TB roll-forward, and 1381 warning in VI and EN', () => {
+    const viHtml = renderCard('vi', makeCloseIntelDraft());
+    expect(viHtml).toContain('vy-ly-close-intel-section');
+    expect(viHtml).toContain('vy-ly-close-intel-1381-warning');
+    expect(viHtml).toContain('vy-ly-close-intel-flagged-items');
+    expect(viHtml).toContain('vy-ly-close-intel-alert-codes');
+    expect(viHtml).toContain('GTGT đầu ra');
+    expect(viHtml).toContain('Doanh thu thuần (MoM)');
+    expect(viHtml).toContain('Giá vốn &amp; chi phí (MoM)');
+    expect(viHtml).toContain('Số dư tiền cuối kỳ âm');
+    expect(viHtml).toContain('2026-11');
+    expect(viHtml).toContain('/$slug/accounting/month-end');
+    expect(viHtml).toContain('/$slug/fixed-assets');
+    expect(viHtml).toContain('/$slug/stock');
+    expect(viHtml).not.toContain('\u2014');
+    expect(viHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const enHtml = renderCard('en', makeCloseIntelDraft());
+    expect(enHtml).toContain('Circular 99 account 1381 shortage warning');
+    expect(enHtml).toContain('Output VAT');
+    expect(enHtml).toContain('Net revenue (MoM)');
+    expect(enHtml).toContain('COGS &amp; expenses (MoM)');
+    expect(enHtml).toContain('Negative ending cash');
+    expect(enHtml).toContain('Cashflow &amp; tax trends (6m)');
+    expect(enHtml).toContain('Executive close summary draft');
+    expect(enHtml).not.toContain('\u2014');
+    expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const no1381Html = renderCard(
+      'en',
+      makeCloseIntelDraft({ stockClose1381: { balance1381: '0', applies: false } }),
+    );
+    expect(no1381Html).not.toContain('vy-ly-close-intel-1381-warning');
+  });
+});

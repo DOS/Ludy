@@ -1758,7 +1758,9 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     );
     expect(readiness.supportedPacks).toContain('pit_annual_reconcile_pack');
     expect(readiness.supportedPacks).toContain('payroll_budget_and_dept_cost_pack');
-    expect(readiness.supportedPacks).toHaveLength(9);
+    expect(readiness.supportedPacks).toContain('contractors_and_recruiting_pipeline_pack');
+    expect(readiness.supportedPacks).toContain('offboarding_expenses_and_commission_pack');
+    expect(readiness.supportedPacks).toHaveLength(11);
 
     const taxYear = 2026;
     const month = `${taxYear}-12`;
@@ -3135,7 +3137,9 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       { actor: asUser(owner), orgId: safeOrg },
     );
     expect(readiness.supportedPacks).toContain('payroll_budget_and_dept_cost_pack');
-    expect(readiness.supportedPacks).toHaveLength(9);
+    expect(readiness.supportedPacks).toContain('contractors_and_recruiting_pipeline_pack');
+    expect(readiness.supportedPacks).toContain('offboarding_expenses_and_commission_pack');
+    expect(readiness.supportedPacks).toHaveLength(11);
 
     const safeRes = await rt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
@@ -4054,5 +4058,676 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(bmRes.pack.budgetDepartments).toHaveLength(2);
       expect(bmRes.pack.budgetDepartments.every((d) => d.suppressed)).toBe(true);
     }
+  });
+
+  it('runs contractors_and_recruiting_pipeline_pack (#10) with strict k-anonymity, complementary suppression, zero PII, RBAC, and global mode (#14300)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-ctv-rec',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const admin = await upsertIdentity(db, {
+      issuer: 'hr-vy-ctv-rec',
+      subject: `admin-${randomUUID()}`,
+      email: `admin-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const member = await upsertIdentity(db, {
+      issuer: 'hr-vy-ctv-rec',
+      subject: `member-${randomUUID()}`,
+      email: `member-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const otherOwner = await upsertIdentity(db, {
+      issuer: 'hr-vy-ctv-rec',
+      subject: `other-${randomUUID()}`,
+      email: `other-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy Pack10 Org');
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(otherOwner), 'Vy Pack10 Other Org');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const otherEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [otherOrgId],
+      )
+    ).rows[0]!.id;
+
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+      [orgId, admin, member],
+    );
+
+    const month = '2026-10';
+    const taxYear = 2026;
+    const contractorName1 = 'CTV Alpha Sample';
+    const contractorName2 = 'CTV Beta Sample';
+    const contractorName3 = 'CTV Gamma Sample';
+    const candidateName1 = 'Candidate Alpha Sample';
+    const candidateNote1 = 'Interview note sample XYZ';
+
+    const c1 = randomUUID();
+    const c2 = randomUUID();
+    const c3 = randomUUID();
+    const cErased = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor
+         (org_id, id, legal_entity_id, display_name, residency_status, has_tax_code, tax_code_sealed, status, ended_on, erased_at, created_by)
+       VALUES
+         ($1, $2, $6, $7, 'resident', true, 'ludy:s1:fake-tax-1', 'active', NULL, NULL, $10),
+         ($1, $3, $6, $8, 'resident', true, 'ludy:s1:fake-tax-2', 'active', NULL, NULL, $10),
+         ($1, $4, $6, $9, 'resident', false, NULL, 'active', NULL, NULL, $10),
+         ($1, $5, $6, 'Erased CTV', 'resident', false, NULL, 'ended', '2010-01-01'::date, pg_catalog.now(), $10)`,
+      [orgId, c1, c2, c3, cErased, entityId, contractorName1, contractorName2, contractorName3, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_commitment
+         (org_id, id, contractor_id, tax_year, commitment_code, signed_on, estimated_annual_income_below_threshold, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, '08/CK-TNCN', '2026-01-10'::date, true, 'active', $5)`,
+      [orgId, randomUUID(), c1, taxYear, owner],
+    );
+
+    // Case 1: 1 solo draft payout (c1: 10M, pit 0) + 2 approved unpaid payouts (c2: 20M/2M, c3: 30M/3M)
+    // -> pending directly suppressed, totalUnpaid complementarily suppressed, approvedUnpaid visible!
+    const pDraft1 = randomUUID();
+    const pApp1 = randomUUID();
+    const pApp2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout
+         (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description, cost_function,
+          gross_amount, pit_rate, pit_amount, net_amount, status, approved_by, approved_at, payment_method, currency, localization_pack, created_by)
+       VALUES
+         ($1, $2, $5, $6, $9, '2026-10-05'::date, 'Alpha Draft', 'admin', 10000000, 0, 0, 10000000, 'draft', NULL, NULL, 'bank', 'VND', 'vn', $10),
+         ($1, $3, $5, $7, $9, '2026-10-06'::date, 'Beta Approved', 'admin', 20000000, 0.1, 2000000, 18000000, 'approved', $10, pg_catalog.now(), 'bank', 'VND', 'vn', $10),
+         ($1, $4, $5, $8, $9, '2026-10-07'::date, 'Gamma Approved', 'admin', 30000000, 0.1, 3000000, 27000000, 'approved', $10, pg_catalog.now(), 'bank', 'VND', 'vn', $10)`,
+      [orgId, pDraft1, pApp1, pApp2, entityId, c1, c2, c3, month, owner],
+    );
+
+    // Seed recruiting pipeline: 1 open role, 1 SLA-overdue screening, 1 overdue scorecard, 1 expiring offer, 1 solo hire (tth suppressed), 1 erased candidate
+    const openingId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_opening (org_id, id, legal_entity_id, title, status, created_by)
+       VALUES ($1, $2, $3, 'Secret Senior Dev Role', 'open', $4)`,
+      [orgId, openingId, entityId, owner],
+    );
+    const candStalled = randomUUID();
+    const candScorecard = randomUUID();
+    const candOffer = randomUUID();
+    const candHired = randomUUID();
+    const candErased = randomUUID();
+    const now = new Date();
+    const tenDaysAgo = new Date(now.getTime() - 10 * 86_400_000);
+    const fortyEightHoursAgo = new Date(now.getTime() - 48 * 3_600_000);
+    const fiftyHoursAgo = new Date(now.getTime() - 50 * 3_600_000);
+    const offerExpiryIso = addDaysIso(new Date(now.getTime() + 7 * 3_600_000).toISOString().slice(0, 10), 2);
+    const empId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES ($1, $2, $3, 'Hired Emp', 'active', $4)`,
+      [orgId, empId, entityId, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate
+         (org_id, id, legal_entity_id, opening_id, source, display_name, email, notes, stage, interview_starts_at, interview_ends_at, hired_employee_id, hired_at, erased_at, created_at, updated_at, created_by)
+       VALUES
+         ($1, $2, $7, $8, 'direct', $9, 'secret1@cand.test', $10, 'screening', NULL, NULL, NULL, NULL, NULL, $11, $11, $15),
+         ($1, $3, $7, $8, 'direct', 'Cand Scorecard', 'secret2@cand.test', NULL, 'interview', $12, $13, NULL, NULL, NULL, $11, $11, $15),
+         ($1, $4, $7, $8, 'direct', 'Cand Offer', 'secret3@cand.test', NULL, 'offer', NULL, NULL, NULL, NULL, NULL, $11, $11, $15),
+         ($1, $5, $7, $8, 'direct', 'Cand Hired', NULL, NULL, 'hired', NULL, NULL, $14, pg_catalog.now(), NULL, $11, pg_catalog.now(), $15),
+         ($1, $6, $7, $8, 'direct', 'Cand Erased', NULL, NULL, 'applied', NULL, NULL, NULL, NULL, pg_catalog.now(), $11, pg_catalog.now(), $15)`,
+      [orgId, candStalled, candScorecard, candOffer, candHired, candErased, entityId, openingId, candidateName1, candidateNote1, tenDaysAgo, fiftyHoursAgo, fortyEightHoursAgo, empId, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer
+         (org_id, id, legal_entity_id, candidate_id, opening_id, job_title, offered_base_wage, start_on, expires_on, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, $5, 'Secret Offer Title', 25000000, '2026-11-01'::date, $6::date, 'sent', $7)`,
+      [orgId, randomUUID(), entityId, candOffer, openingId, offerExpiryIso, owner],
+    );
+
+    const res1 = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'contractors_and_recruiting_pipeline_pack', month, stageTasks: true, language: 'vi' },
+      { actor: asUser(admin), orgId, idempotencyKey: `hr-vy-ctv-c1-${randomUUID().slice(0, 8)}` },
+    );
+    expect(res1.pack.kind).toBe('contractors_and_recruiting_pipeline_pack');
+    expect(res1.autoApproved).toBe(0);
+    expect(res1.autoTerminated).toBe(0);
+    expect(res1.outboundSendsCreated).toBe(0);
+    expect(res1.requiresHumanApproval).toBe(true);
+    expect(res1.stagedTaskIds).toHaveLength(1);
+    const json1 = JSON.stringify(res1);
+    for (const forbidden of [
+      contractorName1,
+      contractorName2,
+      contractorName3,
+      candidateName1,
+      candidateNote1,
+      'Secret Senior Dev Role',
+      'Secret Offer Title',
+      'secret1@cand.test',
+      '10000000',
+      '60000000',
+      '25000000',
+      c1,
+      candStalled,
+      candOffer,
+    ]) {
+      expect(json1).not.toContain(forbidden);
+    }
+
+    // Staged org-visible task must be strictly generic zero-count reminder.
+    const taskRow = (
+      await adminPool.query<{ title: string; description: string }>(
+        `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [orgId, res1.stagedTaskIds[0]],
+      )
+    ).rows[0]!;
+    expect(taskRow.title).not.toMatch(/\d/);
+    expect(taskRow.description).not.toMatch(/\d/);
+
+    if (res1.pack.kind === 'contractors_and_recruiting_pipeline_pack') {
+      expect(res1.pack.contractors.activeContractorsCount).toBe(3);
+      expect(res1.pack.contractors.missingTaxCodeCount).toBe(1);
+      expect(res1.pack.contractors.activeCommitment08Count).toBe(1);
+      expect(res1.pack.contractors.missingCommitment08Count).toBe(2);
+      expect(res1.pack.contractors.missingCommitment08WithUnpaidCount).toBe(2);
+      expect(res1.pack.contractors.erasedContractorsExcludedCount).toBe(1);
+      expect(res1.pack.contractors.qtt052.available).toBe(true);
+      expect(res1.pack.contractors.qtt052.contractorCount).toBe(2);
+      expect(res1.pack.contractors.qtt052.approvedOrPaidPayoutCount).toBe(2);
+      expect(res1.pack.contractors.payouts.pending.suppressed).toBe(true);
+      expect(res1.pack.contractors.payouts.pending.grossAmount).toBeNull();
+      expect(res1.pack.contractors.payouts.pending.pitAmount).toBeNull();
+      expect(res1.pack.contractors.payouts.pending.netAmount).toBeNull();
+      expect(res1.pack.contractors.payouts.approvedUnpaid.suppressed).toBe(false);
+      expect(res1.pack.contractors.payouts.approvedUnpaid.grossAmount).toBe('50000000');
+      expect(res1.pack.contractors.payouts.approvedUnpaid.pitAmount).toBe('5000000');
+      expect(res1.pack.contractors.payouts.approvedUnpaid.netAmount).toBe('45000000');
+      expect(res1.pack.contractors.payouts.totalUnpaid.suppressed).toBe(true);
+      expect(res1.pack.contractors.payouts.totalUnpaid.grossAmount).toBeNull();
+
+      expect(res1.pack.recruiting.openRolesCount).toBe(1);
+      expect(res1.pack.recruiting.slaOverdueStagesCount).toBeGreaterThanOrEqual(1);
+      expect(res1.pack.recruiting.overdueScorecardsCount).toBe(1);
+      expect(res1.pack.recruiting.expiringOffersCount).toBe(1);
+      expect(res1.pack.recruiting.erasedExcludedCount).toBe(1);
+      expect(res1.pack.recruiting.timeToHire.sampleSize).toBe(1);
+      expect(res1.pack.recruiting.timeToHire.suppressed).toBe(true);
+      expect(res1.pack.recruiting.timeToHire.avgDays).toBeNull();
+    }
+
+    // Verify payout statuses remained untouched (zero auto-payout / zero side effects).
+    const statusRows = (
+      await adminPool.query<{ id: string; status: string }>(
+        `SELECT id, status FROM ludy_hr.contractor_payout WHERE org_id = $1 ORDER BY id`,
+        [orgId],
+      )
+    ).rows;
+    expect(statusRows.find((r) => r.id === pDraft1)?.status).toBe('draft');
+    expect(statusRows.find((r) => r.id === pApp1)?.status).toBe('approved');
+    expect(statusRows.find((r) => r.id === pApp2)?.status).toBe('approved');
+
+    // Case 2: 2 draft contractors where ONLY c2 has pit > 0 -> pending & totalUnpaid MUST suppress!
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout
+         (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description, cost_function,
+          gross_amount, pit_rate, pit_amount, net_amount, status, payment_method, currency, localization_pack, created_by)
+       VALUES
+         ($1, $2, $3, $4, $5, '2026-10-08'::date, 'Beta Draft PIT', 'admin', 15000000, 0.1, 1500000, 13500000, 'draft', 'bank', 'VND', 'vn', $6)`,
+      [orgId, randomUUID(), entityId, c2, month, owner],
+    );
+    const res2 = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'contractors_and_recruiting_pipeline_pack', month },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-ctv-c2-${randomUUID().slice(0, 8)}` },
+    );
+    if (res2.pack.kind === 'contractors_and_recruiting_pipeline_pack') {
+      expect(res2.pack.contractors.payouts.pending.contractorCount).toBe(2);
+      expect(res2.pack.contractors.payouts.pending.suppressed).toBe(true);
+      expect(res2.pack.contractors.payouts.pending.pitAmount).toBeNull();
+      expect(res2.pack.contractors.payouts.totalUnpaid.suppressed).toBe(true);
+      expect(res2.pack.contractors.payouts.approvedUnpaid.suppressed).toBe(false);
+    }
+    expect(JSON.stringify(res2)).not.toContain('1500000');
+    expect(JSON.stringify(res2)).not.toContain('15000000');
+
+    // Case 3: Member blocked (403), MCP blocked (403), cross-org legal entity blocked (404).
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'contractors_and_recruiting_pipeline_pack', month },
+        { actor: asUser(member), orgId, idempotencyKey: `hr-vy-ctv-mem-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    const companyGrantId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+       VALUES ($1, $2, $3, $4, 'Vy MCP', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'company')`,
+      [orgId, companyGrantId, owner, `client-${companyGrantId}`, `oauth-${companyGrantId}`],
+    );
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'contractors_and_recruiting_pipeline_pack', month },
+        {
+          actor: {
+            ...asUser(owner),
+            mcp: {
+              grantId: companyGrantId,
+              clientId: `client-${companyGrantId}`,
+              clientName: 'Vy MCP',
+              scopes: ['ludy.read'],
+              kind: 'company' as const,
+            },
+          },
+          orgId,
+          idempotencyKey: `hr-vy-ctv-mcp-${randomUUID().slice(0, 8)}`,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'contractors_and_recruiting_pipeline_pack', month, legalEntityId: otherEntityId },
+        { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-ctv-xorg-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // Case 4: Global pack zeroes out VN-specific 08/CK-TNCN counts.
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant SET localization_pack = 'global', base_currency = 'USD' WHERE org_id = $1`,
+      [otherOrgId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor
+         (org_id, id, legal_entity_id, display_name, residency_status, has_tax_code, status, created_by)
+       VALUES
+         ($1, $2, $3, 'Global CTV', 'resident', false, 'active', $4)`,
+      [otherOrgId, randomUUID(), otherEntityId, otherOwner],
+    );
+    const resGlobal = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'contractors_and_recruiting_pipeline_pack', month },
+      { actor: asUser(otherOwner), orgId: otherOrgId, idempotencyKey: `hr-vy-ctv-glob-${randomUUID().slice(0, 8)}` },
+    );
+    if (resGlobal.pack.kind === 'contractors_and_recruiting_pipeline_pack') {
+      expect(resGlobal.pack.isGlobalPack).toBe(true);
+      expect(resGlobal.pack.currency).toBe('USD');
+      expect(resGlobal.pack.contractors.missingCommitment08Count).toBe(0);
+      expect(resGlobal.pack.contractors.activeCommitment08Count).toBe(0);
+      expect(resGlobal.pack.contractors.missingTaxCodeCount).toBe(1);
+      expect(resGlobal.pack.contractors.qtt052.available).toBe(false);
+    }
+  });
+
+  it('runs offboarding_expenses_and_commission_pack (#11) with PDPL k-anonymity, complementary suppression, #13735 undisclosed exit exclusion, RBAC, and zero PII (#14336)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-oec',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const admin = await upsertIdentity(db, {
+      issuer: 'hr-vy-oec',
+      subject: `admin-${randomUUID()}`,
+      email: `admin-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const member = await upsertIdentity(db, {
+      issuer: 'hr-vy-oec',
+      subject: `member-${randomUUID()}`,
+      email: `member-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const otherOwner = await upsertIdentity(db, {
+      issuer: 'hr-vy-oec',
+      subject: `other-${randomUUID()}`,
+      email: `other-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy Pack11 Org');
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(otherOwner), 'Vy Pack11 Other Org');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const otherEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [otherOrgId],
+      )
+    ).rows[0]!.id;
+
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+      [orgId, admin, member],
+    );
+
+    const month = '2026-10';
+    const eExit1 = randomUUID();
+    const eExitUndisclosed = randomUUID();
+    const eExitErased = randomUUID();
+    const eStaff1 = randomUUID();
+    const eStaff2 = randomUUID();
+    const secretVendor = 'Secret Grab Vendor XYZ';
+    const secretInvoice = 'INV-SECRET-9988';
+    const secretNote = 'Private receipt memo ABC';
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, display_name, status, ended_on, erased_at, tax_code_sealed, national_id_sealed, insurance_number_sealed, created_by)
+       VALUES
+         ($1, $2, $7, 'Secret Exit Alpha', 'ended', '2026-10-15'::date, NULL, NULL, 'ludy:s1:00000000-0000-4000-8000-000000000001:id1', NULL, $8),
+         ($1, $3, $7, 'Secret Exit Undisclosed', 'active', NULL, NULL, 'ludy:s1:00000000-0000-4000-8000-000000000002:taxu', NULL, 'ludy:s1:00000000-0000-4000-8000-000000000002:bhxhu', $8),
+         ($1, $4, $7, 'Erased Exit', 'ended', '2010-01-01'::date, pg_catalog.now(), NULL, NULL, NULL, $8),
+         ($1, $5, $7, 'Secret Staff Beta', 'active', NULL, NULL, 'ludy:s1:00000000-0000-4000-8000-000000000003:taxb', NULL, 'ludy:s1:00000000-0000-4000-8000-000000000003:bhxhb', $8),
+         ($1, $6, $7, 'Secret Staff Gamma', 'active', NULL, NULL, 'ludy:s1:00000000-0000-4000-8000-000000000004:taxg', NULL, 'ludy:s1:00000000-0000-4000-8000-000000000004:bhxhg', $8)`,
+      [orgId, eExit1, eExitUndisclosed, eExitErased, eStaff1, eStaff2, entityId, owner],
+    );
+
+    // Seed offboarding task + non-sensitive & sensitive exit journey items for disclosed exit and undisclosed exit.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.offboarding_task (org_id, id, legal_entity_id, employee_id, title, category, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Return laptop', 'asset', 'pending', $6),
+         ($1, $5, $3, $7, 'Undisclosed exit task', 'handover', 'pending', $6)`,
+      [orgId, randomUUID(), entityId, eExit1, randomUUID(), owner, eExitUndisclosed],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_journey_item
+         (org_id, id, legal_entity_id, employee_id, journey_kind, milestone, category, title, owner_role, status, is_sensitive, created_by)
+       VALUES
+         ($1, $2, $5, $6, 'exit', 'exit', 'knowledge_transfer', 'Public handover', 'hr', 'pending', false, $8),
+         ($1, $3, $5, $6, 'exit', 'exit', 'offboarding_admin', 'Sensitive HR note', 'hr', 'pending', true, $8),
+         ($1, $4, $5, $7, 'exit', 'exit', 'knowledge_transfer', 'Undisclosed handover', 'hr', 'pending', false, $8)`,
+      [orgId, randomUUID(), randomUUID(), randomUUID(), entityId, eExit1, eExitUndisclosed, owner],
+    );
+
+    // Seed staff expense policy (soft cap 1M) and claims:
+    // - eStaff1: 1 submitted claim (1.1M, duplicate invoice tuple with eStaff2, missing VAT)
+    // - eStaff2: 1 approved unsettled claim (1.1M, same invoice tuple & date)
+    // - eExit1: 1 approved unsettled claim (0.5M) so approvedUnsettled has k = 2 and stays visible
+    // - eExitErased: 1 draft claim (must be excluded and counted in erasedExcludedCount)
+    await adminPool.query(
+      `INSERT INTO ludy_hr.staff_expense_policy
+         (org_id, id, legal_entity_id, work_location_id, category, monthly_soft_cap_vnd, vat_invoice_threshold_vnd, require_receipt, active, created_by)
+       VALUES ($1, $2, $3, NULL, 'transport_grab', 1000000, 200000, false, true, $4)`,
+      [orgId, randomUUID(), entityId, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.staff_expense_claim
+         (org_id, id, legal_entity_id, employee_id, category, expense_on, amount, vendor_name, invoice_number, has_vat_invoice, description, status, created_by)
+       VALUES
+         ($1, $2, $6, $7, 'transport_grab', '2026-10-10'::date, 1100000, $10, $11, false, $12, 'submitted', $13),
+         ($1, $3, $6, $8, 'transport_grab', '2026-10-10'::date, 1100000, $10, $11, true, $12, 'approved', $13),
+         ($1, $4, $6, $9, 'transport_grab', '2026-10-11'::date, 500000, NULL, NULL, true, NULL, 'approved', $13),
+         ($1, $5, $6, $14, 'transport_grab', '2026-10-12'::date, 300000, NULL, NULL, false, NULL, 'draft', $13)`,
+      [orgId, randomUUID(), randomUUID(), randomUUID(), randomUUID(), entityId, eStaff1, eStaff2, eExit1, secretVendor, secretInvoice, secretNote, owner, eExitErased],
+    );
+
+    // Seed sales commission lines:
+    // - eStaff1: 1 draft clawback (-500000) -> solo, suppressed
+    // - eStaff1 & eStaff2: 2 approved unsynced commissions (+3000000, +4000000) -> k = 2, visible
+    // - eExitErased: 1 draft commission (+2000000) -> excluded, counted in erasedExcludedCount
+    await adminPool.query(
+      `INSERT INTO ludy_hr.commission_statement_line
+         (org_id, id, legal_entity_id, period_month, employee_id, line_kind, source_kind, settlement_state, split_pct, eligible_revenue_vnd, effective_rate_pct, commission_amount_vnd, status, note, created_by)
+       VALUES
+         ($1, $2, $6, $9, $7, 'clawback', 'manual_batch', 'manual', 100, 0, 0, -500000, 'draft', 'Secret clawback note', $10),
+         ($1, $3, $6, $9, $7, 'commission', 'manual_batch', 'manual', 100, 30000000, 10, 3000000, 'approved', 'Secret comm note', $10),
+         ($1, $4, $6, $9, $8, 'commission', 'manual_batch', 'manual', 100, 40000000, 10, 4000000, 'approved', 'Secret comm note 2', $10),
+         ($1, $5, $6, $9, $11, 'commission', 'manual_batch', 'manual', 100, 20000000, 10, 2000000, 'draft', NULL, $10)`,
+      [orgId, randomUUID(), randomUUID(), randomUUID(), randomUUID(), entityId, eStaff1, eStaff2, month, owner, eExitErased],
+    );
+
+    // Seed a second legal entity inside the SAME org with an identical duplicate invoice claim
+    // (must NOT leak into entityId's duplicateFlaggedCount).
+    const secondEntityId = randomUUID();
+    const eOtherLe = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, tax_code, is_default, created_by)
+       VALUES ($1, $2, 'Second Entity', 'company', '0109998887', false, $3)`,
+      [orgId, secondEntityId, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES ($1, $2, $3, 'Other LE Staff', 'active', $4)`,
+      [orgId, eOtherLe, secondEntityId, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.staff_expense_claim
+         (org_id, id, legal_entity_id, employee_id, category, expense_on, amount, vendor_name, invoice_number, has_vat_invoice, status, created_by)
+       VALUES ($1, $2, $3, $4, 'transport_grab', '2026-10-10'::date, 1100000, $5, $6, true, 'approved', $7)`,
+      [orgId, randomUUID(), secondEntityId, eOtherLe, secretVendor, secretInvoice, owner],
+    );
+
+    // Seed an open salary advance for eExit1 to verify Settlement Hub blocker parity.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.salary_advance_request
+         (org_id, id, legal_entity_id, employee_id, month, amount, status, created_by)
+       VALUES ($1, $2, $3, $4, '2026-10', 1000000, 'approved', $5)`,
+      [orgId, randomUUID(), entityId, eExit1, owner],
+    );
+
+    const res = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'offboarding_expenses_and_commission_pack', month, legalEntityId: entityId, stageTasks: true, language: 'vi' },
+      { actor: asUser(admin), orgId, idempotencyKey: `hr-vy-oec-${randomUUID().slice(0, 8)}` },
+    );
+
+    expect(res.pack.kind).toBe('offboarding_expenses_and_commission_pack');
+    expect(res.autoApproved).toBe(0);
+    expect(res.autoTerminated).toBe(0);
+    expect(res.outboundSendsCreated).toBe(0);
+    expect(res.requiresHumanApproval).toBe(true);
+    expect(res.stagedTaskIds).toHaveLength(1);
+
+    const json = JSON.stringify(res);
+    for (const forbidden of [
+      'Secret Exit Alpha',
+      'Secret Exit Undisclosed',
+      'Secret Staff Beta',
+      'Secret Staff Gamma',
+      secretVendor,
+      secretInvoice,
+      secretNote,
+      'Secret clawback note',
+      'Secret comm note',
+      '1100000',
+      '500000',
+      '3000000',
+      '4000000',
+      eExit1,
+      eExitUndisclosed,
+      eStaff1,
+      eStaff2,
+    ]) {
+      expect(json).not.toContain(forbidden);
+    }
+
+    // Generic zero-count reminder only.
+    const taskRow = (
+      await adminPool.query<{ title: string; description: string }>(
+        `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [orgId, res.stagedTaskIds[0]],
+      )
+    ).rows[0]!;
+    expect(taskRow.title).not.toMatch(/\d/);
+    expect(taskRow.description).not.toMatch(/\d/);
+
+    if (res.pack.kind === 'offboarding_expenses_and_commission_pack') {
+      // Offboarding: strictly 1 disclosed exit (undisclosed exit & erased exit excluded; sensitive journey excluded).
+      expect(res.pack.offboarding.employeeCount).toBe(1);
+      expect(res.pack.offboarding.erasedExcludedCount).toBe(0);
+      expect(res.pack.offboarding.settlementSuppressed).toBe(true);
+      expect(res.pack.offboarding.estimatedFinalPayNet).toBeNull();
+      expect(res.pack.offboarding.pendingTasksCount).toBe(1);
+      expect(res.pack.offboarding.pendingExitJourneyItemsCount).toBe(1);
+      expect(res.pack.offboarding.openSalaryAdvancesCount).toBe(1);
+      expect(res.pack.offboarding.unconfirmedTimesheetsCount).toBe(0);
+      expect(res.pack.offboarding.cert03EligibleCount).toBe(1);
+      expect(res.pack.offboarding.d02NeedsInsuranceNoCount).toBe(1);
+
+      // Staff expenses: submitted solo -> suppressed; totalActive -> complementarily suppressed; approvedUnsettled k=2 -> visible.
+      // Cross-LE duplicate in secondEntityId must NOT leak into entityId's count (stays 2).
+      expect(res.pack.staffExpenses.erasedExcludedCount).toBe(1);
+      expect(res.pack.staffExpenses.missingVatAboveThresholdCount).toBe(1);
+      expect(res.pack.staffExpenses.duplicateFlaggedCount).toBe(2);
+      expect(res.pack.staffExpenses.invoiceTupleDuplicateCount).toBe(2);
+      expect(res.pack.staffExpenses.softCapsSuppressed).toBe(false);
+      expect(res.pack.staffExpenses.softCapExceededCount).toBe(1);
+      expect(res.pack.staffExpenses.buckets.submitted.suppressed).toBe(true);
+      expect(res.pack.staffExpenses.buckets.submitted.amount).toBeNull();
+      expect(res.pack.staffExpenses.buckets.approvedUnsettled.suppressed).toBe(false);
+      expect(res.pack.staffExpenses.buckets.approvedUnsettled.amount).toBe('1600000');
+      expect(res.pack.staffExpenses.buckets.totalActive.suppressed).toBe(true);
+      expect(res.pack.staffExpenses.buckets.totalActive.amount).toBeNull();
+
+      // Sales commissions: draftClawback solo -> suppressed; approvedUnsynced & totalApproved k=2 -> visible.
+      expect(res.pack.salesCommissions.erasedExcludedCount).toBe(1);
+      expect(res.pack.salesCommissions.clawbackDraftCount).toBe(1);
+      expect(res.pack.salesCommissions.buckets.draftClawback.suppressed).toBe(true);
+      expect(res.pack.salesCommissions.buckets.draftClawback.amount).toBeNull();
+      expect(res.pack.salesCommissions.buckets.approvedUnsynced.suppressed).toBe(false);
+      expect(res.pack.salesCommissions.buckets.approvedUnsynced.amount).toBe('7000000');
+      expect(res.pack.salesCommissions.buckets.totalApproved.suppressed).toBe(false);
+      expect(res.pack.salesCommissions.buckets.totalApproved.amount).toBe('7000000');
+
+      // Draft task counts must NOT double-count blocked offboarding gaps or exceeded soft caps.
+      expect(res.draftTasks.find((t) => t.key === 'offboarding.settlement_review')?.count).toBe(1);
+      expect(res.draftTasks.find((t) => t.key === 'staff_expenses.review')?.count).toBe(7);
+    }
+
+    // Non-VND (USD) tenant formats staffExpenses with 2 decimals while keeping salesCommissions in VND integers.
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant SET localization_pack = 'global', base_currency = 'USD' WHERE org_id = $1`,
+      [otherOrgId],
+    );
+    const usdEmp1 = randomUUID();
+    const usdEmp2 = randomUUID();
+    const usdLeaver = randomUUID();
+    const usdRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, ended_on, created_by)
+       VALUES
+         ($1, $2, $5, 'USD Staff 1', 'active', NULL, $6),
+         ($1, $3, $5, 'USD Staff 2', 'active', NULL, $6),
+         ($1, $4, $5, 'USD Leaver', 'ended', '2026-10-15'::date, $6)`,
+      [otherOrgId, usdEmp1, usdEmp2, usdLeaver, otherEntityId, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, created_by)
+       VALUES ($1, $2, $3, $4, '2025-01-01'::date, 'indefinite', 'I', 3000.00, $5)`,
+      [otherOrgId, randomUUID(), otherEntityId, usdLeaver, otherOwner],
+    );
+    // Record full annual leave taken so unused leave is 0 and global severance stays 0 (no VN severance / D02 / 03/TNCN blockers).
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_leave_entry
+         (org_id, id, legal_entity_id, employee_id, month, kind, days, approved, created_by)
+       VALUES ($1, $2, $3, $4, '2026-10', 'annual_leave', 12, true, $5)`,
+      [otherOrgId, randomUUID(), otherEntityId, usdLeaver, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, created_by)
+       VALUES ($1, $2, $3, $4, 'draft', 22, $5)`,
+      [otherOrgId, usdRunId, otherEntityId, month, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, id, legal_entity_id, run_id, employee_id, kind, status, gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost, inputs, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'pay', 'calculated', 3000.00, 0, 0, 0, 3000.00, 0, 3000.00, 3000.00, '{}'::jsonb, $6)`,
+      [otherOrgId, randomUUID(), otherEntityId, usdRunId, usdLeaver, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.staff_expense_claim
+         (org_id, id, legal_entity_id, employee_id, category, expense_on, amount, has_vat_invoice, status, created_by)
+       VALUES
+         ($1, $2, $4, $5, 'transport_grab', '2026-10-10'::date, 12.50, false, 'submitted', $7),
+         ($1, $3, $4, $6, 'transport_grab', '2026-10-11'::date, 7.25, false, 'submitted', $7)`,
+      [otherOrgId, randomUUID(), randomUUID(), otherEntityId, usdEmp1, usdEmp2, otherOwner],
+    );
+    const resUsd = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'offboarding_expenses_and_commission_pack', month },
+      { actor: asUser(otherOwner), orgId: otherOrgId, idempotencyKey: `hr-vy-oec-usd-${randomUUID().slice(0, 8)}` },
+    );
+    if (resUsd.pack.kind === 'offboarding_expenses_and_commission_pack') {
+      expect(resUsd.pack.isGlobalPack).toBe(true);
+      expect(resUsd.pack.currency).toBe('USD');
+      expect(resUsd.pack.offboarding.employeeCount).toBe(1);
+      expect(resUsd.pack.offboarding.readyCount).toBe(1);
+      expect(resUsd.pack.offboarding.blockedCount).toBe(0);
+      expect(resUsd.pack.offboarding.unsyncedSettlementCount).toBe(0);
+      expect(resUsd.pack.offboarding.cert03IssuedCount).toBe(0);
+      expect(resUsd.pack.offboarding.cert03EligibleCount).toBe(0);
+      expect(resUsd.pack.offboarding.cert03MissingTaxCodeCount).toBe(0);
+      expect(resUsd.pack.offboarding.d02ReadyCount).toBe(0);
+      expect(resUsd.pack.offboarding.d02NeedsInsuranceNoCount).toBe(0);
+      expect(resUsd.pack.offboarding.d02ReportedCount).toBe(0);
+      expect(resUsd.pack.staffExpenses.buckets.submitted.amount).toBe('19.75');
+      expect(resUsd.pack.staffExpenses.missingVatAboveThresholdCount).toBe(0);
+    }
+
+    // RBAC: member 403, MCP 403, cross-org legal entity 404.
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'offboarding_expenses_and_commission_pack', month },
+        { actor: asUser(member), orgId, idempotencyKey: `hr-vy-oec-mem-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const companyGrantId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+       VALUES ($1, $2, $3, $4, 'Vy MCP', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'company')`,
+      [orgId, companyGrantId, owner, `client-${companyGrantId}`, `oauth-${companyGrantId}`],
+    );
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'offboarding_expenses_and_commission_pack', month },
+        {
+          actor: {
+            ...asUser(owner),
+            mcp: {
+              grantId: companyGrantId,
+              clientId: `client-${companyGrantId}`,
+              clientName: 'Vy MCP',
+              scopes: ['ludy.read'],
+              kind: 'company' as const,
+            },
+          },
+          orgId,
+          idempotencyKey: `hr-vy-oec-mcp-${randomUUID().slice(0, 8)}`,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'offboarding_expenses_and_commission_pack', month, legalEntityId: otherEntityId },
+        { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-oec-xorg-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 404 });
   });
 });

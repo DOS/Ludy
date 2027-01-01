@@ -86,6 +86,7 @@ import {
 } from './lib/query-cache-idb.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
 import { bumpCacheEpoch } from './lib/cache-epoch.ts';
+import { invalidateAllMailPrefetch } from './lib/mail-prefetch.ts';
 import { browserTimeZone } from './lib/my-work.ts';
 import { readMyWorkDisplayPrefs } from './lib/my-work-display-prefs.ts';
 import { projectsInstalled } from './lib/projects.ts';
@@ -100,6 +101,8 @@ import { parseInboxSearch } from './lib/review.ts';
 import { parseAuditSearch } from './lib/audit.ts';
 import { parsePeriodSearch } from './lib/vat.ts';
 import { parsePortalSearch } from './lib/portal-list.ts';
+import { parseFctSearch } from './lib/fct.ts';
+import { parseTaxCalendarSearch } from './lib/tax-calendar-hub.ts';
 import { parseNotificationsSearch } from './lib/notifications.ts';
 import { parseVouchersSearch } from './lib/vouchers.ts';
 import { SHARE_PATH, forgetShare, pendingShare, readShareFragment, readShareOrg, rememberShare } from './lib/social-share.ts';
@@ -1032,6 +1035,7 @@ async function enterOrg(slug: string) {
     cancelPendingHydration();
     revokeOrgAccessConfirmation(queryClient);
     bumpCacheEpoch(queryClient);
+    invalidateAllMailPrefetch(queryClient);
     await queryClient.cancelQueries();
     queryClient.clear();
     setCurrentOrg(slug);
@@ -1454,6 +1458,7 @@ const form01TndnRoute = createRoute({
 const fctRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/fct',
+  validateSearch: parseFctSearch,
   component: () => (
     <VnOnlyRouteGuard section="finance">
       <FctPage />
@@ -1464,6 +1469,7 @@ const fctRoute = createRoute({
 const taxCalendarRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting/tax-calendar',
+  validateSearch: parseTaxCalendarSearch,
   component: TaxCalendarPage,
 });
 // Standalone TK 141 Employee Advances & Expense Claims Workspace (Wave 5C-B2, Refs #10103).

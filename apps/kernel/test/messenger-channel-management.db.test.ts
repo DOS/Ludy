@@ -10,7 +10,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { MessengerChannelView, MessengerMessageSendResult } from '@ludy/kernel-contract';
+import {
+  VY_LY_DRAFT_ACK_COMMAND,
+  VY_LY_DRAFT_PROPOSAL_KIND,
+  VY_LY_DRAFT_REDACTED_TITLE,
+  type MessengerChannelView,
+  type MessengerMessageSendResult,
+  type MessengerMessageView,
+} from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -227,5 +234,52 @@ suite('Messenger channel management uniqueness & lastReadAt (#13802)', () => {
       { actor: asUser('memberA'), orgId: orgA },
     );
     expect(getAfter.lastReadAt).toBe(sent.message.createdAt);
+  });
+
+  it('redacts Vy -> Ly draft proposal titles in messenger approval cards for non-admins (#14310)', async () => {
+    const ch = await runtime.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'public', name: 'Draft Redaction Check' },
+      { actor: asUser('ownerA'), orgId: orgA },
+    );
+    const propId = randomUUID();
+    const secretTitle = 'Vy -> Ly: Nhap nhac no 2 KH (2500000 VND)';
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors)
+         VALUES ($1, $2, $3, $4, 'pending', $5, '{}'::jsonb, ARRAY[$6]::uuid[], '[]'::jsonb)`,
+        [orgA, propId, VY_LY_DRAFT_PROPOSAL_KIND, VY_LY_DRAFT_ACK_COMMAND, secretTitle, users.ownerA!],
+      ),
+    );
+
+    const memberSent = await runtime.execute<MessengerMessageSendResult>(
+      'messenger.message.send',
+      { channelId: ch.id, body: 'Xem giup em', approvalId: propId },
+      { actor: asUser('memberA'), orgId: orgA },
+    );
+    expect(memberSent.message.approvalCard?.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+
+    const memberGet = await runtime.query<MessengerMessageView>(
+      'messenger.message.get',
+      { channelId: ch.id, messageId: memberSent.message.id },
+      { actor: asUser('memberA'), orgId: orgA },
+    );
+    expect(memberGet.approvalCard?.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+
+    const memberList = await runtime.query<{ items: MessengerMessageView[] }>(
+      'messenger.message.list',
+      { channelId: ch.id, limit: 20 },
+      { actor: asUser('memberA'), orgId: orgA },
+    );
+    expect(memberList.items.find((m) => m.id === memberSent.message.id)?.approvalCard?.title).toBe(
+      VY_LY_DRAFT_REDACTED_TITLE,
+    );
+
+    const ownerGet = await runtime.query<MessengerMessageView>(
+      'messenger.message.get',
+      { channelId: ch.id, messageId: memberSent.message.id },
+      { actor: asUser('ownerA'), orgId: orgA },
+    );
+    expect(ownerGet.approvalCard?.title).toBe(secretTitle);
   });
 });

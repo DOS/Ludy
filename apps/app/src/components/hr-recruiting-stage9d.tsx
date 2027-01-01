@@ -20,6 +20,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Skeleton } from '@ludy/ui/components/skeleton';
+import { NativeShareButton } from './native-share-button.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -297,16 +298,33 @@ export function InterviewBookingLinksPanel({
             />
             {copyFailed && <p className="text-xs text-muted-foreground">{t('copyManualHint')}</p>}
           </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="min-h-11"
-            onClick={() => void copyUrl()}
-            data-testid="hr-interview-booking-copy"
-          >
-            {copied ? t('copied') : t('copy')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => void copyUrl()}
+              data-testid="hr-interview-booking-copy"
+            >
+              {copied ? t('copied') : t('copy')}
+            </Button>
+            <NativeShareButton
+              url={fullCreatedUrl}
+              title={t('shareTitle')}
+              label={t('share')}
+              ariaLabel={t('shareAria')}
+              sharedToast={t('shared')}
+              copiedToast={t('copied')}
+              failedToast={t('shareFailed')}
+              testId="hr-interview-booking-share"
+              size="sm"
+              createStaleCheck={() => {
+                const startedOrg = getCurrentOrg();
+                return () => getCurrentOrg() !== startedOrg;
+              }}
+            />
+          </div>
         </Alert>
       )}
 

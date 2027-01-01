@@ -10,6 +10,7 @@
 // Security, tenancy, RBAC, MCP, AI kill-switch, PDPL, and `org_purge` invariants stay in `test/invariant/crm-loyalty-tiers.db.test.ts`.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -19,12 +20,19 @@ import type {
   ContactPage,
   CrmSegmentLoyaltyPartiesResult,
   EmailAudiencePreviewCountResult,
+  EngageWakeCrmLoyalty,
   LoyaltyTierListResult,
   PartyLoyaltySummary,
   SalesOrder,
 } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import {
+  buildEffectiveTierSql,
+  crmCommands,
+  crmQueries,
+  selectHomogeneousLoyaltyTiers,
+  type LoyaltyCampaignSuggestSource,
+} from '@ludy/mod-crm';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -361,5 +369,283 @@ suite('Customer Loyalty Tiers & Repeat-Buyer LTV Product Flows (#12391)', () => 
     expect(afterTierEdit.computedTierCode).toBe('vip');
     expect(afterTierEdit.tierCode).toBe('vip');
     expect(afterTierEdit.windowMode).toBe('lifetime');
+  });
+
+  it('re-checks live rolling_12m spend on crm.wake.loyalty, honors matchMode any in suggest_campaign_source, and keeps currency handling consistent (#12499)', async () => {
+    const org = await setupOrg('Followup12499', { currency: 'VND', pack: 'vn' });
+    const grantId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1, $2, $3, $5, 'Dy', 'client.example.com', ARRAY['ludy.read']::text[], $4, now(), now() + interval '30 days', $3, 'company', NULL)`,
+        [org.orgId, grantId, org.owner, `oauth-${grantId}`, `client-${grantId}`],
+      ),
+    );
+    const mcpActor: UserActor = {
+      type: 'user',
+      userId: org.owner,
+      aal: 'aal1',
+      mcp: { grantId, clientId: `client-${grantId}`, clientName: 'Dy', scopes: ['ludy.read'], kind: 'company' },
+    };
+
+    // 1. Unit guards on selectHomogeneousLoyaltyTiers and buildEffectiveTierSql.
+    const mixedTierRows = [
+      { id: null, code: 'member', name: 'Member', minSpend: '0', currency: 'VND', windowMode: 'rolling_12m' as const, accentColor: 'slate' as const, position: 0, priceListId: null, priceListName: null },
+      { id: null, code: 'silver', name: 'Silver', minSpend: '5000000', currency: 'VND', windowMode: 'rolling_12m' as const, accentColor: 'sky' as const, position: 1, priceListId: null, priceListName: null },
+      { id: null, code: 'usd_vip', name: 'USD VIP', minSpend: '2000', currency: 'USD', windowMode: 'rolling_12m' as const, accentColor: 'violet' as const, position: 2, priceListId: null, priceListName: null },
+    ];
+    expect(selectHomogeneousLoyaltyTiers(mixedTierRows, 'VND').rows.map((r) => r.code)).toEqual(['member', 'silver']);
+    // Base-less USD slice (missing 0-spend tier) must NOT be chosen lest 0-spend buyers become VIP.
+    expect(selectHomogeneousLoyaltyTiers(mixedTierRows, 'USD')).toEqual({
+      currency: 'VND',
+      rows: mixedTierRows.slice(0, 2),
+    });
+    expect(selectHomogeneousLoyaltyTiers(mixedTierRows, 'EUR')).toEqual({
+      currency: 'VND',
+      rows: mixedTierRows.slice(0, 2),
+    });
+    expect(() => selectHomogeneousLoyaltyTiers([mixedTierRows[2]!], 'USD')).toThrow(/0-spend base tier/);
+    expect(() => buildEffectiveTierSql(mixedTierRows, sql`0`, sql`NULL`)).toThrow(/mixed loyalty tier currencies/);
+    expect(() => buildEffectiveTierSql(mixedTierRows.slice(0, 2), sql`0`, sql`NULL`, 'USD')).toThrow(/no loyalty tiers match currency USD/);
+    expect(() => buildEffectiveTierSql([mixedTierRows[2]!], sql`0`, sql`NULL`, 'USD')).toThrow(/0-spend base tier/);
+
+    // 2. Rolling 12m wake recheck on crm.wake.loyalty:
+    // - expiredBuyer: upgraded to gold via an order that then aged past 365 days -> MUST NOT emit upgraded wake.
+    // - liveBuyer: upgraded to vip via a recent order -> MUST emit upgraded wake with live LTV.
+    // - overrideBuyer: manual VIP override with zero spend -> MUST still emit upgraded wake.
+    // - staleCurrencyBuyer: stale party_loyalty.currency = 'USD' on a VND org -> MUST NOT emit upgraded wake.
+    const { partyId: expiredBuyer } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Expired Rolling Buyer', email: 'expired-12499@loyalty-flows.test' },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const { partyId: liveBuyer } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Live Rolling Buyer', email: 'live-12499@loyalty-flows.test' },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const { partyId: overrideBuyer } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Override VIP Buyer', email: 'override-12499@loyalty-flows.test' },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const { partyId: staleCurrencyBuyer } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Stale Currency Buyer', email: 'stale-curr-12499@loyalty-flows.test' },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const { partyId: repeatSilverBuyer } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Repeat Silver Buyer', email: 'repeat-silver-12499@loyalty-flows.test' },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const expiredOrder = await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: expiredBuyer,
+        currency: 'VND',
+        lines: [{ kind: 'item', description: 'Old Gold order', unit: 'gói', quantity: '1', unitPrice: '25000000', vatRate: '0%' }],
+      },
+      { actor: asUser(org.member), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: liveBuyer,
+        currency: 'VND',
+        lines: [{ kind: 'item', description: 'Live VIP order', unit: 'gói', quantity: '1', unitPrice: '55000000', vatRate: '0%' }],
+      },
+      { actor: asUser(org.member), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute<PartyLoyaltySummary>(
+      'crm.loyalty.override.set',
+      { partyId: overrideBuyer, tierCode: 'vip', reason: 'Strategic account' },
+      { actor: asUser(org.admin), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: staleCurrencyBuyer,
+        currency: 'VND',
+        lines: [{ kind: 'item', description: 'Recent Gold order', unit: 'gói', quantity: '1', unitPrice: '22000000', vatRate: '0%' }],
+      },
+      { actor: asUser(org.member), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    // Repeat silver buyer: 2 confirmed orders totaling 6M VND (silver + repeatBuyer=true).
+    await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: repeatSilverBuyer,
+        currency: 'VND',
+        lines: [{ kind: 'item', description: 'Silver order 1', unit: 'gói', quantity: '1', unitPrice: '3000000', vatRate: '0%' }],
+      },
+      { actor: asUser(org.member), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: repeatSilverBuyer,
+        currency: 'VND',
+        lines: [{ kind: 'item', description: 'Silver order 2', unit: 'gói', quantity: '1', unitPrice: '3000000', vatRate: '0%' }],
+      },
+      { actor: asUser(org.member), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Backdate expiredBuyer's order past 365 days (while keeping tier_upgraded_at recent) and mark staleCurrencyBuyer's cached row as USD.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_crm.sales_order SET confirmed_at = now() - interval '400 days' WHERE org_id = $1 AND id = $2`,
+        [org.orgId, expiredOrder.id],
+      );
+      await c.query(
+        `UPDATE ludy_crm.party_loyalty SET currency = 'USD' WHERE org_id = $1 AND party_id = $2`,
+        [org.orgId, staleCurrencyBuyer],
+      );
+    });
+
+    const wake = await rt.query<EngageWakeCrmLoyalty>(
+      'crm.wake.loyalty',
+      { offset: 0 },
+      { actor: mcpActor, orgId: org.orgId },
+    );
+    const wokenIds = wake.upgraded.map((u) => u.partyId);
+    expect(wokenIds).toContain(liveBuyer);
+    expect(wokenIds).toContain(overrideBuyer);
+    expect(wokenIds).not.toContain(expiredBuyer);
+    expect(wokenIds).not.toContain(staleCurrencyBuyer);
+
+    // loadPartyLoyaltySummary (shared by Dy suggest_message_source and MCP loyalty_status) also clears stale tierUpgradedAt.
+    const expiredSummary = await rt.query<PartyLoyaltySummary>(
+      'crm.loyalty.party.get',
+      { partyId: expiredBuyer },
+      { actor: asUser(org.member), orgId: org.orgId },
+    );
+    expect(expiredSummary.tierUpgradedAt).toBeNull();
+    const staleCurrencySummary = await rt.query<PartyLoyaltySummary>(
+      'crm.loyalty.party.get',
+      { partyId: staleCurrencyBuyer },
+      { actor: asUser(org.member), orgId: org.orgId },
+    );
+    expect(staleCurrencySummary.tierUpgradedAt).toBeNull();
+
+    // 3. Uy campaign suggest honors matchMode: 'any' vs 'all' and returns matchMode for draft wording.
+    const allMatch = await rt.query<LoyaltyCampaignSuggestSource>(
+      'crm.loyalty.suggest_campaign_source',
+      { loyaltyTiers: ['vip'], repeatBuyer: true, matchMode: 'all' },
+      { actor: asUser(org.member), orgId: org.orgId },
+    );
+    const anyMatch = await rt.query<LoyaltyCampaignSuggestSource>(
+      'crm.loyalty.suggest_campaign_source',
+      { loyaltyTiers: ['vip'], repeatBuyer: true, matchMode: 'any' },
+      { actor: asUser(org.member), orgId: org.orgId },
+    );
+    expect(allMatch.matchedCount).toBe(0);
+    expect(allMatch.matchMode).toBe('all');
+    // liveBuyer (vip, 1 order) + overrideBuyer (vip, 0 orders) + repeatSilverBuyer (silver, 2 orders) = 3.
+    expect(anyMatch.matchedCount).toBe(3);
+    expect(anyMatch.matchMode).toBe('any');
+
+    // 4. Org base_currency change re-evaluation: stale VND tiers stay consistent in VND while base_currency shifts to USD;
+    //    mixed-currency USD orders are ignored until owner re-saves tiers in USD, which clears stale VND tier_upgraded_at.
+    const issuerEntityId = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1',
+        [org.orgId],
+      );
+      return r.rows[0]!.id;
+    });
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order (
+           org_id, party_id, issuer_entity_id, number, order_date, status,
+           buyer_name, subtotal, vat_amount, total, confirmed_at, created_by, currency
+         ) VALUES (
+           $1::uuid, $2::uuid, $3::uuid, 'DH-USD-12499', now()::date, 'confirmed',
+           'Mixed USD Buyer', 5000, 0, 5000, now(), $4::uuid, 'USD'
+         )`,
+        [org.orgId, repeatSilverBuyer, issuerEntityId, org.owner],
+      );
+      await c.query(`UPDATE ludy_kernel.tenant SET base_currency = 'USD' WHERE org_id = $1`, [org.orgId]);
+    });
+
+    const tiersWhileVnd = await rt.query<LoyaltyTierListResult>(
+      'crm.loyalty.tiers.list',
+      {},
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(tiersWhileVnd.currency).toBe('VND');
+    const summaryWhileVnd = await rt.query<PartyLoyaltySummary>(
+      'crm.loyalty.party.get',
+      { partyId: repeatSilverBuyer },
+      { actor: asUser(org.member), orgId: org.orgId },
+    );
+    // USD 5,000 order is NOT summed into VND LTV (6,000,000 VND).
+    expect(summaryWhileVnd.currency).toBe('VND');
+    expect(summaryWhileVnd.ltvTotal).toBe('6000000');
+
+    // Saving tiers re-aligns currency to USD and recomputes from USD orders only, clearing stale VND upgrade timestamps.
+    const savedUsd = await rt.execute<LoyaltyTierListResult>(
+      'crm.loyalty.tiers.save',
+      {
+        windowMode: 'rolling_12m',
+        tiers: [
+          { code: 'member', name: 'Member', minSpend: '0', accentColor: 'slate' },
+          { code: 'silver', name: 'Silver', minSpend: '200', accentColor: 'sky' },
+          { code: 'gold', name: 'Gold', minSpend: '800', accentColor: 'amber' },
+          { code: 'vip', name: 'VIP', minSpend: '2000', accentColor: 'violet' },
+        ],
+      },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(savedUsd.currency).toBe('USD');
+    const summaryAfterUsd = await rt.query<PartyLoyaltySummary>(
+      'crm.loyalty.party.get',
+      { partyId: repeatSilverBuyer },
+      { actor: asUser(org.member), orgId: org.orgId },
+    );
+    expect(summaryAfterUsd.currency).toBe('USD');
+    expect(summaryAfterUsd.ltvTotal).toBe('5000');
+    expect(summaryAfterUsd.tierCode).toBe('vip');
+    const liveAfterUsd = await rt.query<PartyLoyaltySummary>(
+      'crm.loyalty.party.get',
+      { partyId: liveBuyer },
+      { actor: asUser(org.member), orgId: org.orgId },
+    );
+    expect(liveAfterUsd.currency).toBe('USD');
+    expect(liveAfterUsd.ltvTotal).toBe('0');
+    expect(liveAfterUsd.tierCode).toBe('member');
+    expect(liveAfterUsd.tierUpgradedAt).toBeNull();
+    const overrideAfterUsd = await rt.query<PartyLoyaltySummary>(
+      'crm.loyalty.party.get',
+      { partyId: overrideBuyer },
+      { actor: asUser(org.member), orgId: org.orgId },
+    );
+    expect(overrideAfterUsd.currency).toBe('USD');
+    expect(overrideAfterUsd.tierCode).toBe('vip');
+    expect(overrideAfterUsd.tierUpgradedAt).toBeNull();
+
+    // Mixed-currency saved tiers are refused on save (prevents silently deleting hidden foreign-currency rows).
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.loyalty_tier (
+           org_id, id, code, name, min_spend, currency, window_mode, accent_color, position
+         ) VALUES ($1::uuid, $2::uuid, 'legacy_eur', 'Legacy EUR', 1000, 'EUR', 'rolling_12m', 'rose', 99)`,
+        [org.orgId, randomUUID()],
+      ),
+    );
+    await expect(
+      rt.execute(
+        'crm.loyalty.tiers.save',
+        {
+          windowMode: 'rolling_12m',
+          tiers: [
+            { code: 'member', name: 'Member', minSpend: '0', accentColor: 'slate' },
+            { code: 'vip', name: 'VIP', minSpend: '2000', accentColor: 'violet' },
+          ],
+        },
+        { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
   });
 });

@@ -1,10 +1,48 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Client-side Circular 103/2014/TT-BTC FCT rate metadata, period helpers, and deterministic decimal.js preview (#8574 FCT-2).
+import { z } from 'zod';
 import { Decimal, money } from '@ludy/l10n-vn';
-import type { FctContractModeContract, FctServiceCategoryContract } from '@ludy/kernel-contract';
+import {
+  VAT_PERIOD_PATTERN,
+  zId,
+  zVatPeriod,
+  type FctContractModeContract,
+  type FctServiceCategoryContract,
+} from '@ludy/kernel-contract';
+import { readSearch, type Defined } from './search.ts';
 
 export const FCT_TABS = ['assessments', 'filing'] as const;
 export type FctTab = (typeof FCT_TABS)[number];
+
+const zFctSearch = z.object({
+  period: zVatPeriod.optional().catch(undefined),
+  legalEntityId: zId.transform((value) => value.toLowerCase()).optional().catch(undefined),
+  tab: z.enum(FCT_TABS).optional().catch(undefined),
+});
+export type FctSearch = Defined<z.output<typeof zFctSearch>>;
+export const parseFctSearch = (search: Record<string, unknown>): FctSearch => readSearch(zFctSearch, search);
+
+export function fctSearch(key: string, defaultKey: string, tab?: FctTab): FctSearch {
+  return {
+    ...(key === defaultKey ? {} : { period: key }),
+    ...(tab && tab !== 'assessments' ? { tab } : {}),
+  };
+}
+
+export function parseFctPeriodKey(
+  key: string | undefined,
+): { kind: 'month' | 'quarter'; year: number; month: number; quarter: 1 | 2 | 3 | 4 } | null {
+  if (!key || !VAT_PERIOD_PATTERN.test(key)) return null;
+  const year = Number(key.slice(0, 4));
+  const part = key.slice(5);
+  if (part.startsWith('Q')) {
+    const quarter = Number(part.slice(1)) as 1 | 2 | 3 | 4;
+    return { kind: 'quarter', year, month: (quarter - 1) * 3 + 1, quarter };
+  }
+  const month = Number(part);
+  const quarter = (Math.floor((month - 1) / 3) + 1) as 1 | 2 | 3 | 4;
+  return { kind: 'month', year, month, quarter };
+}
 
 export interface FctRateSpec {
   readonly category: FctServiceCategoryContract;

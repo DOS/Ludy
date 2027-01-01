@@ -36,6 +36,8 @@ import {
   type MailSyncApplyInput,
   type MailSyncImapStateView,
   type MailSyncOutlookStateView,
+  type MailSyncWritebackMovedMessage,
+  type MailSyncWritebackPendingView,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -53,6 +55,7 @@ import {
   hasControlChar,
   mailCredentialBinding,
   zWebmailSecret,
+  type ImapSyncSession,
   type LudyMailGmailConnector,
   type LudyMailImapSmtpConnector,
   type LudyMailOutlookConnector,
@@ -64,7 +67,10 @@ import {
   type WebmailSecret,
   type WebmailSyncBatchResult,
   type WebmailSyncedRawMessage,
+  type WebmailWritebackRequest,
+  type WebmailWritebackResult,
 } from '@ludy/mail';
+import { normalizeImapProviderMessageId } from '@ludy/mod-mail';
 
 export interface MailProvidersBundle {
   gmail?: LudyMailGmailConnector;
@@ -77,6 +83,7 @@ export interface MailSyncJob {
   sweep?: true;
   orgId?: string;
   mailboxId?: string;
+  writebackOnly?: true;
 }
 
 export interface MailSendJob {
@@ -885,6 +892,8 @@ async function applyParsedSyncBatch(args: {
                 ? { pendingDeletedProviderUids: deletedProviderUids.slice(0, 500) }
                 : {}),
               flagUpdates: [],
+              ...(expectedSyncCursor !== undefined ? { expectedSyncCursor } : {}),
+              ...(expectedLastSyncedAt !== undefined ? { expectedLastSyncedAt } : {}),
               ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
             },
             { actor: SYSTEM_SYNC_ACTOR, orgId },
@@ -1006,10 +1015,306 @@ async function applyParsedSyncBatch(args: {
   }
 }
 
+async function flushPendingWritebacks(args: {
+  deps: MailSyncWorkerDeps;
+  orgId: string;
+  mailboxId: string;
+  ctx: MailMailboxWorkerContextView;
+  activeSecret: WebmailSecret;
+  imapSessionRef: { current: ImapSyncSession | null };
+  refreshedCredential: { keyId: string; envelope: string; tokenExpiresAt: string | null } | undefined;
+}): Promise<{
+  refreshedCredential: { keyId: string; envelope: string; tokenExpiresAt: string | null } | undefined;
+  authFailed: boolean;
+}> {
+  const { deps, orgId, mailboxId, ctx, activeSecret, imapSessionRef } = args;
+  let refreshedCredential = args.refreshedCredential;
+  if (ctx.provider === 'hosted_jmap') {
+    return { refreshedCredential, authFailed: false };
+  }
+
+  const executeWithCredential = async <T>(command: string, input: Record<string, unknown>): Promise<T> => {
+    const cred = refreshedCredential;
+    const result = await deps.runtime.execute<T>(
+      command,
+      { ...input, ...(cred ? { refreshedCredential: cred } : {}) },
+      { actor: SYSTEM_SYNC_ACTOR, orgId },
+    );
+    if (cred) {
+      refreshedCredential = undefined;
+    }
+    return result;
+  };
+
+  // Claim one thread at a time so each thread gets a fresh 300 s lease right before its provider calls
+  // and large threads advance cleanly across 500-message cursor pages (#13642).
+  const MAX_WRITEBACK_CLAIMS_PER_PASS = 50;
+  for (let claimIter = 0; claimIter < MAX_WRITEBACK_CLAIMS_PER_PASS; claimIter += 1) {
+    let pending: MailSyncWritebackPendingView;
+    try {
+      pending = await deps.runtime.execute<MailSyncWritebackPendingView>(
+        'mail.sync.writeback_claim',
+        { mailboxId, limit: 1 },
+        { actor: SYSTEM_SYNC_ACTOR, orgId },
+      );
+    } catch (error) {
+      console.warn(
+        `[mail-writeback] failed to claim pending writebacks for mailbox ${mailboxId.slice(0, 8)}:`,
+        error instanceof Error ? error.message : String(error),
+      );
+      return { refreshedCredential, authFailed: false };
+    }
+
+    const item = pending.items[0];
+    if (!item) break;
+    {
+      const moveTo =
+        item.pendingMoveFolderId &&
+        !item.targetFolderMissing &&
+        item.targetFolderKind &&
+        item.targetProviderFolderId
+          ? {
+              folderKind: item.targetFolderKind,
+              providerFolderId: item.targetProviderFolderId,
+              ...(item.removeProviderFolderIds.length > 0
+                ? { removeProviderFolderIds: item.removeProviderFolderIds }
+                : {}),
+            }
+          : null;
+
+      const hasAction =
+        moveTo !== null || item.pendingRead !== null || item.pendingFlag !== null;
+
+      const incompleteMove = item.hasMoreMessages === true && item.nextMessageCursor !== null;
+      if (!hasAction || (item.messages.length === 0 && !incompleteMove)) {
+        await executeWithCredential('mail.sync.writeback_ack', {
+          mailboxId,
+          threadId: item.threadId,
+          expectedWritebackGen: item.writebackGen,
+          appliedMoveGen: item.pendingMoveGen,
+          appliedReadGen: item.pendingReadGen,
+          appliedFlagGen: item.pendingFlagGen,
+          nextMessageCursor: null,
+        });
+        continue;
+      }
+      if (item.messages.length === 0 && incompleteMove) {
+        await executeWithCredential('mail.sync.writeback_ack', {
+          mailboxId,
+          threadId: item.threadId,
+          expectedWritebackGen: item.writebackGen,
+          appliedMoveGen: null,
+          appliedReadGen: null,
+          appliedFlagGen: null,
+          nextMessageCursor: item.nextMessageCursor,
+        });
+        continue;
+      }
+
+      const request: WebmailWritebackRequest = {
+        providerThreadId: item.providerThreadId,
+        messages: item.messages.map((m) => ({
+          messageId: m.messageId,
+          providerFolderId: m.providerFolderId,
+          folderKind: m.folderKind,
+          providerMessageId: m.providerMessageId,
+          providerUid: m.providerUid,
+          expectedUidvalidity: m.expectedUidvalidity ?? null,
+          rfcMessageId: m.rfcMessageId ?? null,
+          eligibleForMove: m.eligibleForMove,
+          eligibleForRead: m.eligibleForRead,
+          duplicateUids: m.duplicateUids,
+        })),
+        moveTo,
+        isRead: item.pendingRead,
+        isFlagged: item.pendingFlag,
+      };
+
+      const mapMoved = (
+        rawMoved: WebmailWritebackResult['movedMessages'],
+      ): MailSyncWritebackMovedMessage[] =>
+        rawMoved.map((m) => {
+          if (
+            ctx.provider === 'imap_smtp' &&
+            moveTo !== null &&
+            m.providerUid != null &&
+            m.destinationUidvalidity
+          ) {
+            return {
+              messageId: m.messageId,
+              providerUid: m.providerUid,
+              providerMessageId: normalizeImapProviderMessageId(
+                moveTo.providerFolderId,
+                m.destinationUidvalidity,
+                String(m.providerUid),
+              ),
+            };
+          }
+          return {
+            messageId: m.messageId,
+            ...(m.providerMessageId !== undefined ? { providerMessageId: m.providerMessageId } : {}),
+            ...(m.providerUid !== undefined ? { providerUid: m.providerUid } : {}),
+          };
+        });
+
+      const releaseClaimedLease = async () => {
+        await executeWithCredential('mail.sync.writeback_fail', {
+          mailboxId,
+          threadId: item.threadId,
+          errorCode: 'MAILBOX_WRITEBACK_PROVIDER_UNAVAILABLE',
+          permanent: false,
+          appliedMoveGen: null,
+          appliedReadGen: null,
+          appliedFlagGen: null,
+        }).catch(() => undefined);
+      };
+
+      try {
+        let result: WebmailWritebackResult;
+        if (ctx.provider === 'gmail') {
+          if (!deps.mailProviders.gmail || activeSecret.kind !== 'oauth' || typeof deps.mailProviders.gmail.applyThreadChanges !== 'function') {
+            await releaseClaimedLease();
+            return { refreshedCredential, authFailed: false };
+          }
+          result = await deps.mailProviders.gmail.applyThreadChanges(activeSecret.accessToken, request);
+        } else if (ctx.provider === 'outlook') {
+          if (!deps.mailProviders.outlook || activeSecret.kind !== 'oauth' || typeof deps.mailProviders.outlook.applyThreadChanges !== 'function') {
+            await releaseClaimedLease();
+            return { refreshedCredential, authFailed: false };
+          }
+          result = await deps.mailProviders.outlook.applyThreadChanges(activeSecret.accessToken, request);
+        } else if (ctx.provider === 'imap_smtp') {
+          if (activeSecret.kind !== 'imap_smtp') {
+            await releaseClaimedLease();
+            return { refreshedCredential, authFailed: false };
+          }
+          const imapConfig = imapConfigFromContext(ctx);
+          const imapSecret: WebmailImapSmtpSecret = activeSecret;
+          if (!imapSessionRef.current && typeof deps.mailProviders.imapSmtp.openSyncSession === 'function') {
+            imapSessionRef.current = deps.mailProviders.imapSmtp.openSyncSession(imapConfig, imapSecret);
+          }
+          if (imapSessionRef.current && typeof imapSessionRef.current.applyThreadChanges === 'function') {
+            result = await imapSessionRef.current.applyThreadChanges(request);
+          } else if (typeof deps.mailProviders.imapSmtp.applyThreadChanges === 'function') {
+            result = await deps.mailProviders.imapSmtp.applyThreadChanges(imapConfig, imapSecret, request);
+          } else {
+            await releaseClaimedLease();
+            return { refreshedCredential, authFailed: false };
+          }
+        } else if (ctx.provider === 'sandbox') {
+          if (typeof deps.mailProviders.sandbox.applyThreadChanges !== 'function') {
+            await releaseClaimedLease();
+            return { refreshedCredential, authFailed: false };
+          }
+          result = await deps.mailProviders.sandbox.applyThreadChanges(mailboxId, request);
+        } else {
+          await releaseClaimedLease();
+          return { refreshedCredential, authFailed: false };
+        }
+
+        const movedMessages = mapMoved(result.movedMessages);
+        const deferred = result.hasDeferredMessages === true;
+        const deferAck = incompleteMove || deferred;
+        await executeWithCredential('mail.sync.writeback_ack', {
+          mailboxId,
+          threadId: item.threadId,
+          expectedWritebackGen: item.writebackGen,
+          appliedMoveGen: deferAck ? null : item.pendingMoveGen,
+          movedFolderId: moveTo !== null ? item.pendingMoveFolderId : null,
+          movedMessages,
+          appliedReadGen: deferAck ? null : item.pendingReadGen,
+          appliedFlagGen: deferAck ? null : item.pendingFlagGen,
+          ...(deferred ? {} : { nextMessageCursor: incompleteMove ? item.nextMessageCursor : null }),
+        });
+        if (deferred) {
+          await executeWithCredential('mail.sync.writeback_fail', {
+            mailboxId,
+            threadId: item.threadId,
+            errorCode: 'MAILBOX_WRITEBACK_DEFERRED_ID',
+            permanent: false,
+            appliedMoveGen: item.pendingMoveGen,
+            appliedReadGen: item.pendingReadGen,
+            appliedFlagGen: item.pendingFlagGen,
+          }).catch(() => undefined);
+        }
+      } catch (error) {
+        const failedMoveOnly = error instanceof DomainError && error.details?.failedMoveOnly === true;
+        const flagsApplied = error instanceof DomainError && error.details?.flagsApplied === true;
+        // Persist any partial message moves (and applied flags on final-page move-only failures) confirmed before the error.
+        const partialMoved =
+          error instanceof DomainError && Array.isArray(error.details?.movedMessages)
+            ? (error.details.movedMessages as WebmailWritebackResult['movedMessages'])
+            : [];
+        if (partialMoved.length > 0 || (failedMoveOnly && flagsApplied && !incompleteMove)) {
+          await executeWithCredential('mail.sync.writeback_ack', {
+            mailboxId,
+            threadId: item.threadId,
+            expectedWritebackGen: item.writebackGen,
+            appliedMoveGen: null,
+            movedFolderId: partialMoved.length > 0 && moveTo !== null ? item.pendingMoveFolderId : null,
+            movedMessages: partialMoved.length > 0 ? mapMoved(partialMoved) : [],
+            appliedReadGen: failedMoveOnly && flagsApplied && !incompleteMove ? item.pendingReadGen : null,
+            appliedFlagGen: failedMoveOnly && flagsApplied && !incompleteMove ? item.pendingFlagGen : null,
+          }).catch(() => undefined);
+        }
+
+        if (isPermanentAuthError(error)) {
+          await executeWithCredential('mail.sync.apply', {
+            mailboxId,
+            mailboxStatus: 'needs_reauth',
+          });
+          return { refreshedCredential, authFailed: true };
+        }
+        const permanent = error instanceof DomainError && error.details?.permanent === true;
+        const errorCode =
+          error instanceof DomainError
+            ? error.code
+            : error instanceof EgressError
+              ? `EGRESS_${error.code.toUpperCase()}`
+              : 'MAILBOX_WRITEBACK_FAILED';
+        await executeWithCredential('mail.sync.writeback_fail', {
+          mailboxId,
+          threadId: item.threadId,
+          errorCode,
+          permanent,
+          appliedMoveGen: item.pendingMoveGen,
+          appliedReadGen: failedMoveOnly ? null : item.pendingReadGen,
+          appliedFlagGen: failedMoveOnly ? null : item.pendingFlagGen,
+        }).catch((failErr) => {
+          console.warn(
+            `[mail-writeback] failed to record writeback failure for thread ${item.threadId.slice(0, 8)}:`,
+            failErr instanceof Error ? failErr.message : String(failErr),
+          );
+        });
+      }
+    }
+  }
+
+  return { refreshedCredential, authFailed: false };
+}
+
 async function syncSingleMailbox(
   deps: MailSyncWorkerDeps,
   orgId: string,
   mailboxId: string,
+  opts?: { writebackOnly?: boolean },
+): Promise<void> {
+  const imapSessionRef: { current: ImapSyncSession | null } = { current: null };
+  try {
+    await syncSingleMailboxInner(deps, orgId, mailboxId, imapSessionRef, opts?.writebackOnly === true);
+  } finally {
+    if (imapSessionRef.current) {
+      await imapSessionRef.current.close();
+    }
+  }
+}
+
+async function syncSingleMailboxInner(
+  deps: MailSyncWorkerDeps,
+  orgId: string,
+  mailboxId: string,
+  imapSessionRef: { current: ImapSyncSession | null },
+  writebackOnly: boolean,
 ): Promise<void> {
   const maxRawBufferBytes =
     deps.maxRawBufferBytes !== undefined && Number.isFinite(deps.maxRawBufferBytes) && deps.maxRawBufferBytes > 0
@@ -1066,6 +1371,29 @@ async function syncSingleMailbox(
     }
   }
 
+  const writebackOutcome = await flushPendingWritebacks({
+    deps,
+    orgId,
+    mailboxId,
+    ctx,
+    activeSecret,
+    imapSessionRef,
+    refreshedCredential,
+  });
+  refreshedCredential = writebackOutcome.refreshedCredential;
+  if (writebackOutcome.authFailed) return;
+
+  if (writebackOnly) {
+    if (refreshedCredential) {
+      await deps.runtime.execute(
+        'mail.sync.apply',
+        { mailboxId, refreshedCredential },
+        { actor: SYSTEM_SYNC_ACTOR, orgId },
+      );
+    }
+    return;
+  }
+
   if (ctx.provider === 'imap_smtp') {
     if (activeSecret.kind !== 'imap_smtp') return;
     const imapConfig = imapConfigFromContext(ctx);
@@ -1076,10 +1404,21 @@ async function syncSingleMailbox(
       { actor: SYSTEM_SYNC_ACTOR, orgId },
     );
 
+    const imapSession =
+      imapSessionRef.current ??
+      (typeof deps.mailProviders.imapSmtp.openSyncSession === 'function'
+        ? deps.mailProviders.imapSmtp.openSyncSession(imapConfig, imapSecret)
+        : null);
+    imapSessionRef.current = imapSession;
+
     let discovered: Awaited<ReturnType<LudyMailImapSmtpConnector['verifyAndListFolders']>>;
     let foldersComplete = false;
     try {
-      if (typeof deps.mailProviders.imapSmtp.verifyAndListFoldersDetailed === 'function') {
+      if (imapSession) {
+        const listed = await imapSession.listFoldersDetailed();
+        discovered = listed.folders;
+        foldersComplete = listed.foldersComplete;
+      } else if (typeof deps.mailProviders.imapSmtp.verifyAndListFoldersDetailed === 'function') {
         const listed = await deps.mailProviders.imapSmtp.verifyAndListFoldersDetailed(imapConfig, imapSecret);
         discovered = listed.folders;
         foldersComplete = listed.foldersComplete;
@@ -1103,6 +1442,7 @@ async function syncSingleMailbox(
 
     // Prune deleted or renamed IMAP custom folders BEFORE syncing the remaining folders so a renamed folder B
     // does not alias its messages onto stale rows from dead folder A (#13850).
+    let prunedCustomFolders = false;
     if (
       foldersComplete &&
       discovered.length > 0 &&
@@ -1123,6 +1463,7 @@ async function syncSingleMailbox(
         },
         { actor: SYSTEM_SYNC_ACTOR, orgId },
       );
+      prunedCustomFolders = true;
     }
     // Always sync discovered IMAP system folders first (merging any saved UID/MODSEQ state), ignoring
     // synthetic local-only folders that do not exist on the IMAP server. User folders (kind: 'custom')
@@ -1150,8 +1491,11 @@ async function syncSingleMailbox(
     const priorFlagOffsets: Record<string, number> = {};
     const priorCondstoreAfterUids: Record<string, number> = {};
     const priorCondstoreTargets: Record<string, string> = {};
+    const priorCondstoreSynced = new Set<string>();
+    const priorCondstoreFullSweeps = new Set<string>();
     let priorNextFolderIndex = 0;
     let priorCustomFolderOffset = 0;
+    let priorCustomTurnDue = false;
     if (ctx.syncCursor) {
       try {
         const parsed = JSON.parse(ctx.syncCursor) as {
@@ -1159,8 +1503,11 @@ async function syncSingleMailbox(
           flagOffsets?: Record<string, unknown>;
           condstoreAfterUids?: Record<string, unknown>;
           condstoreTargets?: Record<string, unknown>;
+          condstoreSynced?: unknown;
+          condstoreFullSweeps?: unknown;
           nextFolderIndex?: unknown;
           customFolderOffset?: unknown;
+          customTurnDue?: unknown;
         };
         if (parsed && parsed.v === 1) {
           if (parsed.flagOffsets && typeof parsed.flagOffsets === 'object') {
@@ -1184,6 +1531,20 @@ async function syncSingleMailbox(
               }
             }
           }
+          if (Array.isArray(parsed.condstoreSynced)) {
+            for (const k of parsed.condstoreSynced) {
+              if (typeof k === 'string' && discoveredById.has(k)) {
+                priorCondstoreSynced.add(k);
+              }
+            }
+          }
+          if (Array.isArray(parsed.condstoreFullSweeps)) {
+            for (const k of parsed.condstoreFullSweeps) {
+              if (typeof k === 'string' && discoveredById.has(k)) {
+                priorCondstoreFullSweeps.add(k);
+              }
+            }
+          }
           if (typeof parsed.nextFolderIndex === 'number' && Number.isInteger(parsed.nextFolderIndex) && parsed.nextFolderIndex >= 0) {
             priorNextFolderIndex = parsed.nextFolderIndex;
           }
@@ -1194,6 +1555,9 @@ async function syncSingleMailbox(
           ) {
             priorCustomFolderOffset = parsed.customFolderOffset;
           }
+          if (typeof parsed.customTurnDue === 'boolean') {
+            priorCustomTurnDue = parsed.customTurnDue;
+          }
         }
       } catch {
         // Ignore legacy or non-JSON sync_cursor values.
@@ -1202,28 +1566,57 @@ async function syncSingleMailbox(
     const nextFlagOffsets: Record<string, number> = { ...priorFlagOffsets };
     const nextCondstoreAfterUids: Record<string, number> = { ...priorCondstoreAfterUids };
     const nextCondstoreTargets: Record<string, string> = { ...priorCondstoreTargets };
+    const nextCondstoreSynced = new Set<string>(priorCondstoreSynced);
+    const nextCondstoreFullSweeps = new Set<string>(priorCondstoreFullSweeps);
     let nextFolderIndex = 0;
     let nextCustomFolderOffset =
       customFoldersToSync.length > 0 ? priorCustomFolderOffset % customFoldersToSync.length : 0;
-    const serializeImapCursor = () => {
-      const build = (flagOffsets: Record<string, number>) =>
+    let nextCustomTurnDue = false;
+    const initialCustomFolderOffset = nextCustomFolderOffset;
+    const serializeImapCursor = (
+      folderIndexValue = nextFolderIndex,
+      customFolderOffsetValue = nextCustomFolderOffset,
+      customTurnDueValue = nextCustomTurnDue,
+    ) => {
+      const sortedCondstoreSynced = [...nextCondstoreSynced].sort();
+      const sortedCondstoreFullSweeps = [...nextCondstoreFullSweeps].sort();
+      const build = (
+        flagOffsets: Record<string, number>,
+        condstoreSynced: string[],
+        condstoreFullSweeps: string[],
+      ) =>
         JSON.stringify({
           v: 1,
           flagOffsets,
           ...(Object.keys(nextCondstoreAfterUids).length > 0 ? { condstoreAfterUids: nextCondstoreAfterUids } : {}),
           ...(Object.keys(nextCondstoreTargets).length > 0 ? { condstoreTargets: nextCondstoreTargets } : {}),
-          ...(nextFolderIndex > 0 ? { nextFolderIndex } : {}),
-          ...(nextCustomFolderOffset > 0 ? { customFolderOffset: nextCustomFolderOffset } : {}),
+          ...(condstoreSynced.length > 0 ? { condstoreSynced } : {}),
+          ...(condstoreFullSweeps.length > 0 ? { condstoreFullSweeps } : {}),
+          ...(folderIndexValue > 0 ? { nextFolderIndex: folderIndexValue } : {}),
+          ...(customFolderOffsetValue > 0 ? { customFolderOffset: customFolderOffsetValue } : {}),
+          ...(customTurnDueValue ? { customTurnDue: true } : {}),
         });
-      const full = build(nextFlagOffsets);
+      const full = build(nextFlagOffsets, sortedCondstoreSynced, sortedCondstoreFullSweeps);
       if (full.length <= MAIL_MAX_CURSOR_CHARS) return full;
       const trimmedOffsets: Record<string, number> = { ...nextFlagOffsets };
       for (const key of Object.keys(trimmedOffsets)) {
         delete trimmedOffsets[key];
-        const candidate = build(trimmedOffsets);
+        const candidate = build(trimmedOffsets, sortedCondstoreSynced, sortedCondstoreFullSweeps);
         if (candidate.length <= MAIL_MAX_CURSOR_CHARS) return candidate;
       }
-      return build({});
+      const trimmedCondstore = [...sortedCondstoreSynced];
+      while (trimmedCondstore.length > 0) {
+        trimmedCondstore.pop();
+        const candidate = build({}, trimmedCondstore, sortedCondstoreFullSweeps);
+        if (candidate.length <= MAIL_MAX_CURSOR_CHARS) return candidate;
+      }
+      const trimmedFullSweeps = [...sortedCondstoreFullSweeps];
+      while (trimmedFullSweeps.length > 0) {
+        trimmedFullSweeps.pop();
+        const candidate = build({}, [], trimmedFullSweeps);
+        if (candidate.length <= MAIL_MAX_CURSOR_CHARS) return candidate;
+      }
+      return build({}, [], []);
     };
 
     if (systemFoldersToSync.length === 0 && customFoldersToSync.length === 0) {
@@ -1269,49 +1662,59 @@ async function syncSingleMailbox(
       ...systemFoldersToSync.slice(0, startFolderIdx),
     ];
 
-    let committedAnyFolder = false;
+    let processedAnyFolder = false;
+    let flushedAnyChange = prunedCustomFolders;
+    let lastFlushedCursor: string | null = ctx.syncCursor ?? null;
     let systemFoldersCompleted = systemFoldersToSync.length === 0;
     const syncAndApplyOneImapFolder = async (
       f: (typeof systemFoldersToSync)[number],
       remainingMailboxMs: number,
       allowSkipOnExamineFailure: boolean,
-    ): Promise<'ok' | 'skipped' | 'timeout_stop' | 'custom_error_stop'> => {
+      treatAuthAsThrottle = false,
+    ): Promise<'ok' | 'skipped' | 'timeout_stop' | 'throttle_stop' | 'auth_failed'> => {
       let res: Awaited<ReturnType<LudyMailImapSmtpConnector['syncFolder']>>;
       try {
-        res = await deps.mailProviders.imapSmtp.syncFolder(
-          imapConfig,
-          imapSecret,
-          f.providerFolderId,
-          {
-            uidvalidity: f.imapUidvalidity,
-            uidnext: f.imapUidnext,
-            highestmodseq: f.imapHighestmodseq,
-            knownUids: f.knownUids,
-            flagSweepOffset: priorFlagOffsets[f.providerFolderId] ?? 0,
-            condstoreAfterUid: priorCondstoreAfterUids[f.providerFolderId] ?? 0,
-            condstoreTargetModseq: priorCondstoreTargets[f.providerFolderId] ?? null,
-          },
-          {
-            maxMessages: 50,
-            maxRawBytes: maxRawBufferBytes,
-            isSentFolder: f.kind === 'sent',
-            isCustomFolder: f.kind === 'custom',
-            syncCeilingMs: Math.max(1, remainingMailboxMs),
-          },
-        );
+        const priorState = {
+          uidvalidity: f.imapUidvalidity,
+          uidnext: f.imapUidnext,
+          highestmodseq: f.imapHighestmodseq,
+          knownUids: f.knownUids,
+          flagSweepOffset: priorFlagOffsets[f.providerFolderId] ?? 0,
+          condstoreAfterUid: priorCondstoreAfterUids[f.providerFolderId] ?? 0,
+          condstoreTargetModseq: priorCondstoreTargets[f.providerFolderId] ?? null,
+          condstoreSynced: priorCondstoreSynced.has(f.providerFolderId),
+          condstoreFullSweep: priorCondstoreFullSweeps.has(f.providerFolderId),
+        };
+        const syncOpts = {
+          maxMessages: 50,
+          maxRawBytes: maxRawBufferBytes,
+          isSentFolder: f.kind === 'sent',
+          isCustomFolder: f.kind === 'custom',
+          syncCeilingMs: Math.max(1, remainingMailboxMs),
+        };
+        res = imapSession
+          ? await imapSession.syncFolder(f.providerFolderId, priorState, syncOpts)
+          : await deps.mailProviders.imapSmtp.syncFolder(
+              imapConfig,
+              imapSecret,
+              f.providerFolderId,
+              priorState,
+              syncOpts,
+            );
       } catch (error) {
         if (
           allowSkipOnExamineFailure &&
-          committedAnyFolder &&
+          (processedAnyFolder || treatAuthAsThrottle) &&
           error instanceof DomainError &&
           error.code === 'MAILBOX_AUTH_FAILED'
         ) {
-          // A login NO (e.g. NO [LIMIT] throttle) or 503 greeting on a custom folder after system folders just
-          // authenticated cleanly must stop the custom loop without marking the whole mailbox needs_reauth (#13850).
+          // A login NO (e.g. NO [LIMIT] throttle) or 503 greeting on a custom folder after verifyAndListFolders
+          // (or system folders) just authenticated cleanly must stop the custom loop without marking the whole
+          // mailbox needs_reauth (#13850, #14304).
           console.warn(
             `[mail-sync] stopping IMAP custom folders on auth/throttle error for ${cutSafe(f.providerFolderId, 64)}: ${error.message}`,
           );
-          return 'custom_error_stop';
+          return 'throttle_stop';
         }
         if (isPermanentAuthError(error)) {
           await deps.runtime.execute(
@@ -1319,11 +1722,11 @@ async function syncSingleMailbox(
             { mailboxId, mailboxStatus: 'needs_reauth' },
             { actor: SYSTEM_SYNC_ACTOR, orgId },
           );
-          return 'custom_error_stop';
+          return 'auth_failed';
         }
         // If at least one earlier folder already committed and the shared mailbox deadline expired on a later folder,
         // stop cleanly (the cursor from the previous flush already points to this folder for the next pass).
-        if (committedAnyFolder && error instanceof EgressError && error.code === 'timeout' && Date.now() >= mailboxSyncDeadline) {
+        if (processedAnyFolder && error instanceof EgressError && error.code === 'timeout' && Date.now() >= mailboxSyncDeadline) {
           return 'timeout_stop';
         }
         const errnoCode =
@@ -1365,6 +1768,16 @@ async function syncSingleMailbox(
       } else {
         delete nextCondstoreTargets[f.providerFolderId];
       }
+      if (res.condstoreSynced === true) {
+        nextCondstoreSynced.add(f.providerFolderId);
+      } else if (res.condstoreSynced === false) {
+        nextCondstoreSynced.delete(f.providerFolderId);
+      }
+      if (res.nextCondstoreFullSweep === true) {
+        nextCondstoreFullSweeps.add(f.providerFolderId);
+      } else if (res.nextCondstoreFullSweep === false) {
+        nextCondstoreFullSweeps.delete(f.providerFolderId);
+      }
       const meta = discoveredById.get(f.providerFolderId);
       const baseFolderMeta = {
         providerFolderId: f.providerFolderId,
@@ -1402,10 +1815,37 @@ async function syncSingleMailbox(
           uidvalidityReset: false,
         },
       ];
+      const prevState = stateByProviderId.get(f.providerFolderId);
+      const uidvalidityReset = res.state.uidvalidityReset ?? false;
+      const normalizedName = baseFolderMeta.name.slice(0, 200);
+      const hasFolderChange =
+        !prevState ||
+        uidvalidityReset ||
+        res.upserts.length > 0 ||
+        res.deletedUids.length > 0 ||
+        res.flagUpdates.length > 0 ||
+        prevState.kind !== baseFolderMeta.kind ||
+        (prevState.name !== undefined && prevState.name !== normalizedName) ||
+        (prevState.sortOrder !== undefined && prevState.sortOrder !== baseFolderMeta.sortOrder) ||
+        (prevState.imapUidvalidity ?? null) !== (res.state.uidvalidity ?? null) ||
+        (prevState.imapUidnext ?? null) !== (res.state.uidnext ?? null) ||
+        (prevState.imapHighestmodseq ?? null) !== (res.state.highestmodseq ?? null);
+
+      if (!hasFolderChange) {
+        processedAnyFolder = true;
+        return 'ok';
+      }
+
       const deletedProviderUids = res.deletedUids.map((uid) => ({
         providerFolderId: f.providerFolderId,
         uid,
       }));
+      // Persist the pass-start rotation offsets on per-folder flushes so a single changed folder does not
+      // trigger an extra empty cursor-reset apply at pass end when the remaining folders finish idle (#14295).
+      // Mid-pass budget stops and custom-folder batch rotations still commit via the single post-loop flush.
+      const cursorToSave = treatAuthAsThrottle
+        ? serializeImapCursor(startFolderIdx, nextCustomFolderOffset, false)
+        : serializeImapCursor(startFolderIdx, initialCustomFolderOffset, false);
 
       await applyParsedSyncBatch({
         deps,
@@ -1419,71 +1859,94 @@ async function syncSingleMailbox(
         deletedProviderMessageIds: [],
         deletedProviderUids,
         flagUpdates: res.flagUpdates,
-        nextCursor: serializeImapCursor(),
+        nextCursor: cursorToSave,
         maxRawBufferBytes,
       });
-      committedAnyFolder = true;
+      processedAnyFolder = true;
+      flushedAnyChange = true;
+      lastFlushedCursor = cursorToSave;
       return 'ok';
     };
 
     // Sync, extract, and flush one IMAP folder at a time within maxRawBufferBytes so raw payloads
-    // never accumulate across multiple folders in worker RAM.
+    // never accumulate across multiple folders in worker RAM. When a previous slow pass could not
+    // finish all system folders or ran out of budget before custom folders, give custom folders a
+    // bounded first slice so they are never starved (#14304).
     let authFailed = false;
-    for (let pos = 0; pos < orderedSystemFolders.length; pos += 1) {
-      const f = orderedSystemFolders[pos]!;
-      const remainingMailboxMs = mailboxSyncDeadline - Date.now();
-      if (pos > 0 && remainingMailboxMs < minFolderSliceMs) {
-        systemFoldersCompleted = false;
-        break;
-      }
-      // Record the next folder index before flushing so if we stop early after this folder, the next pass
-      // resumes directly on the remaining system folders; once all finish in this pass, reset to 0.
-      const prevNextFolderIndex = nextFolderIndex;
-      nextFolderIndex =
-        pos + 1 < orderedSystemFolders.length ? (startFolderIdx + pos + 1) % systemFoldersToSync.length : 0;
-      const outcome = await syncAndApplyOneImapFolder(f, remainingMailboxMs, false);
-      if (outcome === 'custom_error_stop') {
-        authFailed = true;
-        systemFoldersCompleted = false;
-        break;
-      }
-      if (outcome === 'timeout_stop') {
-        nextFolderIndex = prevNextFolderIndex;
-        systemFoldersCompleted = false;
-        break;
-      }
-      if (pos + 1 === orderedSystemFolders.length) {
-        systemFoldersCompleted = true;
-      }
-    }
-
-    if (!authFailed && systemFoldersCompleted && customFoldersToSync.length > 0) {
+    let stoppedByThrottle = false;
+    let ranCustomFolderFirst = false;
+    let customFirstError: unknown;
+    let needsCustomCursorFlush = false;
+    if (priorCustomTurnDue && customFoldersToSync.length > 0) {
       const customStart = nextCustomFolderOffset;
-      let needsCursorFlush = false;
+      const customBudgetMs = Math.max(minFolderSliceMs, Math.floor(mailboxBudgetMs / 2));
+      const customDeadline = Math.min(mailboxSyncDeadline, Date.now() + customBudgetMs);
+      nextFolderIndex = startFolderIdx;
+      nextCustomTurnDue = false;
       for (
         let i = 0;
         i < customFoldersToSync.length && i < MAIL_IMAP_MAX_CUSTOM_FOLDERS_PER_PASS;
         i += 1
       ) {
-        const remainingMailboxMs = mailboxSyncDeadline - Date.now();
-        if (committedAnyFolder && remainingMailboxMs < minFolderSliceMs) {
+        const remainingCustomMs = customDeadline - Date.now();
+        if (i > 0 && remainingCustomMs < minFolderSliceMs) {
           break;
         }
         const idx = (customStart + i) % customFoldersToSync.length;
         const f = customFoldersToSync[idx]!;
         const prevCustomOffset = nextCustomFolderOffset;
         nextCustomFolderOffset = (idx + 1) % customFoldersToSync.length;
-        const outcome = await syncAndApplyOneImapFolder(f, remainingMailboxMs, true);
+        const hadFlagOffset = Object.hasOwn(nextFlagOffsets, f.providerFolderId);
+        const prevFlagOffset = nextFlagOffsets[f.providerFolderId];
+        const hadCondstoreAfter = Object.hasOwn(nextCondstoreAfterUids, f.providerFolderId);
+        const prevCondstoreAfter = nextCondstoreAfterUids[f.providerFolderId];
+        const hadCondstoreTarget = Object.hasOwn(nextCondstoreTargets, f.providerFolderId);
+        const prevCondstoreTarget = nextCondstoreTargets[f.providerFolderId];
+        const hadCondstoreSynced = nextCondstoreSynced.has(f.providerFolderId);
+        const hadCondstoreFullSweep = nextCondstoreFullSweeps.has(f.providerFolderId);
+        let outcome: Awaited<ReturnType<typeof syncAndApplyOneImapFolder>>;
+        try {
+          outcome = await syncAndApplyOneImapFolder(f, Math.max(1, remainingCustomMs), true, true);
+        } catch (error) {
+          // Do not let an extraction/apply error in a custom-first slice trap Inbox/Sent behind
+          // customTurnDue=true: restore this folder's watermarks, advance past it, flush the
+          // cursor before entering the system loop, sync system folders, and then rethrow.
+          if (hadFlagOffset) nextFlagOffsets[f.providerFolderId] = prevFlagOffset!;
+          else delete nextFlagOffsets[f.providerFolderId];
+          if (hadCondstoreAfter) nextCondstoreAfterUids[f.providerFolderId] = prevCondstoreAfter!;
+          else delete nextCondstoreAfterUids[f.providerFolderId];
+          if (hadCondstoreTarget) nextCondstoreTargets[f.providerFolderId] = prevCondstoreTarget!;
+          else delete nextCondstoreTargets[f.providerFolderId];
+          if (hadCondstoreSynced) nextCondstoreSynced.add(f.providerFolderId);
+          else nextCondstoreSynced.delete(f.providerFolderId);
+          if (hadCondstoreFullSweep) nextCondstoreFullSweeps.add(f.providerFolderId);
+          else nextCondstoreFullSweeps.delete(f.providerFolderId);
+          customFirstError = error;
+          ranCustomFolderFirst = true;
+          needsCustomCursorFlush = true;
+          break;
+        }
         if (outcome === 'ok') {
-          needsCursorFlush = false;
+          ranCustomFolderFirst = true;
+          needsCustomCursorFlush = false;
         } else if (outcome === 'skipped') {
-          if (nextCustomFolderOffset !== prevCustomOffset) needsCursorFlush = true;
+          ranCustomFolderFirst = true;
+          needsCustomCursorFlush = true;
         } else {
           nextCustomFolderOffset = prevCustomOffset;
+          if (outcome === 'auth_failed') {
+            authFailed = true;
+          } else if (outcome === 'throttle_stop') {
+            stoppedByThrottle = true;
+            if (!processedAnyFolder) needsCustomCursorFlush = true;
+          }
           break;
         }
       }
-      if (needsCursorFlush) {
+      // Persist cleared customTurnDue and advanced customFolderOffset BEFORE entering the system loop
+      // so a subsequent timeout/throw from INBOX cannot trap the next pass in the custom-first slice.
+      const customFirstCursor = serializeImapCursor();
+      if (!authFailed && (needsCustomCursorFlush || (ranCustomFolderFirst && customFirstCursor !== lastFlushedCursor))) {
         await deps.runtime.execute(
           'mail.sync.apply',
           {
@@ -1493,11 +1956,112 @@ async function syncSingleMailbox(
             deletedProviderMessageIds: [],
             deletedProviderUids: [],
             flagUpdates: [],
-            nextCursor: serializeImapCursor(),
+            nextCursor: customFirstCursor,
+          },
+          { actor: SYSTEM_SYNC_ACTOR, orgId },
+        );
+        flushedAnyChange = true;
+        lastFlushedCursor = customFirstCursor;
+        needsCustomCursorFlush = false;
+      }
+    }
+
+    if (!authFailed && !stoppedByThrottle) {
+      for (let pos = 0; pos < orderedSystemFolders.length; pos += 1) {
+        const f = orderedSystemFolders[pos]!;
+        const remainingMailboxMs = mailboxSyncDeadline - Date.now();
+        if ((pos > 0 || processedAnyFolder || ranCustomFolderFirst) && remainingMailboxMs < minFolderSliceMs) {
+          systemFoldersCompleted = false;
+          break;
+        }
+        // Record the next folder index (and customTurnDue when system folders remain) so if we stop
+        // early after this folder, the post-loop flush grants custom folders a turn before resuming
+        // the remaining system folders; once all finish in this pass, reset both.
+        const prevNextFolderIndex = nextFolderIndex;
+        const prevNextCustomTurnDue = nextCustomTurnDue;
+        nextFolderIndex =
+          pos + 1 < orderedSystemFolders.length ? (startFolderIdx + pos + 1) % systemFoldersToSync.length : 0;
+        nextCustomTurnDue =
+          pos + 1 < orderedSystemFolders.length && customFoldersToSync.length > 0;
+        const outcome = await syncAndApplyOneImapFolder(f, remainingMailboxMs, false);
+        if (outcome === 'auth_failed') {
+          authFailed = true;
+          systemFoldersCompleted = false;
+          break;
+        }
+        if (outcome === 'timeout_stop' || outcome === 'throttle_stop') {
+          nextFolderIndex = prevNextFolderIndex;
+          nextCustomTurnDue = prevNextCustomTurnDue;
+          systemFoldersCompleted = false;
+          if (outcome === 'throttle_stop') stoppedByThrottle = true;
+          break;
+        }
+        if (pos + 1 === orderedSystemFolders.length) {
+          systemFoldersCompleted = true;
+        }
+      }
+    }
+
+    let ranCustomFolderAfterSystem = false;
+    if (!authFailed && !stoppedByThrottle && systemFoldersCompleted && !ranCustomFolderFirst && customFoldersToSync.length > 0) {
+      const customStart = nextCustomFolderOffset;
+      for (
+        let i = 0;
+        i < customFoldersToSync.length && i < MAIL_IMAP_MAX_CUSTOM_FOLDERS_PER_PASS;
+        i += 1
+      ) {
+        const remainingMailboxMs = mailboxSyncDeadline - Date.now();
+        if (processedAnyFolder && remainingMailboxMs < minFolderSliceMs) {
+          break;
+        }
+        const idx = (customStart + i) % customFoldersToSync.length;
+        const f = customFoldersToSync[idx]!;
+        const prevCustomOffset = nextCustomFolderOffset;
+        nextCustomFolderOffset = (idx + 1) % customFoldersToSync.length;
+        const outcome = await syncAndApplyOneImapFolder(f, remainingMailboxMs, true);
+        if (outcome === 'ok' || outcome === 'skipped') {
+          ranCustomFolderAfterSystem = true;
+          continue;
+        } else {
+          nextCustomFolderOffset = prevCustomOffset;
+          if (outcome === 'auth_failed') authFailed = true;
+          else if (outcome === 'throttle_stop') stoppedByThrottle = true;
+          break;
+        }
+      }
+    }
+    if (
+      !authFailed &&
+      !stoppedByThrottle &&
+      customFoldersToSync.length > 0 &&
+      !ranCustomFolderFirst &&
+      !ranCustomFolderAfterSystem &&
+      !nextCustomTurnDue
+    ) {
+      nextCustomTurnDue = true;
+    }
+    if (!authFailed) {
+      const finalCursor = serializeImapCursor();
+      const cursorChanged = finalCursor !== lastFlushedCursor;
+      const shouldAdvanceLastSyncedAt = !flushedAnyChange && (processedAnyFolder || cursorChanged);
+      if (cursorChanged || shouldAdvanceLastSyncedAt) {
+        await deps.runtime.execute(
+          'mail.sync.apply',
+          {
+            mailboxId,
+            folders: [],
+            messages: [],
+            deletedProviderMessageIds: [],
+            deletedProviderUids: [],
+            flagUpdates: [],
+            ...(cursorChanged ? { nextCursor: finalCursor } : {}),
           },
           { actor: SYSTEM_SYNC_ACTOR, orgId },
         );
       }
+    }
+    if (!authFailed && customFirstError !== undefined) {
+      throw customFirstError;
     }
     return;
   }
@@ -1670,7 +2234,7 @@ export async function runMailSyncJob(deps: MailSyncWorkerDeps, job: MailSyncJob)
   }
 
   if (!job.orgId || !job.mailboxId) return;
-  await syncSingleMailbox(deps, job.orgId, job.mailboxId);
+  await syncSingleMailbox(deps, job.orgId, job.mailboxId, { writebackOnly: job.writebackOnly === true });
 }
 
 function classifySendError(error: unknown): { outcome: 'failed' | 'ambiguous'; errorCode: string } {

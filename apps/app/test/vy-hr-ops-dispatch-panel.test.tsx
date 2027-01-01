@@ -9,7 +9,9 @@ import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   zHrVyOpsDispatchKey,
+  type HrVyOpsContractorsRecruitingPack,
   type HrVyOpsDispatchResult,
+  type HrVyOpsOffboardingExpensesCommissionPack,
   type HrVyOpsPayrollBudgetDeptCostPack,
   type HrVyOpsPayrollVarianceReviewPack,
   type HrVyOpsPitAnnualReconcilePack,
@@ -103,6 +105,7 @@ vi.mock('../src/lib/api.ts', async () => {
                       'timesheet_signoff_and_exceptions_pack',
                       'pit_annual_reconcile_pack',
                       'payroll_budget_and_dept_cost_pack',
+                      'contractors_and_recruiting_pipeline_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -1005,5 +1008,362 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(unsuppressedBadges!.textContent).toContain('Chênh lệch: +80000000 VND');
     expect(unsuppressedBadges!.textContent).toContain('Chi phí lương đã chốt: 120000000 VND');
     expect(unsuppressedBadges!.textContent).toContain('TT133: 6422 / TT99: 6421: 120000000');
+  });
+
+  it('selects and renders PDPL-safe badges for contractors_and_recruiting_pipeline_pack with suppression and zero Hoi Uy buttons (#14300)', async () => {
+    const crSuppressedPack: HrVyOpsContractorsRecruitingPack = {
+      kind: 'contractors_and_recruiting_pipeline_pack',
+      month: '2026-10',
+      taxYear: 2026,
+      currency: 'VND',
+      isGlobalPack: false,
+      contractors: {
+        activeContractorsCount: 3,
+        residentActiveCount: 3,
+        nonResidentActiveCount: 0,
+        missingTaxCodeCount: 1,
+        activeCommitment08Count: 1,
+        missingCommitment08Count: 2,
+        missingCommitment08WithUnpaidCount: 2,
+        splitPaymentWarningPayoutCount: 1,
+        erasedContractorsExcludedCount: 0,
+        otherCurrencyUnpaidPayoutCount: 0,
+        qtt052: {
+          taxYear: 2026,
+          available: true,
+          contractorCount: 2,
+          residentCount: 2,
+          nonResidentCount: 0,
+          withCommitment08Count: 1,
+          approvedOrPaidPayoutCount: 2,
+        },
+        payouts: {
+          pending: {
+            payoutCount: 1,
+            contractorCount: 1,
+            suppressed: true,
+            grossAmount: null,
+            pitAmount: null,
+            netAmount: null,
+          },
+          approvedUnpaid: {
+            payoutCount: 2,
+            contractorCount: 2,
+            suppressed: false,
+            grossAmount: '50000000',
+            pitAmount: '5000000',
+            netAmount: '45000000',
+          },
+          totalUnpaid: {
+            payoutCount: 3,
+            contractorCount: 3,
+            suppressed: true,
+            grossAmount: null,
+            pitAmount: null,
+            netAmount: null,
+          },
+        },
+      },
+      recruiting: {
+        openRolesCount: 2,
+        activeCandidatesCount: 6,
+        stages: {
+          applied: 2,
+          screening: 2,
+          interview: 1,
+          offer: 1,
+          hired: 1,
+          rejected: 0,
+        },
+        slaOverdueStagesCount: 1,
+        slaOverdueScreeningCount: 1,
+        slaOverdueInterviewCount: 0,
+        overdueScorecardsCount: 1,
+        expiringOffersCount: 1,
+        acceptedNotHiredOffersCount: 0,
+        missingOnboardingCount: 0,
+        bottleneckCandidatesCount: 2,
+        erasedExcludedCount: 1,
+        timeToHire: {
+          sampleSize: 1,
+          suppressed: true,
+          avgDays: null,
+          medianDays: null,
+        },
+      },
+      truncated: false,
+    };
+    const crSuppressedResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'contractors_and_recruiting_pipeline_pack',
+      pack: crSuppressedPack,
+      summaryVi: 'CTV & tuyển dụng 2026-10',
+      summaryEn: 'Contractors & recruiting 2026-10',
+    };
+    const crUnsuppressedResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'contractors_and_recruiting_pipeline_pack',
+      pack: {
+        ...crSuppressedPack,
+        contractors: {
+          ...crSuppressedPack.contractors,
+          payouts: {
+            pending: {
+              payoutCount: 2,
+              contractorCount: 2,
+              suppressed: false,
+              grossAmount: '20000000',
+              pitAmount: '2000000',
+              netAmount: '18000000',
+            },
+            approvedUnpaid: {
+              payoutCount: 2,
+              contractorCount: 2,
+              suppressed: false,
+              grossAmount: '50000000',
+              pitAmount: '5000000',
+              netAmount: '45000000',
+            },
+            totalUnpaid: {
+              payoutCount: 4,
+              contractorCount: 4,
+              suppressed: false,
+              grossAmount: '70000000',
+              pitAmount: '7000000',
+              netAmount: '63000000',
+            },
+          },
+        },
+        recruiting: {
+          ...crSuppressedPack.recruiting,
+          timeToHire: {
+            sampleSize: 3,
+            suppressed: false,
+            avgDays: '14.5',
+            medianDays: '12.0',
+          },
+        },
+      },
+      summaryVi: 'CTV & tuyển dụng 2026-10',
+      summaryEn: 'Contractors & recruiting 2026-10',
+    };
+    mockState.dispatchHandler
+      .mockResolvedValueOnce(crSuppressedResult)
+      .mockResolvedValueOnce(crUnsuppressedResult);
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VyHrOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector('[data-testid="vy-hr-ops-pack-contractors_and_recruiting_pipeline_pack"]')!;
+    const runBtn = container.querySelector('[data-testid="vy-hr-ops-run-selected"]')!;
+
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls).toHaveLength(1);
+    expect(mockState.dispatchCalls[0]!.kind).toBe('contractors_and_recruiting_pipeline_pack');
+    const suppressedBadges = container.querySelector('[data-testid="vy-hr-ops-contractors-recruiting-badges"]');
+    expect(suppressedBadges).not.toBeNull();
+    expect(suppressedBadges!.textContent).toContain('CTV hoạt động: 3');
+    expect(suppressedBadges!.textContent).toContain('Thiếu 08/CK-TNCN: 2');
+    expect(suppressedBadges!.textContent).toContain('Chi trả nháp: ẩn (PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Đã duyệt chưa chi: 2 (45000000 VND)');
+    expect(suppressedBadges!.textContent).toContain('Tổng chưa chi: ẩn (PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Vòng quá hạn SLA: 1');
+    expect(suppressedBadges!.textContent).toContain('Phiếu đánh giá trễ: 1');
+    expect(suppressedBadges!.textContent).toContain('Offer sắp hết hạn: 1');
+    expect(suppressedBadges!.textContent).toContain('Thời gian tuyển: ẩn (PDPL)');
+    expect(container.textContent).not.toContain('Hỏi Ly');
+    expect(container.textContent).not.toContain('Hỏi Uy');
+
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+    const unsuppressedBadges = container.querySelector('[data-testid="vy-hr-ops-contractors-recruiting-badges"]');
+    expect(unsuppressedBadges!.textContent).toContain('Chi trả nháp: 2 (18000000 VND)');
+    expect(unsuppressedBadges!.textContent).toContain('Thời gian tuyển TB: 14.5 ngày');
+  });
+
+  it('selects and renders PDPL-safe badges for offboarding_expenses_and_commission_pack with suppression and zero Hoi <name> buttons (#14336)', async () => {
+    const oecSuppressedPack: HrVyOpsOffboardingExpensesCommissionPack = {
+      kind: 'offboarding_expenses_and_commission_pack',
+      month: '2026-10',
+      currency: 'VND',
+      isGlobalPack: false,
+      offboarding: {
+        employeeCount: 1,
+        readyCount: 0,
+        blockedCount: 1,
+        erasedExcludedCount: 1,
+        settlementSuppressed: true,
+        estimatedFinalPayNet: null,
+        unreturnedAssetsCount: 1,
+        pendingTasksCount: 1,
+        pendingExitJourneyItemsCount: 0,
+        pendingLeaveRequestsCount: 0,
+        pendingAttendanceCorrectionsCount: 0,
+        unconfirmedTimesheetsCount: 0,
+        openSalaryAdvancesCount: 0,
+        unsyncedSettlementCount: 0,
+        cert03IssuedCount: 0,
+        cert03EligibleCount: 0,
+        cert03MissingTaxCodeCount: 1,
+        d02ReadyCount: 0,
+        d02NeedsInsuranceNoCount: 1,
+        d02ReportedCount: 0,
+      },
+      staffExpenses: {
+        erasedExcludedCount: 0,
+        missingVatAboveThresholdCount: 1,
+        softCapsSuppressed: true,
+        softCapAlertCount: 0,
+        softCapExceededCount: 0,
+        duplicateFlaggedCount: 2,
+        invoiceTupleDuplicateCount: 2,
+        receiptShaDuplicateCount: 0,
+        vendorTupleDuplicateCount: 0,
+        buckets: {
+          draft: { claimCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
+          submitted: { claimCount: 1, employeeCount: 1, suppressed: true, amount: null },
+          approvedUnsettled: { claimCount: 2, employeeCount: 2, suppressed: false, amount: '2000000' },
+          approvedSettled: { claimCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
+          totalActive: { claimCount: 3, employeeCount: 3, suppressed: true, amount: null },
+        },
+      },
+      salesCommissions: {
+        erasedExcludedCount: 0,
+        rejectedCount: 0,
+        cancelledCount: 0,
+        clawbackDraftCount: 1,
+        clawbackApprovedCount: 1,
+        buckets: {
+          draftCommission: { lineCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
+          draftClawback: { lineCount: 1, employeeCount: 1, suppressed: true, amount: null },
+          approvedSynced: { lineCount: 1, employeeCount: 1, suppressed: true, amount: null },
+          approvedUnsynced: { lineCount: 2, employeeCount: 2, suppressed: false, amount: '6000000' },
+          totalApproved: { lineCount: 3, employeeCount: 3, suppressed: true, amount: null },
+        },
+      },
+      truncated: false,
+    };
+    const oecSuppressedResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'offboarding_expenses_and_commission_pack',
+      pack: oecSuppressedPack,
+      summaryVi: 'Nghỉ việc, hoàn ứng & hoa hồng 2026-10',
+      summaryEn: 'Offboarding, expenses & commission 2026-10',
+    };
+    const oecUnsuppressedResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'offboarding_expenses_and_commission_pack',
+      pack: {
+        ...oecSuppressedPack,
+        currency: 'USD',
+        offboarding: {
+          ...oecSuppressedPack.offboarding,
+          employeeCount: 2,
+          settlementSuppressed: false,
+          estimatedFinalPayNet: '3000.00',
+        },
+        staffExpenses: {
+          ...oecSuppressedPack.staffExpenses,
+          softCapsSuppressed: false,
+          softCapAlertCount: 1,
+          softCapExceededCount: 1,
+          buckets: {
+            draft: { claimCount: 0, employeeCount: 0, suppressed: false, amount: '0.00' },
+            submitted: { claimCount: 2, employeeCount: 2, suppressed: false, amount: '15.00' },
+            approvedUnsettled: { claimCount: 2, employeeCount: 2, suppressed: false, amount: '20.50' },
+            approvedSettled: { claimCount: 0, employeeCount: 0, suppressed: false, amount: '0.00' },
+            totalActive: { claimCount: 4, employeeCount: 3, suppressed: false, amount: '35.50' },
+          },
+        },
+        salesCommissions: {
+          ...oecSuppressedPack.salesCommissions,
+          buckets: {
+            draftCommission: { lineCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
+            draftClawback: { lineCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
+            approvedSynced: { lineCount: 2, employeeCount: 2, suppressed: false, amount: '5000000' },
+            approvedUnsynced: { lineCount: 2, employeeCount: 2, suppressed: false, amount: '6000000' },
+            totalApproved: { lineCount: 4, employeeCount: 3, suppressed: false, amount: '11000000' },
+          },
+        },
+      },
+      summaryVi: 'Nghỉ việc, hoàn ứng & hoa hồng 2026-10',
+      summaryEn: 'Offboarding, expenses & commission 2026-10',
+    };
+    mockState.dispatchHandler
+      .mockResolvedValueOnce(oecSuppressedResult)
+      .mockResolvedValueOnce(oecUnsuppressedResult);
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VyHrOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector('[data-testid="vy-hr-ops-pack-offboarding_expenses_and_commission_pack"]')!;
+    const runBtn = container.querySelector('[data-testid="vy-hr-ops-run-selected"]')!;
+
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls).toHaveLength(1);
+    expect(mockState.dispatchCalls[0]!.kind).toBe('offboarding_expenses_and_commission_pack');
+    const suppressedBadges = container.querySelector('[data-testid="vy-hr-ops-offboarding-expenses-badges"]');
+    expect(suppressedBadges).not.toBeNull();
+    expect(suppressedBadges!.textContent).toContain('Nghỉ việc đã công bố: 1 (1 bị chặn)');
+    expect(suppressedBadges!.textContent).toContain('Ước tính lương cuối: ẩn (PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Chi phí đang mở: ẩn (PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Cảnh báo hạn mức mềm: ẩn (PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Cảnh báo trùng chi phí: 2');
+    expect(suppressedBadges!.textContent).toContain('Hoa hồng đã duyệt: ẩn (PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Truy thu hoa hồng: 1 nháp / 1 đã duyệt');
+    expect(container.textContent).not.toContain('Hỏi Ly');
+    expect(container.textContent).not.toContain('Hỏi Uy');
+
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+    const unsuppressedBadges = container.querySelector('[data-testid="vy-hr-ops-offboarding-expenses-badges"]');
+    expect(unsuppressedBadges!.textContent).toContain('Ước tính lương cuối: 3000.00 USD');
+    expect(unsuppressedBadges!.textContent).toContain('Chi phí đang mở: 4 (35.50 USD)');
+    expect(unsuppressedBadges!.textContent).toContain('Hạn mức mềm: 1 cảnh báo / 1 vượt');
+    expect(unsuppressedBadges!.textContent).toContain('Hoa hồng đã duyệt: 4 (11000000 VND)');
   });
 });

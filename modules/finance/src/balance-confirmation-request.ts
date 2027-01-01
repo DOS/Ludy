@@ -7,6 +7,7 @@ import { sql } from 'kysely';
 import { createPiiShield } from '@ludy/agent';
 import type { MemberRole } from '@ludy/db';
 import {
+  VY_LY_DRAFT_PROPOSAL_KIND,
   zBalanceConfirmationCancelInput,
   zBalanceConfirmationCreateInput,
   zBalanceConfirmationGetInput,
@@ -759,6 +760,7 @@ export const balanceConfirmationTriageDispute = defineCommand({
       .where('legal_entity_id', '=', req.legal_entity_id)
       .where('status', '=', 'pending')
       .where('command', 'like', 'finance.%')
+      .where('kind', '<>', VY_LY_DRAFT_PROPOSAL_KIND)
       .orderBy('created_at', 'desc')
       .limit(100)
       .execute();

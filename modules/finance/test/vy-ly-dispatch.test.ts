@@ -32,7 +32,7 @@ const USER_ACTOR: UserActor = {
 };
 
 describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
-  it('supports strictly the 11 draft-only dispatch kinds', () => {
+  it('supports strictly the 13 draft-only dispatch kinds', () => {
     expect(VY_LY_DISPATCH_KINDS).toEqual([
       'month_end_close_pack',
       'ar_reminder_drafts',
@@ -45,6 +45,8 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       'bad_debt_and_cash_forecast_pack',
       'cit_evidence_and_expense_variance_pack',
       'working_capital_and_inventory_health_pack',
+      'tax_filing_and_purchase_reconcile_pack',
+      'close_intelligence_and_cap_guard_pack',
     ]);
   });
 
@@ -1038,6 +1040,116 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
         idempotencyKey: 'dispatch-wc-bad-02',
       }).success,
     ).toBe(false);
+
+    const tfVi = zVyLyDispatchInput.parse({
+      kind: 'tax_filing_and_purchase_reconcile_pack',
+      period: '2026-Q3',
+      idempotencyKey: 'dispatch-tf-hash-01',
+    });
+    const tfEn = zVyLyDispatchInput.parse({
+      kind: 'tax_filing_and_purchase_reconcile_pack',
+      period: '2026-Q3',
+      lang: 'en',
+      idempotencyKey: 'dispatch-tf-hash-01',
+    });
+    const tfMonth = zVyLyDispatchInput.parse({
+      kind: 'tax_filing_and_purchase_reconcile_pack',
+      period: '2026-09',
+      idempotencyKey: 'dispatch-tf-hash-01',
+    });
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, tfVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, tfEn),
+    );
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, tfVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, tfMonth),
+    );
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'tax_filing_and_purchase_reconcile_pack',
+        period: '2026',
+        idempotencyKey: 'dispatch-tf-bad-01',
+      }).success,
+    ).toBe(false);
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'tax_filing_and_purchase_reconcile_pack',
+        period: '2026-Q3',
+        autoFile: true,
+        idempotencyKey: 'dispatch-tf-bad-02',
+      }).success,
+    ).toBe(false);
+    expect(
+      zVyLyDraftAckPayload.safeParse({
+        source: 'vy_to_ly',
+        draftType: 'tax_filing_and_purchase_reconcile_pack',
+        legalEntityId: ENTITY_ID,
+        dispatchKey: 'dispatch-tf-hash-01',
+        dispatchRequestHash: 'a'.repeat(64),
+        period: '2026-Q3',
+        citQuarter: '2026-Q3',
+        asOfDate: '2026-09-30',
+        currency: 'VND',
+        localizationPack: 'vn',
+        regime: 'tt133',
+        vnTaxScanSkipped: false,
+        missingInvoices: {
+          skippedReason: null,
+          periodsScanned: 4,
+          periodsSkippedTooLarge: 0,
+          listDoneCount: 2,
+          missingCount: 1,
+          missingTotal: '1100000',
+          missingTotalUnknownCount: 0,
+        },
+        citEstimate: {
+          skippedReason: null,
+          quarterEnded: true,
+          profitYtd: '50000000',
+          profitQuarter: '50000000',
+          ratePercent: '20',
+          estimateYtd: '10000000',
+          estimateQuarter: '-500000',
+          booked3334YearCredit: '2000000',
+          booked3334Balance: '2000000',
+          priorYearTrueUps: '0',
+          toBook: '8000000',
+        },
+        fct: {
+          skippedReason: null,
+          draftCount: 1,
+          postedCount: 0,
+          voidedCount: 0,
+          assessedTaxTotal: '500000',
+          assessedCitTotal: '250000',
+          assessedVatTotal: '250000',
+          unassessedCandidateCount: 1,
+          unassessedCandidateTotal: '10000000',
+          filingStatus: 'not_filed',
+        },
+        receipts: {
+          storedKindCount: 1,
+          totalKindCount: 7,
+          statuses: [
+            { returnKind: 'vat_01_gtgt', basisPeriod: '2026-Q3', status: 'receipt_stored', receiptCount: 1, latestSubmittedOn: '2026-10-20' },
+            { returnKind: 'vat_01_cnkd', basisPeriod: '2026-Q3', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+            { returnKind: 'pit_05_kk', basisPeriod: '2026-Q3', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+            { returnKind: 'pit_05_qtt', basisPeriod: '2026', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+            { returnKind: 'cit_03_tndn', basisPeriod: '2026', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+            { returnKind: 'fs_annual', basisPeriod: '2026', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+            { returnKind: 'fct_01_ntnn', basisPeriod: '2026-Q3', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+          ],
+        },
+        reviewBrief: null,
+        totalAmount: '19600000',
+        itemCount: 4,
+        taintedAiInput: false,
+        requiresHumanApproval: true,
+        outboundSendAllowed: false,
+        ledgerPostAllowed: false,
+        bankTransferAllowed: false,
+        autoFilingAllowed: false,
+      }).success,
+    ).toBe(true);
   });
 
   it('sanitizes draft notes by stripping HTML, stealth controls, and em dashes', () => {
@@ -1165,5 +1277,189 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
     expect(formatCitExpenseActivityMessage('2026-Q3', '2026-09')).toContain('kỳ 2026-Q3');
     expect(formatCitExpenseActivityMessage('2026-Q3', '2026-09')).toContain('tháng 2026-09');
     expect(formatCitExpenseActivityMessage('2026-10', '2026-10')).toContain('kỳ 2026-10');
+  });
+
+  it('Wave 49-2: validates close_intelligence_and_cap_guard_pack input, request hash, and zero-side-effect payload (#14335)', () => {
+    const parsedInput = zVyLyDispatchInput.parse({
+      kind: 'close_intelligence_and_cap_guard_pack',
+      month: '2026-11',
+      lookbackMonths: 3,
+      legalEntityId: ENTITY_ID,
+      lang: 'vi',
+      idempotencyKey: 'ci-pack-0001',
+    });
+    expect(parsedInput.kind).toBe('close_intelligence_and_cap_guard_pack');
+
+    // Rejects invalid lookbackMonths and quarter-only period.
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month: '2026-11',
+        lookbackMonths: 9,
+        idempotencyKey: 'ci-pack-0002',
+      }).success,
+    ).toBe(false);
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month: '2026-Q4',
+        idempotencyKey: 'ci-pack-0003',
+      }).success,
+    ).toBe(false);
+
+    // Default lookbackMonths (6) hashes identically to explicit 6.
+    const hDefault = computeVyLyDispatchRequestHash(ENTITY_ID, {
+      kind: 'close_intelligence_and_cap_guard_pack',
+      month: '2026-11',
+      idempotencyKey: 'ci-pack-0004',
+    });
+    const hSix = computeVyLyDispatchRequestHash(ENTITY_ID, {
+      kind: 'close_intelligence_and_cap_guard_pack',
+      month: '2026-11',
+      lookbackMonths: 6,
+      lang: 'vi',
+      idempotencyKey: 'ci-pack-0004',
+    });
+    const hThree = computeVyLyDispatchRequestHash(ENTITY_ID, {
+      kind: 'close_intelligence_and_cap_guard_pack',
+      month: '2026-11',
+      lookbackMonths: 3,
+      lang: 'vi',
+      idempotencyKey: 'ci-pack-0004',
+    });
+    expect(hDefault).toBe(hSix);
+    expect(hSix).not.toBe(hThree);
+
+    const basePayload = {
+      source: 'vy_to_ly' as const,
+      draftType: 'close_intelligence_and_cap_guard_pack' as const,
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'ci-pack-0001',
+      dispatchRequestHash: hSix,
+      month: '2026-11',
+      asOfDate: '2026-11-30',
+      currency: 'VND',
+      localizationPack: 'vn' as const,
+      regime: 'tt99' as const,
+      varianceMemo: {
+        status: 'ok' as const,
+        hasData: true,
+        skippedReason: null,
+        materialCount: 1,
+        moderateCount: 0,
+        alignedCount: 2,
+        zeroBaselineCount: 0,
+        missingSourceCount: 1,
+        totalCount: 4,
+        maxAbsDeltaAmount: '12000000',
+        flaggedItems: [
+          {
+            lineKey: 'vat_output' as const,
+            category: 'vat_output' as const,
+            materiality: 'material' as const,
+            sourceStatus: 'compared' as const,
+            taxOrBaselineAmount: '10000000',
+            glOrCurrentAmount: '22000000',
+            deltaAmount: '12000000',
+            deltaPct: '120',
+          },
+        ],
+      },
+      cashflowTaxTrends: {
+        status: 'ok' as const,
+        hasData: true,
+        lookbackMonths: 6 as const,
+        windowStartPeriod: '2026-06',
+        windowEndPeriod: '2026-11',
+        periodsInWindow: 6,
+        periodsWithData: 2,
+        highCount: 1,
+        mediumCount: 0,
+        lowCount: 1,
+        totalAlertCount: 2,
+        maxNegativeNetStreak: 2,
+        currentNegativeNetStreak: 1,
+        latestEndingCash: '50000000',
+        totalNetCashflow: '-15000000',
+        totalVatPayable: '10000000',
+        latestDsoDays: '45.2',
+        latestDpoDays: '30.5',
+        alertCodes: ['NEGATIVE_ENDING_CASH' as const],
+      },
+      closeSummary: {
+        dataCompleteness: 'partial' as const,
+        skippedReason: null,
+        revenueTotal: '100000000',
+        otherIncomeTotal: '0',
+        cogsOrExpenseTotal: '60000000',
+        interimProfitLoss: '40000000',
+        vatPayable: '5000000',
+        vatCreditCarriedForward: '0',
+        pitPayable: '0',
+        citPayable: '8000000',
+        fctPayable: '0',
+        totalTaxPayable: '13000000',
+        periodLocked: false,
+        riskBand: 'needs_review' as const,
+        hardBlockers: 0,
+        highCount: 0,
+        mediumCount: 1,
+        filingStatus: 'not_filed' as const,
+        missingSourceCount: 1,
+        internalWarningCount: 1,
+        draftSha256: 'a'.repeat(64),
+      },
+      capitalizationGuard: {
+        totalCandidates: 1,
+        tscdCount: 1,
+        prepaidCount: 0,
+        totalAtRisk: '45000000',
+        tscdExposure: '45000000',
+        prepaidExposure: '0',
+        tscdThreshold: '30000000',
+        prepaidMinThreshold: '10000000',
+        truncated: false,
+      },
+      tbRollForward: {
+        trackedAccountCount: 7,
+        completeCount: 0,
+        carriedForwardCount: 0,
+        needsEvidenceCount: 1,
+        needsNewEvidenceCount: 0,
+        partialSettlementCheckCount: 0,
+        settledCount: 0,
+        noBalanceCount: 6,
+        attentionRequiredCount: 1,
+        totalEvidenceCount: 0,
+        anyTruncated: false,
+        attentionAccounts: [
+          {
+            accountCode: '131' as const,
+            displayAccountCode: '131',
+            folderStatus: 'needs_evidence' as const,
+            balanceChange: 'new_balance' as const,
+            currentClosingNet: '100000000',
+            deltaNet: '100000000',
+          },
+        ],
+      },
+      stockClose1381: {
+        balance1381: '2500000',
+        applies: true,
+      },
+      reviewBrief: 'Period 2026-11 summary',
+      totalAmount: '59500000',
+      itemCount: 5,
+      taintedAiInput: false,
+      requiresHumanApproval: true as const,
+      outboundSendAllowed: false as const,
+      ledgerPostAllowed: false as const,
+      bankTransferAllowed: false as const,
+      autoFilingAllowed: false as const,
+    };
+    expect(zVyLyDraftAckPayload.safeParse(basePayload).success).toBe(true);
+    expect(zVyLyDraftAckPayload.safeParse({ ...basePayload, ledgerPostAllowed: true }).success).toBe(false);
+    expect(zVyLyDraftAckPayload.safeParse({ ...basePayload, outboundSendAllowed: true }).success).toBe(false);
+    expect(zVyLyDraftAckPayload.safeParse({ ...basePayload, autoFilingAllowed: true }).success).toBe(false);
   });
 });
