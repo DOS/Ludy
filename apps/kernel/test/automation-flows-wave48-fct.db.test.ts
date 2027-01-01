@@ -127,6 +127,9 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     invoiceNumber: string;
     invoiceDate: string;
     currency: string;
+    baseCurrency?: string;
+    debitAccount?: string;
+    creditAccount?: string;
     totalVnd: string;
     foreignTotal?: string;
     exchangeRate?: string;
@@ -134,7 +137,9 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     createdBy: string;
   }): Promise<{ docId: string; entryId: string }> {
     const docId = randomUUID();
-    const isForeign = opts.currency.toUpperCase() !== 'VND';
+    const isForeign = opts.currency.toUpperCase() !== (opts.baseCurrency ?? 'VND').toUpperCase();
+    const debitAccount = opts.debitAccount ?? '6422';
+    const creditAccount = opts.creditAccount ?? '331';
     let entryId = '';
     await admin(async (c) => {
       await c.query('BEGIN');
@@ -182,9 +187,9 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
           `INSERT INTO ludy_finance.journal_line (
              org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
            ) VALUES
-             ($1, $2, 1, '6422', $3::numeric, 0, NULL, $4),
-             ($1, $2, 2, '331', 0, $3::numeric, $5, $4)`,
-          [opts.orgId, entryId, opts.totalVnd, opts.legalEntityId, opts.partyId],
+             ($1, $2, 1, $6, $3::numeric, 0, NULL, $4),
+             ($1, $2, 2, $7, 0, $3::numeric, $5, $4)`,
+          [opts.orgId, entryId, opts.totalVnd, opts.legalEntityId, opts.partyId, debitAccount, creditAccount],
         );
         if (opts.voided) {
           const rev = await c.query<{ id: string }>(
@@ -200,9 +205,9 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
             `INSERT INTO ludy_finance.journal_line (
                org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
              ) VALUES
-               ($1, $2, 1, '6422', 0, $3::numeric, NULL, $4),
-               ($1, $2, 2, '331', $3::numeric, 0, $5, $4)`,
-            [opts.orgId, revId, opts.totalVnd, opts.legalEntityId, opts.partyId],
+               ($1, $2, 1, $6, 0, $3::numeric, NULL, $4),
+               ($1, $2, 2, $7, $3::numeric, 0, $5, $4)`,
+            [opts.orgId, revId, opts.totalVnd, opts.legalEntityId, opts.partyId, debitAccount, creditAccount],
           );
           await c.query(
             `INSERT INTO ludy_finance.purchase_document_void (
@@ -1179,5 +1184,213 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       period: prevPeriodYm,
       bucket: 'unassessed',
     });
+  });
+
+  it('returns empty for global/USD orgs with domestic USD invoices and skips non-TT133/TT99 entities on VN/VND orgs', async () => {
+    // 1. Global / USD org configured on us_gaap with a domestic USD purchase invoice must NOT trigger FCT 01/NTNN.
+    // Use ownerB (1 prior org) to stay within the org_create_per_day (5/24h) limit.
+    const globalOrg = (await createOrg(app, asUser(ownerB), 'FCT Global USD Org')).orgId;
+    const globalEntity = await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.tenant SET localization_pack = 'global', base_currency = 'USD', country_code = 'US' WHERE org_id = $1`,
+        [globalOrg],
+      );
+      return (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [globalOrg],
+        )
+      ).rows[0]!.id;
+    });
+    await app.execute(
+      'finance.books.configure_global',
+      { legalEntityId: globalEntity, regime: 'us_gaap', fiscalYearEndMonth: 12 },
+      { orgId: globalOrg, actor: asUser(ownerB) },
+    );
+    const globalParty = await seedParty({
+      orgId: globalOrg,
+      name: 'US Domestic SaaS Inc.',
+      taxCode: 'US-1234567',
+    });
+    await seedPurchaseDoc({
+      orgId: globalOrg,
+      legalEntityId: globalEntity,
+      partyId: globalParty,
+      invoiceNumber: 'US-DOM-001',
+      invoiceDate: prevPeriodDate,
+      currency: 'USD',
+      baseCurrency: 'USD',
+      debitAccount: '6200',
+      creditAccount: '2000',
+      totalVnd: '1000',
+      createdBy: ownerB,
+    });
+
+    expect(
+      await worker.query<FlowFctUnassessedDueCandidate[]>(
+        'finance.flow.fct_unassessed_candidates_eval',
+        { legalEntityId: globalEntity },
+        { orgId: globalOrg, actor: asSystem },
+      ),
+    ).toEqual([]);
+    expect(
+      await worker.query<FlowFctUnassessedDueCandidate[]>(
+        'finance.flow.fct_unassessed_candidates_eval',
+        { legalEntityId: globalEntity, period: prevPeriodYm, asOfDate: todayIso },
+        { orgId: globalOrg, actor: asSystem },
+      ),
+    ).toEqual([]);
+    expect(
+      await worker.query<FlowFctUnassessedDueCandidate[]>(
+        'finance.flow.fct_unassessed_candidates_eval',
+        {},
+        { orgId: globalOrg, actor: asSystem },
+      ),
+    ).toEqual([]);
+
+    const globalInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'fct_unassessed_due_review', enable: false },
+      { orgId: globalOrg, actor: asUser(ownerB) },
+    );
+    const globalFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: globalInstalled.id },
+      { orgId: globalOrg, actor: asUser(ownerB) },
+    );
+    const globalSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: globalFlow.id, limit: 10 },
+      { orgId: globalOrg, actor: asSystem },
+    );
+    expect(globalSweep.candidates).toEqual([]);
+
+    // 1b. Global / USD org WITHOUT configure_global (effective_books() falls back to tt133)
+    // isolates the orgLocale guard so removing it would fail this test.
+    const globalFallbackOrg = (await createOrg(app, asUser(ownerB), 'FCT Global USD Fallback Org')).orgId;
+    const globalFallbackEntity = await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.tenant SET localization_pack = 'global', base_currency = 'USD', country_code = 'US' WHERE org_id = $1`,
+        [globalFallbackOrg],
+      );
+      return (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [globalFallbackOrg],
+        )
+      ).rows[0]!.id;
+    });
+    const globalFallbackParty = await seedParty({
+      orgId: globalFallbackOrg,
+      name: 'US Fallback SaaS Inc.',
+      taxCode: 'US-7654321',
+    });
+    await seedPurchaseDoc({
+      orgId: globalFallbackOrg,
+      legalEntityId: globalFallbackEntity,
+      partyId: globalFallbackParty,
+      invoiceNumber: 'US-FB-001',
+      invoiceDate: prevPeriodDate,
+      currency: 'USD',
+      baseCurrency: 'USD',
+      totalVnd: '1000',
+      createdBy: ownerB,
+    });
+    expect(
+      await worker.query<FlowFctUnassessedDueCandidate[]>(
+        'finance.flow.fct_unassessed_candidates_eval',
+        { legalEntityId: globalFallbackEntity },
+        { orgId: globalFallbackOrg, actor: asSystem },
+      ),
+    ).toEqual([]);
+    expect(
+      await worker.query<FlowFctUnassessedDueCandidate[]>(
+        'finance.flow.fct_unassessed_candidates_eval',
+        { legalEntityId: globalFallbackEntity, period: prevPeriodYm, asOfDate: todayIso },
+        { orgId: globalFallbackOrg, actor: asSystem },
+      ),
+    ).toEqual([]);
+    expect(
+      await worker.query<FlowFctUnassessedDueCandidate[]>(
+        'finance.flow.fct_unassessed_candidates_eval',
+        {},
+        { orgId: globalFallbackOrg, actor: asSystem },
+      ),
+    ).toEqual([]);
+
+    // 2. VN / VND org: skip an entity on a non-TT133/TT99 regime while keeping sibling TT133 entity active.
+    const mixedOrg = (await createOrg(app, asUser(ownerB), 'FCT Mixed Regime Org')).orgId;
+    const usGaapEntity = randomUUID();
+    const tt133Entity = await admin(async (c) => {
+      const defId = (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [mixedOrg],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Non-VN Regime Branch', 'branch', $3)`,
+        [mixedOrg, usGaapEntity, ownerB],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'us_gaap', '2026.1', '1900-01-01')`,
+        [mixedOrg, usGaapEntity],
+      );
+      return defId;
+    });
+    const mixedParty = await seedParty({
+      orgId: mixedOrg,
+      name: 'Foreign Vendor Pte. Ltd.',
+      taxCode: '9444555667',
+    });
+    await seedPurchaseDoc({
+      orgId: mixedOrg,
+      legalEntityId: usGaapEntity,
+      partyId: mixedParty,
+      invoiceNumber: 'MIXED-USGAAP-USD',
+      invoiceDate: prevPeriodDate,
+      currency: 'USD',
+      debitAccount: '6200',
+      creditAccount: '2000',
+      totalVnd: '25000000',
+      foreignTotal: '1000',
+      createdBy: ownerB,
+    });
+    await seedPurchaseDoc({
+      orgId: mixedOrg,
+      legalEntityId: tt133Entity,
+      partyId: mixedParty,
+      invoiceNumber: 'MIXED-TT133-USD',
+      invoiceDate: prevPeriodDate,
+      currency: 'USD',
+      totalVnd: '25000000',
+      foreignTotal: '1000',
+      createdBy: ownerB,
+    });
+
+    expect(
+      await worker.query<FlowFctUnassessedDueCandidate[]>(
+        'finance.flow.fct_unassessed_candidates_eval',
+        { legalEntityId: usGaapEntity },
+        { orgId: mixedOrg, actor: asSystem },
+      ),
+    ).toEqual([]);
+    expect(
+      await worker.query<FlowFctUnassessedDueCandidate[]>(
+        'finance.flow.fct_unassessed_candidates_eval',
+        { legalEntityId: usGaapEntity, period: prevPeriodYm, asOfDate: todayIso },
+        { orgId: mixedOrg, actor: asSystem },
+      ),
+    ).toEqual([]);
+
+    const mixedSweep = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      {},
+      { orgId: mixedOrg, actor: asSystem },
+    );
+    expect(mixedSweep).toHaveLength(1);
+    expect(mixedSweep[0]!.legalEntityId).toBe(tt133Entity);
   });
 });
