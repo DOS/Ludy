@@ -246,6 +246,28 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'payableOverdue.hasData': { kind: 'boolean' },
     },
   },
+  'finance.advance.overdue': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'advanceOverdue.legalEntityId': { kind: 'string' },
+      'advanceOverdue.asOfDate': { kind: 'string' },
+      'advanceOverdue.accountCode': { kind: 'string' },
+      'advanceOverdue.bucket': { kind: 'string' },
+      'advanceOverdue.bucketLabel': { kind: 'string' },
+      'advanceOverdue.currency': { kind: 'string' },
+      'advanceOverdue.bucketBalance': { kind: 'decimal' },
+      'advanceOverdue.bucketPersonCount': { kind: 'number' },
+      'advanceOverdue.maxDaysOpen': { kind: 'number' },
+      'advanceOverdue.totalOverdueBalance': { kind: 'decimal' },
+      'advanceOverdue.totalOverduePersonCount': { kind: 'number' },
+      'advanceOverdue.unnamedBalance': { kind: 'decimal' },
+      'advanceOverdue.overSettledCount': { kind: 'number' },
+      'advanceOverdue.overSettledTotal': { kind: 'decimal' },
+      'advanceOverdue.truncated': { kind: 'boolean' },
+      'advanceOverdue.hasData': { kind: 'boolean' },
+    },
+  },
   'finance.bank.balance_mismatch': {
     module: 'finance',
     confidential: false,
@@ -776,6 +798,44 @@ export function formatPayableOverdueBucketLabel(
   }
 }
 
+export const ADVANCE_OVERDUE_BUCKET_KEYS = [
+  '31_60',
+  '61_90',
+  'over_90',
+] as const;
+export type AdvanceOverdueBucketKey = (typeof ADVANCE_OVERDUE_BUCKET_KEYS)[number];
+
+export function advanceOverdueBucket(daysOpen: number): AdvanceOverdueBucketKey | null {
+  if (!Number.isFinite(daysOpen) || daysOpen <= 30) return null;
+  if (daysOpen <= 60) return '31_60';
+  if (daysOpen <= 90) return '61_90';
+  return 'over_90';
+}
+
+export function formatAdvanceOverdueBucketLabel(
+  bucket: AdvanceOverdueBucketKey,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (bucket) {
+      case '31_60':
+        return '31-60 days overdue';
+      case '61_90':
+        return '61-90 days overdue';
+      case 'over_90':
+        return 'over 90 days overdue';
+    }
+  }
+  switch (bucket) {
+    case '31_60':
+      return 'quá hạn 31-60 ngày';
+    case '61_90':
+      return 'quá hạn 61-90 ngày';
+    case 'over_90':
+      return 'quá hạn trên 90 ngày';
+  }
+}
+
 export const BANK_BALANCE_DRIFT_BUCKET_KEYS = [
   'minor',
   'moderate',
@@ -1135,6 +1195,22 @@ export function normalizeTriggerEvent(
       const rawBucket = readStr(rawPayload, 'bucket');
       const bucket =
         rawBucket !== null && (PAYABLE_OVERDUE_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { bucket },
+      };
+    }
+    case 'finance.advance.overdue': {
+      // Strictly exclude caller-supplied amounts, counts, employee names, party UUIDs, or advance dates.
+      // Aggregate overdue TK 141 / 1130 facts are always hydrated authoritatively via finance.flow.overdue_advance_candidates.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket !== null && (ADVANCE_OVERDUE_BUCKET_KEYS as readonly string[]).includes(rawBucket)
           ? rawBucket
           : null;
       return {

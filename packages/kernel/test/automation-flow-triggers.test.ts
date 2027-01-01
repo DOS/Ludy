@@ -7,6 +7,7 @@ import {
 } from '../src/automation-flow-dsl.ts';
 import { FLOW_STARTER_TEMPLATE_BY_KEY } from '../src/automation-flow-templates.ts';
 import {
+  ADVANCE_OVERDUE_BUCKET_KEYS,
   BANK_BALANCE_DRIFT_BUCKET_KEYS,
   FLOW_TRIGGER_SPECS,
   PAYABLE_OVERDUE_BUCKET_KEYS,
@@ -15,8 +16,10 @@ import {
   SIGN_STUCK_VIEWED_MS,
   STOCK_LOW_BUCKET_KEYS,
   TAX_DEADLINE_BUCKET_KEYS,
+  advanceOverdueBucket,
   bankBalanceDriftBucket,
   evaluateMonthEndWindow,
+  formatAdvanceOverdueBucketLabel,
   formatBankBalanceDriftBucketLabel,
   formatBankBalanceLikelyCauseLabel,
   formatMonthEndWindowLabel,
@@ -1698,5 +1701,95 @@ describe('Wave 43-5 PDPL-safe hr.overtime.cap_warning trigger and template (#140
     expect(String(steps[0]?.config.title)).not.toContain('{{');
     expect(String(steps[0]?.config.description)).not.toContain('{{');
     expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+});
+
+describe('Wave 44-1 finance.advance.overdue trigger & starter template (#14164)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000801';
+  const EMP_ID = '00000000-0000-4000-8000-000000000802';
+
+  it('buckets daysOpen > 30 into 31_60, 61_90, and over_90 with VI/EN labels', () => {
+    expect([...ADVANCE_OVERDUE_BUCKET_KEYS]).toEqual(['31_60', '61_90', 'over_90']);
+    expect(advanceOverdueBucket(0)).toBeNull();
+    expect(advanceOverdueBucket(30)).toBeNull();
+    expect(advanceOverdueBucket(31)).toBe('31_60');
+    expect(advanceOverdueBucket(60)).toBe('31_60');
+    expect(advanceOverdueBucket(61)).toBe('61_90');
+    expect(advanceOverdueBucket(90)).toBe('61_90');
+    expect(advanceOverdueBucket(91)).toBe('over_90');
+    expect(advanceOverdueBucket(Number.NaN)).toBeNull();
+
+    expect(formatAdvanceOverdueBucketLabel('31_60', 'vi')).toBe('quá hạn 31-60 ngày');
+    expect(formatAdvanceOverdueBucketLabel('61_90', 'vi')).toBe('quá hạn 61-90 ngày');
+    expect(formatAdvanceOverdueBucketLabel('over_90', 'vi')).toBe('quá hạn trên 90 ngày');
+    expect(formatAdvanceOverdueBucketLabel('31_60', 'en')).toBe('31-60 days overdue');
+    expect(formatAdvanceOverdueBucketLabel('61_90', 'en')).toBe('61-90 days overdue');
+    expect(formatAdvanceOverdueBucketLabel('over_90', 'en')).toBe('over 90 days overdue');
+  });
+
+  it('normalizes finance.advance.overdue without trusting caller amounts, employee names, or party UUIDs', () => {
+    const res = normalizeTriggerEvent('finance.advance.overdue', {
+      legalEntityId: ENTITY_ID,
+      bucket: '61_90',
+      bucketBalance: '999999999',
+      totalOverdueBalance: '888888888',
+      partyId: EMP_ID,
+      employeeName: 'Secret Employee Alpha',
+      oldestDate: '2026-01-01',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({ bucket: '61_90' });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('999999999');
+    expect(serialized).not.toContain('888888888');
+    expect(serialized).not.toContain(EMP_ID);
+    expect(serialized).not.toContain('Secret Employee');
+    expect(serialized).not.toContain('2026-01-01');
+
+    const invalid = normalizeTriggerEvent('finance.advance.overdue', {
+      legalEntityId: ENTITY_ID,
+      bucket: '1_30',
+    });
+    expect(invalid.scalars).toEqual({ bucket: null });
+
+    const spec = FLOW_TRIGGER_SPECS['finance.advance.overdue'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('advanceOverdue.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) => /party|employee|personName|oldestDate|bankAccount|iban/i.test(k)),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup advance_overdue_review template with AI-off fallback and zero payroll/ledger writes', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('advance_overdue_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.advance.overdue');
+    expect(tpl!.triggerConfig).toEqual({ minOverdueDays: 31 });
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('advanceOverdue.accountCode');
+    expect(String(steps[1]?.config.title)).toContain('advanceOverdue.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động khấu trừ lương');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(steps.some((s) => /^(finance|hr)\.(voucher|journal|reverse|payroll|advance)/i.test(s.actionType))).toBe(false);
   });
 });
