@@ -556,11 +556,14 @@ function parseImapListLine(line: string): { flags: Set<string>; delimiter: strin
  * Turns LIST answers into folders, surest match of each kind first. The sync worker reads only the first few
  * system folders, so a second "sent" or "spam" folder is sorted after every kind's first one, never before.
  */
+const IMAP_SKIPPED_SUBTREE_KINDS: ReadonlySet<WebmailFolderKind> = new Set(['trash', 'spam', 'drafts']);
+
 function buildImapFolderSummariesWithCompleteness(listLines: readonly string[]): {
   folders: WebmailFolderSummary[];
   foldersComplete: boolean;
 } {
   const found: Array<ImapFolderMatch & { wireName: string; name: string }> = [];
+  const skippedPrefixes: string[] = [];
   let foldersComplete = true;
   let listLineCount = 0;
   for (const line of listLines) {
@@ -570,28 +573,42 @@ function buildImapFolderSummariesWithCompleteness(listLines: readonly string[]):
       if (/^\* LIST\b/i.test(line)) foldersComplete = false;
       continue;
     }
+    const name = decodeImapFolderName(parsed.name);
+    const cls = classifyImapFolder(parsed.flags, name, parsed.delimiter);
+    // Track Trash/Spam/Drafts prefixes (including \Noselect parents) regardless of LIST order so
+    // subfolders moved under Trash/Spam/Drafts are never imported as live user folders (#13850).
+    if (parsed.delimiter && IMAP_SKIPPED_SUBTREE_KINDS.has(cls.kind)) {
+      skippedPrefixes.push(`${parsed.name.toLowerCase()}${parsed.delimiter.toLowerCase()}`);
+    }
+    if (parsed.flags.has('\\noselect') || parsed.flags.has('\\nonexistent')) continue;
+    if (cls.kind === 'custom' && [...parsed.flags].some((flag) => IMAP_VIRTUAL_FOLDER_FLAGS.has(flag))) {
+      continue;
+    }
     if (found.length >= MAX_LIST_FOLDERS) {
       foldersComplete = false;
       break;
-    }
-    if (parsed.flags.has('\\noselect') || parsed.flags.has('\\nonexistent')) continue;
-    const name = decodeImapFolderName(parsed.name);
-    const cls = classifyImapFolder(parsed.flags, name, parsed.delimiter);
-    if (cls.kind === 'custom' && [...parsed.flags].some((flag) => IMAP_VIRTUAL_FOLDER_FLAGS.has(flag))) {
-      continue;
     }
     found.push({ wireName: parsed.name, name, ...cls });
   }
   if (listLineCount === 0) foldersComplete = false;
 
-  const firstOfKind = new Map<WebmailFolderKind, (typeof found)[number]>();
-  for (const folder of found) {
+  const visible =
+    skippedPrefixes.length === 0
+      ? found
+      : found.filter((folder) => {
+          if (folder.kind !== 'custom') return true;
+          const wireLower = folder.wireName.toLowerCase();
+          return !skippedPrefixes.some((prefix) => wireLower.startsWith(prefix));
+        });
+
+  const firstOfKind = new Map<WebmailFolderKind, (typeof visible)[number]>();
+  for (const folder of visible) {
     const first = firstOfKind.get(folder.kind);
     if (!first || folder.rank < first.rank) firstOfKind.set(folder.kind, folder);
   }
 
   let customSort = 100;
-  const folders = found
+  const folders = visible
     .map((folder) => {
       let sortOrder: number;
       if (folder.kind === 'custom') sortOrder = customSort++;

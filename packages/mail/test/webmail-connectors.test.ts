@@ -1710,6 +1710,42 @@ describe('@ludy/mail webmail connectors', () => {
     expect(noInbox.foldersComplete).toBe(false);
   });
 
+  it('omits IMAP subfolders under Trash, Spam, and Drafts (including \\Noselect parents) regardless of LIST order (#13850)', async () => {
+    const slash = await listImapFolders({
+      capability: 'IMAP4rev1 SPECIAL-USE',
+      extended: [
+        '(\\HasNoChildren) "/" "Trash/Old Project"',
+        '(\\HasNoChildren) "/" "Drafts/Work"',
+        '(\\HasNoChildren) "/" "Spam/Sub"',
+        '(\\Noselect \\Trash) "/" "Trash"',
+        '(\\HasNoChildren \\Drafts) "/" "Drafts"',
+        '(\\HasNoChildren \\Junk) "/" "Spam"',
+        '(\\HasNoChildren) "/" INBOX',
+        '(\\HasNoChildren) "/" "Projects/Live"',
+      ],
+    });
+    expect(slash.folders.map((f) => [f.providerFolderId, f.kind])).toEqual([
+      ['INBOX', 'inbox'],
+      ['Drafts', 'drafts'],
+      ['Spam', 'spam'],
+      ['Projects/Live', 'custom'],
+    ]);
+
+    const dot = await listImapFolders({
+      plain: [
+        '() "." "INBOX.Trash.Old"',
+        '() "." "INBOX.Trash"',
+        '() "." "INBOX.Projects.Live"',
+        '() "." "INBOX"',
+      ],
+    });
+    expect(dot.folders.map((f) => [f.providerFolderId, f.kind])).toEqual([
+      ['INBOX', 'inbox'],
+      ['INBOX.Trash', 'trash'],
+      ['INBOX.Projects.Live', 'custom'],
+    ]);
+  });
+
   it('maps unauthorized_client and invalid_grant to 401 while keeping invalid_client and AADSTS700016 at 503 on OAuth refresh (#14073)', async () => {
     const makeRefreshMock = (status: number, body: Record<string, unknown>) =>
       (async () => ({

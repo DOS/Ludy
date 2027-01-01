@@ -1301,22 +1301,26 @@ export const mailSyncApply = defineCommand({
         }
       }
 
-      for (const fid of folderIds) {
-        await ctx.trx
-          .insertInto('ludy_mail.thread_folder')
-          .values({
-            org_id: ctx.orgId,
-            mailbox_id: mailbox.id,
-            folder_id: fid,
-            thread_id: effectiveThreadId,
-            last_message_at: sentAt,
-          })
-          .onConflict((oc) =>
-            oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
-              last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
-            }),
-          )
-          .execute();
+      const skipPromotedPlacement =
+        matchedInboundSystemPromotion && (await isThreadOnlyInSpamOrTrash(effectiveThreadId));
+      if (!skipPromotedPlacement) {
+        for (const fid of folderIds) {
+          await ctx.trx
+            .insertInto('ludy_mail.thread_folder')
+            .values({
+              org_id: ctx.orgId,
+              mailbox_id: mailbox.id,
+              folder_id: fid,
+              thread_id: effectiveThreadId,
+              last_message_at: sentAt,
+            })
+            .onConflict((oc) =>
+              oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
+                last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
+              }),
+            )
+            .execute();
+        }
       }
 
       if (isSpamOrTrashKind(folderKindById.get(primaryFolderId))) {

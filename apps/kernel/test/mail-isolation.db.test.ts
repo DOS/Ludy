@@ -3532,5 +3532,44 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       ).rows.map((r) => r.provider_folder_id),
     );
     expect(casePAfterPromote).toEqual(['Trash']);
+
+    // Custom-first counterpart: custom copy synced first, user trashed it in Ludy, then INBOX promotes
+    // the row to INBOX without adding an Inbox placement back.
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('Projects', 211, '<custom-trashed-promote@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    const caseP2ThreadId = await withAdmin(async (c) =>
+      (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:Projects:7:211'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id,
+    );
+    await api.execute(
+      'mail.thread.move',
+      { threadId: caseP2ThreadId, targetFolder: 'trash' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('INBOX', 212, '<custom-trashed-promote@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    const caseP2Folders = await withAdmin(async (c) =>
+      (
+        await c.query<{ provider_folder_id: string }>(
+          `SELECT f.provider_folder_id
+           FROM ludy_mail.thread_folder tf
+           JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id
+           WHERE tf.org_id = $1 AND tf.thread_id = $2
+           ORDER BY f.provider_folder_id`,
+          [orgId, caseP2ThreadId],
+        )
+      ).rows.map((r) => r.provider_folder_id),
+    );
+    expect(caseP2Folders).toEqual(['Trash']);
   });
 });
