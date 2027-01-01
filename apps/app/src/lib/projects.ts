@@ -5,8 +5,10 @@ import {
   PROJECT_MILESTONE_VAT_RATES,
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_PRIORITIES,
+  isGlobalPack,
   type BoardTaskStatus,
   type FilterAst,
+  type LocalizationPack,
   type ProjectBoard,
   type ProjectColumn,
   type ProjectColumnColor,
@@ -33,14 +35,17 @@ export { PROJECT_COLUMN_COLORS, PROJECT_TASK_ISSUE_TYPES, PROJECT_TASK_PRIORITIE
 
 /**
  * Returns the selectable VAT rates for a Projects invoice form on `date` (YYYY-MM-DD).
- * Offers `8%` only while the reduced rate applies, or keeps it visible when a previously saved
+ * Global orgs keep `8%` selectable year-round because Vietnamese reduced-rate dates do not apply.
+ * Vietnamese orgs see `8%` only while the reduced rate applies, or when a previously saved
  * draft/proposal already holds `8%` so users can inspect and change it.
  */
 export function projectVatRateOptions(
   date: string,
   currentRate?: ProjectMilestoneVatRate | null,
+  localizationPack?: LocalizationPack | null,
 ): ProjectMilestoneVatRate[] {
-  const showReduced = reducedRateApplies(date) || currentRate === '8%';
+  const showReduced =
+    isGlobalPack(localizationPack) || reducedRateApplies(date) || currentRate === '8%';
   return PROJECT_MILESTONE_VAT_RATES.filter((rate) => rate !== '8%' || showReduced);
 }
 

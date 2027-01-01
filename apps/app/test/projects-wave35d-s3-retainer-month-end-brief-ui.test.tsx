@@ -686,6 +686,10 @@ describe('Wave 35D Slice 3: ProjectRetainerMonthEndBriefDialog, Trigger, Wiring 
     expect(projectVatRateOptions('2026-12-31')).toEqual(['8%', '10%', '0%', 'KCT']);
     expect(projectVatRateOptions('2027-01-01')).toEqual(['10%', '0%', 'KCT']);
     expect(projectVatRateOptions('2027-01-01', '8%')).toEqual(['8%', '10%', '0%', 'KCT']);
+    expect(projectVatRateOptions('2027-01-01', undefined, 'global')).toEqual(['8%', '10%', '0%', 'KCT']);
+    expect(projectVatRateOptions('2027-01-01', null, 'global')).toEqual(['8%', '10%', '0%', 'KCT']);
+    expect(projectVatRateOptions('2027-01-01', undefined, 'vn')).toEqual(['10%', '0%', 'KCT']);
+    expect(projectVatRateOptions('2027-01-01', '8%', 'vn')).toEqual(['8%', '10%', '0%', 'KCT']);
 
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-31T17:00:00Z')); // 2027-01-01 00:00:00 VN
@@ -770,6 +774,117 @@ describe('Wave 35D Slice 3: ProjectRetainerMonthEndBriefDialog, Trigger, Wiring 
       expect(savedEightSelect?.options.map((o) => o.value)).toEqual(['8%', '10%', '0%', 'KCT']);
       expect(findByTestId(container, 'retainer-brief-vat-warning')).not.toBeNull();
     } finally {
+      await domHarness.teardownScopedDom();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps 8% selectable without VN expiry warnings for global orgs and fails closed on slug mismatch (#14183)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-31T17:00:00Z')); // 2027-01-01 00:00:00 VN
+
+    const PROJ_SAVED_8 = '77777777-7777-4777-8777-777777777777';
+    const MILE_SAVED_8 = '88888888-8888-4888-8888-888888888888';
+
+    const janBrief: ProjectRetainerMonthEndBriefResult = {
+      ...SAMPLE_BRIEF,
+      billingMonth: '2027-01',
+      recommendedActions: [
+        {
+          kind: 'propose_billing',
+          projectId: PROJ_ID,
+          milestoneId: MILE_ID,
+          projectLabel: 'Global Retainer',
+          label: 'Propose invoice draft',
+          reason: 'Ready to propose.',
+          canExecute: true,
+        },
+        {
+          kind: 'propose_billing',
+          projectId: PROJ_SAVED_8,
+          milestoneId: MILE_SAVED_8,
+          projectLabel: 'Global Retainer Saved 8%',
+          label: 'Propose invoice draft',
+          reason: 'Prior 8% proposal.',
+          canExecute: true,
+          defaultVatRate: '8%',
+        },
+      ],
+    };
+
+    const domHarness = createScopedDomHarness();
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    try {
+      // 1) Matching global org slug keeps 8% selectable and suppresses VN expiry warning.
+      state.client.setQueryData(['org', 'get'], {
+        slug: 'org-a',
+        localizationPack: 'global',
+      });
+      await act(async () => {
+        root.render(
+          wrap(
+            'vi',
+            <ProjectRetainerMonthEndBriefDialog
+              slug="org-a"
+              billingMonth="2027-01"
+              open
+              onOpenChange={() => {}}
+              initialBrief={janBrief}
+            />,
+          ),
+        );
+      });
+      await act(async () => {
+        findByTestId(container, `retainer-brief-trigger-propose_billing-${PROJ_ID}`)!.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+      const globalDefaultSelect = findByTestId(container, 'retainer-brief-vat-select');
+      expect(globalDefaultSelect?.value).toBe('10%');
+      expect(globalDefaultSelect?.options.map((o) => o.value)).toEqual(['8%', '10%', '0%', 'KCT']);
+      expect(findByTestId(container, 'retainer-brief-vat-warning')).toBeNull();
+
+      await act(async () => {
+        findByTestId(container, `retainer-brief-trigger-propose_billing-${PROJ_SAVED_8}`)!.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+      expect(findByTestId(container, 'retainer-brief-vat-select')?.value).toBe('8%');
+      expect(findByTestId(container, 'retainer-brief-vat-warning')).toBeNull();
+
+      // 2) Cross-org slug mismatch fails closed to VN rules.
+      state.client.setQueryData(['org', 'get'], {
+        slug: 'other-org',
+        localizationPack: 'global',
+      });
+      await act(async () => {
+        root.render(
+          wrap(
+            'vi',
+            <ProjectRetainerMonthEndBriefDialog
+              slug="org-a"
+              billingMonth="2027-01"
+              open
+              onOpenChange={() => {}}
+              initialBrief={janBrief}
+            />,
+          ),
+        );
+      });
+      expect(findByTestId(container, 'retainer-brief-vat-warning')).not.toBeNull();
+    } finally {
+      state.client.removeQueries({ queryKey: ['org', 'get'] });
       await domHarness.teardownScopedDom();
       vi.useRealTimers();
     }

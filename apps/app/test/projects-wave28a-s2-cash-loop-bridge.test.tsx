@@ -382,6 +382,100 @@ describe('Wave 28A Slice 2 UI: Acceptance PDF, milestone eSign link & MilestoneB
     expect(htmlInvoiced).toContain('/$slug/sales-invoices');
   });
 
+  it('gates 8% expiry warnings on Finance ON, VND, and non-global orgs (#14183)', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-31T17:00:00Z')); // 2027-01-01 00:00:00 VN
+
+      const makePendingLive = (financeEnabled: boolean): ProjectMilestoneLiveBillingStatusResult => ({
+        projectId: baseMilestone.projectId,
+        signEnabled: true,
+        financeEnabled,
+        items: [
+          {
+            milestoneId: baseMilestone.id,
+            acceptanceEnvelopeId: null,
+            signStatus: null,
+            signSealStatus: null,
+            signCertificateCode: null,
+            financeDraftId: null,
+            financeDraftState: null,
+            financeDraftTotal: null,
+            financeDraftInvoiceNumber: null,
+            paymentIntentId: null,
+            paymentIntentStatus: null,
+            paymentIntentAmount: null,
+            paymentIntentPaidAmount: null,
+            pendingProposalId: '00000000-0000-4000-8000-000000000777',
+            pendingProposalPayload: { vatRate: '8%' },
+          },
+        ],
+      });
+
+      const renderDrawer = (
+        ms: ProjectMilestone,
+        financeEnabled: boolean,
+        localizationPack?: 'vn' | 'global',
+      ) => {
+        if (localizationPack) {
+          queryClientState.current.setQueryData(['org', 'get', {}], {
+            slug: 'demo-org',
+            localizationPack,
+          });
+        } else {
+          queryClientState.current.removeQueries({ queryKey: ['org', 'get', {}] });
+        }
+        return renderToStaticMarkup(
+          wrap(
+            'vi',
+            <MilestoneBillingDrawer
+              open={true}
+              onOpenChange={vi.fn()}
+              project={{ id: baseMilestone.projectId, name: 'Demo', status: 'active', visibility: 'org' }}
+              slug="demo-org"
+              milestone={ms}
+              completedTasks={[]}
+              canManage={true}
+              signEnabled={true}
+              financeEnabled={financeEnabled}
+              initialLiveStatus={makePendingLive(financeEnabled)}
+            />,
+          ),
+        );
+      };
+
+      const vndMs: ProjectMilestone = {
+        ...baseMilestone,
+        billingStatus: 'invoice_proposed',
+        billingCurrency: 'VND',
+      };
+      const usdMs: ProjectMilestone = {
+        ...baseMilestone,
+        billingStatus: 'invoice_proposed',
+        billingCurrency: 'USD',
+      };
+
+      // VN org, VND, Finance ON -> warning rendered.
+      expect(renderDrawer(vndMs, true, 'vn')).toContain('milestone-drawer-pending-vat-warning');
+      // VN org, USD, Finance ON -> no warning because Finance draft is skipped for non-VND.
+      expect(renderDrawer(usdMs, true, 'vn')).not.toContain('milestone-drawer-pending-vat-warning');
+      // VN org, VND, Finance OFF -> no warning because Finance draft is skipped when Finance is OFF.
+      expect(renderDrawer(vndMs, false, 'vn')).not.toContain('milestone-drawer-pending-vat-warning');
+      // Global org, VND, Finance ON -> no warning and 8% option stays selectable.
+      const globalHtml = renderDrawer(
+        { ...baseMilestone, billingStatus: 'none', billingCurrency: 'VND' },
+        true,
+        'global',
+      );
+      expect(globalHtml).not.toContain('milestone-drawer-pending-vat-warning');
+      expect(globalHtml).toContain('value="8%"');
+      expect(renderDrawer(vndMs, true, 'global')).not.toContain('milestone-drawer-pending-vat-warning');
+    } finally {
+      queryClientState.current.removeQueries({ queryKey: ['org', 'get', {}] });
+      vi.useRealTimers();
+    }
+  });
+
   it('registers all Wave 28A Slice 2 command labels and error codes in vi and en without em dashes', () => {
     expect(KERNEL_ERROR_CODES).toContain('MILESTONE_ALREADY_INVOICED');
     expect(KERNEL_ERROR_CODES).toContain('MILESTONE_ACCEPTANCE_ENVELOPE_MISMATCH');

@@ -8,6 +8,7 @@ import {
   PROJECT_TIME_INVOICE_GROUP_MODES,
   PROJECT_TIME_INVOICE_REF_MAX,
   isCalendarDate,
+  isGlobalPack,
   vietnamToday,
   type ProjectBudgetCurrency,
   type ProjectMilestoneVatRate,
@@ -227,10 +228,20 @@ function ProjectTimeFinanceInvoiceDialogContent({
     return activeCandidates.filter((e) => idSet.has(e.id));
   }, [activeCandidates, selectedIds]);
 
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: financeEnabled && Boolean(slug),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const orgLocalizationPack =
+    slug && orgQuery.data?.slug === slug ? orgQuery.data.localizationPack : undefined;
+  const isGlobalOrg = isGlobalPack(orgLocalizationPack);
+
   const effectiveVatDate = isCalendarDate(invoiceDate) ? invoiceDate : vietnamToday();
   const vatRate: ProjectMilestoneVatRate = vatRateDraft ?? defaultSalesVatRate(effectiveVatDate);
-  const vatRateOptions = projectVatRateOptions(effectiveVatDate, vatRate);
-  const selectedVatExpired = vatRate === '8%' && !reducedRateApplies(effectiveVatDate);
+  const vatRateOptions = projectVatRateOptions(effectiveVatDate, vatRate, orgLocalizationPack);
+  const selectedVatExpired = !isGlobalOrg && vatRate === '8%' && !reducedRateApplies(effectiveVatDate);
   const vatWarningId = `${idPrefix}-vat-warning`;
 
   const preview = useMemo(
