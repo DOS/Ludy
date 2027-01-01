@@ -19,6 +19,7 @@ import type { MemberRole } from '@ludy/db';
 import {
   SIGN_FLOW_ALLOWED_SOURCE_KINDS,
   SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS,
+  SIGN_SEAL_MODES,
   SIGN_VY_OPS_ALERTS_MAX,
   SIGN_VY_OPS_DISPATCH_KINDS,
   vietnamToday,
@@ -29,6 +30,7 @@ import {
   type SignDossierEnvelopeReadiness,
   type SignDossierTaxAuditPiece,
   type SignPlaybookSeverityContract,
+  type SignSealMode,
   type SignVyOpsAlertKind,
   type SignVyOpsApprovalsRedlinesAndKycPack,
   type SignVyOpsBulkVelocityAndDepositHealthPack,
@@ -56,6 +58,8 @@ import {
   type SignVyOpsRenewalAlertItem,
   type SignVyOpsRenewalExpiryPack,
   type SignVyOpsStuckAndInstallmentsPack,
+  type SignVyOpsVaultSealAndScheduledSendHealthPack,
+  type SignVyOpsVaultSealHealthFlag,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -78,7 +82,7 @@ import {
 } from './dossier.ts';
 import { assertAllowedFlowSourceKind } from './flow-draft.ts';
 import { addDaysIso, dayEpochDays, parseStoredObligationItems, parseStoredProposal } from './obligations.ts';
-import { loadFreshPlaybookFindingsByEnvelope } from './playbook.ts';
+import { listActivePlaybookRuleSpecsOnTrx, loadFreshPlaybookFindingsByEnvelope } from './playbook.ts';
 import { inferDeterministicContractDirection } from './post-seal.ts';
 import {
   SIGN_STUCK_VIEWED_HOURS,
@@ -86,6 +90,9 @@ import {
   computeConversionRatePct,
   computeTurnaroundMetrics,
 } from './pulse.ts';
+import { isScheduleMissed } from './scheduled-send.ts';
+import { classifySealCertExpiry } from './seal-config.ts';
+import { buildVaultPortfolioSummary } from './vault.ts';
 import type { SignCommandList, SignQueryList } from './shared.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -117,12 +124,13 @@ const REDLINE_SCAN_LIMIT = 1000;
 const KYC_SCAN_LIMIT = 1000;
 const CA_REQUEST_SCAN_LIMIT = 1000;
 const WEBHOOK_DELIVERY_SCAN_LIMIT = 100;
+const SCHEDULED_SEND_SCAN_LIMIT = 500;
 const CURRENCY_TOTALS_MAX = 8;
 
 const SIGN_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 8 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
+  'Vy sẵn sàng tổng hợp 9 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
 const SIGN_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 8 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
+  'Vy is ready to prepare 9 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
 const SIGN_READINESS_HINT_OFF_VI =
   'Ứng dụng Ký kết (eSign) hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const SIGN_READINESS_HINT_OFF_EN =
@@ -3063,6 +3071,512 @@ async function buildCaWebhooksAndTurnaroundHealthPack(
   };
 }
 
+function normalizeNonNegativeMoneyStr(raw: string | null | undefined): string {
+  const dec = safeNonNegativeDecimal(raw);
+  return dec ? trimDepositDecimalString(dec.toFixed()) : '0';
+}
+
+async function buildVaultSealAndScheduledSendHealthPack(
+  ctx: CommandContext,
+  asOf: string,
+  now: Date,
+): Promise<SignVyOpsVaultSealAndScheduledSendHealthPack> {
+  const nowMs = now.getTime();
+  const failedWindowStart = new Date(nowMs - 30 * 86_400_000);
+  const d30 = addDaysIso(asOf, 30);
+  const d60 = addDaysIso(asOf, 60);
+  const d90 = addDaysIso(asOf, 90);
+
+  // Never call vaultPortfolioSummary handler directly: applyVaultAccessibilitySql does not exclude
+  // hr_contract or retained_org_visible = false for owners/admins. All queries below enforce explicit
+  // non-confidential source_kind allowlisting and retained_org_visible IS DISTINCT FROM false in both
+  // SQL and JS defense-in-depth before passing pre-filtered aggregates into buildVaultPortfolioSummary.
+  const baseNonConfVaultQuery = () =>
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .select(['e.org_id', 'e.id', 'e.source_sha256', 'e.source_kind', 'e.retained_org_visible'])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '!=', 'voided')
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`);
+
+  const activeRuleSpecs = await listActivePlaybookRuleSpecsOnTrx(ctx.trx, ctx.orgId);
+  const expectedRuleCount = activeRuleSpecs.length;
+  const expectedRulesJson = JSON.stringify(
+    activeRuleSpecs.map((r) => ({
+      rule_id: r.ruleId,
+      revision: r.revision,
+      title: r.title,
+      severity: r.severity,
+    })),
+  );
+
+  const latestFailedScheduledBase = () =>
+    ctx.trx
+      .selectFrom('ludy_sign.signing_event as se')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'se.org_id').onRef('e.id', '=', 'se.envelope_id'),
+      )
+      .distinctOn('se.envelope_id')
+      .select([
+        'e.source_kind',
+        'e.retained_org_visible',
+        'se.occurred_at',
+        sql<string | null>`se.payload_json ->> 'errorCode'`.as('error_code'),
+        sql<string | null>`se.payload_json ->> 'scheduledFor'`.as('scheduled_for'),
+      ])
+      .where('se.org_id', '=', ctx.orgId)
+      .where('se.event_type', '=', 'scheduled_send_failed')
+      .where('se.occurred_at', '>=', failedWindowStart)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '=', 'draft')
+      .where('e.scheduled_send_at', 'is', null)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .where(
+        sql<boolean>`NOT EXISTS (
+          SELECT 1
+          FROM ludy_sign.signing_event AS se_later
+          WHERE se_later.org_id = se.org_id
+            AND se_later.envelope_id = se.envelope_id
+            AND se_later.event_type IN ('send_scheduled', 'send_schedule_cancelled')
+            AND se_later.seq > se.seq
+        )`,
+      )
+      .orderBy('se.envelope_id', 'asc')
+      .orderBy('se.seq', 'desc');
+
+  const [
+    statusRes,
+    obligationValueRes,
+    expiryRes,
+    playbookRiskRes,
+    kycRes,
+    sealConfigRow,
+    scheduledSendRows,
+    scheduledFailedRows,
+  ] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .select([
+        'e.status',
+        'e.source_kind',
+        'e.retained_org_visible',
+        sql<string>`pg_catalog.count(*)::text`.as('count'),
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '!=', 'voided')
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .groupBy(['e.status', 'e.source_kind', 'e.retained_org_visible'])
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .innerJoin('ludy_sign.envelope_obligation as o', (join) =>
+        join.onRef('o.org_id', '=', 'e.org_id').onRef('o.envelope_id', '=', 'e.id'),
+      )
+      .select([
+        'e.status',
+        'o.currency',
+        'e.source_kind',
+        'e.retained_org_visible',
+        sql<string | null>`pg_catalog.sum(CASE WHEN o.contract_value >= 0 THEN o.contract_value ELSE 0 END)::text`.as('sum_value'),
+        sql<string>`pg_catalog.count(*)::text`.as('contract_count'),
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '!=', 'voided')
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .where('o.status', '=', 'confirmed')
+      .where('o.superseded_by_envelope_id', 'is', null)
+      .where('o.contract_value', 'is not', null)
+      .groupBy(['e.status', 'o.currency', 'e.source_kind', 'e.retained_org_visible'])
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .innerJoin('ludy_sign.envelope_obligation as o', (join) =>
+        join.onRef('o.org_id', '=', 'e.org_id').onRef('o.envelope_id', '=', 'e.id'),
+      )
+      .select([
+        sql<'overdue' | 'within30' | 'within60' | 'within90'>`CASE
+          WHEN o.expiry_date < ${asOf}::date THEN 'overdue'
+          WHEN o.expiry_date <= ${d30}::date THEN 'within30'
+          WHEN o.expiry_date <= ${d60}::date THEN 'within60'
+          ELSE 'within90'
+        END`.as('bucket'),
+        'o.currency',
+        'e.source_kind',
+        'e.retained_org_visible',
+        sql<string | null>`pg_catalog.sum(CASE WHEN o.contract_value >= 0 THEN o.contract_value ELSE 0 END)::text`.as('sum_value'),
+        sql<string>`pg_catalog.count(*)::text`.as('contract_count'),
+        sql<string>`pg_catalog.count(o.contract_value)::text`.as('valued_count'),
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '=', 'completed')
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .where('o.status', '=', 'confirmed')
+      .where('o.superseded_by_envelope_id', 'is', null)
+      .where('o.expiry_date', 'is not', null)
+      .where(sql<boolean>`o.expiry_date <= ${d90}::date`)
+      .groupBy([sql`1`, 'o.currency', 'e.source_kind', 'e.retained_org_visible'])
+      .execute(),
+    expectedRuleCount === 0
+      ? Promise.resolve({
+          rows: [] as Array<{
+            source_kind: string;
+            retained_org_visible: boolean | null;
+            open_risk_envelopes: string;
+            fail_findings: string;
+            warn_findings: string;
+          }>,
+        })
+      : sql<{
+          source_kind: string;
+          retained_org_visible: boolean | null;
+          open_risk_envelopes: string;
+          fail_findings: string;
+          warn_findings: string;
+        }>`
+          WITH non_conf_env AS (${baseNonConfVaultQuery()}),
+          expected_rules AS (
+            SELECT er.rule_id, er.revision, er.title, er.severity
+            FROM pg_catalog.jsonb_to_recordset(${expectedRulesJson}::jsonb)
+              AS er(rule_id text, revision text, title text, severity text)
+          )
+          SELECT
+            a.source_kind,
+            a.retained_org_visible,
+            pg_catalog.count(*)::text AS open_risk_envelopes,
+            COALESCE(pg_catalog.sum(agg.fail_count), 0)::text AS fail_findings,
+            COALESCE(pg_catalog.sum(agg.warn_count), 0)::text AS warn_findings
+          FROM non_conf_env AS a
+          INNER JOIN ludy_sign.playbook_check AS pc
+            ON pc.org_id = a.org_id
+           AND pc.envelope_id = a.id
+          LEFT JOIN ludy_sign.envelope_document AS ed
+            ON ed.org_id = a.org_id
+           AND ed.envelope_id = a.id
+           AND ed.doc_index = 1
+          CROSS JOIN LATERAL (
+            SELECT
+              pg_catalog.count(*) FILTER (
+                WHERE v.is_valid
+              ) AS valid_count,
+              pg_catalog.count(DISTINCT v.rule_id) FILTER (
+                WHERE v.is_valid
+              ) AS distinct_rule_count,
+              pg_catalog.count(DISTINCT er.rule_id) FILTER (
+                WHERE v.is_valid
+                  AND er.rule_id IS NOT NULL
+                  AND (
+                    (v.rule_revision IS NOT NULL AND v.rule_revision = er.revision)
+                    OR (
+                      v.rule_revision IS NULL
+                      AND v.rule_title = er.title
+                      AND v.severity = er.severity
+                    )
+                  )
+              ) AS matched_rule_count,
+              pg_catalog.count(*) FILTER (
+                WHERE v.is_valid AND v.verdict = 'fail'
+              ) AS fail_count,
+              pg_catalog.count(*) FILTER (
+                WHERE v.is_valid AND v.verdict = 'warn'
+              ) AS warn_count
+            FROM pg_catalog.jsonb_array_elements(
+              CASE
+                WHEN pg_catalog.jsonb_typeof(pc.findings_json) = 'array' THEN pc.findings_json
+                ELSE '[]'::jsonb
+              END
+            ) AS elem
+            CROSS JOIN LATERAL (
+              SELECT
+                pg_catalog.jsonb_typeof(elem) = 'object'
+                  AND COALESCE(elem->>'ruleId', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                  AND pg_catalog.length(pg_catalog.btrim(COALESCE(elem->>'ruleTitle', ''))) > 0
+                  AND pg_catalog.length(pg_catalog.btrim(COALESCE(elem->>'rationale', ''))) > 0 AS is_valid,
+                elem->>'ruleId' AS rule_id,
+                pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(elem->>'ruleTitle', ''), '\\s+', ' ', 'g')) AS rule_title,
+                CASE
+                  WHEN elem->>'severity' IN ('info', 'warn', 'critical') THEN elem->>'severity'
+                  ELSE 'warn'
+                END AS severity,
+                CASE
+                  WHEN elem->>'verdict' IN ('pass', 'warn', 'fail', 'unknown') THEN elem->>'verdict'
+                  ELSE 'unknown'
+                END AS verdict,
+                CASE
+                  WHEN COALESCE(elem->>'ruleRevision', '') ~ '^[0-9a-f]{64}$' THEN elem->>'ruleRevision'
+                  ELSE NULL
+                END AS rule_revision
+            ) AS v
+            LEFT JOIN expected_rules AS er
+              ON er.rule_id = v.rule_id
+          ) AS agg
+          WHERE pc.source_sha256 = COALESCE(ed.source_sha256, a.source_sha256)
+            AND agg.valid_count = ${expectedRuleCount}
+            AND agg.distinct_rule_count = ${expectedRuleCount}
+            AND agg.matched_rule_count = ${expectedRuleCount}
+            AND (agg.fail_count > 0 OR agg.warn_count > 0)
+          GROUP BY a.source_kind, a.retained_org_visible
+        `.execute(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .innerJoin('ludy_sign.kyc_check as kc', (join) =>
+        join.onRef('kc.org_id', '=', 'e.org_id').onRef('kc.envelope_id', '=', 'e.id'),
+      )
+      .innerJoin('ludy_sign.field as f', (join) =>
+        join
+          .onRef('f.org_id', '=', 'kc.org_id')
+          .onRef('f.id', '=', 'kc.field_id')
+          .onRef('f.attachment_file_id', '=', 'kc.file_id'),
+      )
+      .select([
+        'kc.status',
+        'e.source_kind',
+        'e.retained_org_visible',
+        sql<string>`pg_catalog.count(*)::text`.as('count'),
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '!=', 'voided')
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .where(sql<boolean>`ludy_sign.can_read_sign_file(kc.file_id)`)
+      .groupBy(['kc.status', 'e.source_kind', 'e.retained_org_visible'])
+      .execute(),
+    // Select strictly non-secret BYO seal status columns: never read cert serials, subjects, issuers,
+    // labels, CSC URLs, credential IDs, hints, or ciphertext into JS memory.
+    ctx.trx
+      .selectFrom('ludy_sign.org_seal_config')
+      .select(['mode', 'enabled', 'cert_valid_until'])
+      .where('org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(org_id, 'sign')`)
+      .executeTakeFirst(),
+    // Zero envelope IDs, titles, scheduled_by user IDs, or signer emails are selected.
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .select(['e.scheduled_send_at', 'e.source_kind', 'e.retained_org_visible'])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '=', 'draft')
+      .where('e.scheduled_send_at', 'is not', null)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy('e.scheduled_send_at', 'asc')
+      .limit(SCHEDULED_SEND_SCAN_LIMIT + 1)
+      .execute(),
+    // Also count recent (30d) scheduled_send_failed events on still-draft unscheduled envelopes so
+    // missed/refused sends cleared by the worker sweep (scheduled_send_fail) remain visible.
+    ctx.trx
+      .with('latest_failed', latestFailedScheduledBase)
+      .selectFrom('latest_failed')
+      .selectAll()
+      .orderBy('occurred_at', 'asc')
+      .limit(SCHEDULED_SEND_SCAN_LIMIT + 1)
+      .execute(),
+  ]);
+
+  const safeStatusRows = statusRes
+    .filter((row) => !isConfidentialEnvelopeRow(row))
+    .map((row) => ({ status: row.status, count: row.count }));
+  const safeObligationValueRows = obligationValueRes
+    .filter((row) => !isConfidentialEnvelopeRow(row))
+    .map((row) => ({
+      status: row.status,
+      currency: normalizeCurrencyCode(row.currency),
+      sumValue: safeNonNegativeDecimal(row.sum_value)?.toFixed() ?? null,
+      contractCount: row.contract_count,
+    }));
+  const safeExpiryRows = expiryRes
+    .filter((row) => !isConfidentialEnvelopeRow(row))
+    .map((row) => ({
+      bucket: row.bucket,
+      currency: row.currency ? normalizeCurrencyCode(row.currency) : null,
+      sumValue: safeNonNegativeDecimal(row.sum_value)?.toFixed() ?? null,
+      contractCount: row.contract_count,
+      valuedCount: row.valued_count,
+    }));
+
+  let openRiskEnvelopes = 0;
+  let failFindings = 0;
+  let warnFindings = 0;
+  for (const row of playbookRiskRes.rows) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    openRiskEnvelopes += Number(row.open_risk_envelopes) || 0;
+    failFindings += Number(row.fail_findings) || 0;
+    warnFindings += Number(row.warn_findings) || 0;
+  }
+
+  const safeKycStatusRows = kycRes
+    .filter((row) => !isConfidentialEnvelopeRow(row))
+    .map((row) => ({ status: row.status, count: row.count }));
+
+  const vaultRaw = buildVaultPortfolioSummary({
+    asOfDate: asOf,
+    statusRows: safeStatusRows,
+    obligationValueRows: safeObligationValueRows,
+    expiryRows: safeExpiryRows,
+    playbookRisks: {
+      openRiskEnvelopes,
+      failFindings,
+      warnFindings,
+    },
+    kycStatusRows: safeKycStatusRows,
+  });
+
+  let vaultTruncated = vaultRaw.currencyTotals.length > CURRENCY_TOTALS_MAX;
+  const clampBucket = (bucket: (typeof vaultRaw.expiring)['overdueExpired']) => {
+    if (bucket.valuesByCurrency.length > CURRENCY_TOTALS_MAX) {
+      vaultTruncated = true;
+    }
+    return {
+      count: bucket.count,
+      valuesByCurrency: bucket.valuesByCurrency.slice(0, CURRENCY_TOTALS_MAX).map((v) => ({
+        currency: normalizeCurrencyCode(v.currency),
+        amount: normalizeNonNegativeMoneyStr(v.amount),
+        contractCount: v.contractCount,
+      })),
+    };
+  };
+
+  const vault = {
+    asOfDate: vaultRaw.asOfDate,
+    totalEnvelopes: vaultRaw.totalEnvelopes,
+    statusCounts: vaultRaw.statusCounts,
+    currencyTotals: vaultRaw.currencyTotals.slice(0, CURRENCY_TOTALS_MAX).map((v) => ({
+      currency: normalizeCurrencyCode(v.currency),
+      totalValue: normalizeNonNegativeMoneyStr(v.totalValue),
+      activeValue: normalizeNonNegativeMoneyStr(v.activeValue),
+      completedValue: normalizeNonNegativeMoneyStr(v.completedValue),
+      totalCount: v.totalCount,
+      activeCount: v.activeCount,
+      completedCount: v.completedCount,
+    })),
+    expiring: {
+      overdueExpired: clampBucket(vaultRaw.expiring.overdueExpired),
+      within30Days: clampBucket(vaultRaw.expiring.within30Days),
+      within60Days: clampBucket(vaultRaw.expiring.within60Days),
+      within90Days: clampBucket(vaultRaw.expiring.within90Days),
+    },
+    risks: vaultRaw.risks,
+    truncated: vaultTruncated,
+  };
+
+  const sealMode: SignSealMode =
+    sealConfigRow && (SIGN_SEAL_MODES as readonly string[]).includes(sealConfigRow.mode)
+      ? (sealConfigRow.mode as SignSealMode)
+      : 'self_signed';
+  const sealEnabled = sealConfigRow?.enabled === true;
+  const expiryInfo = classifySealCertExpiry(sealConfigRow?.cert_valid_until ?? null, now);
+  const seal = {
+    mode: sealMode,
+    enabled: sealEnabled,
+    expiryStatus: expiryInfo.expiryStatus,
+    daysUntilExpiry:
+      expiryInfo.daysUntilExpiry !== null ? Math.max(0, expiryInfo.daysUntilExpiry) : null,
+  };
+
+  const scheduledTruncated =
+    scheduledSendRows.length > SCHEDULED_SEND_SCAN_LIMIT ||
+    scheduledFailedRows.length > SCHEDULED_SEND_SCAN_LIMIT;
+  let totalScheduledCount = 0;
+  let dueNowCount = 0;
+  let missedCount = 0;
+  let failedOtherCount = 0;
+  let upcomingCount = 0;
+  let oldestMissedHours: number | null = null;
+  const ageBuckets = {
+    missed: 0,
+    dueNow: 0,
+    d0_7: 0,
+    d8_14: 0,
+    d15_30: 0,
+    d31_plus: 0,
+  };
+
+  for (const row of scheduledSendRows.slice(0, SCHEDULED_SEND_SCAN_LIMIT)) {
+    if (isConfidentialEnvelopeRow(row) || row.scheduled_send_at === null) continue;
+    const scheduledAt = new Date(row.scheduled_send_at);
+    if (Number.isNaN(scheduledAt.getTime())) continue;
+    totalScheduledCount += 1;
+    if (isScheduleMissed(scheduledAt, now)) {
+      missedCount += 1;
+      ageBuckets.missed += 1;
+      const ageHours = ageHoursSince(scheduledAt, nowMs);
+      if (oldestMissedHours === null || ageHours > oldestMissedHours) {
+        oldestMissedHours = ageHours;
+      }
+    } else if (scheduledAt.getTime() <= nowMs) {
+      dueNowCount += 1;
+      ageBuckets.dueNow += 1;
+    } else {
+      upcomingCount += 1;
+      const daysAhead = Math.floor((scheduledAt.getTime() - nowMs) / 86_400_000);
+      if (daysAhead < 7) ageBuckets.d0_7 += 1;
+      else if (daysAhead < 14) ageBuckets.d8_14 += 1;
+      else if (daysAhead < 30) ageBuckets.d15_30 += 1;
+      else ageBuckets.d31_plus += 1;
+    }
+  }
+
+  for (const row of scheduledFailedRows.slice(0, SCHEDULED_SEND_SCAN_LIMIT)) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    if (row.error_code === 'SIGN_SCHEDULE_MISSED') {
+      totalScheduledCount += 1;
+      missedCount += 1;
+      ageBuckets.missed += 1;
+      const parsedFor = row.scheduled_for ? new Date(row.scheduled_for) : null;
+      const refDate = parsedFor && !Number.isNaN(parsedFor.getTime()) ? parsedFor : row.occurred_at;
+      const ageHours = ageHoursSince(refDate, nowMs);
+      if (oldestMissedHours === null || ageHours > oldestMissedHours) {
+        oldestMissedHours = ageHours;
+      }
+    } else {
+      failedOtherCount += 1;
+    }
+  }
+
+  const healthFlags: SignVyOpsVaultSealHealthFlag[] = [];
+  if (vault.expiring.overdueExpired.count > 0) healthFlags.push('vault_expiring_overdue');
+  if (vault.expiring.within30Days.count > 0) healthFlags.push('vault_expiring_30d');
+  if (vault.risks.playbookOpenRiskEnvelopes > 0) healthFlags.push('vault_playbook_risks');
+  if (vault.risks.kycMismatchCount > 0) healthFlags.push('vault_kyc_mismatch');
+  if (vault.risks.kycNeedsReviewCount > 0) healthFlags.push('vault_kyc_needs_review');
+  if (seal.enabled && seal.mode !== 'self_signed') {
+    if (seal.expiryStatus === 'expired') healthFlags.push('seal_cert_expired');
+    else if (seal.expiryStatus === 'expiring_soon') healthFlags.push('seal_cert_expiring_soon');
+  } else {
+    healthFlags.push('seal_byo_disabled_self_signed');
+  }
+  if (missedCount > 0) healthFlags.push('scheduled_send_missed');
+  if (failedOtherCount > 0) healthFlags.push('scheduled_send_failed');
+  if (dueNowCount > 0) healthFlags.push('scheduled_send_due_now');
+
+  return {
+    kind: 'vault_seal_and_scheduled_send_health_pack',
+    vault,
+    seal,
+    scheduledSend: {
+      totalScheduledCount,
+      dueNowCount,
+      missedCount,
+      failedOtherCount,
+      upcomingCount,
+      oldestMissedHours,
+      ageBuckets,
+      truncated: scheduledTruncated,
+    },
+    healthFlags,
+    truncated: vault.truncated || scheduledTruncated,
+  };
+}
+
 function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'renewal_and_expiry_pack': {
@@ -3305,6 +3819,56 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
       }
       return tasks;
     }
+    case 'vault_seal_and_scheduled_send_health_pack': {
+      const tasks: SignVyOpsDraftTaskSpec[] = [];
+      if (
+        pack.seal.enabled &&
+        pack.seal.mode !== 'self_signed' &&
+        (pack.seal.expiryStatus === 'expired' || pack.seal.expiryStatus === 'expiring_soon')
+      ) {
+        tasks.push({
+          key: 'sign.seal_cert_renewal_review',
+          titleVi:
+            pack.seal.expiryStatus === 'expired'
+              ? 'Chứng thư niêm phong PDF BYO đã hết hạn, cần gia hạn'
+              : `Chứng thư niêm phong PDF BYO sắp hết hạn (${pack.seal.daysUntilExpiry ?? 0} ngày)`,
+          titleEn:
+            pack.seal.expiryStatus === 'expired'
+              ? 'BYO PDF sealing certificate has expired; renewal required'
+              : `BYO PDF sealing certificate expires in ${pack.seal.daysUntilExpiry ?? 0} day(s)`,
+          priority: pack.seal.expiryStatus === 'expired' ? 'high' : 'medium',
+          count: 1,
+        });
+      }
+      const scheduledIssueCount =
+        pack.scheduledSend.missedCount + pack.scheduledSend.failedOtherCount;
+      if (scheduledIssueCount > 0) {
+        tasks.push({
+          key: 'sign.scheduled_send_missed_review',
+          titleVi: `Kiểm tra ${scheduledIssueCount} lịch gửi bị bỏ lỡ hoặc lỗi (${pack.scheduledSend.missedCount} lỡ, ${pack.scheduledSend.failedOtherCount} lỗi khác)`,
+          titleEn: `Review ${scheduledIssueCount} missed or failed scheduled-send draft(s) (${pack.scheduledSend.missedCount} missed, ${pack.scheduledSend.failedOtherCount} other failed)`,
+          priority: 'high',
+          count: scheduledIssueCount,
+        });
+      }
+      const vaultRiskCount =
+        pack.vault.expiring.overdueExpired.count +
+        pack.vault.risks.playbookOpenRiskEnvelopes +
+        pack.vault.risks.kycMismatchCount;
+      if (vaultRiskCount > 0) {
+        tasks.push({
+          key: 'sign.vault_risk_review',
+          titleVi: `Rà soát kho hợp đồng (${pack.vault.expiring.overdueExpired.count} quá hạn, ${pack.vault.risks.playbookOpenRiskEnvelopes} rủi ro Playbook, ${pack.vault.risks.kycMismatchCount} KYC lệch)`,
+          titleEn: `Review Vault risks (${pack.vault.expiring.overdueExpired.count} overdue, ${pack.vault.risks.playbookOpenRiskEnvelopes} Playbook risk(s), ${pack.vault.risks.kycMismatchCount} KYC mismatch(es))`,
+          priority:
+            pack.vault.expiring.overdueExpired.count > 0 || pack.vault.risks.kycMismatchCount > 0
+              ? 'high'
+              : 'medium',
+          count: vaultRiskCount,
+        });
+      }
+      return tasks;
+    }
   }
 }
 
@@ -3390,6 +3954,21 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
         summaryEn: `CA, webhooks & turnaround (CA ${pack.windowDays}d, WH 30d): CA ${ca.connections.activeCount}/${ca.connections.totalCount} active (${ca.connections.failingTestCount} failing test, ${ca.requests.pendingCount} pending/${ca.requests.stalledOver48hCount} >48h, ${gateEn}); Webhooks 30d ${wh.failedCount} failed (4xx:${b.s4xx}, 429:${b.s429}, 5xx:${b.s5xx}, net:${b.otherOrNetwork}; ${wh.pausedFailingEndpointsCount} paused); Completion 30d ${r30En} (${m30En}), 90d ${r90En} (${m90En}).`,
       };
     }
+    case 'vault_seal_and_scheduled_send_health_pack': {
+      const v = pack.vault;
+      const s = pack.seal;
+      const q = pack.scheduledSend;
+      const sealVi = !s.enabled || s.mode === 'self_signed'
+        ? 'tự ký 0đ'
+        : `${s.mode} (${s.expiryStatus}${s.daysUntilExpiry !== null ? `, còn ${s.daysUntilExpiry}n` : ''})`;
+      const sealEn = !s.enabled || s.mode === 'self_signed'
+        ? 'self-signed $0'
+        : `${s.mode} (${s.expiryStatus}${s.daysUntilExpiry !== null ? `, ${s.daysUntilExpiry}d left` : ''})`;
+      return {
+        summaryVi: `Kho hợp đồng, niêm phong & hẹn giờ gửi: ${v.totalEnvelopes} hồ sơ (${v.statusCounts.activeCount} đang ký, ${v.statusCounts.completedCount} hoàn tất; quá hạn ${v.expiring.overdueExpired.count}, 30n ${v.expiring.within30Days.count}, rủi ro Playbook ${v.risks.playbookOpenRiskEnvelopes}, KYC lệch ${v.risks.kycMismatchCount}); Niêm phong: ${sealVi}; Hẹn giờ gửi: ${q.totalScheduledCount} lịch (${q.missedCount} lỡ, ${q.dueNowCount} đến hạn, ${q.upcomingCount} sắp tới; ${q.failedOtherCount} lỗi khác).`,
+        summaryEn: `Vault, seal & scheduled send: ${v.totalEnvelopes} envelopes (${v.statusCounts.activeCount} active, ${v.statusCounts.completedCount} completed; overdue ${v.expiring.overdueExpired.count}, 30d ${v.expiring.within30Days.count}, Playbook risks ${v.risks.playbookOpenRiskEnvelopes}, KYC mismatch ${v.risks.kycMismatchCount}); Seal: ${sealEn}; Scheduled send: ${q.totalScheduledCount} tracked (${q.missedCount} missed, ${q.dueNowCount} due now, ${q.upcomingCount} upcoming; ${q.failedOtherCount} other failed).`,
+      };
+    }
   }
 }
 
@@ -3465,6 +4044,9 @@ export const signVyOpsDispatch = defineCommand({
         break;
       case 'ca_webhooks_and_turnaround_health_pack':
         pack = await buildCaWebhooksAndTurnaroundHealthPack(ctx, windowDays, now);
+        break;
+      case 'vault_seal_and_scheduled_send_health_pack':
+        pack = await buildVaultSealAndScheduledSendHealthPack(ctx, asOf, now);
         break;
     }
 

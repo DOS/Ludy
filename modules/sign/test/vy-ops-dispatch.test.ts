@@ -134,7 +134,8 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
         | 'bulk_velocity_and_deposit_health_pack'
         | 'dossier_readiness_and_playbook_pack'
         | 'approvals_redlines_and_kyc_pack'
-        | 'ca_webhooks_and_turnaround_health_pack',
+        | 'ca_webhooks_and_turnaround_health_pack'
+        | 'vault_seal_and_scheduled_send_health_pack',
         number,
       ]
     > = [
@@ -146,6 +147,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       ['dossier_readiness_and_playbook_pack', 1],
       ['approvals_redlines_and_kyc_pack', 5],
       ['ca_webhooks_and_turnaround_health_pack', 4],
+      ['vault_seal_and_scheduled_send_health_pack', 7],
     ];
 
     for (const [kind, expectedCount] of expectedQueriesByPack) {
@@ -2040,6 +2042,267 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       }
       const whTask = res.draftTasks.find((t) => t.key === 'sign.webhook_failures_review');
       expect(whTask?.titleEn).toContain('1 endpoint(s) with consecutive failures');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aggregates vault_seal_and_scheduled_send_health_pack with defense-in-depth exclusion and zero seal secrets (#14337)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-30T12:00:00.000Z'));
+    try {
+      const { trx, queries } = createFakeTrx((compiled) => {
+        const s = compiled.sql.toLowerCase();
+        if (s.includes('ctx_le_scope')) return { rows: [{ whole_org: true }] };
+        if (s.includes('from "ludy_sign"."org_seal_config"')) {
+          return {
+            rows: [
+              {
+                mode: 'csc',
+                enabled: true,
+                cert_valid_until: '2027-01-10T12:00:00.000Z',
+              },
+            ],
+          };
+        }
+        if (s.includes('latest_failed')) {
+          return {
+            rows: [
+              {
+                source_kind: 'standalone',
+                retained_org_visible: null,
+                occurred_at: '2026-12-29T00:00:00.000Z',
+                error_code: 'SIGN_SCHEDULE_MISSED',
+                scheduled_for: '2026-12-27T00:00:00.000Z',
+              },
+              {
+                source_kind: 'standalone',
+                retained_org_visible: null,
+                occurred_at: '2026-12-29T06:00:00.000Z',
+                error_code: 'SIGN_SCHEDULE_CONTENT_CHANGED',
+                scheduled_for: '2026-12-29T05:00:00.000Z',
+              },
+              {
+                source_kind: 'hr_contract',
+                retained_org_visible: null,
+                occurred_at: '2026-12-29T00:00:00.000Z',
+                error_code: 'SIGN_SCHEDULE_MISSED',
+                scheduled_for: '2026-12-25T00:00:00.000Z',
+              },
+            ],
+          };
+        }
+        if (s.includes('"scheduled_send_at"')) {
+          return {
+            rows: [
+              { scheduled_send_at: '2026-12-28T00:00:00.000Z', source_kind: 'standalone', retained_org_visible: true },
+              { scheduled_send_at: '2026-12-29T00:00:00.000Z', source_kind: 'hr_contract', retained_org_visible: true },
+              { scheduled_send_at: '2026-12-29T00:00:00.000Z', source_kind: 'standalone', retained_org_visible: false },
+              { scheduled_send_at: '2026-12-30T06:00:00.000Z', source_kind: 'crm_quote', retained_org_visible: null },
+              { scheduled_send_at: '2027-01-02T12:00:00.000Z', source_kind: 'standalone', retained_org_visible: null },
+              { scheduled_send_at: '2027-01-10T12:00:00.000Z', source_kind: 'standalone', retained_org_visible: null },
+              { scheduled_send_at: '2027-01-20T12:00:00.000Z', source_kind: 'standalone', retained_org_visible: null },
+              { scheduled_send_at: '2027-02-15T12:00:00.000Z', source_kind: 'standalone', retained_org_visible: null },
+            ],
+          };
+        }
+        if (s.includes('group by "e"."status", "e"."source_kind", "e"."retained_org_visible"')) {
+          return {
+            rows: [
+              { status: 'completed', source_kind: 'standalone', retained_org_visible: null, count: '2' },
+              { status: 'sent', source_kind: 'crm_quote', retained_org_visible: null, count: '1' },
+              { status: 'completed', source_kind: 'hr_contract', retained_org_visible: null, count: '9' },
+              { status: 'completed', source_kind: 'meeting_minutes', retained_org_visible: false, count: '5' },
+              { status: 'draft', source_kind: 'standalone', retained_org_visible: false, count: '4' },
+              { status: 'draft', source_kind: 'unknown_future_kind', retained_org_visible: null, count: '3' },
+            ],
+          };
+        }
+        if (s.includes('sum_value') && s.includes('"bucket"')) {
+          return {
+            rows: [
+              { bucket: 'overdue', currency: 'VND', source_kind: 'standalone', retained_org_visible: null, sum_value: '1000000', contract_count: '1', valued_count: '1' },
+              { bucket: 'within30', currency: 'VND', source_kind: 'crm_quote', retained_org_visible: null, sum_value: '2000000', contract_count: '1', valued_count: '1' },
+              { bucket: 'within30', currency: 'VND', source_kind: 'hr_contract', retained_org_visible: null, sum_value: '99999999', contract_count: '1', valued_count: '1' },
+            ],
+          };
+        }
+        if (s.includes('sum_value')) {
+          return {
+            rows: [
+              { status: 'completed', currency: 'VND', source_kind: 'standalone', retained_org_visible: null, sum_value: '3000000', contract_count: '2' },
+              { status: 'completed', currency: 'VND', source_kind: 'hr_contract', retained_org_visible: null, sum_value: '88888888', contract_count: '1' },
+            ],
+          };
+        }
+        if (s.includes('open_risk_envelopes')) {
+          return {
+            rows: [
+              { source_kind: 'standalone', retained_org_visible: null, open_risk_envelopes: '1', fail_findings: '1', warn_findings: '2' },
+              { source_kind: 'meeting_minutes', retained_org_visible: false, open_risk_envelopes: '7', fail_findings: '7', warn_findings: '0' },
+            ],
+          };
+        }
+        if (s.includes('"kc"."status"')) {
+          return {
+            rows: [
+              { status: 'mismatch', source_kind: 'standalone', retained_org_visible: null, count: '1' },
+              { status: 'needs_review', source_kind: 'standalone', retained_org_visible: null, count: '1' },
+              { status: 'mismatch', source_kind: 'hr_contract', retained_org_visible: null, count: '9' },
+            ],
+          };
+        }
+        return { rows: [] };
+      });
+
+      const res = await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+        kind: 'vault_seal_and_scheduled_send_health_pack',
+        windowDays: 30,
+        horizonDays: 30,
+        stageTasks: false,
+        language: 'en',
+        taintedAiInput: false,
+      });
+
+      const sealQueries = queries.filter((q) => q.sql.toLowerCase().includes('org_seal_config'));
+      expect(sealQueries).toHaveLength(1);
+      const sealSql = sealQueries[0]!.sql.toLowerCase();
+      for (const forbidden of [
+        'cert_serial',
+        'cert_subject',
+        'cert_issuer',
+        'credential_ciphertext',
+        'credential_key_id',
+        'credential_hint',
+        'csc_base_url',
+        'csc_credential_id',
+        'label',
+      ]) {
+        expect(sealSql).not.toContain(forbidden);
+      }
+
+      expect(res.pack.kind).toBe('vault_seal_and_scheduled_send_health_pack');
+      if (res.pack.kind === 'vault_seal_and_scheduled_send_health_pack') {
+        expect(res.pack.vault.totalEnvelopes).toBe(3);
+        expect(res.pack.vault.statusCounts).toEqual({
+          activeCount: 1,
+          completedCount: 2,
+          draftCount: 0,
+          closedCount: 0,
+        });
+        expect(res.pack.vault.currencyTotals).toEqual([
+          {
+            currency: 'VND',
+            totalValue: '3000000',
+            activeValue: '0',
+            completedValue: '3000000',
+            totalCount: 2,
+            activeCount: 0,
+            completedCount: 2,
+          },
+        ]);
+        expect(res.pack.vault.expiring.overdueExpired.count).toBe(1);
+        expect(res.pack.vault.expiring.within30Days.count).toBe(1);
+        expect(res.pack.vault.risks).toEqual({
+          playbookOpenRiskEnvelopes: 1,
+          playbookFailFindings: 1,
+          playbookWarnFindings: 2,
+          kycPendingCount: 0,
+          kycMismatchCount: 1,
+          kycNeedsReviewCount: 1,
+        });
+        expect(res.pack.seal).toEqual({
+          mode: 'csc',
+          enabled: true,
+          expiryStatus: 'expiring_soon',
+          daysUntilExpiry: 11,
+        });
+        expect(res.pack.scheduledSend).toEqual({
+          totalScheduledCount: 7,
+          dueNowCount: 1,
+          missedCount: 2,
+          failedOtherCount: 1,
+          upcomingCount: 4,
+          oldestMissedHours: 84,
+          ageBuckets: {
+            missed: 2,
+            dueNow: 1,
+            d0_7: 1,
+            d8_14: 1,
+            d15_30: 1,
+            d31_plus: 1,
+          },
+          truncated: false,
+        });
+        expect(res.pack.healthFlags).toEqual([
+          'vault_expiring_overdue',
+          'vault_expiring_30d',
+          'vault_playbook_risks',
+          'vault_kyc_mismatch',
+          'vault_kyc_needs_review',
+          'seal_cert_expiring_soon',
+          'scheduled_send_missed',
+          'scheduled_send_failed',
+          'scheduled_send_due_now',
+        ]);
+      }
+
+      expect(res.draftTasks.map((t) => t.key)).toEqual([
+        'sign.seal_cert_renewal_review',
+        'sign.scheduled_send_missed_review',
+        'sign.vault_risk_review',
+      ]);
+      expect(res.autoSent).toBe(0);
+      expect(res.autoSigned).toBe(0);
+      expect(res.tokensMinted).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sets vault_seal_and_scheduled_send_health_pack self-signed flag when disabled and flags >8 currencies (#14337)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-30T12:00:00.000Z'));
+    try {
+      const currencies = ['VND', 'USD', 'EUR', 'JPY', 'GBP', 'AUD', 'CAD', 'SGD', 'CHF'];
+      const { trx } = createFakeTrx((compiled) => {
+        const s = compiled.sql.toLowerCase();
+        if (s.includes('ctx_le_scope')) return { rows: [{ whole_org: true }] };
+        if (s.includes('sum_value') && !s.includes('"bucket"')) {
+          return {
+            rows: currencies.map((currency) => ({
+              status: 'completed',
+              currency,
+              source_kind: 'standalone',
+              retained_org_visible: null,
+              sum_value: '100',
+              contract_count: '1',
+            })),
+          };
+        }
+        return { rows: [] };
+      });
+      const res = await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+        kind: 'vault_seal_and_scheduled_send_health_pack',
+        windowDays: 30,
+        horizonDays: 30,
+        stageTasks: false,
+        language: 'vi',
+        taintedAiInput: false,
+      });
+      expect(res.pack.kind).toBe('vault_seal_and_scheduled_send_health_pack');
+      if (res.pack.kind === 'vault_seal_and_scheduled_send_health_pack') {
+        expect(res.pack.seal).toEqual({
+          mode: 'self_signed',
+          enabled: false,
+          expiryStatus: 'none',
+          daysUntilExpiry: null,
+        });
+        expect(res.pack.vault.currencyTotals).toHaveLength(8);
+        expect(res.pack.vault.truncated).toBe(true);
+        expect(res.pack.truncated).toBe(true);
+        expect(res.pack.healthFlags).toEqual(['seal_byo_disabled_self_signed']);
+      }
     } finally {
       vi.useRealTimers();
     }

@@ -43981,7 +43981,7 @@ export const en = {
       sign_pipeline_pulse_brief: 'Summarizing weekly signing conversion pulse and deals viewed over 48h without signing with Vy',
       sign_installment_extract: 'Extracting multi-installment payment milestones from contract text with Vy',
       sign_installment_reminder_draft: 'Drafting a polite installment payment reminder message with Vy',
-      sign_vy_ops_dispatch: 'Classify and prepare 8 non-confidential aggregate eSign operations packs from anonymized counts only',
+      sign_vy_ops_dispatch: 'Classify and prepare 9 non-confidential aggregate eSign operations packs from anonymized counts only',
       kernel_unattributed: 'Not attributed to a feature (before the meter)',
       projects_portal_cash_csat_draft: 'Drafting milestone payment nudges, CSAT recovery replies, and testimonial requests with {gm}',
       projects_portal_notification_draft: 'Drafting client-safe portal approval reminders and updates for Email or manual Zalo with {gm}',
@@ -63697,7 +63697,7 @@ export const en = {
       SIGN_INVALID_SIGNER: 'This recipient setting is not valid for the chosen role.',
       SIGN_INVALID_SOURCE: 'The linked source record does not match the chosen envelope source type.',
       SIGN_CONFIDENTIAL_FLOW_BLOCKED: 'Confidential HR contract, meeting minutes, or private retained envelopes cannot be used in flow draft proposals.',
-      SIGN_VY_OPS_NO_MATCH: 'No match among 8 eSign packs: renewals, handoff, stuck/installments, obligations, VietQR, audit/Playbook, approvals/KYC, or CA/webhooks.',
+      SIGN_VY_OPS_NO_MATCH: 'No match among 9 eSign packs: renewals, handoff, stuck/installments, obligations, VietQR, audit/Playbook, approvals/KYC, CA/webhooks, or Vault/seal/scheduled send.',
       SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE: 'Multi-document source envelopes require a template for flow draft renewal so no documents are dropped.',
       SIGN_RECIPIENT_MAPPING_AMBIGUOUS: 'Source envelope signers do not unambiguously match template roles; specify recipients explicitly.',
       SIGN_INVALID_SOURCE_FILE: 'This file was not uploaded for signing or is missing its storage generation.',
@@ -70069,7 +70069,7 @@ export const en = {
         post_seal_source: 'Read sealed contract total, counterparty, and deposit summary for Vy post-seal invoice drafting',
       },
       vy_ops: {
-        dispatch: 'Dispatch one of 8 non-confidential aggregate eSign operations packs (no auto-send/sign)',
+        dispatch: 'Dispatch one of 9 non-confidential aggregate eSign operations packs (no auto-send/sign)',
         readiness: 'Check eSign operations dispatch readiness and AI budget status',
       },
       ai_analysis: {
@@ -83760,7 +83760,7 @@ export const en = {
     },
     signOpsDispatch: {
       heading: 'eSign Operations Dispatch (non-confidential)',
-      subtitle: 'Run 8 anonymized aggregate eSign packs directly here. HR contracts, meeting minutes, and private retained envelopes are excluded.',
+      subtitle: 'Run 9 anonymized aggregate eSign packs directly here. HR contracts, meeting minutes, and private retained envelopes are excluded.',
       nonConfidentialBadge: 'Non-confidential only',
       adminOnlyBadge: 'Whole-org owner / admin only',
       loadingReadiness: 'Loading readiness status...',
@@ -83810,6 +83810,10 @@ export const en = {
         ca_webhooks_and_turnaround_health_pack: {
           title: 'CA, webhooks & turnaround',
           hint: 'CA health, webhook HTTP status failures & 30d/90d signing speed',
+        },
+        vault_seal_and_scheduled_send_health_pack: {
+          title: 'Vault, seal & scheduled send',
+          hint: 'Non-confidential Vault portfolio, BYO seal cert expiry & missed sends',
         },
       },
       aiStates: {
@@ -83882,6 +83886,19 @@ export const en = {
         webhook_http_4xx: 'Webhook HTTP 4xx',
         webhook_network_error: 'Webhook network/other error',
         turnaround_stuck_viewed_48h: 'Viewed >48h unsigned',
+      },
+      vaultSealHealthFlags: {
+        vault_expiring_overdue: 'Vault overdue expired',
+        vault_expiring_30d: 'Vault expiring <=30d',
+        vault_playbook_risks: 'Vault Playbook risks',
+        vault_kyc_mismatch: 'Vault KYC mismatch',
+        vault_kyc_needs_review: 'Vault KYC needs review',
+        seal_cert_expiring_soon: 'Seal cert expiring soon',
+        seal_cert_expired: 'Seal cert expired',
+        seal_byo_disabled_self_signed: 'Self-signed seal ($0 default)',
+        scheduled_send_missed: 'Missed scheduled send',
+        scheduled_send_failed: 'Other scheduled send failure',
+        scheduled_send_due_now: 'Scheduled send due now',
       },
     },
     routines: {
