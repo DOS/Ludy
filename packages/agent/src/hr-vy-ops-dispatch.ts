@@ -390,38 +390,52 @@ function extractTaxYearMonth(normalizedText: string, todayIso: string): string |
   const curYear = Number(todayIso.slice(0, 4));
   if (!Number.isInteger(curYear)) return null;
   const q1Year = normalizedText.match(Q1_FILING_SEASON_RE);
+  const filingYear = q1Year ? Number(q1Year[1]) : null;
   const withoutQ1 = normalizedText.replace(new RegExp(Q1_FILING_SEASON_RE.source, 'g'), ' ');
-  // Prefer an explicit tax-year label ("nam 2024", "for 2024", "year 2024", "ky 2024", "fy 2024")
-  // outside any Q1/quy 1 filing-season clause so "nam 2024, nop bo sung quy 1 nam 2027" resolves
-  // to 2024-12 while standalone "quy 1 nam 2027" still maps to tax year 2026.
-  const labelledYear = withoutQ1.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
+  // Exclude "thang N nam YYYY" from labelledYear so "nam ngoai, nộp tháng 3 năm 2027" lets the
+  // relative year win over the filing month (standalone "thang 12 nam 2024" still matches monthYear).
+  const withoutMonthNamYear = withoutQ1.replace(
+    /\bthang\s+(?:1[0-2]|0?[1-9])\s+nam\s+20[2-9]\d\b/g,
+    ' ',
+  );
+  // Pick the first candidate by priority: explicit label, relative year, ISO month, month-year, bare year.
+  let candidateYear: number | null = null;
+  const labelledYear = withoutMonthNamYear.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
   if (labelledYear) {
-    return `${labelledYear[1]}-12`;
-  }
-  // Keep relative tax-year words ahead of month-year/ISO dates so "nam ngoai, nop thang 3/2027"
-  // does not let a filing month override the stated tax year.
-  if (/(?:\bnam\s+ngoai\b|\bnam\s+truoc\b|\blast\s+year\b|\bprevious\s+year\b)/.test(withoutQ1)) {
+    candidateYear = Number(labelledYear[1]);
+  } else if (/(?:\bnam\s+ngoai\b|\bnam\s+truoc\b|\blast\s+year\b|\bprevious\s+year\b)/.test(withoutQ1)) {
     const prev = curYear - 1;
-    if (prev >= 2020 && prev <= 2099) return `${prev}-12`;
+    if (prev >= 2020 && prev <= 2099) candidateYear = prev;
+  } else if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(withoutQ1)) {
+    if (curYear >= 2020 && curYear <= 2099) candidateYear = curYear;
+  } else {
+    const isoMonth = withoutQ1.match(/\b(20[2-9]\d)-(?:0[1-9]|1[0-2])(?!\d)/);
+    if (isoMonth) {
+      candidateYear = Number(isoMonth[1]);
+    } else {
+      const monthYear = withoutQ1.match(/\bthang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*(20[2-9]\d)(?!\d)/);
+      if (monthYear) {
+        candidateYear = Number(monthYear[1]);
+      } else {
+        const bareYear = withoutQ1.match(/(?<![/\d-])(20[2-9]\d)(?![-\d/])/);
+        if (bareYear) {
+          candidateYear = Number(bareYear[1]);
+        }
+      }
+    }
   }
-  if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(withoutQ1)) {
-    if (curYear >= 2020 && curYear <= 2099) return `${curYear}-12`;
+  // When a Q1 filing-season clause is present, only let an earlier explicit/relative tax year
+  // override it (e.g. "nam 2024, nop bo sung quy 1 nam 2027" -> 2024-12); mentions of the filing
+  // year itself ("quy 1 nam 2027, nop thang 3/2027", "nam nay ... quy 1 nam 2027",
+  // "Q1 2027, file in March 2027") must stay on filingYear - 1.
+  if (filingYear !== null && filingYear - 1 >= 2020 && filingYear - 1 <= 2099) {
+    if (candidateYear !== null && candidateYear < filingYear) {
+      return `${candidateYear}-12`;
+    }
+    return `${filingYear - 1}-12`;
   }
-  const isoMonth = withoutQ1.match(/\b(20[2-9]\d)-(?:0[1-9]|1[0-2])(?!\d)/);
-  if (isoMonth) {
-    return `${isoMonth[1]}-12`;
-  }
-  const monthYear = withoutQ1.match(/\bthang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*(20[2-9]\d)(?!\d)/);
-  if (monthYear) {
-    return `${monthYear[1]}-12`;
-  }
-  const bareYear = withoutQ1.match(/(?<![/\d-])(20[2-9]\d)(?![-\d/])/);
-  if (bareYear) {
-    return `${bareYear[1]}-12`;
-  }
-  if (q1Year) {
-    const filingYear = Number(q1Year[1]);
-    if (filingYear - 1 >= 2020 && filingYear - 1 <= 2099) return `${filingYear - 1}-12`;
+  if (candidateYear !== null) {
+    return `${candidateYear}-12`;
   }
   return null;
 }
