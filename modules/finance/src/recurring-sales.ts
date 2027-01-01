@@ -358,76 +358,79 @@ export const financeRecurringSalesInvoiceGetQuery = defineQuery({
   },
 });
 
-export const financeRecurringSalesInvoiceSummaryQuery = defineQuery({
-  name: 'finance.recurring_sales_invoice.summary',
-  input: zRecurringSalesInvoiceSummaryInput,
-  access: ALL,
-  handler: async (ctx, input: RecurringSalesInvoiceSummaryInput): Promise<RecurringSalesInvoiceSummary> => {
-    const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    const today = await databaseToday(ctx.trx);
-    const horizonDays = input.horizonDays ?? DEFAULT_HORIZON_DAYS;
-    const horizonEnd = addCalendarDays(today, horizonDays);
-    const recentFailedCutoff = addCalendarDays(today, -30);
+export async function evaluateRecurringSalesSummary(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  entity: string,
+  horizonDays = DEFAULT_HORIZON_DAYS,
+): Promise<{ summary: RecurringSalesInvoiceSummary; truncated: boolean }> {
+  const today = await databaseToday(ctx.trx);
+  const horizonEnd = addCalendarDays(today, horizonDays);
+  const recentFailedCutoff = addCalendarDays(today, -30);
 
-    const schedules = (await ctx.trx
-      .selectFrom('ludy_finance.recurring_sales_invoice')
-      .select(['id', 'status', 'next_run_on', 'currency', 'lines'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', entity)
-      .limit(RECURRING_SALES_INVOICES_MAX)
-      .execute()) as unknown as Array<Pick<ScheduleRow, 'id' | 'status' | 'next_run_on' | 'currency' | 'lines'>>;
+  const rawSchedules = (await ctx.trx
+    .selectFrom('ludy_finance.recurring_sales_invoice')
+    .select(['id', 'status', 'next_run_on', 'currency', 'lines'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .orderBy('next_run_on', 'asc')
+    .orderBy('id', 'asc')
+    .limit(RECURRING_SALES_INVOICES_MAX + 1)
+    .execute()) as unknown as Array<Pick<ScheduleRow, 'id' | 'status' | 'next_run_on' | 'currency' | 'lines'>>;
+  const truncated = rawSchedules.length > RECURRING_SALES_INVOICES_MAX;
+  const schedules = truncated ? rawSchedules.slice(0, RECURRING_SALES_INVOICES_MAX) : rawSchedules;
 
-    let activeScheduleCount = 0;
-    let pausedScheduleCount = 0;
-    let endedScheduleCount = 0;
-    let dueTodayCount = 0;
-    let dueWithinHorizonCount = 0;
-    let dueWithinHorizonTotal = new Decimal(0);
+  let activeScheduleCount = 0;
+  let pausedScheduleCount = 0;
+  let endedScheduleCount = 0;
+  let dueTodayCount = 0;
+  let dueWithinHorizonCount = 0;
+  let dueWithinHorizonTotal = new Decimal(0);
 
-    for (const s of schedules) {
-      if (s.status === 'active') activeScheduleCount += 1;
-      else if (s.status === 'paused') pausedScheduleCount += 1;
-      else endedScheduleCount += 1;
+  for (const s of schedules) {
+    if (s.status === 'active') activeScheduleCount += 1;
+    else if (s.status === 'paused') pausedScheduleCount += 1;
+    else endedScheduleCount += 1;
 
-      if (s.status === 'active' && s.next_run_on !== null) {
-        if (s.next_run_on <= today) {
-          dueTodayCount += 1;
-        }
-        if (s.next_run_on <= horizonEnd) {
-          dueWithinHorizonCount += 1;
-          const { computed } = computeRecurringSalesLines(parseStoredRecurringSalesLines(s.lines), s.currency);
-          dueWithinHorizonTotal = dueWithinHorizonTotal.plus(money(computed.total));
-        }
+    if (s.status === 'active' && s.next_run_on !== null) {
+      if (s.next_run_on <= today) {
+        dueTodayCount += 1;
+      }
+      if (s.next_run_on <= horizonEnd) {
+        dueWithinHorizonCount += 1;
+        const { computed } = computeRecurringSalesLines(parseStoredRecurringSalesLines(s.lines), s.currency);
+        dueWithinHorizonTotal = dueWithinHorizonTotal.plus(money(computed.total));
       }
     }
+  }
 
-    const { rows: draftStats } = await sql<{
-      unissued_count: string;
-      unissued_total: string;
-      overdue_count: string;
-    }>`
-      SELECT
-        pg_catalog.count(*)::text AS unissued_count,
-        COALESCE(pg_catalog.sum(d.total), 0)::text AS unissued_total,
-        pg_catalog.count(*) FILTER (WHERE d.invoice_date < ${today}::date)::text AS overdue_count
-      FROM ludy_finance.recurring_sales_invoice_run r
-      JOIN ludy_finance.einvoice_draft d
-        ON d.org_id = r.org_id AND d.id = r.einvoice_draft_id
-      WHERE r.org_id = ${ctx.orgId}
-        AND r.legal_entity_id = ${entity}
-        AND r.status = 'generated'
-        AND d.state = 'draft'`.execute(ctx.trx);
+  const { rows: draftStats } = await sql<{
+    unissued_count: string;
+    unissued_total: string;
+    overdue_count: string;
+  }>`
+    SELECT
+      pg_catalog.count(*)::text AS unissued_count,
+      COALESCE(pg_catalog.sum(d.total), 0)::text AS unissued_total,
+      pg_catalog.count(*) FILTER (WHERE d.invoice_date < ${today}::date)::text AS overdue_count
+    FROM ludy_finance.recurring_sales_invoice_run r
+    JOIN ludy_finance.einvoice_draft d
+      ON d.org_id = r.org_id AND d.id = r.einvoice_draft_id
+    WHERE r.org_id = ${ctx.orgId}
+      AND r.legal_entity_id = ${entity}
+      AND r.status = 'generated'
+      AND d.state = 'draft'`.execute(ctx.trx);
 
-    const { rows: failedStats } = await sql<{ failed_count: string }>`
-      SELECT pg_catalog.count(*)::text AS failed_count
-      FROM ludy_finance.recurring_sales_invoice_run r
-      WHERE r.org_id = ${ctx.orgId}
-        AND r.legal_entity_id = ${entity}
-        AND r.status = 'failed'
-        AND r.run_date >= ${recentFailedCutoff}::date`.execute(ctx.trx);
+  const { rows: failedStats } = await sql<{ failed_count: string }>`
+    SELECT pg_catalog.count(*)::text AS failed_count
+    FROM ludy_finance.recurring_sales_invoice_run r
+    WHERE r.org_id = ${ctx.orgId}
+      AND r.legal_entity_id = ${entity}
+      AND r.status = 'failed'
+      AND r.run_date >= ${recentFailedCutoff}::date`.execute(ctx.trx);
 
-    const ds = draftStats[0];
-    return zRecurringSalesInvoiceSummary.parse({
+  const ds = draftStats[0];
+  return {
+    summary: zRecurringSalesInvoiceSummary.parse({
       legalEntityId: entity,
       asOfDate: today,
       horizonDays,
@@ -441,7 +444,19 @@ export const financeRecurringSalesInvoiceSummaryQuery = defineQuery({
       unissuedDraftTotal: plain(ds?.unissued_total ?? '0'),
       overdueUnissuedDraftCount: Number(ds?.overdue_count ?? 0),
       failedRunCount: Number(failedStats[0]?.failed_count ?? 0),
-    });
+    }),
+    truncated,
+  };
+}
+
+export const financeRecurringSalesInvoiceSummaryQuery = defineQuery({
+  name: 'finance.recurring_sales_invoice.summary',
+  input: zRecurringSalesInvoiceSummaryInput,
+  access: ALL,
+  handler: async (ctx, input: RecurringSalesInvoiceSummaryInput): Promise<RecurringSalesInvoiceSummary> => {
+    const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const { summary } = await evaluateRecurringSalesSummary(ctx, entity, input.horizonDays ?? DEFAULT_HORIZON_DAYS);
+    return summary;
   },
 });
 

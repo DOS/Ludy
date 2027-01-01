@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (39 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, #14244, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (41 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, #14244, #14248, #14271, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1910,6 +1910,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Rà soát khấu hao & phân bổ CCDC kỳ {{trigger.depreciation.month}}',
           description:
             '{{steps.summarize_depreciation_due.summary}}\nMở Ludy Tài chính (Tài sản cố định & CCDC -> Khấu hao hàng tháng) để kiểm tra bảng tính trước khi lập đề xuất bút toán chờ phê duyệt thủ công. Hệ thống không tự động ghi sổ bút toán khấu hao.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'recurring_sales_due_review',
+    titleVi: 'Hóa đơn bán hàng định kỳ đến hạn/quá hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Recurring sales invoices due or overdue -> Summary & review task',
+    descriptionVi:
+      'Tự động kiểm tra các lịch hóa đơn bán hàng định kỳ sắp đến hạn, đến hạn hôm nay, lần chạy lỗi gần đây và hóa đơn nháp chưa phát hành/quá hạn trước kỳ chốt thuế GTGT. Hệ thống chỉ tổng hợp số lượng và tổng số tiền (không nêu tên khách hàng, mã số thuế, mã hóa đơn hay mô tả dòng hàng; có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 để kế toán kiểm tra trước khi phát hành thủ công, và gửi thông báo chỉ kèm liên kết. Không tự động phát hành hóa đơn hay gửi ra ngoài.',
+    descriptionEn:
+      'Automatically checks recurring sales invoice schedules due today or within the horizon, recent failed runs, and unissued or overdue draft invoices before the VAT cutoff. Aggregates counts and totals only (zero customer names, tax codes, invoice IDs, or line descriptions; deterministic fallback when AI is off), creates an R1 review task so the accountant can verify before manual issuance, and sends a link-only notice. Zero automatic invoice issuance or outbound sends.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.recurring_sales.due',
+    triggerConfig: { horizonDays: 14 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_recurring_sales_due',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình hóa đơn bán hàng định kỳ đến hạn hoặc quá hạn trước kỳ chốt thuế GTGT chỉ dựa trên kỳ, mức ưu tiên và số lượng tổng hợp. Tuyệt đối không nêu tên khách hàng, mã số thuế, mã hóa đơn, mô tả dòng hàng, số tiền hay đề xuất tự động phát hành.',
+        },
+      },
+      {
+        id: 'create_recurring_sales_due_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát hóa đơn bán hàng định kỳ kỳ {{trigger.recurringSales.period}}',
+          description:
+            '{{steps.summarize_recurring_sales_due.summary}}\nMở Ludy Tài chính (Hóa đơn bán hàng định kỳ) để kiểm tra lịch và hóa đơn nháp trước khi phát hành thủ công. Hệ thống không tự động phát hành hóa đơn hay gửi ra ngoài.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

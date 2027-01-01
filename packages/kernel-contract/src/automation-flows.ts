@@ -96,6 +96,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'finance.stock.low',
   'finance.fx.revaluation_due',
   'finance.depreciation.due',
+  'finance.recurring_sales.due',
   'hr.probation.ending_soon',
   'hr.contract.expiring_soon',
   'hr.journey.overdue',
@@ -444,6 +445,9 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
   'finance.depreciation.due': [
     { kind: 'integer', key: 'leadDays', min: 0, max: 15, defaultValue: 5 },
     { kind: 'integer', key: 'graceDaysAfter', min: 0, max: 15, defaultValue: 5 },
+  ],
+  'finance.recurring_sales.due': [
+    { kind: 'integer', key: 'horizonDays', min: 1, max: 90, defaultValue: 14 },
   ],
   'hr.probation.ending_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 60 }],
   'hr.contract.expiring_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 30 }],
