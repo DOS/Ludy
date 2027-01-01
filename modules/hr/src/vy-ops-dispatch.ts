@@ -1827,6 +1827,7 @@ interface PitSnapshotRow {
   annual_con_pit: string;
   prior_emp_count: number;
   prior_con_count: number;
+  has_solo_prev_year_month: boolean;
   has_solo_prior_month: boolean;
   months: PitSnapshotMonthRow[] | string;
 }
@@ -1839,6 +1840,7 @@ async function buildPitAnnualReconcilePack(
 ): Promise<HrVyOpsPitAnnualReconcilePack> {
   const fromMonth = `${taxYear}-01`;
   const toMonth = `${taxYear}-12`;
+  const prevFromMonth = `${taxYear - 1}-01`;
 
   // Single SQL statement / MVCC snapshot for PIT sums, frozen run counts, distinct contributor
   // counts (zero employee/contractor UUIDs leave PostgreSQL), and all-prior-year (< taxYear-01)
@@ -1948,6 +1950,17 @@ async function buildPitAnnualReconcilePack(
       SELECT
         COALESCE(
           pg_catalog.bool_or(
+            pm.month >= ${prevFromMonth}
+            AND (
+              COALESCE(pe.emp_count, 0) = 1
+              OR COALESCE(pc.con_count, 0) = 1
+              OR COALESCE(pe.emp_count, 0) + COALESCE(pc.con_count, 0) = 1
+            )
+          ),
+          false
+        ) AS has_solo_prev_year_month,
+        COALESCE(
+          pg_catalog.bool_or(
             COALESCE(pe.emp_count, 0) = 1
             OR COALESCE(pc.con_count, 0) = 1
             OR COALESCE(pe.emp_count, 0) + COALESCE(pc.con_count, 0) = 1
@@ -1965,6 +1978,7 @@ async function buildPitAnnualReconcilePack(
       ac.annual_con_pit,
       ac.prior_emp_count,
       ac.prior_con_count,
+      ps.has_solo_prev_year_month,
       ps.has_solo_prior_month,
       COALESCE(
         (
@@ -1998,24 +2012,28 @@ async function buildPitAnnualReconcilePack(
   const annualConCount = Number(snapshot?.annual_con_count ?? 0);
   const priorEmpCount = Number(snapshot?.prior_emp_count ?? 0);
   const priorConCount = Number(snapshot?.prior_con_count ?? 0);
+  const hasSoloPrevYearMonth = Boolean(snapshot?.has_solo_prev_year_month ?? false);
   const hasSoloPriorMonth = Boolean(snapshot?.has_solo_prior_month ?? false);
 
   const employeePitTotalDec = money(snapshot?.annual_emp_pit ?? '0');
   const contractorPitTotalDec = money(snapshot?.annual_con_pit ?? '0');
   const expectedTotalPitDec = employeePitTotalDec.plus(contractorPitTotalDec);
 
-  // Guard opening/closing/annual GL and monthly GL figures whenever GL is available and ANY prior
-  // period (< taxYear-01) has a solo monthly cohort, solo cumulative cohort, or non-zero opening
-  // GL 3335 balance whose prior contributor count cannot be proven >= 2.
+  // Guard opening/closing/annual GL and monthly GL figures whenever GL is available and either:
+  // - the immediately preceding year had a solo monthly cohort (covers late-posted Jan accruals
+  //   even with a zero opening balance), OR
+  // - opening GL 3335 is non-zero and ANY prior period (< taxYear-01) has a solo monthly cohort,
+  //   solo cumulative cohort, or < 2 distinct prior contributors.
   const hasOpeningBalance =
     !money(core.gl3335OpeningCredit).isZero() || !money(core.gl3335OpeningDebit).isZero();
   const prevYearUnsafe =
     core.glAvailable &&
-    (hasSoloPriorMonth ||
-      priorEmpCount === 1 ||
-      priorConCount === 1 ||
-      priorEmpCount + priorConCount === 1 ||
-      (hasOpeningBalance && priorEmpCount + priorConCount < 2));
+    (hasSoloPrevYearMonth ||
+      (hasOpeningBalance &&
+        (hasSoloPriorMonth ||
+          priorEmpCount === 1 ||
+          priorConCount === 1 ||
+          priorEmpCount + priorConCount < 2)));
 
   const states = core.months.map((row) => {
     const snap = snapshotByMonth.get(row.month);
@@ -2111,13 +2129,31 @@ async function buildPitAnnualReconcilePack(
     employeePitSuppressed ||
     contractorPitSuppressed ||
     annualEmpCount + annualConCount === 1;
-  // Guard against partial posting subsets and cross-module GL-vs-HR snapshot races: if any month's
-  // GL 3335 credit differs from the snapshot's expected PIT (e.g. 2 approved contractors A+B where
-  // only A is posted to GL 3335, leaving gl3335Credit = A and delta = B), null all monthly and
-  // annual GL figures/deltas while keeping status/discrepancy counts visible.
+  const glAnnualCreditDec = money(core.gl3335AnnualCredit);
+  const glAnnualDebitDec = money(core.gl3335AnnualDebit);
+  const expectedAnnualPostedPitDec = states.reduce((acc, s) => {
+    const glCreditDec = money(s.row.gl3335Credit);
+    return glCreditDec.isZero() ? acc : acc.plus(money(s.row.expectedPit));
+  }, money(0));
+  // Guard against partial posting subsets and cross-module GL-vs-HR snapshot races (including
+  // stale annual reads): if any month with non-zero GL credit differs from its expected PIT, OR
+  // annual GL 3335 credit differs from the sum of expected PIT across posted months, null GL
+  // figures/deltas while keeping status/discrepancy counts visible.
+  // Fully unposted months (glCredit = 0) reveal no posted subset and are skipped so a single
+  // unposted multi-payer month does not hide GL figures for already-matched months.
   const hasGlCreditMismatch =
     core.glAvailable &&
-    states.some((s) => !money(s.row.gl3335Credit).equals(money(s.row.expectedPit)));
+    (states.some((s) => {
+      const glCreditDec = money(s.row.gl3335Credit);
+      return !glCreditDec.isZero() && !glCreditDec.equals(money(s.row.expectedPit));
+    }) ||
+      !glAnnualCreditDec.equals(expectedAnnualPostedPitDec));
+  // Guard against partial debit/remittance subsets (e.g. A+B accrued, only A remitted) so
+  // gl3335Debit, closing balances, and unpaidRemaining never split a 2-person cohort into A and B.
+  const hasPartialDebit =
+    core.glAvailable &&
+    (states.some((s) => s.row.status === 'partial_payment') ||
+      (glAnnualDebitDec.isPositive() && glAnnualDebitDec.lessThan(expectedAnnualPostedPitDec)));
   // Because PIT for month M is normally remitted via GL 3335 debit in M+1 (or posted late),
   // null GL 3335 credit/debit/delta on every month row whenever any month or total is suppressed,
   // when a prior period had a solo/unproven cohort, or when GL credit differs from expected PIT.
@@ -2167,13 +2203,11 @@ async function buildPitAnnualReconcilePack(
       contractorPit: suppressed ? null : row.contractorPit,
       expectedPit: suppressed ? null : row.expectedPit,
       gl3335Credit: suppressAllMonthGl || suppressed ? null : row.gl3335Credit,
-      gl3335Debit: suppressAllMonthGl || suppressed ? null : row.gl3335Debit,
+      gl3335Debit: suppressAllMonthGl || hasPartialDebit || suppressed ? null : row.gl3335Debit,
       delta: suppressAllMonthGl || suppressed ? null : row.delta,
     };
   });
 
-  const glAnnualCreditDec = money(core.gl3335AnnualCredit);
-  const glAnnualDebitDec = money(core.gl3335AnnualDebit);
   const annualDeltaDec = expectedTotalPitDec.minus(glAnnualCreditDec);
   const rawUnpaidDec = expectedTotalPitDec.minus(glAnnualDebitDec);
   const unpaidRemainingDec = rawUnpaidDec.isPositive() ? rawUnpaidDec : money(0);
@@ -2214,11 +2248,11 @@ async function buildPitAnnualReconcilePack(
           gl3335OpeningCredit: suppressAnnualGl ? null : core.gl3335OpeningCredit,
           gl3335OpeningDebit: suppressAnnualGl ? null : core.gl3335OpeningDebit,
           gl3335AnnualCredit: suppressAnnualGl ? null : core.gl3335AnnualCredit,
-          gl3335AnnualDebit: suppressAnnualGl ? null : core.gl3335AnnualDebit,
-          gl3335ClosingCredit: suppressAnnualGl ? null : core.gl3335ClosingCredit,
-          gl3335ClosingDebit: suppressAnnualGl ? null : core.gl3335ClosingDebit,
+          gl3335AnnualDebit: suppressAnnualGl || hasPartialDebit ? null : core.gl3335AnnualDebit,
+          gl3335ClosingCredit: suppressAnnualGl || hasPartialDebit ? null : core.gl3335ClosingCredit,
+          gl3335ClosingDebit: suppressAnnualGl || hasPartialDebit ? null : core.gl3335ClosingDebit,
           annualDelta: suppressAnnualGl ? null : toMoney(annualDeltaDec),
-          unpaidRemaining: suppressAnnualGl ? null : toMoney(unpaidRemainingDec),
+          unpaidRemaining: suppressAnnualGl || hasPartialDebit ? null : toMoney(unpaidRemainingDec),
         },
     discrepancies: {
       mismatchMonths,

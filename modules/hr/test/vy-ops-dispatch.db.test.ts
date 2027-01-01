@@ -2410,6 +2410,49 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     expect(JSON.stringify(staleGlRes)).not.toContain('500000');
     expect(JSON.stringify(staleGlRes)).not.toContain('900000');
 
+    // Case 7d (#14220): Stale annual GL credit (500k) while April monthly GL credit is up to date (1.4M).
+    const staleAnnualRt = makeGlRuntime({
+      '2026': { openingCredit: '0', credit: '500000', debit: '500000', closingCredit: '0' },
+      '2026-04': { openingCredit: '0', credit: '1400000', debit: '1400000', closingCredit: '0' },
+    });
+    const staleAnnualRes = await staleAnnualRt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-sann-${randomUUID().slice(0, 8)}` },
+    );
+    expect(staleAnnualRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (staleAnnualRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(staleAnnualRes.pack.totals.expectedTotalPit).toBe('1400000');
+      expect(staleAnnualRes.pack.totals.gl3335AnnualCredit).toBeNull();
+      expect(staleAnnualRes.pack.totals.annualDelta).toBeNull();
+      expect(staleAnnualRes.pack.months.find((m) => m.month === '2026-04')!.gl3335Credit).toBeNull();
+    }
+    expect(JSON.stringify(staleAnnualRes)).not.toContain('500000');
+    expect(JSON.stringify(staleAnnualRes)).not.toContain('900000');
+
+    // Case 7e (#14220): Partial debit/remittance subset (credit 1.4M matches, debit 500k only pays A).
+    const partialDebitRt = makeGlRuntime({
+      '2026': { openingCredit: '0', credit: '1400000', debit: '500000', closingCredit: '900000' },
+      '2026-04': { openingCredit: '0', credit: '1400000', debit: '500000', closingCredit: '900000' },
+    });
+    const partialDebitRes = await partialDebitRt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-pdeb-${randomUUID().slice(0, 8)}` },
+    );
+    expect(partialDebitRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (partialDebitRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(partialDebitRes.pack.status).toBe('partial_payment');
+      expect(partialDebitRes.pack.totals.gl3335AnnualCredit).toBe('1400000');
+      expect(partialDebitRes.pack.totals.gl3335AnnualDebit).toBeNull();
+      expect(partialDebitRes.pack.totals.gl3335ClosingCredit).toBeNull();
+      expect(partialDebitRes.pack.totals.gl3335ClosingDebit).toBeNull();
+      expect(partialDebitRes.pack.totals.unpaidRemaining).toBeNull();
+      expect(partialDebitRes.pack.months.find((m) => m.month === '2026-04')!.gl3335Debit).toBeNull();
+    }
+    expect(JSON.stringify(partialDebitRes)).not.toContain('500000');
+    expect(JSON.stringify(partialDebitRes)).not.toContain('900000');
+
     // Case 8 (#14220): All-prior-year opening GL 3335 guard.
     // A solo unpaid cohort in year - 2 (2024-06) with empty year - 1 (2025) must still suppress
     // all 8 GL-derived totals and monthly GL columns in 2026.
