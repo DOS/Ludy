@@ -36,7 +36,7 @@ import {
   sanitizeThreadingHeader,
   type DigestMessageRow,
 } from '@ludy/mod-mail';
-import { runMailSendJob, runMailSyncJob, type MailProvidersBundle } from '../src/mail-worker.ts';
+import { createSentCopyScheduler, runMailSendJob, runMailSyncJob, type MailProvidersBundle } from '../src/mail-worker.ts';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const MAILBOX_ID = '00000000-0000-4000-8000-000000000002';
@@ -2487,5 +2487,330 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     const removed = resolveRemovedFolderIds(['Label_1', 'Label_missing', 'Label_2', 'Label_missing'], folderIdByProvider);
     expect([...removed]).toEqual(['folder-vip', 'folder-urgent']);
     expect(removed.has(undefined as unknown as string)).toBe(false);
+  });
+
+  it('passes pendingDeletedProviderUids on non-final flushes during multi-flush IMAP sync (#13943)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'user@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+    const calls: MailSyncApplyInput[] = [];
+
+    const ctxView: MailMailboxWorkerContextView = {
+      mailboxId: MAILBOX_ID,
+      scope: 'private',
+      ownerUserId: null,
+      provider: 'imap_smtp',
+      status: 'active',
+      emailAddress: 'user@example.com',
+      imapHost: 'imap.example.com',
+      imapPort: 993,
+      smtpHost: 'smtp.example.com',
+      smtpPort: 587,
+      syncCursor: null,
+      lastSyncedAt: null,
+      credential: {
+        keyId: sealed.keyId,
+        envelope: sealed.envelope.toString('base64'),
+        tokenExpiresAt: null,
+      },
+    };
+
+    const upserts = Array.from({ length: 51 }, (_, idx) => ({
+      providerMessageId: `imap:Sent:9:${10 + idx}`,
+      providerThreadId: `imap-msg:m${idx}@example.com`,
+      providerFolderIds: ['Sent'],
+      providerUid: 10 + idx,
+      rawRfc822: Buffer.from(`Message-ID: <m${idx}@example.com>\r\n\r\nhi`, 'utf8'),
+      isRead: true,
+      isFlagged: false,
+      direction: 'outbound' as const,
+    }));
+
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      async verifyAndListFolders() {
+        return [{ providerFolderId: 'Sent', name: 'Sent', kind: 'sent' as const, sortOrder: 20 }];
+      },
+      async syncFolder() {
+        return {
+          state: { providerFolderId: 'Sent', uidvalidity: 9, uidnext: 100, highestmodseq: null, uidvalidityReset: false },
+          upserts,
+          deletedUids: [3],
+          flagUpdates: [],
+          nextFlagSweepOffset: 0,
+          nextCondstoreAfterUid: 0,
+          nextCondstoreTargetModseq: null,
+          hasMore: false,
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    const runtime = {
+      async appOn() {
+        return true;
+      },
+      async query(name: string) {
+        if (name === 'mail.mailbox.worker_context') return ctxView;
+        if (name === 'mail.sync.imap_state') {
+          return {
+            folders: [
+              {
+                folderId: '00000000-0000-4000-8000-000000000010',
+                providerFolderId: 'Sent',
+                kind: 'sent',
+                imapUidvalidity: 9,
+                imapUidnext: 100,
+                imapHighestmodseq: null,
+                knownUids: [3],
+              },
+            ],
+          };
+        }
+        throw new Error(`unexpected query ${name}`);
+      },
+      async execute(name: string, input: MailSyncApplyInput) {
+        expect(name).toBe('mail.sync.apply');
+        calls.push(zMailSyncApplyInput.parse(input));
+        return { mailboxId: MAILBOX_ID, upserted: input.messages.length, deleted: 0, flagUpdated: 0 };
+      },
+    } as unknown as Runtime;
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.messages).toHaveLength(50);
+    expect(calls[0]!.deletedProviderUids).toEqual([]);
+    expect(calls[0]!.pendingDeletedProviderUids).toEqual([{ providerFolderId: 'Sent', uid: 3 }]);
+    expect(calls[1]!.messages).toHaveLength(1);
+    expect(calls[1]!.deletedProviderUids).toEqual([{ providerFolderId: 'Sent', uid: 3 }]);
+  });
+
+  it('runs slow IMAP Sent copies off the mail-send slot, isolates hosts, falls back inline on burst, and logs shutdown drops (#13943)', async () => {
+    const started: string[] = [];
+    const resolvers = new Map<string, () => void>();
+    const makeTask = (label: string) => () =>
+      new Promise<void>((resolve) => {
+        started.push(label);
+        resolvers.set(label, resolve);
+      });
+
+    const scheduler = createSentCopyScheduler({
+      maxConcurrent: 2,
+      maxPending: 2,
+      maxPendingPerHost: 2,
+      maxPendingBytes: 100,
+    });
+
+    // Two different hosts run in parallel immediately.
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm1', estimatedBytes: 10, save: makeTask('a1') })).toBe(true);
+    expect(scheduler.schedule({ hostKey: 'fast-b.test', messageId: 'm2', estimatedBytes: 10, save: makeTask('b1') })).toBe(true);
+    expect(started).toEqual(['a1', 'b1']);
+
+    // Second copy for the same host queues behind a1 instead of consuming the other slot or racing on the host.
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm3', estimatedBytes: 10, save: makeTask('a2') })).toBe(true);
+    expect(started).toEqual(['a1', 'b1']);
+
+    // Backlog byte cap rejects oversized pending work so runMailSendJob falls back inline.
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm4', estimatedBytes: 200, save: makeTask('a3') })).toBe(false);
+
+    // Completing a1 starts a2 automatically.
+    resolvers.get('a1')!();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(started).toEqual(['a1', 'b1', 'a2']);
+
+    // Queue one more copy and verify drain logs dropped queued messageId.
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'drop-12345678', estimatedBytes: 10, save: makeTask('a4') })).toBe(true);
+    const warnings: string[] = [];
+    const origWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '));
+    };
+    try {
+      resolvers.get('b1')!();
+      resolvers.get('a2')!();
+      await scheduler.drain(1_000);
+    } finally {
+      console.warn = origWarn;
+    }
+    expect(warnings.some((line) => line.includes('drop-123') && line.includes('SHUTDOWN'))).toBe(true);
+
+    // runMailSendJob resolves immediately without waiting for saveSentCopy when scheduleSentCopy accepts,
+    // and falls back inline (never dropping the copy) when scheduleSentCopy returns false.
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'u@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+    const ctxView: MailMailboxWorkerContextView = {
+      mailboxId: MAILBOX_ID,
+      scope: 'private',
+      ownerUserId: null,
+      provider: 'imap_smtp',
+      status: 'active',
+      emailAddress: 'u@example.com',
+      imapHost: 'imap.slow.test',
+      imapPort: 993,
+      smtpHost: 'smtp.slow.test',
+      smtpPort: 587,
+      syncCursor: null,
+      lastSyncedAt: null,
+      credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64'), tokenExpiresAt: null },
+    };
+    const beginSendPlan: MailMessageBeginSendResult = {
+      action: 'send',
+      messageId: MESSAGE_ID,
+      mailboxId: MAILBOX_ID,
+      threadId: THREAD_ID,
+      externalCallKey: 'ext-key-13943',
+      sendAttempt: 1,
+      rfcMessageId: '<m-13943@example.com>',
+      providerThreadId: null,
+      fromAddress: 'u@example.com',
+      fromName: 'User',
+      toAddresses: [{ email: 'to@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Hello',
+      bodyText: 'Body',
+      sanitizedHtmlKey: null,
+      inReplyTo: null,
+      referencesIds: [],
+      attachments: [],
+    };
+    let copyFinished = false;
+    let releaseCopy!: () => void;
+    const deferredCopy = new Promise<void>((resolve) => {
+      releaseCopy = resolve;
+    });
+    const scheduled: Array<() => Promise<void>> = [];
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      async sendRaw() {
+        return { providerMessageId: 'smtp-13943', providerThreadId: null };
+      },
+      async saveSentCopy() {
+        await deferredCopy;
+        copyFinished = true;
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    const sendRuntime = {
+      async appOn() {
+        return true;
+      },
+      async query() {
+        return ctxView;
+      },
+      async execute(name: string) {
+        if (name === 'mail.message.begin_send') return beginSendPlan;
+        if (name === 'mail.message.record_send') return { messageId: MESSAGE_ID, status: 'sent' };
+        throw new Error(`unexpected execute ${name}`);
+      },
+    } as unknown as Runtime;
+
+    await runMailSendJob(
+      {
+        runtime: sendRuntime,
+        store: makeMemoryStore(),
+        broker,
+        mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+        scheduleSentCopy(req) {
+          expect(req.hostKey).toBe('imap.slow.test');
+          scheduled.push(req.save);
+          return true;
+        },
+      },
+      { orgId: ORG_ID, messageId: MESSAGE_ID },
+    );
+
+    expect(scheduled).toHaveLength(1);
+    expect(copyFinished).toBe(false);
+    const running = scheduled[0]!();
+    releaseCopy();
+    await running;
+    expect(copyFinished).toBe(true);
+
+    // Deferred copy re-checks mailbox liveness and skips saveSentCopy if the mailbox disconnected while queued.
+    let disconnectedCopyCalls = 0;
+    let currentStatus: 'active' | 'disconnected' = 'active';
+    const disconnectedScheduled: Array<() => Promise<void>> = [];
+    await runMailSendJob(
+      {
+        runtime: {
+          async appOn() {
+            return true;
+          },
+          async query() {
+            return { ...ctxView, status: currentStatus };
+          },
+          async execute(name: string) {
+            if (name === 'mail.message.begin_send') return beginSendPlan;
+            if (name === 'mail.message.record_send') return { messageId: MESSAGE_ID, status: 'sent' };
+            throw new Error(`unexpected execute ${name}`);
+          },
+        } as unknown as Runtime,
+        store: makeMemoryStore(),
+        broker,
+        mailProviders: {
+          imapSmtp: {
+            provider: 'imap_smtp' as const,
+            async sendRaw() {
+              return { providerMessageId: 'smtp-13943-d', providerThreadId: null };
+            },
+            async saveSentCopy() {
+              disconnectedCopyCalls += 1;
+            },
+          } as unknown as LudyMailImapSmtpConnector,
+          sandbox: new LudyMailSandboxConnector(),
+        },
+        scheduleSentCopy(req) {
+          disconnectedScheduled.push(req.save);
+          return true;
+        },
+      },
+      { orgId: ORG_ID, messageId: MESSAGE_ID },
+    );
+    currentStatus = 'disconnected';
+    await disconnectedScheduled[0]!();
+    expect(disconnectedCopyCalls).toBe(0);
+
+    // Fallback path when scheduler returns false: saveSentCopy runs inline so no copy is dropped.
+    let inlineCopyCalls = 0;
+    await runMailSendJob(
+      {
+        runtime: sendRuntime,
+        store: makeMemoryStore(),
+        broker,
+        mailProviders: {
+          imapSmtp: {
+            provider: 'imap_smtp' as const,
+            async sendRaw() {
+              return { providerMessageId: 'smtp-13943-b', providerThreadId: null };
+            },
+            async saveSentCopy() {
+              inlineCopyCalls += 1;
+            },
+          } as unknown as LudyMailImapSmtpConnector,
+          sandbox: new LudyMailSandboxConnector(),
+        },
+        scheduleSentCopy() {
+          return false;
+        },
+      },
+      { orgId: ORG_ID, messageId: MESSAGE_ID },
+    );
+    expect(inlineCopyCalls).toBe(1);
   });
 });
