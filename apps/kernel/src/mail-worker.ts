@@ -2035,6 +2035,14 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
   // here can cost the copy, but never makes a delivered email look unclear.
   if (ctx.provider === 'imap_smtp' && activeSecret.kind === 'imap_smtp') {
     const imapConfig = imapConfigFromContext(ctx);
+    // Capture only non-secret identity fields so deferred copies never retain credentials in memory.
+    const originalMailboxId = ctx.mailboxId;
+    const originalImapHost = imapConfig.imapHost.toLowerCase();
+    const originalImapPort = imapConfig.imapPort;
+    const originalEmailAddress = ctx.emailAddress.toLowerCase();
+    const originalImapUsername = activeSecret.username;
+    const originalOwnerUserId = ctx.ownerUserId;
+    const originalScope = ctx.scope;
     const saveWith = async (cfg: WebmailImapSmtpConfig, sec: WebmailImapSmtpSecret) => {
       try {
         await deps.mailProviders.imapSmtp.saveSentCopy(cfg, sec, sentCopyRaw);
@@ -2043,7 +2051,7 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
         console.warn(`[mail-send] no copy saved in the IMAP Sent folder for ${messageId.slice(0, 8)}: ${reason}`);
       }
     };
-    // Deferred copies do not hold decrypted IMAP passwords in memory and re-check mailbox liveness before connecting.
+    // Deferred copies do not hold decrypted IMAP passwords in memory and re-check mailbox liveness and identity before connecting.
     const deferredSaveTask = async () => {
       try {
         if (!(await deps.runtime.appOn(orgId, 'mail', { fresh: true }))) {
@@ -2051,20 +2059,36 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
         }
         const freshCtx = await deps.runtime.query<MailMailboxWorkerContextView | null>(
           'mail.mailbox.worker_context',
-          { mailboxId: ctx.mailboxId, purpose: 'sync' },
+          { mailboxId: originalMailboxId, purpose: 'sync' },
           { actor: SYSTEM_SEND_ACTOR, orgId },
         );
         if (
           !freshCtx ||
           freshCtx.status !== 'active' ||
           freshCtx.provider !== 'imap_smtp' ||
-          freshCtx.imapHost?.toLowerCase() !== imapConfig.imapHost.toLowerCase() ||
-          freshCtx.imapPort !== imapConfig.imapPort
+          freshCtx.imapHost?.toLowerCase() !== originalImapHost ||
+          freshCtx.imapPort !== originalImapPort
         ) {
+          return;
+        }
+        if (
+          freshCtx.emailAddress.toLowerCase() !== originalEmailAddress ||
+          freshCtx.ownerUserId !== originalOwnerUserId ||
+          freshCtx.scope !== originalScope
+        ) {
+          console.warn(
+            `[mail-send] skipped deferred Sent copy for ${messageId.slice(0, 8)}: mailbox identity changed`,
+          );
           return;
         }
         const freshSecret = unsealMailboxSecret(deps.broker, orgId, freshCtx);
         if (!freshSecret || freshSecret.kind !== 'imap_smtp') {
+          return;
+        }
+        if (freshSecret.username !== originalImapUsername) {
+          console.warn(
+            `[mail-send] skipped deferred Sent copy for ${messageId.slice(0, 8)}: mailbox identity changed`,
+          );
           return;
         }
         await saveWith(imapConfigFromContext(freshCtx), freshSecret);
@@ -2075,7 +2099,7 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
     };
     if (deps.scheduleSentCopy) {
       const scheduled = deps.scheduleSentCopy({
-        hostKey: imapConfig.imapHost.toLowerCase(),
+        hostKey: originalImapHost,
         messageId,
         estimatedBytes: Buffer.byteLength(sentCopyRaw, 'utf8'),
         save: deferredSaveTask,
