@@ -115,8 +115,7 @@ function isPermanentBlobFailure(error: unknown): boolean {
   return (
     error instanceof BlobNotFoundError ||
     error instanceof BlobIntegrityError ||
-    error instanceof BlobTooLargeError ||
-    error instanceof TypeError
+    error instanceof BlobTooLargeError
   );
 }
 
@@ -181,7 +180,15 @@ export async function reclassifyUnusedMailInlineImages(
           { key: parsedKey.key, generation: null, sha256: parsedKey.sha256 },
           MAX_SANITIZED_HTML_BYTES,
         );
-        sanitizedHtml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        try {
+          sanitizedHtml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        } catch (decodeError) {
+          out.skipped += 1;
+          console.warn(
+            `[mail-inline-reclassify] msg ${row.message_id.slice(0, 8)} skipped (invalid_utf8:${safeErrorLabel(decodeError)})`,
+          );
+          continue;
+        }
       } catch (error) {
         out.skipped += 1;
         if (!isPermanentBlobFailure(error)) {

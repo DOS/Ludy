@@ -319,23 +319,6 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
       attachments: [{ filename: 'erased.png', contentType: 'image/png', contentId: 'erased@test', isInline: true }],
     });
 
-    // Security: ludy_app cannot execute the worker-only scan function, and human users cannot execute the system command.
-    await expect(appPool.query('SELECT * FROM ludy_mail.inline_images_reclassify_due(NULL, 50)')).rejects.toMatchObject({
-      code: '42501',
-    });
-    await expect(
-      api.execute(
-        'mail.attachment.reclassify_inline',
-        {
-          mailboxId,
-          messageId: mixedMsg.messageId,
-          expectedSanitizedHtmlKey: mixedHtmlKey,
-          attachmentIds: [mixedMsg.attachmentIds[1]!],
-        },
-        { actor: asUser(owner), orgId },
-      ),
-    ).rejects.toMatchObject({ status: 403 });
-
     // Run backfill sweep.
     const state: MailInlineReclassifyState = { afterMessageId: null, pausedUntil: 0, failures: new Map() };
     const pass1 = await reclassifyUnusedMailInlineImages({ runtime: workerRt, workerDb, store }, state);

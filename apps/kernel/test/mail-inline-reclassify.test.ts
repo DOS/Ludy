@@ -260,6 +260,27 @@ describe('reclassifyUnusedMailInlineImages', () => {
     expect(runtime.execute).not.toHaveBeenCalled();
   });
 
+  it('retries transient TypeError (e.g. fetch failed) instead of treating it as permanent', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const key = mailKey(ORG, 'f'.repeat(64));
+    const row = makeRow({ sanitizedHtmlKey: key });
+    const store = {
+      get: vi.fn(async () => {
+        throw new TypeError('fetch failed');
+      }),
+    } as unknown as BlobStore;
+    const runtime = { execute: vi.fn() } as unknown as Pick<Runtime, 'execute'>;
+    const state: MailInlineReclassifyState = { afterMessageId: null, pausedUntil: 0, failures: new Map() };
+
+    await reclassifyUnusedMailInlineImages({ runtime, workerDb: makeFakeDb([row]), store }, state);
+    expect(state.pausedUntil).toBe(0);
+    await reclassifyUnusedMailInlineImages({ runtime, workerDb: makeFakeDb([row]), store }, state);
+    expect(state.pausedUntil).toBe(0);
+    await reclassifyUnusedMailInlineImages({ runtime, workerDb: makeFakeDb([row]), store }, state);
+    expect(state.pausedUntil).toBeGreaterThan(Date.now());
+    expect(runtime.execute).not.toHaveBeenCalled();
+  });
+
   it('treats MODULE_OFF as skipped and advances cursor without retrying', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const row = makeRow({ sanitizedHtmlKey: null });

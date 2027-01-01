@@ -63989,6 +63989,7 @@ export const vi = {
       attachment: {
         list: 'Xem danh sách tệp đính kèm của hộp thư trong Mail',
         get: 'Tải thông tin tệp đính kèm trong Mail',
+        reclassify_inline: 'Phân loại lại ảnh nhúng không còn dùng thành tệp đính kèm trong Mail',
       },
       message: {
         send: 'Đưa email vào hàng đợi gửi trong Mail',
