@@ -3162,6 +3162,8 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     const pqYear = Number(prevQuarter.slice(0, 4));
     const pqNum = Number(prevQuarter.slice(6));
     const pqFirstMonth = `${pqYear}-${String((pqNum - 1) * 3 + 1).padStart(2, '0')}`;
+    const pqSecondMonth = `${pqYear}-${String((pqNum - 1) * 3 + 2).padStart(2, '0')}`;
+    const pqThirdMonth = `${pqYear}-${String((pqNum - 1) * 3 + 3).padStart(2, '0')}`;
     const pqFirstDate = `${pqFirstMonth}-15`;
 
     // Fail-closed while Ly is unhired.
@@ -3305,16 +3307,17 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
            VALUES ($1, $2, $3, $4, 'purchase', $5, 'portal.xlsx', 'pending', $6)`,
           [orgId, listId, targetEntityId, periodKey, fileId, owner],
         );
+        // Insert rows while list status is still 'pending' (portal_invoice_row_before_insert trigger rejects rows after 'done').
+        await c.query(
+          `INSERT INTO ludy_finance.portal_invoice_row (org_id, list_id, row_no, seller_tax_code, seller_name, buyer_tax_code, template, series, number, issue_date, currency, subtotal, vat_amount, total, status)
+           VALUES ($1, $2, 1, $3, $4, '0311122234', '1', 'C26TAA', $5, $6::date, 'VND', 1000000, 100000, 1100000, 'original')`,
+          [orgId, listId, secretSellerTax, secretSellerName, secretInvoiceNo, pqFirstDate],
+        );
         await c.query(
           `UPDATE ludy_finance.portal_invoice_list
               SET status = 'done', row_count = 1, buyer_tax_code = '0311122234', recorded_at = pg_catalog.now()
             WHERE org_id = $1 AND id = $2`,
           [orgId, listId],
-        );
-        await c.query(
-          `INSERT INTO ludy_finance.portal_invoice_row (org_id, list_id, row_no, seller_tax_code, seller_name, buyer_tax_code, template, series, number, issue_date, currency, subtotal, vat_amount, total, status)
-           VALUES ($1, $2, 1, $3, $4, '0311122234', '1', 'C26TAA', $5, $6::date, 'VND', 1000000, 100000, 1100000, 'original')`,
-          [orgId, listId, secretSellerTax, secretSellerName, secretInvoiceNo, pqFirstDate],
         );
         await c.query('COMMIT');
       });
@@ -3348,8 +3351,14 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     await seedReceipt(entityId, 'vat_01_gtgt', prevQuarter, dbToday);
     await seedReceipt(entityId, 'pit_05_qtt', String(pqYear), dbToday);
     await seedReceipt(entityId, 'cit_03_tndn', String(pqYear), dbToday);
+    // All 3 monthly receipts for pit_05_kk satisfy the quarterly pack via cross-frequency aggregation.
+    await seedReceipt(entityId, 'pit_05_kk', pqFirstMonth, dbToday);
+    await seedReceipt(entityId, 'pit_05_kk', pqSecondMonth, dbToday);
+    await seedReceipt(entityId, 'pit_05_kk', pqThirdMonth, dbToday);
+    // Partial monthly receipt for vat_01_cnkd (1 of 3 months) stays not_filed on the quarterly pack.
+    await seedReceipt(entityId, 'vat_01_cnkd', pqFirstMonth, dbToday);
 
-    // Seed revenue (100,000,000 VND), TK 3334 accrual (5,000,000 VND), and unassessed USD foreign purchase (10,000,000 VND).
+    // Seed revenue (100,000,000 VND), TK 3334 accrual (5,000,000 VND), a monthly FCT assessment inside the quarter, and an unassessed USD foreign purchase (10,000,000 VND).
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query(
@@ -3361,6 +3370,20 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, foreign_subtotal, foreign_vat_amount, foreign_total, exchange_rate, exchange_rate_source, subtotal, vat_amount, total, direction)
          VALUES ($1, $2, $3, $4, 'INV', 'FCT-SECRET-01', $5::date, 'USD', 400::numeric, 0, 400::numeric, 25000::numeric, 'entered', 10000000::numeric, 0, 10000000::numeric, 'purchase')`,
         [orgId, foreignDocId, entityId, foreignPartyId, pqFirstDate],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.fct_assessment (
+           org_id, legal_entity_id, period, party_id, contract_mode, service_category,
+           currency, foreign_amount, exchange_rate, base_vnd, cit_rate, vat_rate,
+           cit_taxable_vnd, cit_amount_vnd, vat_taxable_vnd, vat_amount_vnd,
+           deductible_vat, status, created_by
+         ) VALUES (
+           $1, $2, $3, $4, 'gross', 'services_saas',
+           'USD', 100::numeric, 25000::numeric, 2500000::numeric, 0.05, 0.05,
+           2500000::numeric, 125000::numeric, 2500000::numeric, 125000::numeric,
+           true, 'draft', $5
+         )`,
+        [orgId, entityId, pqSecondMonth, foreignPartyId, owner],
       );
       const revEntryId = randomUUID();
       await c.query(
@@ -3384,7 +3407,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-         VALUES ($1, $2, 1, '8211', 5000000::numeric, 0, $3),
+         VALUES ($1, $2, 1, '821', 5000000::numeric, 0, $3),
                 ($1, $2, 2, '3334', 0, 5000000::numeric, $3)`,
         [orgId, citEntryId, entityId],
       );
@@ -3455,16 +3478,99 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       expect(detail.vyLyDraft.missingInvoices.missingTotal).toBe('1100000');
       expect(detail.vyLyDraft.citEstimate.skippedReason).toBeNull();
       expect(detail.vyLyDraft.citEstimate.booked3334YearCredit).toBe('5000000');
+      expect(detail.vyLyDraft.fct.draftCount).toBe(1);
+      expect(detail.vyLyDraft.fct.assessedTaxTotal).toBe('250000');
       expect(detail.vyLyDraft.fct.unassessedCandidateCount).toBe(1);
       expect(detail.vyLyDraft.fct.unassessedCandidateTotal).toBe('10000000');
       expect(detail.vyLyDraft.receipts.totalKindCount).toBe(7);
-      expect(detail.vyLyDraft.receipts.storedKindCount).toBe(3);
+      expect(detail.vyLyDraft.receipts.storedKindCount).toBe(4);
       expect(detail.vyLyDraft.receipts.statuses).toHaveLength(7);
       const statusMap = new Map(detail.vyLyDraft.receipts.statuses.map((s) => [s.returnKind, s.status]));
       expect(statusMap.get('vat_01_gtgt')).toBe('receipt_stored');
+      expect(statusMap.get('pit_05_kk')).toBe('receipt_stored');
+      expect(statusMap.get('vat_01_cnkd')).toBe('not_filed');
       expect(statusMap.get('pit_05_qtt')).toBe('receipt_stored');
       expect(statusMap.get('cit_03_tndn')).toBe('receipt_stored');
       expect(statusMap.get('fct_01_ntnn')).toBe('not_filed');
+    }
+
+    // Monthly pack sees containing quarter's vat_01_gtgt receipt (cross-frequency monthly <- quarterly).
+    const monthlyRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'tax_filing_and_purchase_reconcile_pack',
+        period: pqFirstMonth,
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'tax-filing-m-00001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(monthlyRes.status).toBe('prepared');
+    const monthlyDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: monthlyRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    if (monthlyDetail.vyLyDraft?.draftType === 'tax_filing_and_purchase_reconcile_pack') {
+      const mVat = monthlyDetail.vyLyDraft.receipts.statuses.find((s) => s.returnKind === 'vat_01_gtgt');
+      expect(mVat?.status).toBe('receipt_stored');
+      expect(mVat?.basisPeriod).toBe(prevQuarter);
+    }
+
+    // Non-December (March) fiscal year-end resolves annual cit_03_tndn/fs_annual receipts to the correct FY.
+    const marchOwner = await person('w48-march-owner');
+    const { orgId: marchOrgId } = await createOrg(rt, asUser(marchOwner), `W48March ${randomUUID().slice(0, 6)}`);
+    await setLyEntitlement(marchOrgId, 'active', true);
+    const marchEntityId = await getDefaultEntity(marchOrgId);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by)
+         VALUES ($1, 3, $2)`,
+        [marchOrgId, marchOwner],
+      ),
+    );
+    const marchExpectedFy = String(pqNum >= 2 ? pqYear + 1 : pqYear);
+    const marchFileId = randomUUID();
+    const marchReceiptId = randomUUID();
+    const marchSha = createHash('sha256').update(`${marchReceiptId}:march.pdf`).digest('hex');
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by)
+         VALUES ($1, $2, $3, $4, 'march-cit.pdf', 'application/pdf', 256, 'upload', $5)`,
+        [marchOrgId, marchFileId, marchSha, `org/${marchOrgId}/${marchSha}`, marchOwner],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.tax_filing_receipt (
+           org_id, id, legal_entity_id, return_kind, period, file_id, file_sha256,
+           file_name, content_type, receipt_number, submitted_on, recorded_by
+         ) VALUES ($1, $2, $3, 'cit_03_tndn', $4, $5, $6, 'march-cit.pdf', 'application/pdf', 'MARCH-RCPT-1', $7::date, $8)`,
+        [marchOrgId, marchReceiptId, marchEntityId, marchExpectedFy, marchFileId, marchSha, dbToday, marchOwner],
+      );
+      await c.query('COMMIT');
+    });
+    const marchRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'tax_filing_and_purchase_reconcile_pack',
+        period: prevQuarter,
+        legalEntityId: marchEntityId,
+        lang: 'vi',
+        idempotencyKey: 'tax-filing-fy-00001',
+      },
+      { actor: asUser(marchOwner), orgId: marchOrgId, idempotencyKey: randomUUID() },
+    );
+    expect(marchRes.status).toBe('prepared');
+    const marchDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: marchRes.createdProposalIds[0]! },
+      { actor: asUser(marchOwner), orgId: marchOrgId },
+    );
+    if (marchDetail.vyLyDraft?.draftType === 'tax_filing_and_purchase_reconcile_pack') {
+      const mCit = marchDetail.vyLyDraft.receipts.statuses.find((s) => s.returnKind === 'cit_03_tndn');
+      expect(mCit?.basisPeriod).toBe(marchExpectedFy);
+      expect(mCit?.status).toBe('receipt_stored');
     }
 
     // Household entity gracefully skips CIT estimate while keeping portal missing invoices.

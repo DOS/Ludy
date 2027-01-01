@@ -1213,6 +1213,7 @@ export function deterministicVyLyDispatchPlanFallback(
     matchesCloseExplicit &&
     !matchesBadDebtStrong &&
     !matchesWcInventoryStrong &&
+    !matchesCitExpense &&
     !matchesApAction &&
     !matchesSequencedApAction &&
     !matchesArAction
@@ -1233,6 +1234,10 @@ export function deterministicVyLyDispatchPlanFallback(
     !matchesBadDebtStrong &&
     !matchesWcInventoryStrong &&
     !matchesCitExpense &&
+    !matchesVatTie &&
+    !matchesTaxRisk &&
+    !matchesBankTriage &&
+    !matchesRecurring &&
     !matchesApAction &&
     !matchesSequencedApAction &&
     !matchesArAction

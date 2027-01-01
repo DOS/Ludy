@@ -1417,7 +1417,7 @@ export function VyLyDraftProposalCard({
             <Link
               to="/$slug/portal-invoices"
               params={{ slug }}
-              search={{ period: draft.period }}
+              search={{ period: draft.period, legalEntityId: draft.legalEntityId }}
               className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('vyLyDraftOpenPortalListScreen')}
