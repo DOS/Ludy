@@ -2302,7 +2302,8 @@ export class LudyMailImapSmtpConnector {
     // Pass 2: execute moves after all flag updates have succeeded.
     if (moveTo) {
       const flagsApplied = request.isRead != null || request.isFlagged != null;
-      for (const [folderName, msgs] of byFolder) {
+      try {
+        for (const [folderName, msgs] of byFolder) {
         const moveMsgs = msgs.filter(
           (m) =>
             m.eligibleForMove !== false &&
@@ -2434,6 +2435,28 @@ export class LudyMailImapSmtpConnector {
             }
           }
         }
+      }
+      } catch (error) {
+        if (error instanceof DomainError && Array.isArray(error.details?.movedMessages)) {
+          throw error;
+        }
+        if (movedMessages.length > 0) {
+          if (error instanceof DomainError) {
+            throw new DomainError(error.code, error.status, error.message, {
+              ...error.details,
+              failedMoveOnly: true,
+              flagsApplied,
+              movedMessages,
+            });
+          }
+          throw new DomainError(
+            'MAILBOX_WRITEBACK_FAILED',
+            503,
+            error instanceof Error ? error.message : 'IMAP writeback failed',
+            { permanent: false, failedMoveOnly: true, flagsApplied, movedMessages },
+          );
+        }
+        throw error;
       }
     }
 

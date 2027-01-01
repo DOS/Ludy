@@ -1477,11 +1477,13 @@ export const mailSyncApply = defineCommand({
         const wasPiiErased = existingMsg.pii_erased_at != null;
         const suppressReadForUpsert =
           pendingState.read && (pendingState.readAt === null || existingMsg.created_at <= pendingState.readAt);
+        const suppressFolderForUpsert =
+          pendingState.move && (pendingState.moveAt === null || existingMsg.created_at <= pendingState.moveAt);
         await ctx.trx
           .updateTable('ludy_mail.message')
           .set({
             thread_id: threadRow.id,
-            folder_id: primaryFolderId,
+            ...(suppressFolderForUpsert ? {} : { folder_id: primaryFolderId }),
             provider_message_id: msg.providerMessageId,
             ...(suppressReadForUpsert ? {} : { is_read: msg.isRead }),
             provider_uid: msg.providerUid != null ? String(msg.providerUid) : null,
@@ -2112,6 +2114,10 @@ export const mailSyncApply = defineCommand({
             UPDATE ludy_mail.thread
             SET pending_move_folder_id = NULL,
                 pending_move_gen = NULL,
+                pending_move_at = NULL,
+                pending_move_remove_labels = '{}'::text[],
+                writeback_cursor_at = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN NULL ELSE writeback_cursor_at END,
+                writeback_cursor_id = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN NULL ELSE writeback_cursor_id END,
                 writeback_attempts = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN 0 ELSE writeback_attempts END,
                 writeback_next_attempt_at = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN NULL ELSE writeback_next_attempt_at END,
                 writeback_last_error = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN NULL ELSE writeback_last_error END,
@@ -3135,7 +3141,7 @@ export const mailSyncWritebackFail = defineCommand({
         ...(clearRead ? { pending_read: null, pending_read_gen: null, pending_read_at: null } : {}),
         ...(clearFlag ? { pending_flag: null, pending_flag_gen: null } : {}),
         writeback_lease_until: null,
-        writeback_attempts: giveUp && !stillPending ? 0 : attempts,
+        writeback_attempts: giveUp ? 0 : attempts,
         writeback_next_attempt_at: nextAttemptAt,
         writeback_last_error: errorCode,
         updated_at: ctx.now,
@@ -3147,7 +3153,7 @@ export const mailSyncWritebackFail = defineCommand({
     return zMailSyncWritebackFailResult.parse({
       mailboxId: input.mailboxId,
       threadId: input.threadId,
-      attempts: giveUp && !stillPending ? 0 : attempts,
+      attempts: giveUp ? 0 : attempts,
       gaveUp: giveUp,
       nextAttemptAt: nextAttemptAt ? nextAttemptAt.toISOString() : null,
     });

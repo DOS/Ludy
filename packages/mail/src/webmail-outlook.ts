@@ -1298,107 +1298,128 @@ export class LudyMailOutlookConnector {
     const movedMessages: WebmailWritebackMovedMessage[] = [];
     let hasDeferredMessages = false;
 
-    for (const msg of request.messages) {
-      if (!msg.providerMessageId) {
-        hasDeferredMessages = true;
-        continue;
-      }
-      // Skip unreconciled outbound RFC 5322 Message-ID placeholders until Sent sync stores the Graph ID.
-      if (/^<[^>\s]+>$/.test(msg.providerMessageId.trim())) {
-        hasDeferredMessages = true;
-        continue;
-      }
-      let currentId = msg.providerMessageId;
-
-      const shouldApplyRead = request.isRead != null && msg.eligibleForRead !== false;
-      if (shouldApplyRead || request.isFlagged != null) {
-        const patchBody: Record<string, unknown> = {};
-        if (shouldApplyRead) patchBody.isRead = request.isRead;
-        if (request.isFlagged != null) {
-          patchBody.flag = { flagStatus: request.isFlagged ? 'flagged' : 'notFlagged' };
-        }
-        const patchRes = await this.graphRequest<{ id?: string }>(
-          accessToken,
-          `/me/messages/${encodeURIComponent(currentId)}`,
-          {
-            method: 'PATCH',
-            headers: { 'content-type': 'application/json' },
-            body: Buffer.from(JSON.stringify(patchBody), 'utf8'),
-          },
-          20_000,
-        );
-        if (patchRes.status === 401) {
-          throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired', {
-            movedMessages,
-          });
-        }
-        if (patchRes.status === 404) {
+    try {
+      for (const msg of request.messages) {
+        if (!msg.providerMessageId) {
+          hasDeferredMessages = true;
           continue;
         }
-        if (patchRes.status < 200 || patchRes.status >= 300) {
-          const permanent =
-            patchRes.status >= 400 &&
-            patchRes.status < 500 &&
-            patchRes.status !== 408 &&
-            patchRes.status !== 429;
-          throw new DomainError(
-            'MAILBOX_WRITEBACK_FAILED',
-            503,
-            `Microsoft Graph message patch failed (HTTP ${patchRes.status})`,
-            { permanent, httpStatus: patchRes.status, movedMessages },
+        // Skip unreconciled outbound RFC 5322 Message-ID placeholders until Sent sync stores the Graph ID.
+        if (/^<[^>\s]+>$/.test(msg.providerMessageId.trim())) {
+          hasDeferredMessages = true;
+          continue;
+        }
+        let currentId = msg.providerMessageId;
+
+        const shouldApplyRead = request.isRead != null && msg.eligibleForRead !== false;
+        if (shouldApplyRead || request.isFlagged != null) {
+          const patchBody: Record<string, unknown> = {};
+          if (shouldApplyRead) patchBody.isRead = request.isRead;
+          if (request.isFlagged != null) {
+            patchBody.flag = { flagStatus: request.isFlagged ? 'flagged' : 'notFlagged' };
+          }
+          const patchRes = await this.graphRequest<{ id?: string }>(
+            accessToken,
+            `/me/messages/${encodeURIComponent(currentId)}`,
+            {
+              method: 'PATCH',
+              headers: { 'content-type': 'application/json' },
+              body: Buffer.from(JSON.stringify(patchBody), 'utf8'),
+            },
+            20_000,
           );
+          if (patchRes.status === 401) {
+            throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired', {
+              movedMessages,
+            });
+          }
+          if (patchRes.status === 404) {
+            continue;
+          }
+          if (patchRes.status < 200 || patchRes.status >= 300) {
+            const permanent =
+              patchRes.status >= 400 &&
+              patchRes.status < 500 &&
+              patchRes.status !== 408 &&
+              patchRes.status !== 429;
+            throw new DomainError(
+              'MAILBOX_WRITEBACK_FAILED',
+              503,
+              `Microsoft Graph message patch failed (HTTP ${patchRes.status})`,
+              { permanent, httpStatus: patchRes.status, movedMessages },
+            );
+          }
         }
-      }
 
-      if (moveTo && destinationId) {
-        if (msg.eligibleForMove === false) {
-          continue;
-        }
-        if (
-          msg.folderKind === 'sent' &&
-          moveTo.folderKind !== 'trash' &&
-          moveTo.folderKind !== 'spam'
-        ) {
-          continue;
-        }
-        if (msg.providerFolderId === moveTo.providerFolderId || msg.providerFolderId === destinationId) {
+        if (moveTo && destinationId) {
+          if (msg.eligibleForMove === false) {
+            continue;
+          }
+          if (
+            msg.folderKind === 'sent' &&
+            moveTo.folderKind !== 'trash' &&
+            moveTo.folderKind !== 'spam'
+          ) {
+            continue;
+          }
+          if (msg.providerFolderId === moveTo.providerFolderId || msg.providerFolderId === destinationId) {
+            movedMessages.push({ messageId: msg.messageId, providerMessageId: currentId });
+            continue;
+          }
+          const moveRes = await this.graphRequest<{ id?: string }>(
+            accessToken,
+            `/me/messages/${encodeURIComponent(currentId)}/move`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: Buffer.from(JSON.stringify({ destinationId }), 'utf8'),
+            },
+            20_000,
+          );
+          if (moveRes.status === 401) {
+            throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired', {
+              movedMessages,
+            });
+          }
+          if (moveRes.status === 404) {
+            continue;
+          }
+          if (moveRes.status < 200 || moveRes.status >= 300) {
+            const permanent =
+              moveRes.status >= 400 &&
+              moveRes.status < 500 &&
+              moveRes.status !== 408 &&
+              moveRes.status !== 429;
+            throw new DomainError(
+              'MAILBOX_WRITEBACK_FAILED',
+              503,
+              `Microsoft Graph message move failed (HTTP ${moveRes.status})`,
+              { permanent, httpStatus: moveRes.status, movedMessages },
+            );
+          }
+          if (moveRes.data?.id) currentId = moveRes.data.id;
           movedMessages.push({ messageId: msg.messageId, providerMessageId: currentId });
-          continue;
         }
-        const moveRes = await this.graphRequest<{ id?: string }>(
-          accessToken,
-          `/me/messages/${encodeURIComponent(currentId)}/move`,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: Buffer.from(JSON.stringify({ destinationId }), 'utf8'),
-          },
-          20_000,
-        );
-        if (moveRes.status === 401) {
-          throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired', {
+      }
+    } catch (error) {
+      if (error instanceof DomainError && Array.isArray(error.details?.movedMessages)) {
+        throw error;
+      }
+      if (movedMessages.length > 0) {
+        if (error instanceof DomainError) {
+          throw new DomainError(error.code, error.status, error.message, {
+            ...error.details,
             movedMessages,
           });
         }
-        if (moveRes.status === 404) {
-          continue;
-        }
-        if (moveRes.status < 200 || moveRes.status >= 300) {
-          const permanent =
-            moveRes.status >= 400 &&
-            moveRes.status < 500 &&
-            moveRes.status !== 408 &&
-            moveRes.status !== 429;
-          throw new DomainError(
-            'MAILBOX_WRITEBACK_FAILED',
-            503,
-            `Microsoft Graph message move failed (HTTP ${moveRes.status})`,
-            { permanent, httpStatus: moveRes.status, movedMessages },
-          );
-        }
-        if (moveRes.data?.id) currentId = moveRes.data.id;
-        movedMessages.push({ messageId: msg.messageId, providerMessageId: currentId });
+        throw new DomainError(
+          'MAILBOX_WRITEBACK_FAILED',
+          503,
+          error instanceof Error ? error.message : 'Microsoft Graph writeback failed',
+          { permanent: false, movedMessages },
+        );
       }
+      throw error;
     }
 
     return {
