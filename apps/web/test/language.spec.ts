@@ -134,4 +134,37 @@ test('unknown addresses return HTTP 404, stay noindex, match the visitor languag
   await expect(page).toHaveURL(/\/khong-ton-tai$/);
   expect(await lang(page)).toBe('en');
   await context.close();
+
+  // Extension 404 URLs handle ?lang=vi|en toggle in both directions while keeping HTTP 404 (#14363).
+  const extContext = await browser.newContext({ locale: 'vi-VN' });
+  const extPage = await extContext.newPage();
+  expect((await extPage.goto('/missing.html'))?.status()).toBe(404);
+  expect(await lang(extPage)).toBe('vi');
+  const [extToEn] = await Promise.all([
+    extPage.waitForResponse((res) => new URL(res.url()).pathname === '/missing.html' && !new URL(res.url()).search),
+    extPage.getByRole('banner').getByRole('link', { name: /English|tiếng Anh/i }).click(),
+  ]);
+  expect(extToEn.status()).toBe(404);
+  await expect(extPage).toHaveURL(/\/missing\.html$/);
+  await expect(extPage.locator('html')).toHaveAttribute('lang', 'en');
+  expect((await extContext.cookies()).find((cookie) => cookie.name === 'ludy-lang')?.value).toBe('en');
+  const [extToVi] = await Promise.all([
+    extPage.waitForResponse((res) => new URL(res.url()).pathname === '/missing.html' && !new URL(res.url()).search),
+    extPage.getByRole('banner').getByRole('link', { name: /Vietnamese|tiếng Việt/i }).click(),
+  ]);
+  expect(extToVi.status()).toBe(404);
+  await expect(extPage).toHaveURL(/\/missing\.html$/);
+  await expect(extPage.locator('html')).toHaveAttribute('lang', 'vi');
+  expect((await extContext.cookies()).find((cookie) => cookie.name === 'ludy-lang')?.value).toBe('vi');
+  await extContext.close();
+
+  // Static assets without ?lang=vi|en and extension URLs with unsupported ?lang= values bypass proxy.ts.
+  const robots = await request.get('/robots.txt', { maxRedirects: 0 });
+  expect(robots.status()).toBe(200);
+  expect(robots.headers()['set-cookie']).toBeUndefined();
+  expect(robots.headers()['vary'] ?? '').not.toMatch(/cookie/i);
+  const badLang = await request.get('/missing.html?lang=fr', { maxRedirects: 0 });
+  expect(badLang.status()).toBe(404);
+  expect(badLang.headers()['set-cookie']).toBeUndefined();
+  expect(badLang.headers()['vary'] ?? '').not.toMatch(/cookie/i);
 });
