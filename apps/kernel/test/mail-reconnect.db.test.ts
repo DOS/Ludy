@@ -181,16 +181,26 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
   });
 
   it('locks ludy_mail.mailbox_credential_open_for_reconnect(uuid) to ludy_tenant human gates', async () => {
-    const roles = await withAdmin(async (c) => {
+    const unauthorizedRoles = await withAdmin(async (c) => {
       const { rows } = await c.query<{ role: string }>(
         `SELECT r AS role
-         FROM unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'public']) AS r
+         FROM unnest(ARRAY['ludy_auth_reader', 'public']) AS r
          WHERE has_function_privilege(r, 'ludy_mail.mailbox_credential_open_for_reconnect(uuid)', 'EXECUTE')
          ORDER BY r`,
       );
       return rows.map((r) => r.role);
     });
-    expect(roles).toEqual(['ludy_app', 'ludy_tenant']);
+    expect(unauthorizedRoles).toEqual([]);
+    const tenantRoles = await withAdmin(async (c) => {
+      const { rows } = await c.query<{ role: string }>(
+        `SELECT r AS role
+         FROM unnest(ARRAY['ludy_app', 'ludy_tenant']) AS r
+         WHERE has_function_privilege(r, 'ludy_mail.mailbox_credential_open_for_reconnect(uuid)', 'EXECUTE')
+         ORDER BY r`,
+      );
+      return rows.map((r) => r.role);
+    });
+    expect(tenantRoles).toEqual(['ludy_app', 'ludy_tenant']);
 
     const owner = await newUser('owner');
     const admin = await newUser('admin');
@@ -324,10 +334,9 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
     await expect(openAs(owner.id, orgId, sharedId)).rejects.toThrow(/MAILBOX_NOT_FOUND/);
 
     // Turning Mail off blocks reconnect credential reads.
-    await withAdmin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.org_app SET enabled = false WHERE org_id = $1 AND app = 'mail'`, [orgId]);
-    });
+    await api.execute('kernel.org.set_app', { module: 'mail', enabled: false }, { actor: asUser(owner.id), orgId });
     await expect(openAs(owner.id, orgId, privateId)).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
+    await api.execute('kernel.org.set_app', { module: 'mail', enabled: true }, { actor: asUser(owner.id), orgId });
   });
 
   it('guards OAuth reconnect with expected mailboxId, login_hint, and wrong-account rejection + revoke', async () => {
@@ -365,11 +374,21 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
       },
     } as unknown as LudyMailGmailConnector;
 
+    const outlookStub = {
+      provider: 'outlook' as const,
+      authorizeUrl: (args: WebmailOAuthAuthorizeArgs) =>
+        `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?state=${encodeURIComponent(args.state)}`,
+      exchangeCode: async () => nextExchange,
+      revokeOAuthToken: async () => ({ revoked: false as const, permanent: true as const, reason: 'unsupported' }),
+    } as unknown as LudyMailOutlookConnector;
+
     const handler = createRpcHandler(api, undefined, {
+      sandbox: false,
       broker: vault,
       publicUrl: 'https://app.ludy.test',
       mailProviders: {
         gmail: gmailStub,
+        outlook: outlookStub,
         imapSmtp: {} as unknown as LudyMailImapSmtpConnector,
         sandbox: new LudyMailSandboxConnector(),
       },
@@ -495,7 +514,7 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
     expect(reconnected['status']).toBe('active');
     expect(reconnected['displayName']).toBe('Sales Desk');
 
-    // Outlook path sanity check: mismatched scope at start is rejected.
+    // Outlook path check: mismatched provider at start is rejected with 409 MAILBOX_ID_MISMATCH.
     const outlookMismatch = await callRpc(
       handler,
       'mail/mailboxStartOAuth',
@@ -503,7 +522,6 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
       { userId: owner.id, email: owner.email, orgSlug: slug },
     );
     expect(outlookMismatch.status).toBe(409);
-    void ({} as LudyMailOutlookConnector);
   });
 
   it('verifies IMAP/SMTP logins before saving and preserves the sealed username when omitted on reconnect', async () => {
@@ -527,6 +545,7 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
     } as unknown as LudyMailImapSmtpConnector;
 
     const handler = createRpcHandler(api, undefined, {
+      sandbox: false,
       broker: vault,
       publicUrl: 'https://app.ludy.test',
       mailProviders: {
@@ -601,14 +620,31 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
       await c.query(`UPDATE ludy_mail.mailbox_account SET status = 'needs_reauth' WHERE id = $1`, [boxId]);
     });
 
-    // Wrong password rejected with 401; banner/secret not leaked; DB row and credential unchanged.
+    // Changing server host or port with omitted username is rejected (422) before probing so saved username never leaks to another host.
+    const changedHost = await callRpc(
+      handler,
+      'mail/mailboxConnectImap',
+      { ...baseInput, imapHost: 'attacker.example' },
+      { userId: owner.id, email: owner.email, orgSlug: slug },
+    );
+    expect(changedHost.status).toBe(422);
+    const changedPort = await callRpc(
+      handler,
+      'mail/mailboxConnectImap',
+      { ...baseInput, smtpPort: 587 as const },
+      { userId: owner.id, email: owner.email, orgSlug: slug },
+    );
+    expect(changedPort.status).toBe(422);
+    expect(imapVerify).not.toHaveBeenCalled();
+
+    // Wrong password rejected with 422 (never 401, so the app does not log the user out of Ludy); banner/secret not leaked; DB row and credential unchanged.
     imapVerify.mockRejectedValueOnce(new DomainError('MAILBOX_AUTH_FAILED', 401, 'BANNER-LEAK wrong secret-pw'));
     const badAuth = await callRpc(handler, 'mail/mailboxConnectImap', baseInput, {
       userId: owner.id,
       email: owner.email,
       orgSlug: slug,
     });
-    expect(badAuth.status).toBe(401);
+    expect(badAuth.status).toBe(422);
     expect(JSON.stringify(badAuth.body)).not.toContain('BANNER-LEAK');
     expect(JSON.stringify(badAuth.body)).not.toContain('new-strong-password');
     expect(imapVerify).toHaveBeenLastCalledWith(

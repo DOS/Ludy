@@ -25547,6 +25547,24 @@ export function createRpcHandler(
             if (!existing) {
               throw new DomainError('VALIDATION', 422, 'Vui lòng nhập tên đăng nhập IMAP/SMTP');
             }
+            const targetImapHost = rest.imapHost.trim().toLowerCase();
+            const targetSmtpHost = rest.smtpHost.trim().toLowerCase();
+            const savedImapHost = existing.imapHost?.trim().toLowerCase();
+            const savedSmtpHost = existing.smtpHost?.trim().toLowerCase();
+            if (
+              !savedImapHost ||
+              !savedSmtpHost ||
+              targetImapHost !== savedImapHost ||
+              rest.imapPort !== existing.imapPort ||
+              targetSmtpHost !== savedSmtpHost ||
+              rest.smtpPort !== existing.smtpPort
+            ) {
+              throw new DomainError(
+                'VALIDATION',
+                422,
+                'Bạn đã đổi máy chủ hoặc cổng. Vui lòng nhập lại tên đăng nhập IMAP/SMTP.',
+              );
+            }
             const sealedCtx = await runtime.query<MailMailboxReconnectCredentialContextView | null>(
               'mail.mailbox.reconnect_credential_context',
               { mailboxId: existing.id },
@@ -25604,15 +25622,16 @@ export function createRpcHandler(
               }
               throw new DomainError(
                 'MAILBOX_CONNECT_FAILED',
-                502,
+                503,
                 'Không kết nối được máy chủ IMAP hoặc SMTP. Vui lòng kiểm tra địa chỉ máy chủ và thử lại.',
               );
             }
             if (error instanceof DomainError) {
               if (error.code === 'MAILBOX_AUTH_FAILED' && error.status === 401) {
+                // Return 422 (never 401): @ludy/client treats HTTP 401 as an expired Ludy session and logs the user out.
                 throw new DomainError(
                   'MAILBOX_AUTH_FAILED',
-                  401,
+                  422,
                   'Không đăng nhập được máy chủ IMAP hoặc SMTP. Vui lòng kiểm tra tên đăng nhập và mật khẩu.',
                 );
               }
@@ -25622,7 +25641,7 @@ export function createRpcHandler(
             }
             throw new DomainError(
               'MAILBOX_CONNECT_FAILED',
-              502,
+              503,
               'Không kết nối được máy chủ IMAP hoặc SMTP. Vui lòng kiểm tra địa chỉ máy chủ và thử lại.',
             );
           }
