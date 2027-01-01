@@ -21,9 +21,21 @@ import {
   type ResourceQuotaSnapshotReader,
   type ResourceQuotaSnapshotResult,
 } from '@ludy/kernel';
-import { DomainError, Runtime, conversationKey, fileKey, messengerAttachmentKey, newConversationBlobId } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  Runtime,
+  conversationKey,
+  coworkerAttachmentKey,
+  fileKey,
+  messengerAttachmentKey,
+  newConversationBlobId,
+  noteAttachmentKey,
+  projectTaskAttachmentKey,
+} from '@ludy/kernel-runtime';
 import { buildEmailCommands, emailQueries } from '@ludy/mod-email';
 import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
+import { notesCommands, notesQueries } from '@ludy/mod-notes';
+import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { buildSignCommands, signQueries } from '@ludy/mod-sign';
 import { contextToken } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -137,12 +149,16 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
       ...buildEmailCommands({ billingSnapshot }),
       ...buildSignCommands({ billingSnapshot }),
       ...messengerCommands,
+      ...notesCommands,
+      ...projectsCommands,
     ];
     const queries = [
       ...kernelQueries({ inboundDomain: null }),
       ...emailQueries,
       ...signQueries,
       ...messengerQueries,
+      ...notesQueries,
+      ...projectsQueries,
     ];
 
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands, queries });
@@ -785,5 +801,236 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
       { actor: asUser(owner.id), orgId: inboxOrg },
     );
     expect(selfHostAdmit).toEqual({ counted: true });
+  });
+
+  it('releases storage reservation atomically on note, coworker chat, and project task attachment commits (#13918)', async () => {
+    const MiB = 1024 * 1024;
+    const SIX_MIB = 6 * MiB;
+    const FIFTEEN_MIB = 15 * MiB;
+    const owner = await person('res-rel-rem-owner');
+
+    const reservationCount = async (orgId: string) =>
+      admin(async (c) => {
+        const { rows } = await c.query<{ n: string }>(
+          `SELECT count(*)::text AS n FROM ludy_kernel.org_storage_reservation WHERE org_id = $1`,
+          [orgId],
+        );
+        return Number(rows[0]?.n ?? 0);
+      });
+
+    // 1. Notes attachments (notes.attachment.create)
+    const notesOrg = await orgOf(owner, {
+      kind: 'fresh',
+      snapshot: { quotas: { storageBytes: { soft: null, hard: FIFTEEN_MIB } } },
+    });
+    const { noteId } = await runtime.execute<{ noteId: string }>(
+      'notes.note.create',
+      { title: 'Quota note', body: 'Body', visibility: 'org' },
+      { actor: asUser(owner.id), orgId: notesOrg },
+    );
+    for (const i of [1, 2]) {
+      const admit = await runtime.execute<{ counted: boolean; storageReservationId?: string }>(
+        'kernel.file.upload.admit',
+        { sizeBytes: SIX_MIB },
+        { actor: asUser(owner.id), orgId: notesOrg },
+      );
+      expect(admit.storageReservationId).toMatch(/^[0-9a-f-]{36}$/);
+      const attachmentId = randomUUID();
+      await runtime.execute(
+        'notes.attachment.create',
+        {
+          attachmentId,
+          noteId,
+          filename: `note-${i}.pdf`,
+          contentType: 'application/pdf',
+          sizeBytes: SIX_MIB,
+          sha256: sha256(`note-${i}-${notesOrg}`),
+          storageKey: noteAttachmentKey(notesOrg, attachmentId),
+          extractStatus: 'skipped',
+          storageReservationId: admit.storageReservationId!,
+        },
+        { actor: asUser(owner.id), orgId: notesOrg },
+      );
+      expect(await reservationCount(notesOrg)).toBe(0);
+    }
+    await expect(
+      runtime.execute('kernel.file.upload.admit', { sizeBytes: SIX_MIB }, { actor: asUser(owner.id), orgId: notesOrg }),
+    ).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED', status: 403 });
+
+    const noteFailAdmit = await runtime.execute<{ counted: boolean; storageReservationId?: string }>(
+      'kernel.file.upload.admit',
+      { sizeBytes: 1024 },
+      { actor: asUser(owner.id), orgId: notesOrg },
+    );
+    const noteFailId = randomUUID();
+    await expect(
+      runtime.execute(
+        'notes.attachment.create',
+        {
+          attachmentId: noteFailId,
+          noteId: randomUUID(),
+          filename: 'missing.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 1024,
+          sha256: sha256(`note-fail-${notesOrg}`),
+          storageKey: noteAttachmentKey(notesOrg, noteFailId),
+          extractStatus: 'skipped',
+          storageReservationId: noteFailAdmit.storageReservationId!,
+        },
+        { actor: asUser(owner.id), orgId: notesOrg },
+      ),
+    ).rejects.toMatchObject({ code: 'NOTE_NOT_FOUND', status: 404 });
+    expect(await reservationCount(notesOrg)).toBe(1);
+
+    // 2. Coworker chat attachments (kernel.coworker.attachment.create)
+    const vyOrg = await orgOf(owner, {
+      kind: 'fresh',
+      snapshot: { quotas: { storageBytes: { soft: null, hard: FIFTEEN_MIB } } },
+    });
+    const thread = await runtime.execute<{ id: string }>(
+      'kernel.coworker.thread.create',
+      {
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-agent-1',
+        externalSessionId: `sess-${randomUUID()}`,
+        title: 'Quota thread',
+      },
+      { actor: asUser(owner.id), orgId: vyOrg, idempotencyKey: randomUUID() },
+    );
+    for (const i of [1, 2]) {
+      const admit = await runtime.execute<{ counted: boolean; storageReservationId?: string }>(
+        'kernel.file.upload.admit',
+        { sizeBytes: SIX_MIB },
+        { actor: asUser(owner.id), orgId: vyOrg },
+      );
+      expect(admit.storageReservationId).toMatch(/^[0-9a-f-]{36}$/);
+      const sha = sha256(`vy-${i}-${vyOrg}`);
+      await runtime.execute(
+        'kernel.coworker.attachment.create',
+        {
+          threadId: thread.id,
+          storageKey: coworkerAttachmentKey(vyOrg, sha),
+          generation: '1',
+          sha256: sha,
+          filename: `vy-${i}.pdf`,
+          contentType: 'application/pdf',
+          sizeBytes: SIX_MIB,
+          extractionKind: 'pdf_text',
+          extractionStatus: 'ready',
+          extractedText: 'ok',
+          extractedMeta: {},
+          storageReservationId: admit.storageReservationId!,
+        },
+        { actor: asUser(owner.id), orgId: vyOrg, idempotencyKey: randomUUID() },
+      );
+      expect(await reservationCount(vyOrg)).toBe(0);
+    }
+    await expect(
+      runtime.execute('kernel.file.upload.admit', { sizeBytes: SIX_MIB }, { actor: asUser(owner.id), orgId: vyOrg }),
+    ).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED', status: 403 });
+
+    const vyFailAdmit = await runtime.execute<{ counted: boolean; storageReservationId?: string }>(
+      'kernel.file.upload.admit',
+      { sizeBytes: 1024 },
+      { actor: asUser(owner.id), orgId: vyOrg },
+    );
+    const vyFailSha = sha256(`vy-fail-${vyOrg}`);
+    await expect(
+      runtime.execute(
+        'kernel.coworker.attachment.create',
+        {
+          threadId: randomUUID(),
+          storageKey: coworkerAttachmentKey(vyOrg, vyFailSha),
+          generation: '1',
+          sha256: vyFailSha,
+          filename: 'missing.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 1024,
+          extractionKind: 'pdf_text',
+          extractionStatus: 'ready',
+          extractedText: 'ok',
+          extractedMeta: {},
+          storageReservationId: vyFailAdmit.storageReservationId!,
+        },
+        { actor: asUser(owner.id), orgId: vyOrg, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+    expect(await reservationCount(vyOrg)).toBe(1);
+
+    // 3. Project task attachments (projects.task.attachment.create)
+    const projOrg = await orgOf(owner, {
+      kind: 'fresh',
+      snapshot: { quotas: { storageBytes: { soft: null, hard: FIFTEEN_MIB } } },
+    });
+    const { projectId } = await runtime.execute<{ projectId: string }>(
+      'projects.project.create',
+      { name: 'Quota Project' },
+      { actor: asUser(owner.id), orgId: projOrg },
+    );
+    const { taskId } = await runtime.execute<{ projectId: string; taskId: string }>(
+      'projects.task.create',
+      { projectId, title: 'Quota Task', assigneePositionId: null },
+      { actor: asUser(owner.id), orgId: projOrg },
+    );
+    const projectTaskId = await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        `SELECT id::text AS id FROM ludy_projects.project_task WHERE org_id = $1 AND project_id = $2 AND task_id = $3`,
+        [projOrg, projectId, taskId],
+      );
+      return rows[0]!.id;
+    });
+    for (const i of [1, 2]) {
+      const admit = await runtime.execute<{ counted: boolean; storageReservationId?: string }>(
+        'kernel.file.upload.admit',
+        { sizeBytes: SIX_MIB },
+        { actor: asUser(owner.id), orgId: projOrg },
+      );
+      expect(admit.storageReservationId).toMatch(/^[0-9a-f-]{36}$/);
+      const attachmentId = randomUUID();
+      await runtime.execute(
+        'projects.task.attachment.create',
+        {
+          attachmentId,
+          projectId,
+          projectTaskId,
+          filename: `proj-${i}.pdf`,
+          contentType: 'application/pdf',
+          sizeBytes: SIX_MIB,
+          sha256: sha256(`proj-${i}-${projOrg}`),
+          storageKey: projectTaskAttachmentKey(projOrg, attachmentId),
+          storageReservationId: admit.storageReservationId!,
+        },
+        { actor: asUser(owner.id), orgId: projOrg },
+      );
+      expect(await reservationCount(projOrg)).toBe(0);
+    }
+    await expect(
+      runtime.execute('kernel.file.upload.admit', { sizeBytes: SIX_MIB }, { actor: asUser(owner.id), orgId: projOrg }),
+    ).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED', status: 403 });
+
+    const projFailAdmit = await runtime.execute<{ counted: boolean; storageReservationId?: string }>(
+      'kernel.file.upload.admit',
+      { sizeBytes: 1024 },
+      { actor: asUser(owner.id), orgId: projOrg },
+    );
+    const projFailId = randomUUID();
+    await expect(
+      runtime.execute(
+        'projects.task.attachment.create',
+        {
+          attachmentId: projFailId,
+          projectId,
+          projectTaskId: randomUUID(),
+          filename: 'missing.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 1024,
+          sha256: sha256(`proj-fail-${projOrg}`),
+          storageKey: projectTaskAttachmentKey(projOrg, projFailId),
+          storageReservationId: projFailAdmit.storageReservationId!,
+        },
+        { actor: asUser(owner.id), orgId: projOrg },
+      ),
+    ).rejects.toMatchObject({ code: 'TASK_NOT_FOUND', status: 404 });
+    expect(await reservationCount(projOrg)).toBe(1);
   });
 });

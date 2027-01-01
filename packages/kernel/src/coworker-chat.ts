@@ -2229,6 +2229,7 @@ export const coworkerAttachmentCreate = defineCommand({
       .refine((v) => Buffer.byteLength(v, 'utf8') <= COWORKER_ATTACHMENT_MAX_EXTRACTED_BYTES, 'extractedText exceeds byte cap')
       .nullable(),
     extractedMeta: z.record(z.string(), z.unknown()).default({}),
+    storageReservationId: zId.optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -2345,6 +2346,13 @@ export const coworkerAttachmentCreate = defineCommand({
         'created_at',
       ])
       .executeTakeFirstOrThrow();
+
+    if (input.storageReservationId !== undefined) {
+      await ctx.run('kernel.file.upload.release_reservation', {
+        reservationId: input.storageReservationId.toLowerCase(),
+        sizeBytes: Number(row.size_bytes),
+      });
+    }
 
     // Privacy invariant: never log filename, extracted_text, or file bytes in audit_event or outbox.
     if (row.extraction_status === 'pending') {

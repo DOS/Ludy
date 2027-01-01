@@ -1142,6 +1142,13 @@ export const projectDrawingRevisionCreate = defineCommand({
       throw error;
     }
 
+    if (input.storageReservationId !== undefined) {
+      await ctx.run('kernel.file.upload.release_reservation', {
+        reservationId: input.storageReservationId.toLowerCase(),
+        sizeBytes: Number(revRow.byte_size),
+      });
+    }
+
     const updatedDrawing = (await ctx.trx
       .updateTable('ludy_projects.project_drawings')
       .set({ updated_at: nextMonotonicTimestamp(ctx.now, drawingRow.updated_at) })

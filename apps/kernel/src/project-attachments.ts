@@ -118,7 +118,7 @@ export async function handleProjectTaskAttachmentUpload(deps: {
   const storageKey = projectTaskAttachmentKey(deps.orgId, attachmentId);
 
   // Per-org daily upload cap (#7263): admit before writing the isolated attachment blob (no sha256: not in ludy_kernel.file).
-  await deps.runtime.execute(
+  const admitted = await deps.runtime.execute<{ counted: boolean; storageReservationId?: string }>(
     'kernel.file.upload.admit',
     { sizeBytes: bytes.byteLength },
     { actor: actorOf(deps.user), orgId: deps.orgId },
@@ -139,6 +139,7 @@ export async function handleProjectTaskAttachmentUpload(deps: {
         sizeBytes: bytes.byteLength,
         sha256,
         storageKey,
+        ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
       },
       { actor: actorOf(deps.user), orgId: deps.orgId },
     );
@@ -226,7 +227,7 @@ export async function handleProjectCommsAttachmentUpload(deps: {
   const storageKey = projectTaskAttachmentKey(deps.orgId, attachmentId);
 
   // Per-org daily upload cap (#7263): admit before writing the isolated comms attachment blob (no sha256: not in ludy_kernel.file).
-  await deps.runtime.execute(
+  const admitted = await deps.runtime.execute<{ counted: boolean; storageReservationId?: string }>(
     'kernel.file.upload.admit',
     { sizeBytes: bytes.byteLength },
     { actor: actorOf(deps.user), orgId: deps.orgId },
@@ -247,6 +248,7 @@ export async function handleProjectCommsAttachmentUpload(deps: {
         sizeBytes: bytes.byteLength,
         sha256,
         storageKey,
+        ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
       },
       { actor: actorOf(deps.user), orgId: deps.orgId },
     );
@@ -568,7 +570,7 @@ export async function handleProjectProofRevisionUpload(deps: {
   const storageKey = projectTaskAttachmentKey(deps.orgId, revisionId);
 
   // Per-org daily upload cap (#7263): admit before PDF page scanning and blob storage writes.
-  await deps.runtime.execute(
+  const admitted = await deps.runtime.execute<{ counted: boolean; storageReservationId?: string }>(
     'kernel.file.upload.admit',
     { sizeBytes: bytes.byteLength },
     { actor: actorOf(deps.user), orgId: deps.orgId },
@@ -592,6 +594,7 @@ export async function handleProjectProofRevisionUpload(deps: {
         storageKey,
         pageCount,
         notes,
+        ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
       },
       { actor: actorOf(deps.user), orgId: deps.orgId },
     );
@@ -788,7 +791,7 @@ export async function handleProjectSiteLogPhotoUpload(deps: {
   const storageKey = projectTaskAttachmentKey(deps.orgId, photoId);
 
   // Per-org daily upload cap (#7263): admit before writing the isolated site log photo blob.
-  await deps.runtime.execute(
+  const admitted = await deps.runtime.execute<{ counted: boolean; storageReservationId?: string }>(
     'kernel.file.upload.admit',
     { sizeBytes: cleanedBytes.byteLength },
     { actor: actorOf(deps.user), orgId: deps.orgId },
@@ -812,6 +815,7 @@ export async function handleProjectSiteLogPhotoUpload(deps: {
         sizeBytes: cleanedBytes.byteLength,
         sha256,
         storageKey,
+        ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
       },
       { actor: actorOf(deps.user), orgId: deps.orgId },
     );
@@ -989,7 +993,7 @@ export async function handleProjectPunchItemPhotoUpload(deps: {
   const storageKey = projectTaskAttachmentKey(deps.orgId, photoId);
 
   // Per-org daily upload cap (#7263): admit before writing the isolated punch photo blob.
-  await deps.runtime.execute(
+  const admitted = await deps.runtime.execute<{ counted: boolean; storageReservationId?: string }>(
     'kernel.file.upload.admit',
     { sizeBytes: cleanedBytes.byteLength },
     { actor: actorOf(deps.user), orgId: deps.orgId },
@@ -1011,6 +1015,7 @@ export async function handleProjectPunchItemPhotoUpload(deps: {
         contentType,
         sizeBytes: cleanedBytes.byteLength,
         sha256,
+        ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
       },
       { actor: actorOf(deps.user), orgId: deps.orgId },
     );
@@ -1194,7 +1199,7 @@ export async function handleProjectEquipmentPhotoUpload(deps: {
   const storageKey = projectTaskAttachmentKey(deps.orgId, photoId);
 
   // Per-org daily upload cap (#7263): admit before writing the isolated equipment photo blob.
-  await deps.runtime.execute(
+  const admitted = await deps.runtime.execute<{ counted: boolean; storageReservationId?: string }>(
     'kernel.file.upload.admit',
     { sizeBytes: cleanedBytes.byteLength },
     { actor: actorOf(deps.user), orgId: deps.orgId },
@@ -1216,6 +1221,7 @@ export async function handleProjectEquipmentPhotoUpload(deps: {
         mimeType,
         byteSize: cleanedBytes.byteLength,
         sha256,
+        ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
       },
       { actor: actorOf(deps.user), orgId: deps.orgId },
     );
@@ -1464,7 +1470,7 @@ export async function handleProjectDrawingRevisionUpload(deps: {
   const storageKey = projectTaskAttachmentKey(deps.orgId, revisionId);
 
   // Per-org daily upload cap (#7263): admit before writing the isolated drawing revision blob.
-  await deps.runtime.execute(
+  const admitted = await deps.runtime.execute<{ counted: boolean; storageReservationId?: string }>(
     'kernel.file.upload.admit',
     { sizeBytes: storedBytes.byteLength },
     { actor: actorOf(deps.user), orgId: deps.orgId },
@@ -1488,6 +1494,7 @@ export async function handleProjectDrawingRevisionUpload(deps: {
         sha256,
         changeSummary,
         reviewNote,
+        ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
       },
       { actor: actorOf(deps.user), orgId: deps.orgId },
     );
