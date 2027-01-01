@@ -84,6 +84,7 @@ import {
   defineQuery,
   type CommandContext,
   type CommandDef,
+  type Lookup,
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
@@ -8567,6 +8568,7 @@ async function loadDryRunSamples(
   triggerConfig?: Readonly<Record<string, unknown>>,
   flowId?: string,
   conditions?: FlowConditions,
+  explicitTriggerConfig = false,
 ): Promise<Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }>> {
   const effectiveEntityIds: readonly string[] | null =
     legalEntityId !== null
@@ -9783,7 +9785,13 @@ async function loadDryRunSamples(
       const activeWindows = evaluateMonthEndWindow(todayIso, triggerConfig);
       const currentBounds = monthEndPeriodBounds(todayIso.slice(0, 7), todayIso);
       const targetWindows =
-        activeWindows.length > 0 ? activeWindows : currentBounds ? [currentBounds] : [];
+        activeWindows.length > 0
+          ? activeWindows
+          : explicitTriggerConfig
+            ? []
+            : currentBounds
+              ? [currentBounds]
+              : [];
       const out: Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }> = [];
       for (const ent of entities) {
         for (const w of targetWindows) {
@@ -9963,15 +9971,23 @@ export const flowDryRun = defineQuery({
         .executeTakeFirst();
       if (!flow) throw new DomainError('NOT_FOUND', 404, 'Flow not found');
       triggerEvent = flow.trigger_event as FlowTriggerEvent;
-      triggerConfig = asRecord(flow.trigger_config);
+      triggerConfig = input.triggerConfig ?? asRecord(flow.trigger_config);
       const parsed = zFlowConditions.safeParse(flow.conditions);
       conditions = parsed.success ? parsed.data : { combinator: 'and', rules: [] };
       if (legalEntityId === null) legalEntityId = flow.legal_entity_id;
     } else if (input.triggerEvent) {
       triggerEvent = input.triggerEvent;
+      triggerConfig = input.triggerConfig;
       conditions = input.conditions ?? { combinator: 'and', rules: [] };
     } else {
       throw new DomainError('VALIDATION', 422, 'Either flowId or triggerEvent is required for dry run');
+    }
+
+    if (input.triggerConfig !== undefined) {
+      const triggerConfigError = validateFlowTriggerConfig(triggerEvent, input.triggerConfig);
+      if (triggerConfigError) {
+        throw new DomainError('VALIDATION', 422, triggerConfigError);
+      }
     }
 
     if (legalEntityId !== null) {
@@ -10007,6 +10023,7 @@ export const flowDryRun = defineQuery({
       triggerConfig,
       input.flowId,
       conditions,
+      input.triggerConfig !== undefined,
     );
     const allowlist = FLOW_TRIGGER_SPECS[triggerEvent].fields;
 
@@ -10855,6 +10872,10 @@ export const flowAiPreflight = defineCommand({
       hydrated.confidential,
       autoDraftBlocked,
     );
+    const aiSnapshot: FlowSnapshotContext = {
+      trigger: new Map<string, unknown>(Object.entries(aiCtx.facts)),
+      steps: stepOutputs,
+    };
     const configSourceText =
       !hydrated.confidential &&
       !autoDraftBlocked &&
@@ -10863,7 +10884,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.advance.overdue' &&
       typeof step.config.sourceText === 'string' &&
       step.config.sourceText.trim().length > 0
-        ? resolveStepString(step.config.sourceText, snapshot, taintedStepIds, 4000).value
+        ? resolveStepString(step.config.sourceText, aiSnapshot, taintedStepIds, 4000).value
         : aiCtx.sourceText;
     const language: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
     const instruction =
@@ -11700,27 +11721,9 @@ async function evaluateFlowScheduleCandidates(
         if (windows.length === 0) {
           break;
         }
-        let targetEntityIds: string[];
-        if (flow.legal_entity_id !== null) {
-          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
-            break;
-          }
-          targetEntityIds = [flow.legal_entity_id];
-        } else {
-          let entityQ = ctx.trx
-            .selectFrom('ludy_kernel.legal_entity')
-            .select(['id'])
-            .where('org_id', '=', ctx.orgId);
-          if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
-            if (actorCtx.legalEntityIds.length === 0) break;
-            entityQ = entityQ.where('id', 'in', [...actorCtx.legalEntityIds]);
-          }
-          const rows = await entityQ.orderBy('is_default', 'desc').orderBy('id', 'asc').limit(50).execute();
-          targetEntityIds = rows.map((r) => r.id);
-        }
         const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
         const keyPrefix = `sched:${flow.id}:me:`;
-        for (const entityId of targetEntityIds) {
+        const processEntity = async (entityId: string): Promise<void> => {
           for (const w of windows) {
             if (candidates.length >= effectiveLimit) break;
             const idempotencyKey = `${keyPrefix}${compactUuid(entityId)}:${w.period}:${w.window}`;
@@ -11750,7 +11753,62 @@ async function evaluateFlowScheduleCandidates(
               },
             });
           }
-          if (candidates.length >= effectiveLimit) break;
+        };
+
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          await processEntity(flow.legal_entity_id);
+        } else {
+          const restrictToActorEntities =
+            !actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin';
+          if (restrictToActorEntities && actorCtx.legalEntityIds.length === 0) {
+            break;
+          }
+          // Keyset-paginate legal entities on (is_default DESC, id ASC) so orgs with >50 entities
+          // never silently skip entities past index 50 (matching payable-overdue-flow.ts).
+          const entityPageSize = 50;
+          const maxEntityScan = 1000;
+          let cursor: { is_default: boolean; id: string } | null = null;
+          let scanned = 0;
+          while (candidates.length < effectiveLimit && scanned < maxEntityScan) {
+            let entityQ = ctx.trx
+              .selectFrom('ludy_kernel.legal_entity')
+              .select(['id', 'is_default'])
+              .where('org_id', '=', ctx.orgId);
+            if (restrictToActorEntities) {
+              entityQ = entityQ.where('id', 'in', [...actorCtx.legalEntityIds]);
+            }
+            if (cursor !== null) {
+              const c = cursor;
+              entityQ = entityQ.where((eb) =>
+                c.is_default
+                  ? eb.or([
+                      eb.and([eb('is_default', '=', true), eb('id', '>', c.id)]),
+                      eb('is_default', '=', false),
+                    ])
+                  : eb.and([eb('is_default', '=', false), eb('id', '>', c.id)]),
+              );
+            }
+            const pageLimit = Math.min(entityPageSize, maxEntityScan - scanned);
+            const rawPage = await entityQ
+              .orderBy('is_default', 'desc')
+              .orderBy('id', 'asc')
+              .limit(pageLimit + 1)
+              .execute();
+            const hasMore = rawPage.length > pageLimit;
+            const page = hasMore ? rawPage.slice(0, pageLimit) : rawPage;
+            if (page.length === 0) break;
+            scanned += page.length;
+            for (const row of page) {
+              if (candidates.length >= effectiveLimit) break;
+              await processEntity(row.id);
+            }
+            if (!hasMore) break;
+            const last = page[page.length - 1]!;
+            cursor = { is_default: last.is_default, id: last.id };
+          }
         }
         break;
       }
@@ -12065,39 +12123,108 @@ async function evaluateFlowScheduleCandidates(
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
-        const lookup = await ctx.query<FlowBankBalanceMismatchCandidateShape[]>(
-          'finance.flow.bank_balance_mismatch_candidates_eval',
-          {
-            ...(flow.legal_entity_id !== null
-              ? { legalEntityId: flow.legal_entity_id }
-              : targetEntityIds
-                ? { legalEntityIds: targetEntityIds }
-                : {}),
-            asOfDate: vietnamDateIso(now),
-            limit: Math.min(50, effectiveLimit * 5),
-            excludeRunKeys,
-          },
-        );
-        if (lookup.status !== 'ok') break;
-        const mismatches = lookup.value;
-        for (const row of mismatches) {
-          if (candidates.length >= effectiveLimit) break;
-          if (!row.hasData || !row.runKey) {
-            continue;
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let afterLegalEntityId: string | null = null;
+        let afterDriftBucket: BankBalanceDriftBucketKey | null = null;
+        let afterAbsDifference: string | null = null;
+        let afterAccountCode: string | null = null;
+        const asOfDate = vietnamDateIso(now);
+
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const curEntityId: string | null = afterLegalEntityId;
+          const curBucket: BankBalanceDriftBucketKey | null = afterDriftBucket;
+          const curAbsDiff: string | null = afterAbsDifference;
+          const curAccountCode: string | null = afterAccountCode;
+          const lookup: Lookup<FlowBankBalanceMismatchCandidateShape[]> =
+            await ctx.query<FlowBankBalanceMismatchCandidateShape[]>(
+              'finance.flow.bank_balance_mismatch_candidates_eval',
+              {
+                ...(flow.legal_entity_id !== null
+                  ? { legalEntityId: flow.legal_entity_id }
+                  : targetEntityIds
+                    ? { legalEntityIds: targetEntityIds }
+                    : {}),
+                asOfDate,
+                limit: pageSize,
+                excludeRunKeys,
+                ...(curEntityId && curBucket && curAbsDiff !== null && curAccountCode
+                  ? {
+                      afterLegalEntityId: curEntityId,
+                      afterDriftBucket: curBucket,
+                      afterAbsDifference: curAbsDiff,
+                      afterAccountCode: curAccountCode,
+                    }
+                  : {}),
+              },
+            );
+          if (lookup.status !== 'ok') break;
+          const mismatches: FlowBankBalanceMismatchCandidateShape[] = lookup.value;
+          if (mismatches.length === 0) break;
+
+          for (const row of mismatches) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            // Evaluate flow conditions BEFORE emitting candidates so CONDITIONS_NOT_MET runs
+            // never occupy the bucket idempotency key when drift grows within the same bucket (#14178).
+            const triggerMap = new Map<string, unknown>([
+              ['bankMismatch.legalEntityId', row.legalEntityId],
+              ['bankMismatch.asOfDate', row.asOfDate],
+              ['bankMismatch.accountCode', row.accountCode],
+              ['bankMismatch.statementDate', row.statementDate],
+              ['bankMismatch.driftBucket', row.driftBucket],
+              [
+                'bankMismatch.driftBucketLabel',
+                formatBankBalanceDriftBucketLabel(row.driftBucket, 'vi', row.currency),
+              ],
+              ['bankMismatch.currency', row.currency],
+              ['bankMismatch.statementBalance', row.statementBalance],
+              ['bankMismatch.ledgerBalance', row.ledgerBalance],
+              ['bankMismatch.difference', row.difference],
+              ['bankMismatch.absDifference', row.absDifference],
+              ['bankMismatch.likelyCause', row.likelyCause],
+              ['bankMismatch.likelyCauseLabel', formatBankBalanceLikelyCauseLabel(row.likelyCause, 'vi')],
+              ['bankMismatch.manualVoucherCount', row.manualVoucherCount],
+              ['bankMismatch.duplicateLineCount', row.duplicateLineCount],
+              ['bankMismatch.balanceBreakCount', row.balanceBreakCount],
+              ['bankMismatch.hasData', row.hasData],
+            ]);
+            if (
+              !evaluateFlowConditions(
+                flowConditions,
+                triggerMap,
+                FLOW_TRIGGER_SPECS['finance.bank.balance_mismatch'].fields,
+              )
+            ) {
+              continue;
+            }
+            const idempotencyKey = `${keyPrefix}${row.runKey}`;
+            if (await alreadyHasRun(idempotencyKey)) continue;
+            candidates.push({
+              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+              triggerEventType: 'finance.bank.balance_mismatch',
+              idempotencyKey,
+              rawPayload: {
+                legalEntityId: row.legalEntityId,
+                accountCode: row.accountCode,
+                statementDate: row.statementDate,
+                driftBucket: row.driftBucket,
+              },
+            });
           }
-          const idempotencyKey = `${keyPrefix}${row.runKey}`;
-          if (await alreadyHasRun(idempotencyKey)) continue;
-          candidates.push({
-            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
-            triggerEventType: 'finance.bank.balance_mismatch',
-            idempotencyKey,
-            rawPayload: {
-              legalEntityId: row.legalEntityId,
-              accountCode: row.accountCode,
-              statementDate: row.statementDate,
-              driftBucket: row.driftBucket,
-            },
-          });
+
+          if (mismatches.length < pageSize) break;
+          const last: FlowBankBalanceMismatchCandidateShape = mismatches[mismatches.length - 1]!;
+          afterLegalEntityId = last.legalEntityId;
+          afterDriftBucket = last.driftBucket;
+          afterAbsDifference = last.absDifference;
+          afterAccountCode = last.accountCode;
         }
         break;
       }
@@ -12372,107 +12499,169 @@ async function evaluateFlowScheduleCandidates(
         // SIGN_STUCK_VIEWED_HOURS (48h) and key by MIN(viewed_at) UTC day bucket matching pulse.ts.
         // Strictly exclude HR contracts, meeting minutes, private retained envelopes, and all
         // untrusted counterparty comment/clause text.
-        const { rows: attentionRows } = await sql<{
+        // Keyset-paginate and evaluate flow.conditions BEFORE emitting candidates so sub-threshold
+        // rows (e.g. stuck_viewed at 48h when envelope.daysSinceEvent >= 3) never fill the query
+        // limit or record a CONDITIONS_NOT_MET dedup run key (#14178).
+        const pageSize = 100;
+        const maxPages = 20;
+        type SignAttentionRow = {
           id: string;
           reason: SignAttentionReason;
+          source_kind: string;
           open_cr_count: number;
           event_at: Date;
+          event_at_cursor: string;
           bucket: string;
-        }>`
-          WITH eligible AS (
-            SELECT
-              e.id,
-              'declined'::text AS reason,
-              0::int AS open_cr_count,
-              COALESCE(e.declined_at, e.updated_at) AS event_at,
-              pg_catalog.to_char(COALESCE(e.declined_at, e.updated_at) AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
-            FROM ludy_sign.envelope e
-            WHERE e.org_id = ${ctx.orgId}::uuid
-              AND e.status = 'declined'
-              AND e.decline_acknowledged_at IS NULL
-              AND COALESCE(e.declined_at, e.updated_at) >= ${cutoff}::timestamptz
-              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
-              AND e.retained_org_visible IS DISTINCT FROM false
-            UNION ALL
-            SELECT
-              e.id,
-              'change_request_open'::text AS reason,
-              cr.cnt AS open_cr_count,
-              cr.latest_created_at AS event_at,
-              pg_catalog.to_char(cr.latest_created_at AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSMS') AS bucket
-            FROM (
+        };
+        let afterCursor: { eventAtCursor: string; id: string; reason: string } | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const pageCursor: { eventAtCursor: string; id: string; reason: string } | null = afterCursor;
+          const attentionResult: { rows: SignAttentionRow[] } = await sql<SignAttentionRow>`
+            WITH eligible AS (
               SELECT
-                ecr.org_id,
-                ecr.envelope_id,
-                pg_catalog.count(*) FILTER (WHERE ecr.status = 'open')::int AS cnt,
-                pg_catalog.max(ecr.created_at) AS latest_created_at
-              FROM ludy_sign.envelope_change_request ecr
-              WHERE ecr.org_id = ${ctx.orgId}::uuid
-              GROUP BY ecr.org_id, ecr.envelope_id
-              HAVING pg_catalog.count(*) FILTER (WHERE ecr.status = 'open') > 0
-            ) cr
-            JOIN ludy_sign.envelope e
-              ON e.org_id = cr.org_id AND e.id = cr.envelope_id
-            WHERE e.org_id = ${ctx.orgId}::uuid
-              AND e.status IN ('sent', 'in_progress')
-              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
-              AND e.retained_org_visible IS DISTINCT FROM false
-            UNION ALL
-            SELECT
-              e.id,
-              'stuck_viewed'::text AS reason,
-              0::int AS open_cr_count,
-              sv.oldest_viewed_at AS event_at,
-              pg_catalog.to_char(sv.oldest_viewed_at AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
-            FROM (
+                e.id,
+                'declined'::text AS reason,
+                e.source_kind,
+                0::int AS open_cr_count,
+                COALESCE(e.declined_at, e.updated_at) AS event_at,
+                pg_catalog.to_char(COALESCE(e.declined_at, e.updated_at) AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
+              FROM ludy_sign.envelope e
+              WHERE e.org_id = ${ctx.orgId}::uuid
+                AND e.status = 'declined'
+                AND e.decline_acknowledged_at IS NULL
+                AND COALESCE(e.declined_at, e.updated_at) >= ${cutoff}::timestamptz
+                AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+                AND e.retained_org_visible IS DISTINCT FROM false
+              UNION ALL
               SELECT
-                st.org_id,
-                st.envelope_id,
-                pg_catalog.min(st.viewed_at) AS oldest_viewed_at
-              FROM ludy_sign.signer st
-              WHERE st.org_id = ${ctx.orgId}::uuid
-                AND st.signer_role != 'cc'
-                AND st.status = 'viewed'
-                AND st.viewed_at IS NOT NULL
-                AND st.viewed_at <= ${stuckCutoff}::timestamptz
-              GROUP BY st.org_id, st.envelope_id
-            ) sv
-            JOIN ludy_sign.envelope e
-              ON e.org_id = sv.org_id AND e.id = sv.envelope_id
-            WHERE e.org_id = ${ctx.orgId}::uuid
-              AND e.status IN ('sent', 'in_progress')
-              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
-              AND e.retained_org_visible IS DISTINCT FROM false
-          )
-          SELECT el.id, el.reason, el.open_cr_count, el.event_at, el.bucket
-          FROM eligible el
-          WHERE el.reason = ANY(${sql.val(allowedReasons)}::text[])
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_kernel.automation_flow_run r
-              WHERE r.org_id = ${ctx.orgId}::uuid
-                AND r.flow_id = ${flow.id}::uuid
-                AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.reason || ':' || el.bucket
+                e.id,
+                'change_request_open'::text AS reason,
+                e.source_kind,
+                cr.cnt AS open_cr_count,
+                cr.latest_created_at AS event_at,
+                pg_catalog.to_char(cr.latest_created_at AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSMS') AS bucket
+              FROM (
+                SELECT
+                  ecr.org_id,
+                  ecr.envelope_id,
+                  pg_catalog.count(*) FILTER (WHERE ecr.status = 'open')::int AS cnt,
+                  pg_catalog.max(ecr.created_at) AS latest_created_at
+                FROM ludy_sign.envelope_change_request ecr
+                WHERE ecr.org_id = ${ctx.orgId}::uuid
+                GROUP BY ecr.org_id, ecr.envelope_id
+                HAVING pg_catalog.count(*) FILTER (WHERE ecr.status = 'open') > 0
+              ) cr
+              JOIN ludy_sign.envelope e
+                ON e.org_id = cr.org_id AND e.id = cr.envelope_id
+              WHERE e.org_id = ${ctx.orgId}::uuid
+                AND e.status IN ('sent', 'in_progress')
+                AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+                AND e.retained_org_visible IS DISTINCT FROM false
+              UNION ALL
+              SELECT
+                e.id,
+                'stuck_viewed'::text AS reason,
+                e.source_kind,
+                0::int AS open_cr_count,
+                sv.oldest_viewed_at AS event_at,
+                pg_catalog.to_char(sv.oldest_viewed_at AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
+              FROM (
+                SELECT
+                  st.org_id,
+                  st.envelope_id,
+                  pg_catalog.min(st.viewed_at) AS oldest_viewed_at
+                FROM ludy_sign.signer st
+                WHERE st.org_id = ${ctx.orgId}::uuid
+                  AND st.signer_role != 'cc'
+                  AND st.status = 'viewed'
+                  AND st.viewed_at IS NOT NULL
+                  AND st.viewed_at <= ${stuckCutoff}::timestamptz
+                GROUP BY st.org_id, st.envelope_id
+              ) sv
+              JOIN ludy_sign.envelope e
+                ON e.org_id = sv.org_id AND e.id = sv.envelope_id
+              WHERE e.org_id = ${ctx.orgId}::uuid
+                AND e.status IN ('sent', 'in_progress')
+                AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+                AND e.retained_org_visible IS DISTINCT FROM false
             )
-          ORDER BY el.event_at DESC, el.id ASC, el.reason ASC
-          LIMIT ${effectiveLimit}`.execute(ctx.trx);
-        for (const row of attentionRows) {
-          const daysSinceEvent = Math.max(
-            0,
-            Math.floor((now.getTime() - new Date(row.event_at).getTime()) / 86_400_000),
-          );
-          const idempotencyKey = `${keyPrefix}${row.id}:${row.reason}:${row.bucket}`;
-          candidates.push({
-            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
-            triggerEventType: 'sign.envelope.attention_needed',
-            idempotencyKey,
-            rawPayload: {
-              envelopeId: row.id,
-              reason: row.reason,
-              openChangeRequestCount: Number(row.open_cr_count),
-              daysSinceEvent,
-              bucket: row.bucket,
-            },
-          });
+            SELECT
+              el.id,
+              el.reason,
+              el.source_kind,
+              el.open_cr_count,
+              el.event_at,
+              el.event_at::text AS event_at_cursor,
+              el.bucket
+            FROM eligible el
+            WHERE el.reason = ANY(${sql.val(allowedReasons)}::text[])
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_kernel.automation_flow_run r
+                WHERE r.org_id = ${ctx.orgId}::uuid
+                  AND r.flow_id = ${flow.id}::uuid
+                  AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.reason || ':' || el.bucket
+              )
+              ${
+                pageCursor !== null
+                  ? sql`AND (
+                      el.event_at < ${pageCursor.eventAtCursor}::timestamptz
+                      OR (el.event_at = ${pageCursor.eventAtCursor}::timestamptz AND el.id > ${pageCursor.id}::uuid)
+                      OR (el.event_at = ${pageCursor.eventAtCursor}::timestamptz AND el.id = ${pageCursor.id}::uuid AND el.reason > ${pageCursor.reason}::text)
+                    )`
+                  : sql``
+              }
+            ORDER BY el.event_at DESC, el.id ASC, el.reason ASC
+            LIMIT ${pageSize}`.execute(ctx.trx);
+          const attentionRows: SignAttentionRow[] = attentionResult.rows;
+          if (attentionRows.length === 0) break;
+
+          for (const row of attentionRows) {
+            if (candidates.length >= effectiveLimit) break;
+            const daysSinceEvent = Math.max(
+              0,
+              Math.floor((now.getTime() - new Date(row.event_at).getTime()) / 86_400_000),
+            );
+            const openChangeRequestCount = Number(row.open_cr_count);
+            const triggerMap = new Map<string, unknown>([
+              ['envelope.id', row.id],
+              ['envelope.reason', row.reason],
+              ['envelope.sourceKind', row.source_kind],
+              ['envelope.confidential', false],
+              ['envelope.openChangeRequestCount', openChangeRequestCount],
+              ['envelope.daysSinceEvent', daysSinceEvent],
+              ['envelope.bucket', row.bucket],
+            ]);
+            if (
+              !evaluateFlowConditions(
+                flowConditions,
+                triggerMap,
+                FLOW_TRIGGER_SPECS['sign.envelope.attention_needed'].fields,
+              )
+            ) {
+              continue;
+            }
+            const idempotencyKey = `${keyPrefix}${row.id}:${row.reason}:${row.bucket}`;
+            candidates.push({
+              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+              triggerEventType: 'sign.envelope.attention_needed',
+              idempotencyKey,
+              rawPayload: {
+                envelopeId: row.id,
+                reason: row.reason,
+                openChangeRequestCount,
+                daysSinceEvent,
+                bucket: row.bucket,
+              },
+            });
+          }
+
+          if (attentionRows.length < pageSize) break;
+          const last: SignAttentionRow = attentionRows[attentionRows.length - 1]!;
+          afterCursor = {
+            eventAtCursor: last.event_at_cursor,
+            id: last.id,
+            reason: last.reason,
+          };
         }
         break;
       }
@@ -12504,7 +12693,7 @@ async function evaluateFlowScheduleCandidates(
         const excludeSet = new Set(excludeRunKeys);
         // Keyset-paginate past any dispatched runs older than the newest 500 fast-path keys
         // so large backlogs of overdue employees can never starve newer eligible candidates.
-        const pageSize = Math.min(100, Math.max(effectiveLimit * 4, 25));
+        const pageSize = 100;
         const maxPages = 20;
         let afterDueDate: string | null = null;
         let afterEmployeeId: string | null = null;
@@ -12653,6 +12842,10 @@ async function evaluateFlowScheduleCandidates(
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
         const excludeSet = new Set(excludeRunKeys);
         const pageSize = 100;
         const maxPages = 20;
@@ -12675,8 +12868,26 @@ async function evaluateFlowScheduleCandidates(
           const journeyRows: HrFlowOverdueJourneyCandidate[] = journeyLookup.value;
           if (journeyRows.length === 0) break;
 
+          // Evaluate flow conditions BEFORE emitting candidates so CONDITIONS_NOT_MET runs
+          // never suppress later qualifying alerts in the same bucket (matching hr.overtime.cap_warning, #14178).
           const pageEntries = journeyRows
             .filter((row) => actorHasEntityAccess(actorCtx, row.legalEntityId))
+            .filter((row) => {
+              const triggerMap = new Map<string, unknown>([
+                ['journey.journeyItemId', row.journeyItemId],
+                ['journey.legalEntityId', row.legalEntityId],
+                ['journey.journeyKind', row.journeyKind],
+                ['journey.milestone', row.milestone],
+                ['journey.ownerRole', row.ownerRole],
+                ['journey.daysOverdue', row.daysOverdue],
+                ['journey.bucket', row.bucket],
+              ]);
+              return evaluateFlowConditions(
+                flowConditions,
+                triggerMap,
+                FLOW_TRIGGER_SPECS['hr.journey.overdue'].fields,
+              );
+            })
             .map((row) => ({
               row,
               idempotencyKey: `${keyPrefix}${compactUuid(row.journeyItemId)}:${row.dueOn.replaceAll('-', '')}:${row.bucket}`,

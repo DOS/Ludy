@@ -1372,4 +1372,142 @@ suite('Wave 42-3 sign.envelope.attention_needed trigger and recovery template (#
     expect(JSON.stringify(nudgeDryRun)).not.toContain(TOXIC_AUTHOR);
     expect(JSON.stringify(nudgeDryRun)).not.toContain(SECRET_TITLE);
   });
+
+  it('paginates stuck_viewed candidates and evaluates conditions before recording dedup run keys (#14178)', async () => {
+    // Archive existing scheduled flows in orgA to stay under MAX_SCHEDULED_FLOWS_PER_ORG.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.automation_flow SET status = 'archived'
+         WHERE org_id = $1 AND status = 'enabled' AND trigger_type = 'schedule'`,
+        [orgA],
+      ),
+    );
+
+    const thresholdFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Stuck Viewed 3d Threshold Test',
+        triggerType: 'schedule',
+        triggerEvent: 'sign.envelope.attention_needed',
+        conditions: {
+          combinator: 'and',
+          rules: [
+            { kind: 'rule', field: 'envelope.reason', op: 'eq', value: 'stuck_viewed' },
+            { kind: 'rule', field: 'envelope.daysSinceEvent', op: 'gte', value: 3 },
+          ],
+        },
+        steps: [
+          {
+            id: 'notify',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: thresholdFlow.id },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const nowMs = Date.now();
+    const hoursAgo = (h: number) => new Date(nowMs - h * 3_600_000);
+    // Seed 26 newer ineligible stuck_viewed envelopes (~50h -> daysSinceEvent = 2) so they
+    // precede older qualifying envelopes in ORDER BY event_at DESC.
+    const ineligibleIds: string[] = [];
+    const targetFile = await seedPdfFile(orgA, ownerA, 'stuck-threshold-target');
+    let qualifyingId = '';
+    for (let i = 0; i < 26; i += 1) {
+      const f = await seedPdfFile(orgA, ownerA, `stuck-ineligible-${i}`);
+      await admin(async (c) => {
+        const envId = await seedEnvelope(c, {
+          orgId: orgA,
+          userId: ownerA,
+          title: `Ineligible ${i}`,
+          status: 'sent',
+          sourceKind: 'crm_quote',
+          file: f,
+        });
+        ineligibleIds.push(envId);
+        await c.query(
+          `INSERT INTO ludy_sign.signer (
+             org_id, envelope_id, role_key, routing_order, signer_role, role_label, name, email,
+             delivery_mode, status, viewed_at
+           ) VALUES ($1, $2, 'r1', 1, 'signer', 'Counterparty', 'Test', $3, 'email', 'viewed', $4)`,
+          [orgA, envId, `${randomUUID().slice(0, 8)}@cp.test`, hoursAgo(50)],
+        );
+      });
+    }
+    await admin(async (c) => {
+      qualifyingId = await seedEnvelope(c, {
+        orgId: orgA,
+        userId: ownerA,
+        title: 'Qualifying 3d',
+        status: 'sent',
+        sourceKind: 'crm_quote',
+        file: targetFile,
+      });
+      await c.query(
+        `INSERT INTO ludy_sign.signer (
+           org_id, envelope_id, role_key, routing_order, signer_role, role_label, name, email,
+           delivery_mode, status, viewed_at
+         ) VALUES ($1, $2, 'r1', 1, 'signer', 'Counterparty', 'Test', $3, 'email', 'viewed', $4)`,
+        [orgA, qualifyingId, `${randomUUID().slice(0, 8)}@cp.test`, hoursAgo(80)],
+      );
+    });
+
+    const sweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: thresholdFlow.id, limit: 5 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    const sweptIds = sweep.candidates.map((c) => String(c.rawPayload.envelopeId));
+    expect(sweptIds).toContain(qualifyingId);
+    for (const badId of ineligibleIds) {
+      expect(sweptIds).not.toContain(badId);
+    }
+
+    // Verify zero CONDITIONS_NOT_MET runs were written for the ineligible 48h rows.
+    await admin(async (c) => {
+      const { rows } = await c.query<{ cnt: number }>(
+        `SELECT count(*)::int AS cnt FROM ludy_kernel.automation_flow_run
+          WHERE org_id = $1 AND flow_id = $2`,
+        [orgA, thresholdFlow.id],
+      );
+      expect(rows[0]!.cnt).toBe(0);
+    });
+
+    // Advance one previously ineligible envelope from 50h to 80h (zero CONDITIONS_NOT_MET rows were
+    // written while it was below threshold above) -> now qualifies and dispatches cleanly.
+    const promotedId = ineligibleIds[0]!;
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_sign.signer SET viewed_at = $3 WHERE org_id = $1 AND envelope_id = $2`,
+        [orgA, promotedId, hoursAgo(80)],
+      ),
+    );
+    const sweepAfter = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: thresholdFlow.id, limit: 10 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    const promotedCand = sweepAfter.candidates.find((c) => c.rawPayload.envelopeId === promotedId);
+    expect(promotedCand).toBeDefined();
+    const dispatched = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: thresholdFlow.id,
+        triggerEventId: promotedCand!.triggerEventId,
+        triggerEventType: 'sign.envelope.attention_needed',
+        rawPayload: promotedCand!.rawPayload,
+        idempotencyKey: promotedCand!.idempotencyKey,
+        deferAiSteps: false,
+      },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(dispatched.status).toBe('succeeded');
+  });
 });

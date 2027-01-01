@@ -558,4 +558,83 @@ suite('Ludy Flows Wave 43-1 kernel.proposal.original_flagged (#14060)', () => {
     );
     expect(crossOrg.reasonCode).toBe('RECORD_UNREADABLE');
   });
+
+  it('filters configSourceText interpolation for kernel.proposal.original_flagged so fileId and proposalId cannot leak (#14178)', async () => {
+    const flagged = await seedFlaggedOriginal({
+      orgId: orgA,
+      proposalEntityId: entityA1,
+      createdBy: ownerA,
+      filename: 'config-source-leak.xml',
+      differs: true,
+      signature: 'unverified',
+      secretTotal: '456789',
+      secretVendor: 'LEAK_TEST_VENDOR',
+      secretTaxCode: '0103334449',
+    });
+
+    const customFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Original Flagged Custom SourceText',
+        triggerType: 'event',
+        triggerEvent: 'kernel.proposal.original_flagged',
+        legalEntityId: entityA1,
+        steps: [
+          {
+            id: 'sum',
+            kind: 'ai',
+            actionType: 'ai.summarize',
+            onAiUnavailable: 'use_deterministic_fallback',
+            config: {
+              language: 'vi',
+              sourceText:
+                'differs={{trigger.original.differs}} file={{trigger.original.fileId}} prop={{trigger.original.proposalId}} le={{trigger.original.legalEntityId}}',
+            },
+          },
+        ],
+      },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: customFlow.id },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+
+    const rawPayload = {
+      proposalId: flagged.proposalId,
+      fileId: flagged.fileId,
+      differs: true,
+      signature: 'unverified',
+    };
+    const deferred = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: customFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'kernel.proposal.original_flagged',
+        rawPayload,
+        deferAiSteps: true,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(deferred.status).toBe('waiting_ai');
+
+    const preflight = await worker.execute<FlowAiPreflightResult>(
+      'kernel.flow.ai_preflight',
+      {
+        runId: deferred.runId,
+        stepIndex: 0,
+        rawPayload,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(preflight.proceed).toBe(true);
+    if (!preflight.proceed) return;
+    expect(preflight.request.kind).toBe('ai.summarize');
+    expect(preflight.request.sourceText).toContain('differs=true');
+    expect(preflight.request.sourceText).not.toContain(flagged.fileId);
+    expect(preflight.request.sourceText).not.toContain(flagged.proposalId);
+    expect(preflight.request.sourceText).not.toContain(entityA1);
+  });
 });
