@@ -3748,7 +3748,7 @@ read_ludy_upstream() {
 }
 
 rolling_upstream_configured() {
-  local upstream=''
+  local upstream='' tok=''
   local -a toks=()
   read_ludy_upstream || return 0
   upstream="$LUDY_UPSTREAM_VALUE"
@@ -3757,7 +3757,14 @@ rolling_upstream_configured() {
     return 0
   fi
   read -ra toks <<<"$upstream"
-  ((${#toks[@]} > 1))
+  ((${#toks[@]} > 1)) && return 0
+  for tok in "${toks[@]+"${toks[@]}"}"; do
+    # Caddy expands port ranges (e.g. 127.0.0.1:8080-8081) into multiple upstreams from one token.
+    if [[ "$tok" =~ :[0-9]+-[0-9]+([^0-9]|$) ]]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Returns 0 when an unprivileged host-local process cannot bind the given loopback port (#14147),
@@ -4085,7 +4092,11 @@ roll_api_rolling() {
     err 'API_ROLLING_PORT must be a port between 1 and 65535'
     return 1
   }
-  primary_port="$(primary_api_port)"
+  if [ -n "$cfg" ]; then
+    primary_port="$(target_primary_api_port "$cfg")"
+  else
+    primary_port="$(primary_api_port)"
+  fi
   valid_port "$primary_port" || {
     err 'PORT must be a port between 1 and 65535'
     return 1
@@ -4199,7 +4210,7 @@ roll_api_rolling() {
 }
 
 roll_api() {
-  local direction="${1:-forward}"
+  local direction="${1:-forward}" target_cfg="${2:-}"
   if [ "${ROLLING_STANDBY_SERVING:-0}" = 1 ]; then
     log 'rolling primary api while existing standby api-rolling continues serving live traffic'
     up api || return 1
@@ -4235,14 +4246,18 @@ roll_api() {
     stop_api_rolling || return 1
     return 0
   fi
-  if zero_downtime_enabled; then
+  if zero_downtime_enabled "$target_cfg"; then
     local z_upstream='' z_primary='' z_rolling=''
     if ! read_ludy_upstream; then
       err "cannot parse LUDY_UPSTREAM from $ENV_FILE (check quoting and interpolation)"
       return 1
     fi
     z_upstream="$LUDY_UPSTREAM_VALUE"
-    z_primary="$(primary_api_port)"
+    if [ -n "$target_cfg" ]; then
+      z_primary="$(target_primary_api_port "$target_cfg")"
+    else
+      z_primary="$(primary_api_port)"
+    fi
     z_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
     if ! zero_downtime_upstream_valid "$z_upstream" "$z_primary" "$z_rolling"; then
       log 'zero-downtime requested, but LUDY_UPSTREAM does not match IPv4 loopback primary and standby ports only (127.0.0.1:<PORT> and 127.0.0.1:<API_ROLLING_PORT>); falling back to standard api restart (brief downtime)'
@@ -4250,7 +4265,7 @@ roll_api() {
       return $?
     fi
     if has_rolling_service; then
-      if roll_api_rolling; then
+      if roll_api_rolling "${LUDY_IMAGE:-}" "$target_cfg"; then
         return 0
       fi
       if [ "${ROLLING_RECOVERY:-0}" = 1 ] && [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ]; then
@@ -4293,13 +4308,17 @@ roll_services() {
     all_in_one=crove
     other_all_in_one=ludy
   fi
+  local target_cfg=''
   load_services || return 1
   # Fail before starting auth, running auth-grants, removing sandboxes, or recreating Caddy if ports are unreserved (#14147).
-  if [ "${ROLLING_RECOVERY:-0}" != 1 ] && { zero_downtime_enabled || rolling_upstream_configured; }; then
-    local pre_primary='' pre_rolling=''
-    pre_primary="$(primary_api_port)"
-    pre_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
-    check_rolling_ports_reserved "$pre_primary" "$pre_rolling" || return 1
+  if [ "${ROLLING_RECOVERY:-0}" != 1 ]; then
+    target_cfg="$(dc config 2>/dev/null)" || return 1
+    if zero_downtime_enabled "$target_cfg" || rolling_upstream_configured; then
+      local pre_primary='' pre_rolling=''
+      pre_primary="$(target_primary_api_port "$target_cfg")"
+      pre_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+      check_rolling_ports_reserved "$pre_primary" "$pre_rolling" || return 1
+    fi
   fi
   mapfile -t infra < <(infra_services)
   if has_service auth; then
@@ -4328,12 +4347,12 @@ roll_services() {
     remove_orphan_service "$other_all_in_one" || return 1
     if [ "$direction" = back ]; then
       log 'rolling the API (toward an older build: the API before the worker)'
-      roll_api back || return 1
+      roll_api back "$target_cfg" || return 1
       roll_worker || return 1
     else
       roll_worker || return 1
       log 'rolling the API'
-      roll_api forward || return 1
+      roll_api forward "$target_cfg" || return 1
     fi
     if [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ]; then
       remove_orphan_service api-rolling || return 1

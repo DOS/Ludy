@@ -4791,6 +4791,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         'LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081\n[::1]:8081"',
         'LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_UPSTREAM="127.0.0.1:8080\n[::1]:8081"',
         'LUDY_UPSTREAM="127.0.0.1:8080 # [::1]:8081"',
+        'LUDY_UPSTREAM="127.0.0.1:8080-8081"',
         'BAD_BACKENDS="127.0.0.1:8080 [::1]:8081"\nLUDY_UPSTREAM="${BAD_BACKENDS}"',
       ].entries()) {
         writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\n${badEnv}\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
@@ -4841,6 +4842,47 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       writeFileSync(log, '');
       const interpRollback = run(['rollback'], { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' });
       expect(interpRollback.status, interpRollback.out).toBe(0);
+
+      // When PORT is unset, target Compose config published port (9090) wins over default 8080 and stale `docker compose port` (18080),
+      // in preflight AND in roll_services (ip_unprivileged_port_start=9091 reserves 9090/8081 but would reject stale 18080).
+      for (const wrongUpstream of ['127.0.0.1:8080 127.0.0.1:8081', '127.0.0.1:18080 127.0.0.1:8081']) {
+        writeFileSync(`${dir}/.env`, `${PILOT_ENV}API_ROLLING_PORT=8081\nLUDY_UPSTREAM="${wrongUpstream}"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+        writeFileSync(log, '');
+        const badPortDeploy = deploy('v1.1.10', '9', {
+          STUB_SERVICES: SPLIT,
+          STUB_ROLLING_SERVICES: 'api-rolling',
+          STUB_API_PUBLISHED_PORT: '9090',
+          STUB_UNPRIV_PORT_START: '9091',
+        });
+        expect(badPortDeploy.status, `deploy ${wrongUpstream}: ${badPortDeploy.out}`).toBe(2);
+        expect(badPortDeploy.out).toContain('127.0.0.1:9090');
+        writeFileSync(log, '');
+        const badPortRollback = run(['rollback'], {
+          STUB_SERVICES: SPLIT,
+          STUB_ROLLING_SERVICES: 'api-rolling',
+          STUB_API_PUBLISHED_PORT: '9090',
+          STUB_UNPRIV_PORT_START: '9091',
+        });
+        expect(badPortRollback.status, `rollback ${wrongUpstream}: ${badPortRollback.out}`).toBe(2);
+        expect(badPortRollback.out).toContain('127.0.0.1:9090');
+      }
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}API_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:9090 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      writeFileSync(log, '');
+      const pubPortDeploy = deploy('v1.1.11', '8', {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_API_PUBLISHED_PORT: '9090',
+        STUB_UNPRIV_PORT_START: '9091',
+      });
+      expect(pubPortDeploy.status, pubPortDeploy.out).toBe(0);
+      writeFileSync(log, '');
+      const pubPortRollback = run(['rollback'], {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_API_PUBLISHED_PORT: '9090',
+        STUB_UNPRIV_PORT_START: '9091',
+      });
+      expect(pubPortRollback.status, pubPortRollback.out).toBe(0);
 
       // 2. Port reservation: fail closed BEFORE db/migrate/Caddy/worker when either PORT or API_ROLLING_PORT is unreserved.
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
