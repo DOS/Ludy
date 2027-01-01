@@ -90,6 +90,7 @@ vi.mock('../src/lib/api.ts', async () => {
                       'post_seal_handoff_pack',
                       'stuck_signers_and_installments_pack',
                       'obligations_and_milestones_pack',
+                      'bulk_velocity_and_deposit_health_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -251,6 +252,7 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
     await flush();
 
     expect(container.querySelector('[data-testid="vy-sign-ops-pack-obligations_and_milestones_pack"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-sign-ops-pack-bulk_velocity_and_deposit_health_pack"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-sign-ops-result"]')).not.toBeNull();
     expect(announcement.textContent).toContain(truncatedInstallmentsResult.summaryVi);
     expect(announcement.textContent).toContain('lược bỏ');

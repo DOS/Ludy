@@ -45,6 +45,7 @@ export const SIGN_VY_OPS_AGENT_DISPATCH_KINDS = [
   'post_seal_handoff_pack',
   'stuck_signers_and_installments_pack',
   'obligations_and_milestones_pack',
+  'bulk_velocity_and_deposit_health_pack',
 ] as const;
 export type SignVyOpsAgentDispatchKind = (typeof SIGN_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
@@ -73,6 +74,10 @@ const PAYMENT_MILESTONE_PHRASE_RE =
   /\b(?:payment|installment)\s+milestones?\b|\bmilestone\s+(?:payments?|installments?)\b|moc\s+thanh\s+toan/g;
 const OBLIGATIONS_MILESTONES_RE =
   /(?:nghia vu|moc hop dong|de xuat cho duyet|pending proposal|obligation|milestone)/;
+const VELOCITY_DEPOSIT_RE =
+  /(?:toc do ky|van toc|gui hang loat|bulk\s*send|bulk\s*velocity|(?:signing|completion)\s*velocity|vietqr|deposit\s*health|(?:frozen|unmatched|overdue)\s*deposits?|deposit\s*reconcil|doi soat coc(?![a-z])|tien coc(?![a-z])|dat coc(?![a-z])|coc chua khop)/;
+const TURNAROUND_ONLY_RE = /(?:thoi gian ky|turnaround)/;
+const DEPOSIT_CONTRACT_PHRASE_RE = /\bhop dong dat coc\b/g;
 
 export const zSignVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(SIGN_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -166,13 +171,24 @@ export function sanitizeSignVyOpsTaskText(raw: string): string {
   return plainLine(restored, SIGN_VY_OPS_PLAN_TASK_MAX_CHARS);
 }
 
-function extractHorizonDays(text: string): number | null {
-  const match = text.match(/\b([1-9]|[1-8]\d|90)\s*(?:ngay|day|days)\b/);
-  if (match) {
-    const parsed = Number(match[1]);
+const EXPLICIT_HORIZON_RE =
+  /(?:\bhan\b|\bden han\b|\bhorizon\b|\bdue\s+(?:in|within)\b|\btrong\s+vong\b)[^0-9]{0,20}\b([1-9]|[1-8]\d|90)\s*(?:ngay|day|days)\b/;
+
+function extractHorizonDays(text: string, windowDays: 30 | 90 | null): number | null {
+  const explicitMatch = text.match(EXPLICIT_HORIZON_RE);
+  if (explicitMatch) {
+    const parsed = Number(explicitMatch[1]);
     if (parsed >= 1 && parsed <= 90) return parsed;
   }
-  return null;
+  const allMatches = [...text.matchAll(/\b([1-9]|[1-8]\d|90)\s*(?:ngay|day|days)\b/g)]
+    .map((m) => Number(m[1]))
+    .filter((n) => n >= 1 && n <= 90);
+  if (allMatches.length === 0) return null;
+  if (allMatches.length > 1 && windowDays !== null) {
+    const nonWindow = allMatches.find((n) => n !== windowDays);
+    if (nonWindow !== undefined) return nonWindow;
+  }
+  return allMatches[0]!;
 }
 
 function extractWindowDays(text: string): 30 | 90 | null {
@@ -195,11 +211,20 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   if (OBLIGATIONS_MILESTONES_RE.test(textWithoutPaymentMilestones)) {
     matchedTopics.push('obligations_and_milestones_pack');
   }
+  const textWithoutDepositContracts = text.replace(DEPOSIT_CONTRACT_PHRASE_RE, ' ');
+  const matchedVelocityDeposit = VELOCITY_DEPOSIT_RE.test(textWithoutDepositContracts);
+  const matchedTurnaroundOnly =
+    TURNAROUND_ONLY_RE.test(text) && !matchedTopics.includes('stuck_signers_and_installments_pack');
+  if (matchedVelocityDeposit || matchedTurnaroundOnly) {
+    matchedTopics.push('bulk_velocity_and_deposit_health_pack');
+  }
 
+  const textForWindow = text.replace(EXPLICIT_HORIZON_RE, ' ');
+  const windowDays = extractWindowDays(textForWindow);
   return {
     matchedTopics,
-    windowDays: extractWindowDays(text),
-    horizonDays: extractHorizonDays(text),
+    windowDays,
+    horizonDays: extractHorizonDays(text, windowDays),
   };
 }
 
@@ -255,7 +280,7 @@ export function hasSingleSignVyOpsTopic(taskText: string): boolean {
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME eSign operational prompts
- * into the 4 non-confidential aggregate packs.
+ * into the 5 non-confidential aggregate packs.
  */
 export function deterministicSignVyOpsPlanFallback(
   facts: SignVyOpsPlanFacts,
@@ -270,7 +295,7 @@ export function deterministicSignVyOpsPlanFallback(
       horizonDays: 30,
       rationale: isEn
         ? 'No supported non-confidential eSign operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 4 gói tổng hợp vận hành ký kết không mật.',
+        : 'Yêu cầu chưa khớp với 5 gói tổng hợp vận hành ký kết không mật.',
     };
   }
 
@@ -318,6 +343,19 @@ export function deterministicSignVyOpsPlanFallback(
       rationale: isEn
         ? `Prepare anonymized pending obligation proposal and milestone counts for the next ${horizonDays} days; confidential envelopes are excluded and nothing is sent.`
         : `Tổng hợp số đề xuất nghĩa vụ chờ duyệt và mốc nghĩa vụ trong ${horizonDays} ngày tới; loại trừ hồ sơ mật và không tự gửi.`,
+    };
+  }
+
+  if (kind === 'bulk_velocity_and_deposit_health_pack') {
+    const windowDays = signals.windowDays ?? 30;
+    const horizonDays = signals.horizonDays ?? 30;
+    return {
+      kind,
+      windowDays,
+      horizonDays,
+      rationale: isEn
+        ? `Prepare ${windowDays}-day signing velocity and ${horizonDays}-day unmatched VietQR deposit health totals; confidential envelopes are excluded and nothing is sent.`
+        : `Tổng hợp tốc độ ký (${windowDays} ngày) và tình trạng cọc VietQR chưa khớp (${horizonDays} ngày); loại trừ hồ sơ mật và không tự gửi.`,
     };
   }
 
@@ -400,11 +438,16 @@ export function validateSignVyOpsDispatchPlanOutput(
     kind: 'ok',
     plan: {
       kind: output.kind,
-      windowDays: output.kind === 'stuck_signers_and_installments_pack' ? (output.windowDays ?? 30) : 30,
+      windowDays:
+        output.kind === 'stuck_signers_and_installments_pack' ||
+        output.kind === 'bulk_velocity_and_deposit_health_pack'
+          ? (output.windowDays ?? 30)
+          : 30,
       horizonDays:
         output.kind === 'renewal_and_expiry_pack' ||
         output.kind === 'stuck_signers_and_installments_pack' ||
-        output.kind === 'obligations_and_milestones_pack'
+        output.kind === 'obligations_and_milestones_pack' ||
+        output.kind === 'bulk_velocity_and_deposit_health_pack'
           ? (output.horizonDays ?? 30)
           : 30,
       rationale,
@@ -485,11 +528,15 @@ export async function planSignVyOpsDispatch(
     if (checked.kind === 'ok') {
       const expectedKind = signals.matchedTopics[0]!;
       const expectedWindow: 30 | 90 =
-        expectedKind === 'stuck_signers_and_installments_pack' ? (signals.windowDays ?? 30) : 30;
+        expectedKind === 'stuck_signers_and_installments_pack' ||
+        expectedKind === 'bulk_velocity_and_deposit_health_pack'
+          ? (signals.windowDays ?? 30)
+          : 30;
       const expectedHorizon =
         expectedKind === 'renewal_and_expiry_pack' ||
         expectedKind === 'stuck_signers_and_installments_pack' ||
-        expectedKind === 'obligations_and_milestones_pack'
+        expectedKind === 'obligations_and_milestones_pack' ||
+        expectedKind === 'bulk_velocity_and_deposit_health_pack'
           ? (signals.horizonDays ?? 30)
           : 30;
       if (
