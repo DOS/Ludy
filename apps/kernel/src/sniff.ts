@@ -38,17 +38,26 @@ function looksLikeCsv(bytes: Uint8Array): boolean {
 // A name that says CSV; with the type text/csv it is what an attachment or an archive entry needs to be filed.
 export const isCsvName = (name: string): boolean => /\.csv$/i.test(name.trim());
 
-const MARKUP_SNIFF_BYTES = 16_384;
 const HTML_OR_SVG_ROOT = /^<!doctype\s+(?:html|svg)(?=[\s/>]|$)|^<(?:[a-z_][a-z0-9_.-]*:)?(?:html|svg|script)(?=[\s/>]|$)/i;
+const UTF8_LOSSY = new TextDecoder('utf-8', { fatal: false });
 
-// Skips leading whitespace, XML comments and processing instructions in a capped window, and reports whether the
-// root markup token is HTML, XHTML, SVG or a script tag (#14157). Bounded linear scan, no catastrophic backtracking.
+// Skips leading whitespace, XML comments (including HTML5 abrupt <!--> / <!--->) and processing instructions in a
+// capped window (CSV_WINDOW), and reports whether the root markup token is HTML, XHTML, SVG or a script tag (#14157).
+// Bounded linear scan, no catastrophic backtracking.
 function isHtmlOrSvgMarkup(bytes: Uint8Array, start: number): boolean {
-  const end = Math.min(bytes.length, start + MARKUP_SNIFF_BYTES);
-  const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(start, end));
+  const end = Math.min(bytes.length, start + CSV_WINDOW);
+  const text = UTF8_LOSSY.decode(bytes.subarray(start, end));
   let i = 0;
   while (i < text.length) {
     while (i < text.length && ' \t\n\r\f\ufeff'.includes(text[i] ?? '')) i += 1;
+    if (text.startsWith('<!-->', i)) {
+      i += 5;
+      continue;
+    }
+    if (text.startsWith('<!--->', i)) {
+      i += 6;
+      continue;
+    }
     if (text.startsWith('<!--', i)) {
       const close = text.indexOf('-->', i + 4);
       if (close < 0) return false;

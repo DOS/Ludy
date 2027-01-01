@@ -722,7 +722,16 @@ suite('bulk intake of a ZIP archive on PostgreSQL (issue #314)', () => {
     // being dropped as a side image.
     expect(emailBatch?.entries?.find((e) => e.name === 'photos.zip/receipt-inner.jpg')).toMatchObject({ outcome: 'rejected', reason: 'email_limit' });
 
-    // 5. Same nested structure in a non-email upload keeps photos.zip/receipt-inner.jpg while dropping side HTML/images.
+    // 5. Same nested structure plus a mixed non-portal inner ZIP (XML + receipt photo) in a non-email upload keeps
+    // both photos.zip/receipt-inner.jpg and mixed-folder.zip/receipt-mixed.jpg while dropping portal side HTML/images.
+    const mixedUploadEntries = [
+      ...innerEntries,
+      makeEntry('mixed-folder.zip/hd-mixed-inner.xml', new TextEncoder().encode(invoiceXml(141700))),
+      makeEntry('mixed-folder.zip/receipt-mixed.jpg', Uint8Array.from([...jpg, 98])),
+    ];
+    const mixedUploadExtract: ExtractClient = {
+      extract: async () => ({ ok: true, kind: 'zip', archive: { entries: mixedUploadEntries } }),
+    } as unknown as ExtractClient;
     const uploadOuterBytes = new Uint8Array(Buffer.from(`PK\u0005\u0006 upload portal zip test ${Date.now()}`));
     const uploadOuterSha = sha256Hex(uploadOuterBytes);
     const uploadOuterKey = fileKey(orgA, uploadOuterSha);
@@ -733,9 +742,11 @@ suite('bulk intake of a ZIP archive on PostgreSQL (issue #314)', () => {
       { actor: asUser(owner), orgId: orgA },
     );
     const uploadSource = await archiveSource(workerRuntime, orgA, uploadOuterId);
-    const uploadOpened = await expandArchive({ runtime: workerRuntime, store, extract: stubExtract }, orgA, uploadSource!);
-    expect(uploadOpened.fileIds).toHaveLength(MAX_EMAIL_ARCHIVE_DOCUMENTS + 1);
+    const uploadOpened = await expandArchive({ runtime: workerRuntime, store, extract: mixedUploadExtract }, orgA, uploadSource!);
+    expect(uploadOpened.fileIds).toHaveLength(MAX_EMAIL_ARCHIVE_DOCUMENTS + 3);
     const [uploadBatch] = await batch([uploadOuterId]);
     expect(uploadBatch?.entries?.find((e) => e.name === 'photos.zip/receipt-inner.jpg')).toMatchObject({ outcome: 'stored', reason: null });
+    expect(uploadBatch?.entries?.find((e) => e.name === 'mixed-folder.zip/hd-mixed-inner.xml')).toMatchObject({ outcome: 'stored', reason: null });
+    expect(uploadBatch?.entries?.find((e) => e.name === 'mixed-folder.zip/receipt-mixed.jpg')).toMatchObject({ outcome: 'stored', reason: null });
   });
 });

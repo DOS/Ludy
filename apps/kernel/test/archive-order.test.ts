@@ -43,15 +43,23 @@ describe('archive entry names', () => {
 });
 
 describe('portalZipScope', () => {
-  it('scopes entries inside nested ZIPs and standalone portal invoice ZIPs, leaving ordinary bulk ZIPs null (#14157)', () => {
+  it('scopes only tax-portal invoice ZIPs by innermost segment, leaving non-portal and mixed archives null (#14157)', () => {
     expect(portalZipScope('thang-10.zip', 'hd-0101234564-C26TAB-9101.zip/invoice.xml')).toBe('hd-0101234564-c26tab-9101.zip');
-    expect(portalZipScope('thang-10.zip', 'thang-10/HD-1.ZIP/img/logo.png')).toBe('thang-10/hd-1.zip');
-    expect(portalZipScope('thang-10.zip', 'photos.zip\\receipt-1.jpg')).toBe('photos.zip');
+    expect(portalZipScope('thang-10.zip', './hd-0101234564-C26TAB-9101.zip/img/logo.png')).toBe('hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('thang-10.zip', 'thang-10\\HD-0101234564-C26TAB-9101.ZIP\\invoice.html')).toBe('thang-10/hd-0101234564-c26tab-9101.zip');
+    // Two inner ZIPs under an outer .zip segment never share a scope.
+    expect(portalZipScope('outer.zip', 'thang-10.zip/hd-0101234564-C26TAB-9101.zip/logo.png')).toBe('thang-10.zip/hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('outer.zip', 'thang-10.zip/photos.zip/receipt.jpg')).toBeNull();
+    // Non-portal inner ZIPs (mixed bulk folders) stay null so real receipt photos are never dropped.
+    expect(portalZipScope('thang-10.zip', 'batch-thang-10.zip/hd-1.xml')).toBeNull();
+    expect(portalZipScope('thang-10.zip', 'HD-1.ZIP/img/logo.png')).toBeNull();
+    expect(portalZipScope('thang-10.zip', 'photos.zip\\receipt-1.jpg')).toBeNull();
     expect(portalZipScope('hd-0101234564-C26TAB-9101.zip', 'invoice.xml')).toBe('');
     expect(portalZipScope('hd-0101234564-001-C26TAB-9101.zip', 'img/logo.png')).toBe('');
     expect(portalZipScope('hd-001099012345-K26TBB-78.zip', 'invoice.html')).toBe('');
     expect(portalZipScope('thang-10.zip', 'thang-10/hd-001.xml')).toBeNull();
     expect(portalZipScope('anh-hoa-don.zip', 'receipt-1.jpg')).toBeNull();
     expect(portalZipScope('hd-not-a-portal-zip.zip', 'receipt-1.png')).toBeNull();
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/nested.zip/receipt.jpg')).toBeNull();
   });
 });

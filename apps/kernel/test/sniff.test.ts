@@ -46,6 +46,8 @@ describe('upload type detection', () => {
     expect(sniffType(new Uint8Array([0xef, 0xbb, 0xbf, ...text('<?xml version="1.0"?><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"/>')]))).toBeNull();
     expect(sniffType(text('<?xml version="1.0" encoding="UTF-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>'))).toBeNull();
     expect(sniffType(text('<!-- comment -->\n<!DOCTYPE html>\n<html></html>'))).toBeNull();
+    expect(sniffType(text('<!--><html></html>'))).toBeNull();
+    expect(sniffType(text('<!---><html></html>'))).toBeNull();
     expect(sniffType(text('<svg xmlns="http://www.w3.org/2000/svg"><text>x</text></svg>'))).toBeNull();
     expect(sniffType(text('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>'))).toBeNull();
     expect(sniffType(text('<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg/>'))).toBeNull();

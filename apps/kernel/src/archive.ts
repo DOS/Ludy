@@ -94,16 +94,20 @@ type DecodedEntry = { content: Uint8Array; contentType: string } | { reason: Arc
 const SIDE_IMAGE_TYPES: ReadonlySet<string> = new Set(['image/jpeg', 'image/png', 'image/webp']);
 // Matches the filename portal-sync.ts assigns to downloaded tax-portal invoice ZIPs:
 // hd-<sellerTaxCode>-<series>-<number>.zip (no migration needed).
-const PORTAL_INVOICE_ZIP_NAME = /^hd-(?:\d{10}(?:-\d{3})?|\d{12})-[A-Za-z0-9]{1,20}-\d{1,20}\.zip$/i;
+const PORTAL_INVOICE_ZIP_NAME = /^hd-(?:\d{10}(?:-\d{3})?|\d{12})-[A-Za-z0-9_-]{1,20}-\d{1,20}\.zip$/i;
 
-// The inner ZIP path (lowercased, without trailing "/"), or "" when the archive itself is a tax-portal invoice ZIP.
-// Returns null for ordinary flat bulk archives so legitimate photo batches and mixed folders keep every image (#14157).
+// The innermost tax-portal invoice ZIP path (lowercased, without trailing "/"), or "" when the archive itself is a
+// tax-portal invoice ZIP. Returns null for ordinary bulk archives and non-portal inner ZIPs so legitimate photo
+// batches and mixed folders keep every image (#14157).
 export function portalZipScope(archiveFilename: string, entryPath: string): string | null {
-  const normalized = entryPath.replace(/\\/g, '/');
-  const match = /^(.+?\.zip)\//i.exec(normalized);
-  if (match?.[1]) return match[1].toLowerCase();
-  if (PORTAL_INVOICE_ZIP_NAME.test(archiveFilename.trim())) return '';
-  return null;
+  const normalized = entryPath.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  const segments = normalized.split('/');
+  for (let i = segments.length - 2; i >= 0; i -= 1) {
+    const segment = segments[i] ?? '';
+    if (!/\.zip$/i.test(segment)) continue;
+    return PORTAL_INVOICE_ZIP_NAME.test(segment) ? segments.slice(0, i + 1).join('/').toLowerCase() : null;
+  }
+  return PORTAL_INVOICE_ZIP_NAME.test(archiveFilename.trim()) ? '' : null;
 }
 
 // An entry's bytes and type when it is a document Ludy files, or why it is not. The sandbox's answer is untrusted, so
@@ -155,6 +159,7 @@ export async function expandArchive(deps: ArchiveDeps, orgId: string, source: Ar
   for (const scope of scopeByIndex) {
     if (scope !== null) scopeCounts.set(scope, (scopeCounts.get(scope) ?? 0) + 1);
   }
+  const isEmail = source.source === 'email';
   const predecoded = new Map<number, DecodedEntry>();
   const xmlScopes = new Set<string>();
   const decodeOnce = (entry: ArchiveEntry, index: number): DecodedEntry => {
@@ -168,7 +173,8 @@ export async function expandArchive(deps: ArchiveDeps, orgId: string, source: Ar
     listed.forEach((entry, index) => {
       const scope = scopeByIndex[index] ?? null;
       if (scope === null || (scopeCounts.get(scope) ?? 0) <= 1 || xmlScopes.has(scope)) return;
-      const document = decodeOnce(entry, index);
+      // Non-email archives stay lazy (no decoded byte buffers cached across entries); email archives reuse them below.
+      const document = isEmail ? decodeOnce(entry, index) : entryDocument(entry);
       if (!('reason' in document) && document.contentType === 'application/xml') xmlScopes.add(scope);
     });
   }
@@ -182,7 +188,7 @@ export async function expandArchive(deps: ArchiveDeps, orgId: string, source: Ar
   // listed as rejected and never stored. kernel.file.archive.record holds the same limit. Its entries are decoded once,
   // here, and the loop below reuses them; any other archive decodes each entry as it stores it.
   const overLimit = new Set<number>();
-  if (source.source === 'email') {
+  if (isEmail) {
     let documents = 0;
     listed.forEach((entry, index) => {
       const document = decodeOnce(entry, index);
