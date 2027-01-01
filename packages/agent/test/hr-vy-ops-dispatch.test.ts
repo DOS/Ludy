@@ -970,6 +970,23 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'Quyết toán TNCN, hạn nộp trong quý 1 năm 2027',
       }),
     ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    // Relative tax year wins over non-deadline filing month, and bare explicit year wins over Q1 clause.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN năm ngoái, nộp tháng 3/2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN 2024, nộp bổ sung quý 1 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
     // Deadline phrases and relative "this month" must not hijack tax year in filing season.
     for (const promptText of [
       'Quyết toán thuế TNCN, hạn nộp tháng 3/2027',

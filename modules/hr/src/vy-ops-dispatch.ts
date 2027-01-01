@@ -1884,7 +1884,7 @@ async function buildPitAnnualReconcilePack(
       SELECT
         month,
         pg_catalog.count(DISTINCT employee_id) FILTER (WHERE pit <> 0)::int AS emp_count,
-        pg_catalog.coalesce(pg_catalog.sum(pit), 0)::text AS emp_pit
+        COALESCE(pg_catalog.sum(pit), 0)::text AS emp_pit
       FROM emp_lines
       WHERE month >= ${fromMonth}
       GROUP BY month
@@ -1893,7 +1893,7 @@ async function buildPitAnnualReconcilePack(
       SELECT
         month,
         pg_catalog.count(DISTINCT contractor_id) FILTER (WHERE pit_amount <> 0)::int AS con_count,
-        pg_catalog.coalesce(pg_catalog.sum(pit_amount), 0)::text AS con_pit
+        COALESCE(pg_catalog.sum(pit_amount), 0)::text AS con_pit
       FROM con_payouts
       WHERE month >= ${fromMonth}
       GROUP BY month
@@ -1908,11 +1908,11 @@ async function buildPitAnnualReconcilePack(
     cur_month_rows AS (
       SELECT
         cm.month,
-        pg_catalog.coalesce(fr.frozen_run_count, 0)::int AS frozen_run_count,
-        pg_catalog.coalesce(em.emp_count, 0)::int AS emp_count,
-        pg_catalog.coalesce(cn.con_count, 0)::int AS con_count,
-        pg_catalog.coalesce(em.emp_pit, '0') AS emp_pit,
-        pg_catalog.coalesce(cn.con_pit, '0') AS con_pit
+        COALESCE(fr.frozen_run_count, 0)::int AS frozen_run_count,
+        COALESCE(em.emp_count, 0)::int AS emp_count,
+        COALESCE(cn.con_count, 0)::int AS con_count,
+        COALESCE(em.emp_pit, '0') AS emp_pit,
+        COALESCE(cn.con_pit, '0') AS con_pit
       FROM cur_months cm
       LEFT JOIN frozen_runs fr ON fr.month = cm.month
       LEFT JOIN emp_cur_month em ON em.month = cm.month
@@ -1922,8 +1922,8 @@ async function buildPitAnnualReconcilePack(
       SELECT
         (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM emp_lines WHERE month >= ${fromMonth} AND pit <> 0) AS annual_emp_count,
         (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM con_payouts WHERE month >= ${fromMonth} AND pit_amount <> 0) AS annual_con_count,
-        (SELECT pg_catalog.coalesce(pg_catalog.sum(pit), 0)::text FROM emp_lines WHERE month >= ${fromMonth}) AS annual_emp_pit,
-        (SELECT pg_catalog.coalesce(pg_catalog.sum(pit_amount), 0)::text FROM con_payouts WHERE month >= ${fromMonth}) AS annual_con_pit,
+        (SELECT COALESCE(pg_catalog.sum(pit), 0)::text FROM emp_lines WHERE month >= ${fromMonth}) AS annual_emp_pit,
+        (SELECT COALESCE(pg_catalog.sum(pit_amount), 0)::text FROM con_payouts WHERE month >= ${fromMonth}) AS annual_con_pit,
         (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM emp_lines WHERE month < ${fromMonth} AND pit <> 0) AS prior_emp_count,
         (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM con_payouts WHERE month < ${fromMonth} AND pit_amount <> 0) AS prior_con_count
     ),
@@ -1946,11 +1946,11 @@ async function buildPitAnnualReconcilePack(
     ),
     prior_safety AS (
       SELECT
-        pg_catalog.coalesce(
+        COALESCE(
           pg_catalog.bool_or(
-            pg_catalog.coalesce(pe.emp_count, 0) = 1
-            OR pg_catalog.coalesce(pc.con_count, 0) = 1
-            OR pg_catalog.coalesce(pe.emp_count, 0) + pg_catalog.coalesce(pc.con_count, 0) = 1
+            COALESCE(pe.emp_count, 0) = 1
+            OR COALESCE(pc.con_count, 0) = 1
+            OR COALESCE(pe.emp_count, 0) + COALESCE(pc.con_count, 0) = 1
           ),
           false
         ) AS has_solo_prior_month
@@ -1966,7 +1966,7 @@ async function buildPitAnnualReconcilePack(
       ac.prior_emp_count,
       ac.prior_con_count,
       ps.has_solo_prior_month,
-      pg_catalog.coalesce(
+      COALESCE(
         (
           SELECT pg_catalog.jsonb_agg(
             pg_catalog.jsonb_build_object(

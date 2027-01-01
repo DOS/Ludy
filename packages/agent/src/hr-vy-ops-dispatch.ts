@@ -398,6 +398,15 @@ function extractTaxYearMonth(normalizedText: string, todayIso: string): string |
   if (labelledYear) {
     return `${labelledYear[1]}-12`;
   }
+  // Keep relative tax-year words ahead of month-year/ISO dates so "nam ngoai, nop thang 3/2027"
+  // does not let a filing month override the stated tax year.
+  if (/(?:\bnam\s+ngoai\b|\bnam\s+truoc\b|\blast\s+year\b|\bprevious\s+year\b)/.test(withoutQ1)) {
+    const prev = curYear - 1;
+    if (prev >= 2020 && prev <= 2099) return `${prev}-12`;
+  }
+  if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(withoutQ1)) {
+    if (curYear >= 2020 && curYear <= 2099) return `${curYear}-12`;
+  }
   const isoMonth = withoutQ1.match(/\b(20[2-9]\d)-(?:0[1-9]|1[0-2])(?!\d)/);
   if (isoMonth) {
     return `${isoMonth[1]}-12`;
@@ -406,20 +415,13 @@ function extractTaxYearMonth(normalizedText: string, todayIso: string): string |
   if (monthYear) {
     return `${monthYear[1]}-12`;
   }
-  if (q1Year) {
-    const filingYear = Number(q1Year[1]);
-    if (filingYear - 1 >= 2020 && filingYear - 1 <= 2099) return `${filingYear - 1}-12`;
-  }
-  if (/(?:\bnam\s+ngoai\b|\bnam\s+truoc\b|\blast\s+year\b|\bprevious\s+year\b)/.test(withoutQ1)) {
-    const prev = curYear - 1;
-    if (prev >= 2020 && prev <= 2099) return `${prev}-12`;
-  }
-  if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(withoutQ1)) {
-    if (curYear >= 2020 && curYear <= 2099) return `${curYear}-12`;
-  }
   const bareYear = withoutQ1.match(/(?<![/\d-])(20[2-9]\d)(?![-\d/])/);
   if (bareYear) {
     return `${bareYear[1]}-12`;
+  }
+  if (q1Year) {
+    const filingYear = Number(q1Year[1]);
+    if (filingYear - 1 >= 2020 && filingYear - 1 <= 2099) return `${filingYear - 1}-12`;
   }
   return null;
 }
