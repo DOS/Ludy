@@ -143,6 +143,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useParams: () => ({ slug: 'acme' }),
   useSearch: () => ({}),
+  useNavigate: () => () => Promise.resolve(),
   useLocation: () => ({ searchStr: '', hash: '' }),
   Link: ({ to, children, ...rest }: { to: string; children: unknown; [k: string]: unknown }) => (
     <a href={to} {...(rest as Record<string, unknown>)}>

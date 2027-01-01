@@ -3,7 +3,7 @@
 // Works 100% with AI off; with AI on, Ly surfaces an inline domain priority & missing-evidence brief via CoworkerAttribution
 // (zero conversational chat drawer or "Ask Ly" buttons per #1210 / DESIGN.md 1.1). Humans confirm mark-done actions.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -43,6 +43,7 @@ import {
 } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { keepEntity } from '../lib/legal-entity-choice.ts';
 import { decodeBase64ToBlob } from '../lib/month-end-hub.ts';
 import {
   buildGlobalMilestonesCsv,
@@ -58,6 +59,8 @@ import {
   filterTaxCalendarItems,
   formatTaxCalendarPeriod,
   isMarkableTaxObligation,
+  parseTaxCalendarPeriodYear,
+  parseTaxCalendarSearch,
   readinessBadgeVariant,
   resolveObligationDeepLink,
   sortTaxCalendarItems,
@@ -404,23 +407,80 @@ export function TaxCalendarPage() {
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
+  const rawSearch = useSearch({ strict: false }) as Record<string, unknown>;
+  const search = parseTaxCalendarSearch(rawSearch);
+  const navigate = useNavigate();
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
-  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
-  const bookCurrency = (org.data?.slug === slug && org.data.baseCurrency) || 'VND';
+  const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const bookCurrency = (orgMatchesSlug && org.data?.baseCurrency) || 'VND';
+
+  // Resolve URL ?legalEntityId= strictly against visible entities in this org; ignore unknown/unauthorized IDs silently (#14316).
+  const matchedSearchEntity = search.legalEntityId
+    ? entity.entities?.find((e) => e.id.toLowerCase() === search.legalEntityId)
+    : undefined;
+  const activeEntityId = matchedSearchEntity ? matchedSearchEntity.id : entity.legalEntityId;
+
   const booksEffective = useQuery({
     ...orpc.booksRegime.effective.queryOptions({
-      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+      input: activeEntityId ? { legalEntityId: activeEntityId } : {},
     }),
     enabled: isGlobalOrg && entity.ready,
   });
 
   const today = useMemo(() => vietnamToday(), []);
-  const yearOptions = useMemo(() => buildTaxCalendarYearOptions(today), [today]);
-  const [horizon, setHorizon] = useState<TaxCalendarHorizon>('90d');
-  const [year, setYear] = useState<number>(() => yearOptions[1] ?? 2026);
+  const defaultYearOptions = useMemo(() => buildTaxCalendarYearOptions(today), [today]);
+  const urlPeriodYear = useMemo(() => parseTaxCalendarPeriodYear(search.period), [search.period]);
+  const [horizon, setHorizon] = useState<TaxCalendarHorizon>(() => (urlPeriodYear !== null ? 'year' : '90d'));
+  const [year, setYear] = useState<number>(() => urlPeriodYear ?? (defaultYearOptions[1] ?? 2026));
   const [fctCadence, setFctCadence] = useState<FctCadence>('per_occurrence');
   const [filter, setFilter] = useState<TaxCalendarFilter>('all');
+
+  // Sync horizon and year synchronously when ?period= changes across SPA navigations (#14316).
+  // Distinguish local clearPeriodSearch() (e.g. changing year dropdown) from external navigation to bare route.
+  const [seenSearchPeriod, setSeenSearchPeriod] = useState<string | undefined>(search.period);
+  const [localPeriodCleared, setLocalPeriodCleared] = useState(false);
+  if (seenSearchPeriod !== search.period) {
+    setSeenSearchPeriod(search.period);
+    if (urlPeriodYear !== null) {
+      setLocalPeriodCleared(false);
+      setHorizon('year');
+      setYear(urlPeriodYear);
+    } else if (localPeriodCleared) {
+      setLocalPeriodCleared(false);
+    } else {
+      setHorizon('90d');
+      setYear(defaultYearOptions[1] ?? 2026);
+    }
+  }
+
+  const yearOptions = useMemo(() => {
+    if (defaultYearOptions.includes(year)) return defaultYearOptions;
+    return [...defaultYearOptions, year].sort((a, b) => a - b);
+  }, [defaultYearOptions, year]);
+
+  const pendingEntity = !entity.ready && search.legalEntityId ? { legalEntityId: search.legalEntityId } : {};
+  const clearPeriodSearch = () => {
+    if (!search.period) return;
+    setLocalPeriodCleared(true);
+    void navigate({
+      to: '/$slug/accounting/tax-calendar',
+      params: { slug },
+      search: pendingEntity,
+      replace: true,
+    });
+  };
+  useEffect(() => {
+    if (!entity.ready || !search.legalEntityId || !orgMatchesSlug) return;
+    if (matchedSearchEntity) keepEntity(slug, matchedSearchEntity.id);
+    void navigate({
+      to: '/$slug/accounting/tax-calendar',
+      params: { slug },
+      search: search.period ? { period: search.period } : {},
+      replace: true,
+    });
+  }, [entity.ready, search.legalEntityId, orgMatchesSlug, matchedSearchEntity, slug, navigate, search.period]);
 
   const [downloadingReceiptId, setDownloadingReceiptId] = useState<string | null>(null);
   const [receiptDownloadErr, setReceiptDownloadErr] = useState<string | null>(null);
@@ -441,9 +501,9 @@ export function TaxCalendarPage() {
       horizon,
       ...(horizon === 'year' ? { year } : {}),
       fctCadence,
-      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
     }),
-    [horizon, year, fctCadence, entity.legalEntityId],
+    [horizon, year, fctCadence, activeEntityId],
   );
 
   const hubQuery = useQuery({
@@ -498,7 +558,7 @@ export function TaxCalendarPage() {
     setMarkNotice(null);
     setReceiptDownloadErr(null);
     resetMarkDoneRef.current();
-  }, [entity.legalEntityId, horizon, year, fctCadence]);
+  }, [activeEntityId, horizon, year, fctCadence]);
 
   useEffect(() => {
     if (markNotice && markNoticeRef.current) {
@@ -703,7 +763,10 @@ export function TaxCalendarPage() {
                 variant={horizon === '90d' ? 'default' : 'outline'}
                 aria-pressed={horizon === '90d'}
                 className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={() => setHorizon('90d')}
+                onClick={() => {
+                  setHorizon('90d');
+                  clearPeriodSearch();
+                }}
                 data-testid="tax-calendar-horizon-90d"
               >
                 {t('controls.horizon90d')}
@@ -730,7 +793,10 @@ export function TaxCalendarPage() {
               <NativeSelect
                 id={yearSelectId}
                 value={String(year)}
-                onChange={(e) => setYear(Number(e.target.value))}
+                onChange={(e) => {
+                  setYear(Number(e.target.value));
+                  clearPeriodSearch();
+                }}
                 className="min-h-11 pointer-coarse:min-h-11"
                 data-testid="tax-calendar-year-select"
               >

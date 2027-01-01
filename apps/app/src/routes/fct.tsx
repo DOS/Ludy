@@ -3,7 +3,7 @@
 // Works 100% with AI off; with AI on, Ly suggests Circular 103 categories & NET/GROSS mode in-screen via the AI budget
 // meter (never conversational, never writes directly to DB or ledger). Human accountants confirm drafts and R3 postings.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { money } from '@ludy/l10n-vn';
@@ -58,8 +58,11 @@ import {
   FCT_RATE_SPECS,
   FCT_TABS,
   defaultFctPeriod,
+  fctSearch,
   formatFctPeriodKey,
   formatPercentRate,
+  parseFctPeriodKey,
+  parseFctSearch,
   previewFctCalculation,
   type FctTab,
 } from '../lib/fct.ts';
@@ -78,7 +81,7 @@ import {
 } from '../lib/fct-workpaper-csv.ts';
 import { sanitizeDownloadFilename } from '../lib/save-file.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
-import { exportQuery } from '../lib/legal-entity-choice.ts';
+import { exportQuery, keepEntity } from '../lib/legal-entity-choice.ts';
 import {
   computeFileSha256Hex,
   decodeBase64ToBlob,
@@ -122,11 +125,20 @@ export function FctPage() {
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
+  const rawSearch = useSearch({ strict: false }) as Record<string, unknown>;
+  const search = parseFctSearch(rawSearch);
+  const navigate = useNavigate();
   const entity = useChosenEntity();
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   // Fail-closed tenant isolation: never query, render, mutate, or export another org's FCT data across slug switches (#12880).
   const orgMatchesSlug = Boolean(slug) && orgQuery.data?.slug === slug;
   const orgLoadError = !orgMatchesSlug && Boolean(slug) && orgQuery.isError ? orgQuery.error : null;
+
+  // Resolve URL ?legalEntityId= strictly against visible entities in this org; ignore unknown/unauthorized IDs silently (#14316).
+  const matchedSearchEntity = search.legalEntityId
+    ? entity.entities?.find((e) => e.id.toLowerCase() === search.legalEntityId)
+    : undefined;
+  const activeEntityId = matchedSearchEntity ? matchedSearchEntity.id : entity.legalEntityId;
 
   const searchInputId = useId();
   const sortSelectId = useId();
@@ -134,31 +146,96 @@ export function FctPage() {
 
   const today = useMemo(() => vietnamToday(), []);
   const initial = useMemo(() => defaultFctPeriod(today), [today]);
-  const [periodKind, setPeriodKind] = useState<'month' | 'quarter'>(initial.kind);
-  const [year, setYear] = useState<number>(initial.year);
-  const [month, setMonth] = useState<number>(initial.month);
-  const [quarter, setQuarter] = useState<1 | 2 | 3 | 4>(initial.quarter);
+  const defaultPeriodKey = useMemo(
+    () => formatFctPeriodKey(initial.kind, initial.year, initial.month, initial.quarter),
+    [initial],
+  );
+  const urlPeriod = useMemo(() => parseFctPeriodKey(search.period), [search.period]);
+  const effectiveInitial = urlPeriod ?? initial;
+  const [periodKind, setPeriodKind] = useState<'month' | 'quarter'>(effectiveInitial.kind);
+  const [year, setYear] = useState<number>(effectiveInitial.year);
+  const [month, setMonth] = useState<number>(effectiveInitial.month);
+  const [quarter, setQuarter] = useState<1 | 2 | 3 | 4>(effectiveInitial.quarter);
   const [activeTab, setActiveTab] = useUrlTab(FCT_TABS, 'assessments');
+  const [seenSearchTab, setSeenSearchTab] = useState<FctTab | undefined>(search.tab);
+  const [localTabOverride, setLocalTabOverride] = useState<FctTab | null>(null);
+  if (seenSearchTab !== search.tab) {
+    setSeenSearchTab(search.tab);
+    setLocalTabOverride(null);
+  }
+
+  // Sync period state synchronously when ?period= changes (including clearing to default on Back/sidebar nav) (#14316).
+  const [seenSearchPeriod, setSeenSearchPeriod] = useState<string | undefined>(search.period);
+  if (seenSearchPeriod !== search.period) {
+    setSeenSearchPeriod(search.period);
+    const next = urlPeriod ?? initial;
+    setPeriodKind(next.kind);
+    setYear(next.year);
+    setMonth(next.month);
+    setQuarter(next.quarter);
+  }
 
   const period = useMemo(
     () => formatFctPeriodKey(periodKind, year, month, quarter),
     [periodKind, year, month, quarter],
   );
-  const activeScopeKey = `${slug ?? ''}|${period}|${entity.legalEntityId ?? ''}`;
+  const pendingEntity = !entity.ready && search.legalEntityId ? { legalEntityId: search.legalEntityId } : {};
+  const preservedTab: FctTab = localTabOverride ?? (activeTab !== 'assessments' ? activeTab : (search.tab ?? 'assessments'));
+  const handleTabChange = (next: FctTab) => {
+    setLocalTabOverride(next);
+    setActiveTab(next);
+    void navigate({
+      to: '/$slug/accounting/fct',
+      params: { slug },
+      search: { ...fctSearch(period, defaultPeriodKey, next), ...pendingEntity },
+      replace: true,
+    });
+  };
+  const applyPeriod = (
+    nextKind: 'month' | 'quarter',
+    nextYear: number,
+    nextMonth: number,
+    nextQuarter: 1 | 2 | 3 | 4,
+  ) => {
+    setPeriodKind(nextKind);
+    setYear(nextYear);
+    setMonth(nextMonth);
+    setQuarter(nextQuarter);
+    const nextKey = formatFctPeriodKey(nextKind, nextYear, nextMonth, nextQuarter);
+    void navigate({
+      to: '/$slug/accounting/fct',
+      params: { slug },
+      search: { ...fctSearch(nextKey, defaultPeriodKey, preservedTab), ...pendingEntity },
+      replace: true,
+    });
+  };
+  useEffect(() => {
+    if (!entity.ready || !search.legalEntityId || !orgMatchesSlug) return;
+    if (matchedSearchEntity) keepEntity(slug, matchedSearchEntity.id);
+    void navigate({
+      to: '/$slug/accounting/fct',
+      params: { slug },
+      search: fctSearch(period, defaultPeriodKey, preservedTab),
+      replace: true,
+    });
+  }, [entity.ready, search.legalEntityId, orgMatchesSlug, matchedSearchEntity, slug, navigate, period, defaultPeriodKey, preservedTab]);
+
+  const activeScopeKey = `${slug ?? ''}|${period}|${activeEntityId ?? ''}`;
   const activeScopeRef = useRef(activeScopeKey);
   activeScopeRef.current = activeScopeKey;
 
   const yearOptions = useMemo(() => {
-    const out: number[] = [];
-    for (let y = initial.year + 1; y >= initial.year - 4; y -= 1) out.push(y);
-    return out;
-  }, [initial.year]);
+    const out = new Set<number>();
+    for (let y = initial.year + 1; y >= initial.year - 4; y -= 1) out.add(y);
+    out.add(year);
+    return [...out].sort((a, b) => b - a);
+  }, [initial.year, year]);
 
   const periodQuery = useQuery({
     ...orpc.financeTax.fctPeriod.queryOptions({
       input: {
         period,
-        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
       },
     }),
     enabled: entity.ready && orgMatchesSlug,
@@ -173,7 +250,7 @@ export function FctPage() {
       input: {
         period,
         language: locale,
-        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
       },
     }),
     enabled: entity.ready && orgMatchesSlug && candidateCount > 0,
@@ -299,7 +376,7 @@ export function FctPage() {
       }
       return client.financeTax.fctUpsert({
         ...(payload.id ? { id: payload.id } : {}),
-        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
         period,
         purchaseDocumentId: payload.purchaseDocumentId ?? null,
         partyId: payload.partyId ?? null,
@@ -334,7 +411,7 @@ export function FctPage() {
       }
       return client.financeTax.fctVoid({
         id: payload.assessmentId,
-        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
         idempotencyKey: crypto.randomUUID(),
       });
     },
@@ -362,7 +439,7 @@ export function FctPage() {
           fct: {
             assessmentId: payload.assessmentId,
             ...(payload.postingDate.length === 10 ? { date: payload.postingDate } : {}),
-            ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+            ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
           },
         },
       });
@@ -381,7 +458,7 @@ export function FctPage() {
   const downloadExport = async (path: string, filename: string) => {
     if (!orgMatchesSlug) throw new Error('org_mismatch');
     const scopeKey = activeScopeRef.current;
-    const response = await apiFetch(`${path}?${exportQuery({ period }, entity.legalEntityId)}`);
+    const response = await apiFetch(`${path}?${exportQuery({ period }, activeEntityId)}`);
     if (scopeKey !== activeScopeRef.current) return;
     const blob = await response.blob();
     if (scopeKey !== activeScopeRef.current) return;
@@ -432,7 +509,7 @@ export function FctPage() {
       }
       if (uploadedPrefill) {
         return client.financeMonthEnd.taxFilingReceipts.record({
-          ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+          ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
           period,
           returnKind: 'fct_01_ntnn',
           fileId: uploadedPrefill.fileId,
@@ -451,7 +528,7 @@ export function FctPage() {
       const stored = uploaded.files[0];
       if (!stored) throw new Error('upload_failed');
       return client.financeMonthEnd.taxFilingReceipts.record({
-        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
         period,
         returnKind: 'fct_01_ntnn',
         fileId: stored.fileId,
@@ -499,7 +576,7 @@ export function FctPage() {
   }, [
     slug,
     period,
-    entity.legalEntityId,
+    activeEntityId,
     resetUpsert,
     resetVoid,
     resetPostProposal,
@@ -904,7 +981,7 @@ export function FctPage() {
             <NativeSelect
               id="fct-period-kind"
               value={periodKind}
-              onChange={(e) => setPeriodKind(e.target.value as 'month' | 'quarter')}
+              onChange={(e) => applyPeriod(e.target.value as 'month' | 'quarter', year, month, quarter)}
               className="min-h-11"
               data-testid="fct-period-kind"
             >
@@ -920,7 +997,7 @@ export function FctPage() {
             <NativeSelect
               id="fct-period-year"
               value={String(year)}
-              onChange={(e) => setYear(Number(e.target.value))}
+              onChange={(e) => applyPeriod(periodKind, Number(e.target.value), month, quarter)}
               className="min-h-11"
               data-testid="fct-period-year"
             >
@@ -940,7 +1017,7 @@ export function FctPage() {
               <NativeSelect
                 id="fct-period-month"
                 value={String(month)}
-                onChange={(e) => setMonth(Number(e.target.value))}
+                onChange={(e) => applyPeriod(periodKind, year, Number(e.target.value), quarter)}
                 className="min-h-11"
                 data-testid="fct-period-month"
               >
@@ -959,7 +1036,7 @@ export function FctPage() {
               <NativeSelect
                 id="fct-period-quarter"
                 value={String(quarter)}
-                onChange={(e) => setQuarter(Number(e.target.value) as 1 | 2 | 3 | 4)}
+                onChange={(e) => applyPeriod(periodKind, year, month, Number(e.target.value) as 1 | 2 | 3 | 4)}
                 className="min-h-11"
                 data-testid="fct-period-quarter"
               >
@@ -1061,7 +1138,7 @@ export function FctPage() {
             />
           </StatStrip>
 
-          <Tabs value={activeTab} onValueChange={(next) => setActiveTab(next as FctTab)} className="space-y-4">
+          <Tabs value={activeTab} onValueChange={(next) => handleTabChange(next as FctTab)} className="space-y-4">
             <TabsList className="w-full justify-start overflow-x-auto">
               <TabsTrigger value="assessments" className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="fct-tab-assessments">
                 {t('tabs.assessments')}
@@ -1785,7 +1862,7 @@ export function FctPage() {
                     <GntReceiptAutoPrefill
                       canFile={canFile}
                       slug={slug}
-                      legalEntityId={entity.legalEntityId}
+                      legalEntityId={activeEntityId}
                       resetKey={`${period}:${manualPickCount}`}
                       parsedResult={gntParsed}
                       onPrefilled={handleFctGntPrefilled}
