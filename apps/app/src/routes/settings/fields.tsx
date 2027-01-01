@@ -114,7 +114,11 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
   const fillAddress = useMutation(
     orpc.org.setAddress.mutationOptions({
       onSuccess: async () => {
-        await queryClient.invalidateQueries({ queryKey: orpc.org.get.key() });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: orpc.org.get.key() }),
+          // Printable voucher sheets embed the default entity's address (#14262).
+          queryClient.invalidateQueries({ queryKey: orpc.vouchers.printPayload.key() }),
+        ]);
       },
     }),
   );
@@ -122,9 +126,13 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
     orpc.org.setTaxCode.mutationOptions({
       onSuccess: async () => {
         setEditing(false);
-        await queryClient.invalidateQueries({ queryKey: orpc.org.get.key() });
-        // The default legal entity has the org's tax code (#1278).
-        await queryClient.invalidateQueries({ queryKey: orpc.legalEntities.list.key() });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: orpc.org.get.key() }),
+          // The default legal entity has the org's tax code (#1278).
+          queryClient.invalidateQueries({ queryKey: orpc.legalEntities.list.key() }),
+          // Printable voucher sheets embed the default entity's tax code (#14262).
+          queryClient.invalidateQueries({ queryKey: orpc.vouchers.printPayload.key() }),
+        ]);
       },
     }),
   );
@@ -545,7 +553,11 @@ export function AddressField({ address, canManage }: { address: string | null; c
     orpc.org.setAddress.mutationOptions({
       onSuccess: async () => {
         setEditing(false);
-        await queryClient.invalidateQueries({ queryKey: orpc.org.get.key() });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: orpc.org.get.key() }),
+          // Printable voucher sheets embed the default entity's address (#14262).
+          queryClient.invalidateQueries({ queryKey: orpc.vouchers.printPayload.key() }),
+        ]);
       },
     }),
   );
@@ -815,6 +827,8 @@ export function OrgLocaleField({
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: orpc.org.get.key() }),
           queryClient.invalidateQueries({ queryKey: orpc.me.get.key() }),
+          // Printable voucher sheets format labels, signatures, and words from the org locale pack (#14262).
+          queryClient.invalidateQueries({ queryKey: orpc.vouchers.printPayload.key() }),
         ]);
       },
     }),

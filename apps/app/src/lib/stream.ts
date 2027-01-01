@@ -197,6 +197,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeCloseIntelligence.closeSummaryDraft'
       )
         return true;
+      // purchase_document and purchase_document_void emit `document` hints keyed by document id (#14262);
+      // scope invalidation to that voucher's printPayload so unrelated cached sheets stay fresh.
+      if (path === 'vouchers.printPayload') return inputId(query) === id;
       const result = detail(query)?.result;
       return path === 'inbox.get' && (result?.documentId === id || result?.voidedDocumentId === id);
     }
