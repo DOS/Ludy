@@ -1218,4 +1218,123 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(built.prompt).not.toContain('35000000');
     expect(built.prompt).toContain('payroll_budget_and_dept_cost_pack');
   });
+
+  it('routes contractors_and_recruiting_pipeline_pack deterministically and guards dual-intent and PII (#14300)', () => {
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra CTV thiếu cam kết 08/CK-TNCN tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'contractors_and_recruiting_pipeline_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát chi trả cộng tác viên chưa thanh toán',
+      }),
+    ).toMatchObject({ kind: 'contractors_and_recruiting_pipeline_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra phụ lục 05-2/BK-QTT-TNCN tháng 2026-10',
+      }),
+    ).toMatchObject({ kind: 'contractors_and_recruiting_pipeline_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra offer sắp hết hạn tháng 2026-10',
+      }),
+    ).toMatchObject({ kind: 'contractors_and_recruiting_pipeline_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check contractor compliance and recruiting SLA bottlenecks for 2026-11',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'contractors_and_recruiting_pipeline_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Review overdue scorecards and expiring offers in hiring pipeline',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'contractors_and_recruiting_pipeline_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check contractor payouts and recruiting pipeline',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'contractors_and_recruiting_pipeline_pack', month: '2026-10' });
+    // May date/month strings must NOT falsely trigger 05-2 contractor routing on unrelated packs.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chốt lương tháng 05-2026',
+      }),
+    ).toMatchObject({ kind: 'payroll_close_readiness_pack', month: '2026-05' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chốt lương tháng 05 2026',
+      }),
+    ).toMatchObject({ kind: 'payroll_close_readiness_pack', month: '2026-05' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Duyệt đơn nghỉ phép ngày 2026-05-20',
+      }),
+    ).toMatchObject({ kind: 'attendance_approval_triage_pack' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu bảng lương ngày 2026-05-25',
+      }).kind,
+    ).toBe('payroll_close_readiness_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hôm nay 2026-05-20 chưa có việc gì',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra CTV tháng 2026-11',
+        explicitMonth: '2026-09',
+      }),
+    ).toMatchObject({ kind: 'contractors_and_recruiting_pipeline_pack', month: '2026-09' });
+    const builtExplicit = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Kiểm tra CTV tháng 2026-11',
+      explicitMonth: '2026-09',
+    });
+    expect(builtExplicit.prompt).toContain('DefaultMonth: 2026-09');
+    expect(builtExplicit.prompt).toContain('ExtractedMonth: 2026-09');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chốt lương và kiểm tra CTV tháng 2026-11',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Quyết toán 05/QTT-TNCN và CTV 08/CK-TNCN năm 2026',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra thử việc và tuyển dụng tháng 2026-11',
+      }).kind,
+    ).toBeNull();
+    const built = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'CTV Private Contractor Name 15000000 VND và ứng viên Private Candidate',
+    });
+    expect(built.prompt).not.toContain('Private Contractor Name');
+    expect(built.prompt).not.toContain('Private Candidate');
+    expect(built.prompt).not.toContain('15000000');
+    expect(built.prompt).toContain('contractors_and_recruiting_pipeline_pack');
+  });
 });

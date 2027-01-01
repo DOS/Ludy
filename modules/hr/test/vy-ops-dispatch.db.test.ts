@@ -1758,7 +1758,8 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     );
     expect(readiness.supportedPacks).toContain('pit_annual_reconcile_pack');
     expect(readiness.supportedPacks).toContain('payroll_budget_and_dept_cost_pack');
-    expect(readiness.supportedPacks).toHaveLength(9);
+    expect(readiness.supportedPacks).toContain('contractors_and_recruiting_pipeline_pack');
+    expect(readiness.supportedPacks).toHaveLength(10);
 
     const taxYear = 2026;
     const month = `${taxYear}-12`;
@@ -3135,7 +3136,8 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       { actor: asUser(owner), orgId: safeOrg },
     );
     expect(readiness.supportedPacks).toContain('payroll_budget_and_dept_cost_pack');
-    expect(readiness.supportedPacks).toHaveLength(9);
+    expect(readiness.supportedPacks).toContain('contractors_and_recruiting_pipeline_pack');
+    expect(readiness.supportedPacks).toHaveLength(10);
 
     const safeRes = await rt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
@@ -4053,6 +4055,318 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     if (bmRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
       expect(bmRes.pack.budgetDepartments).toHaveLength(2);
       expect(bmRes.pack.budgetDepartments.every((d) => d.suppressed)).toBe(true);
+    }
+  });
+
+  it('runs contractors_and_recruiting_pipeline_pack (#10) with strict k-anonymity, complementary suppression, zero PII, RBAC, and global mode (#14300)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-ctv-rec',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const admin = await upsertIdentity(db, {
+      issuer: 'hr-vy-ctv-rec',
+      subject: `admin-${randomUUID()}`,
+      email: `admin-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const member = await upsertIdentity(db, {
+      issuer: 'hr-vy-ctv-rec',
+      subject: `member-${randomUUID()}`,
+      email: `member-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const otherOwner = await upsertIdentity(db, {
+      issuer: 'hr-vy-ctv-rec',
+      subject: `other-${randomUUID()}`,
+      email: `other-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy Pack10 Org');
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(otherOwner), 'Vy Pack10 Other Org');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const otherEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [otherOrgId],
+      )
+    ).rows[0]!.id;
+
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+      [orgId, admin, member],
+    );
+
+    const month = '2026-10';
+    const taxYear = 2026;
+    const contractorName1 = 'CTV Alpha Sample';
+    const contractorName2 = 'CTV Beta Sample';
+    const contractorName3 = 'CTV Gamma Sample';
+    const candidateName1 = 'Candidate Alpha Sample';
+    const candidateNote1 = 'Interview note sample XYZ';
+
+    const c1 = randomUUID();
+    const c2 = randomUUID();
+    const c3 = randomUUID();
+    const cErased = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor
+         (org_id, id, legal_entity_id, display_name, residency_status, has_tax_code, tax_code_sealed, status, ended_on, erased_at, created_by)
+       VALUES
+         ($1, $2, $6, $7, 'resident', true, 'ludy:s1:fake-tax-1', 'active', NULL, NULL, $10),
+         ($1, $3, $6, $8, 'resident', true, 'ludy:s1:fake-tax-2', 'active', NULL, NULL, $10),
+         ($1, $4, $6, $9, 'resident', false, NULL, 'active', NULL, NULL, $10),
+         ($1, $5, $6, 'Erased CTV', 'resident', false, NULL, 'ended', '2010-01-01'::date, pg_catalog.now(), $10)`,
+      [orgId, c1, c2, c3, cErased, entityId, contractorName1, contractorName2, contractorName3, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_commitment
+         (org_id, id, contractor_id, tax_year, commitment_code, signed_on, estimated_annual_income_below_threshold, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, '08/CK-TNCN', '2026-01-10'::date, true, 'active', $5)`,
+      [orgId, randomUUID(), c1, taxYear, owner],
+    );
+
+    // Case 1: 1 solo draft payout (c1: 10M, pit 0) + 2 approved unpaid payouts (c2: 20M/2M, c3: 30M/3M)
+    // -> pending directly suppressed, totalUnpaid complementarily suppressed, approvedUnpaid visible!
+    const pDraft1 = randomUUID();
+    const pApp1 = randomUUID();
+    const pApp2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout
+         (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description, cost_function,
+          gross_amount, pit_rate, pit_amount, net_amount, status, approved_by, approved_at, payment_method, currency, localization_pack, created_by)
+       VALUES
+         ($1, $2, $5, $6, $9, '2026-10-05'::date, 'Alpha Draft', 'admin', 10000000, 0, 0, 10000000, 'draft', NULL, NULL, 'bank', 'VND', 'vn', $10),
+         ($1, $3, $5, $7, $9, '2026-10-06'::date, 'Beta Approved', 'admin', 20000000, 0.1, 2000000, 18000000, 'approved', $10, pg_catalog.now(), 'bank', 'VND', 'vn', $10),
+         ($1, $4, $5, $8, $9, '2026-10-07'::date, 'Gamma Approved', 'admin', 30000000, 0.1, 3000000, 27000000, 'approved', $10, pg_catalog.now(), 'bank', 'VND', 'vn', $10)`,
+      [orgId, pDraft1, pApp1, pApp2, entityId, c1, c2, c3, month, owner],
+    );
+
+    // Seed recruiting pipeline: 1 open role, 1 SLA-overdue screening, 1 overdue scorecard, 1 expiring offer, 1 solo hire (tth suppressed), 1 erased candidate
+    const openingId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_opening (org_id, id, legal_entity_id, title, status, created_by)
+       VALUES ($1, $2, $3, 'Secret Senior Dev Role', 'open', $4)`,
+      [orgId, openingId, entityId, owner],
+    );
+    const candStalled = randomUUID();
+    const candScorecard = randomUUID();
+    const candOffer = randomUUID();
+    const candHired = randomUUID();
+    const candErased = randomUUID();
+    const now = new Date();
+    const tenDaysAgo = new Date(now.getTime() - 10 * 86_400_000);
+    const fortyEightHoursAgo = new Date(now.getTime() - 48 * 3_600_000);
+    const fiftyHoursAgo = new Date(now.getTime() - 50 * 3_600_000);
+    const offerExpiryIso = addDaysIso(new Date(now.getTime() + 7 * 3_600_000).toISOString().slice(0, 10), 2);
+    const empId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES ($1, $2, $3, 'Hired Emp', 'active', $4)`,
+      [orgId, empId, entityId, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate
+         (org_id, id, legal_entity_id, opening_id, source, display_name, email, notes, stage, interview_starts_at, interview_ends_at, hired_employee_id, hired_at, erased_at, created_at, updated_at, created_by)
+       VALUES
+         ($1, $2, $7, $8, 'direct', $9, 'secret1@cand.test', $10, 'screening', NULL, NULL, NULL, NULL, NULL, $11, $11, $15),
+         ($1, $3, $7, $8, 'direct', 'Cand Scorecard', 'secret2@cand.test', NULL, 'interview', $12, $13, NULL, NULL, NULL, $11, $11, $15),
+         ($1, $4, $7, $8, 'direct', 'Cand Offer', 'secret3@cand.test', NULL, 'offer', NULL, NULL, NULL, NULL, NULL, $11, $11, $15),
+         ($1, $5, $7, $8, 'direct', 'Cand Hired', NULL, NULL, 'hired', NULL, NULL, $14, pg_catalog.now(), NULL, $11, pg_catalog.now(), $15),
+         ($1, $6, $7, $8, 'direct', 'Cand Erased', NULL, NULL, 'applied', NULL, NULL, NULL, NULL, pg_catalog.now(), $11, pg_catalog.now(), $15)`,
+      [orgId, candStalled, candScorecard, candOffer, candHired, candErased, entityId, openingId, candidateName1, candidateNote1, tenDaysAgo, fiftyHoursAgo, fortyEightHoursAgo, empId, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer
+         (org_id, id, legal_entity_id, candidate_id, opening_id, job_title, offered_base_wage, start_on, expires_on, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, $5, 'Secret Offer Title', 25000000, '2026-11-01'::date, $6::date, 'sent', $7)`,
+      [orgId, randomUUID(), entityId, candOffer, openingId, offerExpiryIso, owner],
+    );
+
+    const res1 = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'contractors_and_recruiting_pipeline_pack', month, stageTasks: true, language: 'vi' },
+      { actor: asUser(admin), orgId, idempotencyKey: `hr-vy-ctv-c1-${randomUUID().slice(0, 8)}` },
+    );
+    expect(res1.pack.kind).toBe('contractors_and_recruiting_pipeline_pack');
+    expect(res1.autoApproved).toBe(0);
+    expect(res1.autoTerminated).toBe(0);
+    expect(res1.outboundSendsCreated).toBe(0);
+    expect(res1.requiresHumanApproval).toBe(true);
+    expect(res1.stagedTaskIds).toHaveLength(1);
+    const json1 = JSON.stringify(res1);
+    for (const forbidden of [
+      contractorName1,
+      contractorName2,
+      contractorName3,
+      candidateName1,
+      candidateNote1,
+      'Secret Senior Dev Role',
+      'Secret Offer Title',
+      'secret1@cand.test',
+      '10000000',
+      '60000000',
+      '25000000',
+      c1,
+      candStalled,
+      candOffer,
+    ]) {
+      expect(json1).not.toContain(forbidden);
+    }
+
+    // Staged org-visible task must be strictly generic zero-count reminder.
+    const taskRow = (
+      await adminPool.query<{ title: string; description: string }>(
+        `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [orgId, res1.stagedTaskIds[0]],
+      )
+    ).rows[0]!;
+    expect(taskRow.title).not.toMatch(/\d/);
+    expect(taskRow.description).not.toMatch(/\d/);
+
+    if (res1.pack.kind === 'contractors_and_recruiting_pipeline_pack') {
+      expect(res1.pack.contractors.activeContractorsCount).toBe(3);
+      expect(res1.pack.contractors.missingTaxCodeCount).toBe(1);
+      expect(res1.pack.contractors.activeCommitment08Count).toBe(1);
+      expect(res1.pack.contractors.missingCommitment08Count).toBe(2);
+      expect(res1.pack.contractors.missingCommitment08WithUnpaidCount).toBe(2);
+      expect(res1.pack.contractors.erasedContractorsExcludedCount).toBe(1);
+      expect(res1.pack.contractors.qtt052.available).toBe(true);
+      expect(res1.pack.contractors.qtt052.contractorCount).toBe(2);
+      expect(res1.pack.contractors.qtt052.approvedOrPaidPayoutCount).toBe(2);
+      expect(res1.pack.contractors.payouts.pending.suppressed).toBe(true);
+      expect(res1.pack.contractors.payouts.pending.grossAmount).toBeNull();
+      expect(res1.pack.contractors.payouts.pending.pitAmount).toBeNull();
+      expect(res1.pack.contractors.payouts.pending.netAmount).toBeNull();
+      expect(res1.pack.contractors.payouts.approvedUnpaid.suppressed).toBe(false);
+      expect(res1.pack.contractors.payouts.approvedUnpaid.grossAmount).toBe('50000000');
+      expect(res1.pack.contractors.payouts.approvedUnpaid.pitAmount).toBe('5000000');
+      expect(res1.pack.contractors.payouts.approvedUnpaid.netAmount).toBe('45000000');
+      expect(res1.pack.contractors.payouts.totalUnpaid.suppressed).toBe(true);
+      expect(res1.pack.contractors.payouts.totalUnpaid.grossAmount).toBeNull();
+
+      expect(res1.pack.recruiting.openRolesCount).toBe(1);
+      expect(res1.pack.recruiting.slaOverdueStagesCount).toBeGreaterThanOrEqual(1);
+      expect(res1.pack.recruiting.overdueScorecardsCount).toBe(1);
+      expect(res1.pack.recruiting.expiringOffersCount).toBe(1);
+      expect(res1.pack.recruiting.erasedExcludedCount).toBe(1);
+      expect(res1.pack.recruiting.timeToHire.sampleSize).toBe(1);
+      expect(res1.pack.recruiting.timeToHire.suppressed).toBe(true);
+      expect(res1.pack.recruiting.timeToHire.avgDays).toBeNull();
+    }
+
+    // Verify payout statuses remained untouched (zero auto-payout / zero side effects).
+    const statusRows = (
+      await adminPool.query<{ id: string; status: string }>(
+        `SELECT id, status FROM ludy_hr.contractor_payout WHERE org_id = $1 ORDER BY id`,
+        [orgId],
+      )
+    ).rows;
+    expect(statusRows.find((r) => r.id === pDraft1)?.status).toBe('draft');
+    expect(statusRows.find((r) => r.id === pApp1)?.status).toBe('approved');
+    expect(statusRows.find((r) => r.id === pApp2)?.status).toBe('approved');
+
+    // Case 2: 2 draft contractors where ONLY c2 has pit > 0 -> pending & totalUnpaid MUST suppress!
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout
+         (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description, cost_function,
+          gross_amount, pit_rate, pit_amount, net_amount, status, payment_method, currency, localization_pack, created_by)
+       VALUES
+         ($1, $2, $3, $4, $5, '2026-10-08'::date, 'Beta Draft PIT', 'admin', 15000000, 0.1, 1500000, 13500000, 'draft', 'bank', 'VND', 'vn', $6)`,
+      [orgId, randomUUID(), entityId, c2, month, owner],
+    );
+    const res2 = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'contractors_and_recruiting_pipeline_pack', month },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-ctv-c2-${randomUUID().slice(0, 8)}` },
+    );
+    if (res2.pack.kind === 'contractors_and_recruiting_pipeline_pack') {
+      expect(res2.pack.contractors.payouts.pending.contractorCount).toBe(2);
+      expect(res2.pack.contractors.payouts.pending.suppressed).toBe(true);
+      expect(res2.pack.contractors.payouts.pending.pitAmount).toBeNull();
+      expect(res2.pack.contractors.payouts.totalUnpaid.suppressed).toBe(true);
+      expect(res2.pack.contractors.payouts.approvedUnpaid.suppressed).toBe(false);
+    }
+    expect(JSON.stringify(res2)).not.toContain('1500000');
+    expect(JSON.stringify(res2)).not.toContain('15000000');
+
+    // Case 3: Member blocked (403), MCP blocked (403), cross-org legal entity blocked (404).
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'contractors_and_recruiting_pipeline_pack', month },
+        { actor: asUser(member), orgId, idempotencyKey: `hr-vy-ctv-mem-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    const companyGrantId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+       VALUES ($1, $2, $3, $4, 'Vy MCP', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'company')`,
+      [orgId, companyGrantId, owner, `client-${companyGrantId}`, `oauth-${companyGrantId}`],
+    );
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'contractors_and_recruiting_pipeline_pack', month },
+        {
+          actor: {
+            ...asUser(owner),
+            mcp: {
+              grantId: companyGrantId,
+              clientId: `client-${companyGrantId}`,
+              clientName: 'Vy MCP',
+              scopes: ['ludy.read'],
+              kind: 'company' as const,
+            },
+          },
+          orgId,
+          idempotencyKey: `hr-vy-ctv-mcp-${randomUUID().slice(0, 8)}`,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'contractors_and_recruiting_pipeline_pack', month, legalEntityId: otherEntityId },
+        { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-ctv-xorg-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // Case 4: Global pack zeroes out VN-specific 08/CK-TNCN counts.
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant SET localization_pack = 'global', base_currency = 'USD' WHERE org_id = $1`,
+      [otherOrgId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor
+         (org_id, id, legal_entity_id, display_name, residency_status, has_tax_code, status, created_by)
+       VALUES
+         ($1, $2, $3, 'Global CTV', 'resident', false, 'active', $4)`,
+      [otherOrgId, randomUUID(), otherEntityId, otherOwner],
+    );
+    const resGlobal = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'contractors_and_recruiting_pipeline_pack', month },
+      { actor: asUser(otherOwner), orgId: otherOrgId, idempotencyKey: `hr-vy-ctv-glob-${randomUUID().slice(0, 8)}` },
+    );
+    if (resGlobal.pack.kind === 'contractors_and_recruiting_pipeline_pack') {
+      expect(resGlobal.pack.isGlobalPack).toBe(true);
+      expect(resGlobal.pack.currency).toBe('USD');
+      expect(resGlobal.pack.contractors.missingCommitment08Count).toBe(0);
+      expect(resGlobal.pack.contractors.activeCommitment08Count).toBe(0);
+      expect(resGlobal.pack.contractors.missingTaxCodeCount).toBe(1);
+      expect(resGlobal.pack.contractors.qtt052.available).toBe(false);
     }
   });
 });

@@ -758,4 +758,135 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       }),
     );
   });
+
+  it('forwards contractors_and_recruiting_pipeline_pack free-text dispatch with month and idempotency (#14300)', async () => {
+    const crResult: HrVyOpsDispatchResult = {
+      ...dispatchOk,
+      kind: 'contractors_and_recruiting_pipeline_pack',
+      pack: {
+        kind: 'contractors_and_recruiting_pipeline_pack',
+        month: '2026-10',
+        taxYear: 2026,
+        currency: 'VND',
+        isGlobalPack: false,
+        contractors: {
+          activeContractorsCount: 3,
+          residentActiveCount: 3,
+          nonResidentActiveCount: 0,
+          missingTaxCodeCount: 0,
+          activeCommitment08Count: 2,
+          missingCommitment08Count: 1,
+          missingCommitment08WithUnpaidCount: 1,
+          splitPaymentWarningPayoutCount: 0,
+          erasedContractorsExcludedCount: 0,
+          otherCurrencyUnpaidPayoutCount: 0,
+          qtt052: {
+            taxYear: 2026,
+            available: true,
+            contractorCount: 2,
+            residentCount: 2,
+            nonResidentCount: 0,
+            withCommitment08Count: 1,
+            approvedOrPaidPayoutCount: 2,
+          },
+          payouts: {
+            pending: {
+              payoutCount: 2,
+              contractorCount: 2,
+              suppressed: false,
+              grossAmount: '20000000',
+              pitAmount: '2000000',
+              netAmount: '18000000',
+            },
+            approvedUnpaid: {
+              payoutCount: 0,
+              contractorCount: 0,
+              suppressed: false,
+              grossAmount: '0',
+              pitAmount: '0',
+              netAmount: '0',
+            },
+            totalUnpaid: {
+              payoutCount: 2,
+              contractorCount: 2,
+              suppressed: false,
+              grossAmount: '20000000',
+              pitAmount: '2000000',
+              netAmount: '18000000',
+            },
+          },
+        },
+        recruiting: {
+          openRolesCount: 2,
+          activeCandidatesCount: 5,
+          stages: {
+            applied: 1,
+            screening: 2,
+            interview: 1,
+            offer: 1,
+            hired: 0,
+            rejected: 0,
+          },
+          slaOverdueStagesCount: 1,
+          slaOverdueScreeningCount: 1,
+          slaOverdueInterviewCount: 0,
+          overdueScorecardsCount: 1,
+          expiringOffersCount: 1,
+          acceptedNotHiredOffersCount: 0,
+          missingOnboardingCount: 0,
+          bottleneckCandidatesCount: 2,
+          erasedExcludedCount: 0,
+          timeToHire: {
+            sampleSize: 0,
+            suppressed: false,
+            avgDays: null,
+            medianDays: null,
+          },
+        },
+        truncated: false,
+      },
+      summaryVi: 'CTV & tuyển dụng 2026-10',
+      summaryEn: 'Contractors & recruiting 2026-10',
+    };
+    const query = vi.fn(async () => ({
+      ...readinessOk,
+      supportedPacks: [
+        ...readinessOk.supportedPacks,
+        'contractors_and_recruiting_pipeline_pack' as const,
+      ],
+    }));
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => crResult);
+    const budget = { take: vi.fn() } as unknown as DraftBudget;
+    const idempotencyKey = 'hr-vy-ctv-rec-2026-10';
+
+    const res = await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'Kiểm tra CTV thiếu cam kết 08/CK-TNCN tháng 2026-10',
+        stageTasks: true,
+        language: 'vi',
+        idempotencyKey,
+      },
+      { actor, orgId },
+    );
+
+    expect(res.kind).toBe('contractors_and_recruiting_pipeline_pack');
+    expect(execute).toHaveBeenCalledWith(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      expect.objectContaining({
+        kind: 'contractors_and_recruiting_pipeline_pack',
+        month: '2026-10',
+        stageTasks: true,
+        taintedAiInput: true,
+        idempotencyKey,
+      }),
+      expect.objectContaining({
+        orgId,
+        idempotencyKey,
+      }),
+    );
+  });
 });
