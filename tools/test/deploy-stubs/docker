@@ -581,7 +581,7 @@ emit_stub_compose_config() {
   fi
   local api_ports_block=''
   if [ "$p" != crove ] && [ -n "${STUB_API_PUBLISHED_PORT:-}" ] && [ "$app_svc" != api ]; then
-    api_ports_block="  api:\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 8080\n        published: \"${STUB_API_PUBLISHED_PORT}\"\n        protocol: tcp\n"
+    api_ports_block="  api:\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 8080\n        published: \"${STUB_API_PUBLISHED_PORT}\"\n        protocol: tcp\n    volumes:\n${files_mount_yaml}      - type: volume\n        source: keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\n"
   fi
   printf 'name: %s\nservices:\n  db:\n%b%b\n%b  %s:\n    volumes:\n%b      - type: volume\n        source: keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\nvolumes:\n  db-data:\n    name: %s\n  files:\n    name: %s\n  keys:\n    name: %s\n  archive:\n    name: %s\n' \
     "$p" "$db_env_yaml" "$db_mounts_yaml" "$api_ports_block" "$app_svc" "$files_mount_yaml" "$db_vol" "$files_vol" "$keys_vol" "$archive_vol"
