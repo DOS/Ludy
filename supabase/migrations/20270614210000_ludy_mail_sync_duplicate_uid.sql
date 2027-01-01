@@ -3,6 +3,8 @@
 -- (same Sent folder or across Sent / Sent Items / Sent Messages) never re-download forever, even
 -- beyond cursor JSON limits (#13943).
 
+SET LOCAL lock_timeout = '2s';
+
 CREATE TABLE IF NOT EXISTS ludy_mail.imap_duplicate_uid (
   org_id         uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id             uuid NOT NULL DEFAULT pg_catalog.gen_random_uuid(),
@@ -20,9 +22,6 @@ CREATE TABLE IF NOT EXISTS ludy_mail.imap_duplicate_uid (
   FOREIGN KEY (org_id, mailbox_id, folder_id) REFERENCES ludy_mail.folder (org_id, mailbox_id, id) ON DELETE CASCADE,
   FOREIGN KEY (org_id, mailbox_id, kept_folder_id) REFERENCES ludy_mail.folder (org_id, mailbox_id, id) ON DELETE CASCADE
 );
-
-CREATE INDEX IF NOT EXISTS imap_duplicate_uid_folder_idx
-  ON ludy_mail.imap_duplicate_uid (org_id, mailbox_id, folder_id);
 
 CREATE INDEX IF NOT EXISTS imap_duplicate_uid_kept_idx
   ON ludy_mail.imap_duplicate_uid (org_id, mailbox_id, kept_folder_id, kept_uid);
@@ -58,4 +57,5 @@ CREATE POLICY mailbox_visibility_delete ON ludy_mail.imap_duplicate_uid AS RESTR
   USING (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL);
 
 REVOKE ALL ON TABLE ludy_mail.imap_duplicate_uid FROM PUBLIC;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_mail.imap_duplicate_uid TO ludy_tenant;
+GRANT SELECT, INSERT, DELETE ON TABLE ludy_mail.imap_duplicate_uid TO ludy_tenant;
+GRANT UPDATE (kept_folder_id, kept_uid, updated_at) ON TABLE ludy_mail.imap_duplicate_uid TO ludy_tenant;

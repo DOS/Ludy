@@ -9891,14 +9891,14 @@ export interface MailHostedDomainTable {
 
 /** ludy_mail.imap_duplicate_uid */
 export interface MailImapDuplicateUidTable {
-  org_id: string;
-  id: Generated<string>;
-  mailbox_id: string;
-  folder_id: string;
-  duplicate_uid: string;
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  mailbox_id: ColumnType<string, string, NotGranted>;
+  folder_id: ColumnType<string, string, NotGranted>;
+  duplicate_uid: ColumnType<string, string, NotGranted>;
   kept_folder_id: string;
   kept_uid: string;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

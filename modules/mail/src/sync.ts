@@ -584,11 +584,12 @@ export const mailSyncApply = defineCommand({
             folderKindById.get(primaryFolderId) === 'sent')) &&
         !(existingMsg.folder_id === primaryFolderId && existingMsg.provider_uid === String(msg.providerUid))
       ) {
+        const keptUidStr = existingMsg.provider_uid;
         const keptProviderFolderId = folderProviderById.get(existingMsg.folder_id);
         const keptWasDeleted =
           keptProviderFolderId !== undefined &&
-          deletedUidByFolder.get(keptProviderFolderId)?.has(existingMsg.provider_uid) === true;
-        const keptUidNum = Number(existingMsg.provider_uid);
+          deletedUidByFolder.get(keptProviderFolderId)?.has(keptUidStr) === true;
+        const keptUidNum = Number(keptUidStr);
         if (
           !keptWasDeleted &&
           Number.isSafeInteger(keptUidNum) &&
@@ -604,14 +605,14 @@ export const mailSyncApply = defineCommand({
               folder_id: primaryFolderId,
               duplicate_uid: String(msg.providerUid),
               kept_folder_id: existingMsg.folder_id,
-              kept_uid: existingMsg.provider_uid,
+              kept_uid: keptUidStr,
               created_at: ctx.now,
               updated_at: ctx.now,
             })
             .onConflict((oc) =>
               oc.columns(['org_id', 'mailbox_id', 'folder_id', 'duplicate_uid']).doUpdateSet({
                 kept_folder_id: existingMsg.folder_id,
-                kept_uid: existingMsg.provider_uid,
+                kept_uid: keptUidStr,
                 updated_at: ctx.now,
               }),
             )

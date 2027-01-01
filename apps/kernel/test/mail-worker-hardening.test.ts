@@ -2707,6 +2707,9 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     } as unknown as LudyMailImapSmtpConnector;
 
     const sendRuntime = {
+      async appOn() {
+        return true;
+      },
       async query() {
         return ctxView;
       },
@@ -2746,6 +2749,9 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     await runMailSendJob(
       {
         runtime: {
+          async appOn() {
+            return true;
+          },
           async query() {
             return { ...ctxView, status: currentStatus };
           },

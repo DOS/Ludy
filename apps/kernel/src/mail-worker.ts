@@ -870,6 +870,9 @@ async function applyParsedSyncBatch(args: {
               messages: pendingMessages,
               deletedProviderMessageIds: [],
               deletedProviderUids: [],
+              ...(deletedProviderUids.length > 0
+                ? { pendingDeletedProviderUids: deletedProviderUids.slice(0, 500) }
+                : {}),
               flagUpdates: [],
               ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
             },
@@ -949,7 +952,11 @@ async function applyParsedSyncBatch(args: {
       (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE,
     );
     const isLast = i === totalChunks - 1;
-    const pendingDeletedHint = !isLast && deletedProviderUids.length > 0 ? deletedProviderUids.slice(0, 500) : undefined;
+    const nextDeletedOffset = (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE;
+    const pendingDeletedHint =
+      !isLast && msgChunk.length > 0 && nextDeletedOffset < deletedProviderUids.length
+        ? deletedProviderUids.slice(nextDeletedOffset, nextDeletedOffset + 500)
+        : undefined;
     await deps.runtime.execute(
       'mail.sync.apply',
       {
@@ -1824,6 +1831,9 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
     // Deferred copies do not hold decrypted IMAP passwords in memory and re-check mailbox liveness before connecting.
     const deferredSaveTask = async () => {
       try {
+        if (!(await deps.runtime.appOn(orgId, 'mail', { fresh: true }))) {
+          return;
+        }
         const freshCtx = await deps.runtime.query<MailMailboxWorkerContextView | null>(
           'mail.mailbox.worker_context',
           { mailboxId: ctx.mailboxId, purpose: 'sync' },
