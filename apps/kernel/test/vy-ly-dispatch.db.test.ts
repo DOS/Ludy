@@ -38,6 +38,7 @@ import {
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -1959,7 +1960,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     // Seed overdue AR invoice (2026-03-15 -> months_6_to_12 on 2026-11-30 -> 30% = 3,000,000 VND),
     // booked TK 2293 provision = 1,000,000 VND (top_up = 2,000,000 VND),
     // opening cash = 500,000 VND, and a one-off rent outflow of 2,000,000 VND on 2026-12-10 (week 2 -> -1,500,000 VND shortfall).
-    const secretPartyName = 'Confidential Customer Le Thi D 0909888777';
+    const secretPartyName = 'Confidential Customer Le Thi D AcmeRef';
     const secretRentLabel = 'Secret Penthouse Rent Nguyen Van E';
     await seedOverdueCustomer(orgId, entityId, secretPartyName, '10000000', '2026-03-15');
     await admin(async (c) => {
@@ -1976,6 +1977,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
                 ($1, $2, 2, '2293', 0, 1000000::numeric, $3)`,
         [orgId, provEntryId, entityId],
       );
+      await syncPeriodBalanceDelta(c, orgId, provEntryId);
       const cashEntryId = randomUUID();
       await c.query(
         `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
@@ -1988,6 +1990,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
                 ($1, $2, 2, '4111', 0, 500000::numeric, $3)`,
         [orgId, cashEntryId, entityId],
       );
+      await syncPeriodBalanceDelta(c, orgId, cashEntryId);
       await c.query(
         `INSERT INTO ludy_finance.cash_forecast_item (org_id, legal_entity_id, label, category, direction, amount, first_date, recurrence, created_by)
          VALUES ($1, $2, $3, 'rent', 'out', 2000000::numeric, '2026-12-10'::date, 'once', $4)`,

@@ -937,6 +937,26 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(closeWinsOverWeakForecast.kind).toBe('month_end_close_pack');
     expect(closeWinsOverWeakForecast.month).toBe('2027-01');
 
+    // English generic cash forecast routing works with AI off without overriding month-end close.
+    const enWeakCashForecast = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Prepare a cash flow forecast',
+    });
+    expect(enWeakCashForecast.kind).toBe('bad_debt_and_cash_forecast_pack');
+
+    const enCloseWinsOverCashForecast = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Close month-end 2026-12 and prepare a cash forecast',
+    });
+    expect(enCloseWinsOverCashForecast.kind).toBe('month_end_close_pack');
+    expect(enCloseWinsOverCashForecast.month).toBe('2026-12');
+
     // Figure "13" is accepted in AI rationale only for bad_debt_and_cash_forecast_pack.
     const valid13 = validateVyLyDispatchPlanOutput(
       {

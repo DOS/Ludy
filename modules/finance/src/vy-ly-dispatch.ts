@@ -2744,7 +2744,6 @@ async function handleBadDebtAndCashForecastPackDispatch(
     dispatch_key: input.idempotencyKey,
     as_of_date: effectiveAsOf,
     proposal_id: inserted.id,
-    regime,
     provision_account: accounts.provision,
     expense_account: accounts.expense,
     provision_kind: provision.kind,
