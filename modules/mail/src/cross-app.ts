@@ -36,7 +36,14 @@ import {
   type MessengerMessageChannelRef,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, fileKey, type CommandContext } from '@ludy/kernel-runtime';
-import { isoOf, parseAddressList, requireHumanMailUser, requireMailboxAccess } from './threads.ts';
+import {
+  NOT_DETACHED_TOMBSTONE,
+  NOT_DETACHED_TOMBSTONE_M,
+  isoOf,
+  parseAddressList,
+  requireHumanMailUser,
+  requireMailboxAccess,
+} from './threads.ts';
 
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -481,6 +488,7 @@ export const mailCrossAppAttachmentForFinance = defineQuery({
       ])
       .where('a.org_id', '=', ctx.orgId)
       .where('a.id', '=', input.attachmentId)
+      .where(NOT_DETACHED_TOMBSTONE_M)
       .executeTakeFirst();
 
     if (!row) {
@@ -877,6 +885,7 @@ export const mailCrossAppSendAttachmentToFinance = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', att.mailbox_id)
       .where('id', '=', att.message_id)
+      .where(NOT_DETACHED_TOMBSTONE)
       .executeTakeFirst();
 
     if (!msg) {
