@@ -1394,6 +1394,23 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(mixedInvoiceReqWithActiveNewOrder.tier).toBe('hot');
     expect(mixedInvoiceReqWithActiveNewOrder.score).toBeGreaterThanOrEqual(70);
 
+    for (const msgs of [
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if I order 50 chairs?'],
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if we order a new batch?'],
+    ]) {
+      const res = computeDeterministicLeadTriage({
+        language: 'en',
+        channelProvider: 'landing_page',
+        conversationKind: 'lead',
+        hasLinkedParty: false,
+        hasMatchedHelpArticle: false,
+        inboundMessages: msgs,
+      });
+      expect(res.intent, msgs.join(' | ')).toBe('sales_lead');
+      expect(res.tier, msgs.join(' | ')).toBe('hot');
+      expect(res.score, msgs.join(' | ')).toBeGreaterThanOrEqual(70);
+    }
+
     const leadFormPassivePurchased = computeDeterministicLeadTriage({
       language: 'en',
       channelProvider: 'landing_page',
