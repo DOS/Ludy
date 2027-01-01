@@ -561,7 +561,7 @@ emit_stub_compose_config() {
     return 0
   fi
   if [ "$p" != crove ] && [[ " ${profiles[*]:-} " == *" rolling "* ]] && [[ " ${STUB_ROLLING_SERVICES:-} " == *" api-rolling "* ]]; then
-    local api_img='' roll_img='' roll_files_vol="$files_vol" roll_env_yaml=''
+    local api_img='' roll_img='' roll_files_vol="$files_vol" roll_env_yaml='' api_ports_yaml=''
     if [ -n "${STUB_DEPLOY_DIR:-}" ] && [ -f "$STUB_DEPLOY_DIR/docker-compose.override.yml" ]; then
       api_img="$(sed -n -E "s/^[[:space:]]*api:[[:space:]]*\{[[:space:]]*image:[[:space:]]*'([^']+)'.*/\1/p" "$STUB_DEPLOY_DIR/docker-compose.override.yml" | head -n 1)"
       roll_img="$(sed -n -E "s/^[[:space:]]*api-rolling:[[:space:]]*\{[[:space:]]*image:[[:space:]]*'([^']+)'.*/\1/p" "$STUB_DEPLOY_DIR/docker-compose.override.yml" | head -n 1)"
@@ -569,15 +569,22 @@ emit_stub_compose_config() {
     if [ -n "${STUB_ROLLING_IMAGE_OVERRIDE:-}" ]; then roll_img="$STUB_ROLLING_IMAGE_OVERRIDE"; fi
     if [ -n "${STUB_ROLLING_FILES_VOL_OVERRIDE:-}" ]; then roll_files_vol="$STUB_ROLLING_FILES_VOL_OVERRIDE"; fi
     if [ -n "${STUB_ROLLING_ENV_DIFF:-}" ]; then roll_env_yaml="    environment:\n      EXTRA_SECRET_KEY: ${STUB_ROLLING_ENV_DIFF}\n"; fi
-    printf 'name: %s\nservices:\n  db:\n%b%b\n  api:\n    image: %s\n    volumes:\n      - type: volume\n        source: files\n        target: /data/files\n      - type: volume\n        source: keys\n        target: /data/keys\n  api-rolling:\n    image: %s\n%b    volumes:\n      - type: volume\n        source: roll-files\n        target: /data/files\n      - type: volume\n        source: keys\n        target: /data/keys\n  worker:\n    volumes:\n      - type: volume\n        source: files\n        target: /data/files\n      - type: volume\n        source: keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\nvolumes:\n  db-data:\n    name: %s\n  files:\n    name: %s\n  roll-files:\n    name: %s\n  keys:\n    name: %s\n  archive:\n    name: %s\n' \
-      "$p" "$db_env_yaml" "$db_mounts_yaml" "${api_img:-ludy:local}" "${roll_img:-ludy:local}" "$roll_env_yaml" "$db_vol" "$files_vol" "$roll_files_vol" "$keys_vol" "$archive_vol"
+    if [ -n "${STUB_API_PUBLISHED_PORT:-}" ]; then
+      api_ports_yaml="    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 8080\n        published: \"${STUB_API_PUBLISHED_PORT}\"\n        protocol: tcp\n"
+    fi
+    printf 'name: %s\nservices:\n  db:\n%b%b\n  api:\n    image: %s\n%b    volumes:\n      - type: volume\n        source: files\n        target: /data/files\n      - type: volume\n        source: keys\n        target: /data/keys\n  api-rolling:\n    image: %s\n%b    volumes:\n      - type: volume\n        source: roll-files\n        target: /data/files\n      - type: volume\n        source: keys\n        target: /data/keys\n  worker:\n    volumes:\n      - type: volume\n        source: files\n        target: /data/files\n      - type: volume\n        source: keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\nvolumes:\n  db-data:\n    name: %s\n  files:\n    name: %s\n  roll-files:\n    name: %s\n  keys:\n    name: %s\n  archive:\n    name: %s\n' \
+      "$p" "$db_env_yaml" "$db_mounts_yaml" "${api_img:-ludy:local}" "$api_ports_yaml" "${roll_img:-ludy:local}" "$roll_env_yaml" "$db_vol" "$files_vol" "$roll_files_vol" "$keys_vol" "$archive_vol"
     return 0
   fi
   if [ "$p" = crove ] || [ -z "${STUB_OMIT_NEW_FILES_MOUNT:-}" ]; then
     files_mount_yaml="      - type: volume\n        source: files\n        target: /data/files\n"
   fi
-  printf 'name: %s\nservices:\n  db:\n%b%b\n  %s:\n    volumes:\n%b      - type: volume\n        source: keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\nvolumes:\n  db-data:\n    name: %s\n  files:\n    name: %s\n  keys:\n    name: %s\n  archive:\n    name: %s\n' \
-    "$p" "$db_env_yaml" "$db_mounts_yaml" "$app_svc" "$files_mount_yaml" "$db_vol" "$files_vol" "$keys_vol" "$archive_vol"
+  local api_ports_block=''
+  if [ "$p" != crove ] && [ -n "${STUB_API_PUBLISHED_PORT:-}" ] && [ "$app_svc" != api ]; then
+    api_ports_block="  api:\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 8080\n        published: \"${STUB_API_PUBLISHED_PORT}\"\n        protocol: tcp\n    volumes:\n${files_mount_yaml}      - type: volume\n        source: keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\n"
+  fi
+  printf 'name: %s\nservices:\n  db:\n%b%b\n%b  %s:\n    volumes:\n%b      - type: volume\n        source: keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\nvolumes:\n  db-data:\n    name: %s\n  files:\n    name: %s\n  keys:\n    name: %s\n  archive:\n    name: %s\n' \
+    "$p" "$db_env_yaml" "$db_mounts_yaml" "$api_ports_block" "$app_svc" "$files_mount_yaml" "$db_vol" "$files_vol" "$keys_vol" "$archive_vol"
 }
 
 stub_load_env_vars() {
