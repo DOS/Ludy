@@ -2366,6 +2366,7 @@ describe('click-only @Vy compliance, hooks/media safety, privacy wipe, and mobil
     expect(EQUIPMENT_QUEUE_BUSY_RETRY_MS).toBe(2_000);
     expect(sheetSrc).toContain("if (res.stoppedReason === 'busy')");
     expect(sheetSrc).toContain('EQUIPMENT_QUEUE_BUSY_RETRY_MS');
+    expect(sheetSrc).toContain('pendingForceRetryRef.current = true');
     expect(screenSrc).toContain("res.stoppedReason === 'busy'");
   });
 

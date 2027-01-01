@@ -372,6 +372,7 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
   const [syncingQueue, setSyncingQueue] = useState<boolean>(false);
   const [queueAutoPaused, setQueueAutoPaused] = useState<boolean>(false);
   const queueCooldownUntilRef = useRef<number>(0);
+  const pendingForceRetryRef = useRef<boolean>(false);
 
   // Condition photo upload & authenticated preview state
   const [uploadPhotoKind, setUploadPhotoKind] = useState<EquipmentPhotoKind>('checkout');
@@ -894,6 +895,7 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
     async (forceRetry: boolean) => {
       if (!queueScope || isOfflineOrReadOnly || syncingQueue) return;
       if (forceRetry) {
+        pendingForceRetryRef.current = false;
         setQueueAutoPaused(false);
         queueCooldownUntilRef.current = 0;
       }
@@ -915,6 +917,10 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
         if (!canStillApply()) return;
 
         if (res.stoppedReason === 'busy') {
+          if (forceRetry) {
+            pendingForceRetryRef.current = true;
+            setFeedback({ tone: 'info', text: t('teamwork.equipment.queue.syncing') });
+          }
           queueCooldownUntilRef.current = Math.max(
             queueCooldownUntilRef.current,
             Date.now() + EQUIPMENT_QUEUE_BUSY_RETRY_MS,
@@ -1037,27 +1043,42 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
   useEffect(() => {
     if (isOfflineOrReadOnly || !queueScope || syncingQueue || queueAutoPaused) return;
     const nowMs = Date.now();
+    const forcePending = pendingForceRetryRef.current;
     let earliest: number | null = null;
     for (const c of queuedCheckouts) {
       if (equipmentQueue.isEditing(c.id)) continue;
-      if (!isQueuedEquipmentMutationAutoRetryEligible(c, nowMs)) continue;
-      const due = c.nextRetryAt ?? nowMs;
+      const eligible = forcePending
+        ? c.syncStatus !== 'syncing' && c.retryable && !isEquipmentQueueIdempotencyExpired(c, nowMs)
+        : isQueuedEquipmentMutationAutoRetryEligible(c, nowMs);
+      if (!eligible) continue;
+      const due = forcePending ? nowMs : (c.nextRetryAt ?? nowMs);
       earliest = earliest === null ? due : Math.min(earliest, due);
     }
     for (const r of queuedReturns) {
-      if (!isQueuedEquipmentMutationAutoRetryEligible(r, nowMs)) continue;
-      const due = r.nextRetryAt ?? nowMs;
+      const eligible = forcePending
+        ? r.syncStatus !== 'syncing' && r.retryable && !isEquipmentQueueIdempotencyExpired(r, nowMs)
+        : isQueuedEquipmentMutationAutoRetryEligible(r, nowMs);
+      if (!eligible) continue;
+      const due = forcePending ? nowMs : (r.nextRetryAt ?? nowMs);
       earliest = earliest === null ? due : Math.min(earliest, due);
     }
     for (const p of queuedPhotos) {
-      if (!isQueuedEquipmentPhotoAutoRetryEligible(p)) continue;
-      const due = p.nextRetryAt ?? nowMs;
+      const eligible = forcePending
+        ? p.syncStatus !== 'syncing' && p.retryable
+        : isQueuedEquipmentPhotoAutoRetryEligible(p);
+      if (!eligible) continue;
+      const due = forcePending ? nowMs : (p.nextRetryAt ?? nowMs);
       earliest = earliest === null ? due : Math.min(earliest, due);
     }
-    if (earliest === null) return;
+    if (earliest === null) {
+      pendingForceRetryRef.current = false;
+      return;
+    }
     const delayMs = Math.max(0, Math.max(earliest, queueCooldownUntilRef.current) - nowMs);
     const timer = setTimeout(() => {
-      void handleSyncQueue(false);
+      const retryForce = pendingForceRetryRef.current;
+      pendingForceRetryRef.current = false;
+      void handleSyncQueue(retryForce);
     }, delayMs);
     return () => clearTimeout(timer);
   }, [
