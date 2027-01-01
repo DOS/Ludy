@@ -1163,4 +1163,133 @@ describe('recent meetings decrypt/parse failures with pending tombstones (#13318
     expect(await store.list(keyA)).toEqual([]);
     expect(mem.files.has(FILE)).toBe(false);
   });
+
+  it('quarantines a permanently unreadable file on record() so new history persists', async () => {
+    const mem = makeTrackedIo();
+    await seedDisk(mem, [{ key: keyB, id: UUIDS[2]!, title: 'B2 old', offsetMs: 1_000 }]);
+    const before = Buffer.from(mem.files.get(FILE)!).toString('hex');
+
+    const baseBox = makeFakeBox(true);
+    const alwaysFailDecrypt: SecretBox = {
+      isAvailable: () => true,
+      encrypt: baseBox.encrypt,
+      decrypt: () => {
+        throw new Error('rotated OS key');
+      },
+    };
+
+    const store = createRecentMeetingsStore({ file: FILE, box: alwaysFailDecrypt, io: mem.io, now: () => NOW });
+    await store.remove(keyA, UUIDS[0]!);
+    expect(Buffer.from(mem.files.get(FILE)!).toString('hex')).toBe(before);
+
+    await store.record(keyA, {
+      meetingId: UUIDS[1]!,
+      title: 'A1 new',
+      recordedAtMs: NOW - 500,
+      lengthSeconds: 42,
+    });
+
+    expect(mem.files.has(`${FILE}.corrupt`)).toBe(true);
+    expect(Buffer.from(mem.files.get(`${FILE}.corrupt`)!).toString('hex')).toBe(before);
+
+    const reloaded = createRecentMeetingsStore({ file: FILE, box: baseBox, io: mem.io, now: () => NOW });
+    expect((await reloaded.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+    expect(await reloaded.list(keyB)).toEqual([]);
+  });
+
+  it('leaves the original unreadable file untouched when quarantine write or encrypt fails during record()', async () => {
+    const mem = makeTrackedIo();
+    await seedDisk(mem, [{ key: keyB, id: UUIDS[2]!, title: 'B2 old', offsetMs: 1_000 }]);
+    const before = Buffer.from(mem.files.get(FILE)!).toString('hex');
+
+    const baseBox = makeFakeBox(true);
+    const failQuarantineIo: FileIO = {
+      read: mem.io.read,
+      write: async (path, data) => {
+        if (path === `${FILE}.corrupt`) throw new Error('EACCES');
+        await mem.io.write(path, data);
+      },
+      remove: mem.io.remove,
+    };
+    const alwaysFailDecrypt: SecretBox = {
+      isAvailable: () => true,
+      encrypt: baseBox.encrypt,
+      decrypt: () => {
+        throw new Error('decrypt boom');
+      },
+    };
+
+    const store1 = createRecentMeetingsStore({ file: FILE, box: alwaysFailDecrypt, io: failQuarantineIo, now: () => NOW });
+    await store1.record(keyA, { meetingId: UUIDS[1]!, title: 'A1', recordedAtMs: NOW - 500, lengthSeconds: 10 });
+    expect(Buffer.from(mem.files.get(FILE)!).toString('hex')).toBe(before);
+
+    const failEncryptBox: SecretBox = {
+      isAvailable: () => true,
+      encrypt: () => {
+        throw new Error('encrypt boom');
+      },
+      decrypt: () => {
+        throw new Error('decrypt boom');
+      },
+    };
+    const store2 = createRecentMeetingsStore({ file: FILE, box: failEncryptBox, io: mem.io, now: () => NOW });
+    await store2.record(keyA, { meetingId: UUIDS[1]!, title: 'A1', recordedAtMs: NOW - 500, lengthSeconds: 10 });
+    expect(Buffer.from(mem.files.get(FILE)!).toString('hex')).toBe(before);
+  });
+
+  it('retries post-load remove() and clearAccount() deletions when persist() fails transiently', async () => {
+    const mem = makeTrackedIo();
+    await seedDisk(mem, [
+      { key: keyA, id: UUIDS[0]!, title: 'A0', offsetMs: 2_000 },
+      { key: keyA, id: UUIDS[1]!, title: 'A1', offsetMs: 1_000 },
+      { key: keyB, id: UUIDS[2]!, title: 'B2', offsetMs: 500 },
+    ]);
+
+    let failNextWrite = false;
+    let failNextRemove = false;
+    const flakyIo: FileIO = {
+      read: mem.io.read,
+      write: async (path, data) => {
+        if (failNextWrite) {
+          failNextWrite = false;
+          throw new Error('ENOSPC');
+        }
+        await mem.io.write(path, data);
+      },
+      remove: async (path) => {
+        if (failNextRemove) {
+          failNextRemove = false;
+          throw new Error('EACCES');
+        }
+        await mem.io.remove(path);
+      },
+    };
+
+    const store = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: flakyIo, now: () => NOW });
+    expect((await store.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1], UUIDS[0]]);
+
+    // Post-load remove() fails write -> next list() retries and persists it.
+    failNextWrite = true;
+    expect((await store.remove(keyA, UUIDS[0]!)).removed).toBe(true);
+    const midReload = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    expect((await midReload.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1], UUIDS[0]]);
+
+    await store.list(keyA);
+    const afterRemoveReload = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    expect((await afterRemoveReload.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+
+    // Post-load clearAccount() leaving one account fails write -> next list() retries.
+    failNextWrite = true;
+    await store.clearAccount(keyB);
+    await store.list(keyA);
+    const afterClearBReload = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    expect(await afterClearBReload.list(keyB)).toEqual([]);
+
+    // Post-load clearAccount() on last remaining account fails remove -> next list() retries and deletes file.
+    failNextRemove = true;
+    await store.clearAccount(keyA);
+    expect(mem.files.has(FILE)).toBe(true);
+    await store.list(keyA);
+    expect(mem.files.has(FILE)).toBe(false);
+  });
 });
