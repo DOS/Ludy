@@ -159,6 +159,9 @@ function makeTaxHub(legalEntityId: string, year: number): TaxCalendarHubOut {
     horizon: 'year',
     year,
     fctCadence: 'per_occurrence',
+    vatFilingPeriod: 'quarter',
+    pitFilingPeriod: 'quarter',
+    fiscalYearEndMonth: 12,
     from: `${year}-01-01`,
     to: `${year}-12-31`,
     items: [],
@@ -187,11 +190,9 @@ type TaxFilingDraft = Extract<
 
 function makeTaxFilingDraft(overrides: Partial<TaxFilingDraft> = {}): TaxFilingDraft {
   return {
-    source: 'vy_to_ly',
     draftType: 'tax_filing_and_purchase_reconcile_pack',
     legalEntityId: ENTITY_B,
     dispatchKey: 'tax-filing-pack-01',
-    dispatchRequestHash: 'a'.repeat(64),
     period: '2026-Q4',
     citQuarter: '2026-Q4',
     asOfDate: '2026-12-31',
@@ -431,10 +432,11 @@ describe('FctPage and TaxCalendarPage search param handling (#14316)', () => {
   });
 
   it('syncs authorized legalEntityId to shell and strips transient param while preserving period and tab on FctPage', async () => {
-    dom.installScopedDom();
+    const body = dom.installScopedDom();
     const router = buildTestRouter(`/acme/accounting/fct?period=2026-Q4&tab=filing&legalEntityId=${ENTITY_B}`);
     await router.load();
-    const container = new FakeDomNode('div');
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
 
     await act(async () => {
@@ -470,10 +472,11 @@ describe('FctPage and TaxCalendarPage search param handling (#14316)', () => {
   });
 
   it('strips unauthorized legalEntityId on mounted FctPage without calling keepEntity', async () => {
-    dom.installScopedDom();
+    const body = dom.installScopedDom();
     const router = buildTestRouter(`/acme/accounting/fct?period=2026-Q4&legalEntityId=${ENTITY_UNAUTH}`);
     await router.load();
-    const container = new FakeDomNode('div');
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
 
     await act(async () => {
@@ -525,10 +528,11 @@ describe('FctPage and TaxCalendarPage search param handling (#14316)', () => {
   });
 
   it('syncs authorized legalEntityId on TaxCalendarPage, keeps period, and strips unauthorized legalEntityId without keepEntity', async () => {
-    dom.installScopedDom();
+    const body = dom.installScopedDom();
     const router = buildTestRouter(`/acme/accounting/tax-calendar?period=2026-Q4&legalEntityId=${ENTITY_B}`);
     await router.load();
-    const container = new FakeDomNode('div');
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
 
     await act(async () => {
@@ -562,7 +566,8 @@ describe('FctPage and TaxCalendarPage search param handling (#14316)', () => {
     state.keepEntityCalls.length = 0;
     const unauthRouter = buildTestRouter(`/acme/accounting/tax-calendar?period=2026-Q4&legalEntityId=${ENTITY_UNAUTH}`);
     await unauthRouter.load();
-    const unauthContainer = new FakeDomNode('div');
+    const unauthContainer = new FakeDomNode(1, 'div');
+    body.appendChild(unauthContainer);
     const unauthRoot = createRoot(unauthContainer as unknown as Element);
 
     await act(async () => {
