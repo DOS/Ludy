@@ -132,7 +132,8 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
         | 'stuck_signers_and_installments_pack'
         | 'obligations_and_milestones_pack'
         | 'bulk_velocity_and_deposit_health_pack'
-        | 'dossier_readiness_and_playbook_pack',
+        | 'dossier_readiness_and_playbook_pack'
+        | 'approvals_redlines_and_kyc_pack',
         number,
       ]
     > = [
@@ -142,6 +143,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       ['obligations_and_milestones_pack', 2],
       ['bulk_velocity_and_deposit_health_pack', 3],
       ['dossier_readiness_and_playbook_pack', 1],
+      ['approvals_redlines_and_kyc_pack', 5],
     ];
 
     for (const [kind, expectedCount] of expectedQueriesByPack) {
@@ -1277,6 +1279,285 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       '5000000',
     ]) {
       expect(serialized).not.toContain(secret);
+    }
+  });
+
+  it('aggregates approvals_redlines_and_kyc_pack with explicit allowlists, JS defense-in-depth exclusions, priority ordering, and zero leaks (#14275)', async () => {
+    vi.useFakeTimers();
+    try {
+      const fixedNow = new Date('2026-12-30T03:00:00.000Z');
+      vi.setSystemTime(fixedNow);
+      const envStalledId = '01900000-0000-7000-8000-000000000801';
+      const envChangesId = '01900000-0000-7000-8000-000000000802';
+      const envFreshId = '01900000-0000-7000-8000-000000000803';
+      const envHrId = '01900000-0000-7000-8000-000000000804';
+      const envPrivId = '01900000-0000-7000-8000-000000000805';
+      const envKycId = '01900000-0000-7000-8000-000000000806';
+
+      const { trx, queries } = createFakeTrx((compiled) => {
+        const s = compiled.sql.toLowerCase();
+        if (s.includes('ctx_le_scope')) {
+          return { rows: [{ whole_org: true }] };
+        }
+        if (s.includes('from "ludy_sign"."envelope_approval_step"')) {
+          return {
+            rows: [
+              {
+                envelope_id: envStalledId,
+                round: 1,
+                status: 'pending',
+                // Round started 80h ago; active step activated 76h ago -> measures active wait (76h).
+                updated_at: new Date(fixedNow.getTime() - 76 * 3_600_000),
+                approval_round: 1,
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+              {
+                envelope_id: envStalledId,
+                round: 1,
+                status: 'waiting',
+                updated_at: new Date(fixedNow.getTime() - 80 * 3_600_000),
+                approval_round: 1,
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+              // Defense-in-depth: wrong round or private/confidential step ignored in JS.
+              {
+                envelope_id: envStalledId,
+                round: 0,
+                status: 'pending',
+                updated_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
+                approval_round: 1,
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+              {
+                envelope_id: envFreshId,
+                round: 1,
+                status: 'pending',
+                updated_at: new Date(fixedNow.getTime() - 10 * 3_600_000),
+                approval_round: 1,
+                source_kind: 'hr_contract',
+                retained_org_visible: true,
+              },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."envelope_change_request"') && s.includes('count(*)')) {
+          return {
+            rows: [
+              { status: 'addressed', source_kind: 'crm_quote', retained_org_visible: true, cnt: '3' },
+              { status: 'dismissed', source_kind: 'standalone', retained_org_visible: true, cnt: '1' },
+              { status: 'addressed', source_kind: 'hr_contract', retained_org_visible: true, cnt: '99' },
+              { status: 'dismissed', source_kind: 'standalone', retained_org_visible: false, cnt: '88' },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."envelope_change_request"')) {
+          return {
+            rows: [
+              {
+                envelope_id: envStalledId,
+                status: 'open',
+                created_at: new Date(fixedNow.getTime() - 30 * 3_600_000),
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+              {
+                envelope_id: envHrId,
+                status: 'open',
+                created_at: new Date(fixedNow.getTime() - 10 * 3_600_000),
+                source_kind: 'hr_contract',
+                retained_org_visible: true,
+              },
+              {
+                envelope_id: envPrivId,
+                status: 'open',
+                created_at: new Date(fixedNow.getTime() - 10 * 3_600_000),
+                source_kind: 'standalone',
+                retained_org_visible: false,
+              },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."kyc_check"') && s.includes('count(*)')) {
+          return {
+            rows: [
+              { source_kind: 'crm_quote', retained_org_visible: true, cnt: '4' },
+              { source_kind: 'meeting_minutes', retained_org_visible: false, cnt: '77' },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."kyc_check"')) {
+          return {
+            rows: [
+              {
+                envelope_id: envKycId,
+                status: 'mismatch',
+                checked_at: new Date(fixedNow.getTime() - 12 * 3_600_000),
+                updated_at: new Date(fixedNow.getTime() - 12 * 3_600_000),
+                created_at: new Date(fixedNow.getTime() - 12 * 3_600_000),
+                source_kind: 'crm_quote',
+                retained_org_visible: true,
+              },
+              {
+                envelope_id: envFreshId,
+                status: 'needs_review',
+                checked_at: new Date(fixedNow.getTime() - 25 * 3_600_000),
+                updated_at: new Date(fixedNow.getTime() - 25 * 3_600_000),
+                created_at: new Date(fixedNow.getTime() - 25 * 3_600_000),
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+              {
+                envelope_id: envFreshId,
+                status: 'pending',
+                checked_at: null,
+                updated_at: new Date(fixedNow.getTime() - 5 * 3_600_000),
+                created_at: new Date(fixedNow.getTime() - 5 * 3_600_000),
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+              {
+                envelope_id: envPrivId,
+                status: 'mismatch',
+                checked_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
+                updated_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
+                created_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
+                source_kind: 'standalone',
+                retained_org_visible: false,
+              },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."envelope" as "e"')) {
+          return {
+            rows: [
+              {
+                id: envStalledId,
+                approval_status: 'pending',
+                approval_round: 1,
+                approval_requested_at: new Date(fixedNow.getTime() - 80 * 3_600_000),
+                approval_decided_at: null,
+                created_at: new Date(fixedNow.getTime() - 90 * 3_600_000),
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+              {
+                id: envChangesId,
+                approval_status: 'changes_requested',
+                approval_round: 1,
+                // Requested 190h ago (7.9d) but bounced 10h ago -> age bucket must reflect approval_decided_at (<24h).
+                approval_requested_at: new Date(fixedNow.getTime() - 190 * 3_600_000),
+                approval_decided_at: new Date(fixedNow.getTime() - 10 * 3_600_000),
+                created_at: new Date(fixedNow.getTime() - 195 * 3_600_000),
+                source_kind: 'crm_quote',
+                retained_org_visible: true,
+              },
+              {
+                id: envFreshId,
+                approval_status: 'pending',
+                approval_round: 1,
+                approval_requested_at: new Date(fixedNow.getTime() - 10 * 3_600_000),
+                approval_decided_at: null,
+                created_at: new Date(fixedNow.getTime() - 12 * 3_600_000),
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+              {
+                id: envHrId,
+                approval_status: 'pending',
+                approval_round: 1,
+                approval_requested_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
+                approval_decided_at: null,
+                created_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
+                source_kind: 'hr_contract',
+                retained_org_visible: true,
+              },
+              {
+                id: envPrivId,
+                approval_status: 'pending',
+                approval_round: 1,
+                approval_requested_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
+                approval_decided_at: null,
+                created_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
+                source_kind: 'standalone',
+                retained_org_visible: false,
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      });
+
+      const res = await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+        kind: 'approvals_redlines_and_kyc_pack',
+        windowDays: 30,
+        horizonDays: 30,
+        stageTasks: false,
+        language: 'en',
+        taintedAiInput: false,
+      });
+
+      // approvalEnvs + approvalSteps + redlinesOpen + redlinesResolved + kycOpen + kycMatched = 6 queries.
+      assertExplicitSourceKindAllowlist(queries, 6);
+
+      expect(res.pack.kind).toBe('approvals_redlines_and_kyc_pack');
+      if (res.pack.kind === 'approvals_redlines_and_kyc_pack') {
+        expect(res.pack.approvals).toEqual({
+          pendingEnvelopesCount: 2,
+          changesRequestedEnvelopesCount: 1,
+          pendingStepsCount: 1,
+          waitingStepsCount: 1,
+          stalledOver48hEnvelopesCount: 1,
+          stalledOver72hEnvelopesCount: 1,
+          maxPendingHours: 76,
+          truncated: false,
+        });
+        expect(res.pack.redlines).toEqual({
+          envelopesWithOpenRedlinesCount: 1,
+          openRequestsCount: 1,
+          addressedRequestsCount: 3,
+          dismissedRequestsCount: 1,
+          oldestOpenHours: 30,
+          truncated: false,
+        });
+        expect(res.pack.kyc).toEqual({
+          envelopesWithOpenKycCount: 2,
+          pendingChecksCount: 1,
+          matchedChecksCount: 4,
+          mismatchChecksCount: 1,
+          needsReviewChecksCount: 1,
+          truncated: false,
+        });
+        expect(res.pack.attentionAliases).toEqual([
+          { alias: 'S1', blockers: ['kyc_mismatch'], ageBucket: 'lt_24h' },
+          { alias: 'S2', blockers: ['approval_changes_requested'], ageBucket: 'lt_24h' },
+          { alias: 'S3', blockers: ['approval_pending_stalled', 'redlines_open'], ageBucket: 'd3_7' },
+          { alias: 'S4', blockers: ['kyc_needs_review', 'kyc_pending'], ageBucket: 'h24_48' },
+        ]);
+        const stepQuery = queries.find((q) => q.sql.toLowerCase().includes('from "ludy_sign"."envelope_approval_step"'));
+        expect(stepQuery).toBeDefined();
+        expect(stepQuery!.parameters).not.toContain(envChangesId);
+        expect(stepQuery!.parameters).toContain(envStalledId);
+        expect(stepQuery!.parameters).toContain(envFreshId);
+        expect(res.pack.truncated).toBe(false);
+      }
+
+      const serialized = JSON.stringify(res);
+      for (const secret of [envStalledId, envChangesId, envFreshId, envHrId, envPrivId, envKycId, '99', '88', '77']) {
+        expect(serialized).not.toContain(secret);
+      }
+      expect(res.draftTasks.map((t) => t.key)).toEqual([
+        'sign.approvals_review',
+        'sign.redlines_review',
+        'sign.kyc_checks_review',
+      ]);
+      expect(res.autoSent).toBe(0);
+      expect(res.autoSigned).toBe(0);
+      expect(res.tokensMinted).toBe(0);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

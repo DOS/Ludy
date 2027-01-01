@@ -34,6 +34,7 @@ const PACK_LINKS: Readonly<Record<SignVyOpsDispatchKind, '/$slug/sign/envelopes'
   obligations_and_milestones_pack: '/$slug/sign/envelopes',
   bulk_velocity_and_deposit_health_pack: '/$slug/sign/envelopes',
   dossier_readiness_and_playbook_pack: '/$slug/sign/envelopes',
+  approvals_redlines_and_kyc_pack: '/$slug/sign/envelopes',
 };
 
 function makeIdempotencyNonce(): string {
@@ -324,6 +325,31 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
                       <Badge variant="secondary" className="tabular-nums">
                         {t('moreAlerts', {
                           count: String(lastResult.pack.dossier.attentionAliases.length - 12),
+                        })}
+                      </Badge>
+                    </li>
+                  ) : null}
+                </ul>
+              ) : null}
+
+              {lastResult.pack.kind === 'approvals_redlines_and_kyc_pack' &&
+              lastResult.pack.attentionAliases.length > 0 ? (
+                <ul className="flex flex-wrap gap-1.5" aria-label={t('packs.approvals_redlines_and_kyc_pack.title')}>
+                  {lastResult.pack.attentionAliases.slice(0, 12).map((item, idx) => (
+                    <li key={`${item.alias}-${idx}`} className="max-w-full">
+                      <Badge
+                        variant="outline"
+                        className="h-auto max-w-full whitespace-normal py-1 text-left tabular-nums"
+                      >
+                        {item.alias}: {item.blockers.map((b) => t(`preSendBlockers.${b}`)).join(', ')} ({t(`preSendAges.${item.ageBucket}`)})
+                      </Badge>
+                    </li>
+                  ))}
+                  {lastResult.pack.attentionAliases.length > 12 ? (
+                    <li>
+                      <Badge variant="secondary" className="tabular-nums">
+                        {t('moreAlerts', {
+                          count: String(lastResult.pack.attentionAliases.length - 12),
                         })}
                       </Badge>
                     </li>
