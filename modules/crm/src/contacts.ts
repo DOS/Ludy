@@ -118,6 +118,7 @@ export function contactFields(opts?: { loyaltyConfig?: EffectiveLoyaltyConfig; u
               opts.loyaltyConfig.tiers,
               sql`COALESCE(loa.qualifying_spend, 0::numeric(28,4))`,
               sql`lmlt.code`,
+              opts.loyaltyConfig.currency,
             )
           : sql`COALESCE((SELECT pl.effective_tier_code FROM ludy_crm.party_loyalty pl WHERE pl.org_id = p.org_id AND pl.party_id = p.id), COALESCE((SELECT lt.code FROM ludy_crm.loyalty_tier lt WHERE lt.org_id = p.org_id ORDER BY lt.min_spend ASC, lt.position ASC LIMIT 1), 'member'))`;
       if (op === 'in') {

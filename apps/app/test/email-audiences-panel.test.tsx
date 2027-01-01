@@ -79,7 +79,12 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
-const { EMAIL_SEGMENT_PRESETS, EmailAudiencesPanel } = await import('../src/components/email-audiences-panel.tsx');
+const {
+  EMAIL_SEGMENT_PRESETS,
+  EmailAudiencesPanel,
+  buildLoyaltyCampaignSuggestInput,
+  resolveGoldVipPresetFilter,
+} = await import('../src/components/email-audiences-panel.tsx');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   setActiveLocale(locale);
@@ -239,5 +244,90 @@ describe('EmailAudiencesPanel dynamic segments UI (#8944)', () => {
     expect(htmlEn).toContain('Subscribed mailable: 11');
     expect(htmlEn).toContain('Match all');
     expect(htmlEn).toContain('Match any');
+  });
+
+  it('preserves matchMode: any in buildLoyaltyCampaignSuggestInput and guards goldVip preset while custom tiers load (#12499)', () => {
+    expect(
+      buildLoyaltyCampaignSuggestInput({
+        matchMode: 'any',
+        loyaltyTiers: ['gold', 'vip'],
+        minLtv: '20000000',
+        repeatBuyer: 'yes',
+        locale: 'vi',
+      }),
+    ).toEqual({
+      matchMode: 'any',
+      loyaltyTiers: ['gold', 'vip'],
+      minLtv: '20000000',
+      repeatBuyer: true,
+      locale: 'vi',
+    });
+
+    expect(
+      buildLoyaltyCampaignSuggestInput({
+        matchMode: 'all',
+        loyaltyTiers: ['vip'],
+        minLtv: undefined,
+        repeatBuyer: 'no',
+        locale: 'en-US',
+      }),
+    ).toEqual({
+      loyaltyTiers: ['vip'],
+      repeatBuyer: false,
+      locale: 'en',
+    });
+
+    const goldVipPreset = EMAIL_SEGMENT_PRESETS.find((p) => p.key === 'goldVip')!;
+    // While custom tiers are loading or empty, never fall back to hardcoded ['gold', 'vip'].
+    expect(resolveGoldVipPresetFilter(goldVipPreset.filter, undefined, false)).toBeNull();
+    expect(resolveGoldVipPresetFilter(goldVipPreset.filter, [], true)).toBeNull();
+    expect(
+      resolveGoldVipPresetFilter(
+        goldVipPreset.filter,
+        [{ code: 'starter' }, { code: 'pro' }, { code: 'enterprise' }],
+        true,
+      ),
+    ).toEqual({
+      matchMode: 'all',
+      loyaltyTiers: ['pro', 'enterprise'],
+    });
+    expect(
+      resolveGoldVipPresetFilter(
+        goldVipPreset.filter,
+        [{ code: 'base' }, { code: 'plus' }],
+        true,
+      ),
+    ).toEqual({
+      matchMode: 'all',
+      loyaltyTiers: ['plus'],
+    });
+
+    // SSR renders goldVip button disabled with aria-busy while crm.loyalty.tiers is pending.
+    client.current.removeQueries({ queryKey: ['crm', 'loyalty', 'tiers', {}] });
+    const pendingHtml = renderWithIntl(
+      'vi',
+      <EmailAudiencesPanel topics={sampleTopics} initialEditorOpen initialKind="segment" />,
+    );
+    expect(pendingHtml).toMatch(/disabled=""[^>]*aria-busy="true"[^>]*data-testid="email-segment-preset-goldVip"|data-testid="email-segment-preset-goldVip"[^>]*disabled=""|aria-busy="true"[^>]*data-testid="email-segment-preset-goldVip"/);
+
+    // Once custom tiers are loaded, goldVip button is enabled without aria-busy.
+    client.current.setQueryData(['crm', 'loyalty', 'tiers', {}], {
+      currency: 'USD',
+      windowMode: 'rolling_12m',
+      isDefault: false,
+      tiers: [
+        { id: null, code: 'starter', name: 'Starter', minSpend: '0', currency: 'USD', windowMode: 'rolling_12m', accentColor: 'slate', position: 0 },
+        { id: null, code: 'pro', name: 'Pro', minSpend: '500', currency: 'USD', windowMode: 'rolling_12m', accentColor: 'sky', position: 1 },
+        { id: null, code: 'enterprise', name: 'Enterprise', minSpend: '2000', currency: 'USD', windowMode: 'rolling_12m', accentColor: 'violet', position: 2 },
+      ],
+    });
+    const loadedHtml = renderWithIntl(
+      'en',
+      <EmailAudiencesPanel topics={sampleTopics} initialEditorOpen initialKind="segment" />,
+    );
+    const goldVipTag = loadedHtml.match(/<button[^>]*data-testid="email-segment-preset-goldVip"[^>]*>/)?.[0] ?? '';
+    expect(goldVipTag).toContain('data-testid="email-segment-preset-goldVip"');
+    expect(goldVipTag).not.toContain('disabled=""');
+    expect(goldVipTag).not.toContain('aria-busy="true"');
   });
 });
