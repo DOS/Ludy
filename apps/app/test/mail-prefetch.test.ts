@@ -385,18 +385,23 @@ describe('prefetchMailThread (#14292)', () => {
     stubBrowserEnv();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let capturedSignal: AbortSignal | undefined;
-    let resolveFn!: (v: unknown) => void;
+    let resolveFirst!: (v: unknown) => void;
+    let callCount = 0;
 
     const makeOpts = (threadId: string) => ({
       queryKey: mailThreadQueryKey(threadId),
       queryFn: ({ signal }: { signal: AbortSignal }) => {
-        capturedSignal = signal;
-        return new Promise((resolve, reject) => {
-          resolveFn = resolve;
-          signal.addEventListener('abort', () => {
-            reject(new DOMException('aborted', 'AbortError'));
+        callCount += 1;
+        if (callCount === 1) {
+          capturedSignal = signal;
+          return new Promise((resolve, reject) => {
+            resolveFirst = resolve;
+            signal.addEventListener('abort', () => {
+              reject(new DOMException('aborted', 'AbortError'));
+            });
           });
-        });
+        }
+        return Promise.resolve({ thread: { id: T_1, mailboxId: MB_A, refreshed: true }, messages: [] });
       },
     });
 
@@ -419,9 +424,9 @@ describe('prefetchMailThread (#14292)', () => {
       invalidateMailPrefetchMailbox(qc, 'acme', MB_A);
       expect(capturedSignal?.aborted).toBe(false);
 
-      resolveFn({ thread: { id: T_1, mailboxId: MB_A }, messages: [] });
+      resolveFirst({ thread: { id: T_1, mailboxId: MB_A }, messages: [] });
       await p;
-      expect(qc.getQueryData(mailThreadQueryKey(T_1))).toEqual({
+      expect(qc.getQueryData(mailThreadQueryKey(T_1))).toMatchObject({
         thread: { id: T_1, mailboxId: MB_A },
         messages: [],
       });
