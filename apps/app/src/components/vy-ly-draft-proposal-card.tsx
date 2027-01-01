@@ -1049,8 +1049,8 @@ export function VyLyDraftProposalCard({
               <div>
                 <dt className="text-subtle-foreground">{t('vyLyDraftWcDioLabel')}</dt>
                 <dd className="mt-0.5 font-medium text-foreground tabular-nums">
-                  {(draft.inventoryHealth.dioDays ?? draft.workingCapital.dioDays) !== null
-                    ? `${draft.inventoryHealth.dioDays ?? draft.workingCapital.dioDays}d`
+                  {draft.workingCapital.dioDays !== null
+                    ? `${draft.workingCapital.dioDays}d`
                     : '-'}
                 </dd>
               </div>

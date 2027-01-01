@@ -2940,6 +2940,70 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(enRoute.kind).toBe('working_capital_and_inventory_health_pack');
     expect(enRoute.month).toBe('2026-11');
 
+    // Mid-quarter yearless quarter resolves to the current started quarter (NOT prior year).
+    const midQuarterFacts = {
+      language: 'vi' as const,
+      todayIso: '2026-11-15',
+      defaultMonth: '2026-11',
+      currency: 'VND',
+    };
+    const currentQuarterVi = deterministicVyLyDispatchPlanFallback({
+      ...midQuarterFacts,
+      taskText: 'Báo cáo vốn lưu động quý 4',
+    });
+    expect(currentQuarterVi.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(currentQuarterVi.month).toBe('2026-Q4');
+
+    const currentQuarterAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'working_capital_and_inventory_health_pack',
+        month: '2026-Q4',
+        stage: null,
+        readTools: ['ly_receivables_aging', 'ly_payables_open'],
+        rationale: 'Prepare review-only working capital (top-3 concentration) and inventory health brief for 2026-Q4.',
+      },
+      { ...midQuarterFacts, language: 'en', taskText: 'Working capital Q4' },
+    );
+    expect(currentQuarterAi.kind).toBe('ok');
+    if (currentQuarterAi.kind === 'ok') {
+      expect(currentQuarterAi.plan.month).toBe('2026-Q4');
+    }
+
+    // Relative-year phrases map cleanly to current / previous year.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...midQuarterFacts,
+        taskText: 'Báo cáo vốn lưu động năm nay',
+      }).month,
+    ).toBe('2026');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...midQuarterFacts,
+        taskText: 'Báo cáo vốn lưu động năm ngoái',
+      }).month,
+    ).toBe('2025');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...midQuarterFacts,
+        language: 'en',
+        taskText: 'Working capital this year',
+      }).month,
+    ).toBe('2026');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...midQuarterFacts,
+        language: 'en',
+        taskText: 'Working capital may tighten in 2026',
+      }).month,
+    ).toBe('2026');
+
+    // Dual customer + supplier wording routes to Pack #11 instead of generic AP/AR conflict.
+    const bothSides = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Báo cáo vốn lưu động, top 3 khách hàng và nhà cung cấp',
+    });
+    expect(bothSides.kind).toBe('working_capital_and_inventory_health_pack');
+
     // Ambiguous multi-period returns null.
     const ambiguous = deterministicVyLyDispatchPlanFallback({
       ...baseFacts,

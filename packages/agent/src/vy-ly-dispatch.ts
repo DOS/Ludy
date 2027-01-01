@@ -648,8 +648,16 @@ function previousQuarterOf(currentMonth: string): string {
   return q === 1 ? `${year - 1}-Q4` : `${year}-Q${q - 1}`;
 }
 
-function resolveYearlessQuarter(quarter: number, currentMonth: string): string {
+function resolveYearlessQuarter(
+  quarter: number,
+  currentMonth: string,
+  allowCurrentQuarter = false,
+): string {
   const curYear = Number(currentMonth.slice(0, 4));
+  if (allowCurrentQuarter) {
+    const startMonth = `${curYear}-${String((quarter - 1) * 3 + 1).padStart(2, '0')}`;
+    return startMonth <= currentMonth ? `${curYear}-Q${quarter}` : `${curYear - 1}-Q${quarter}`;
+  }
   const endMonth = `${curYear}-${String(quarter * 3).padStart(2, '0')}`;
   return endMonth < currentMonth ? `${curYear}-Q${quarter}` : `${curYear - 1}-Q${quarter}`;
 }
@@ -668,6 +676,7 @@ function extractCitExpensePeriodCandidates(
   rawText: string,
   todayIso: string,
   language: 'vi' | 'en' = 'vi',
+  opts?: { readonly allowCurrentQuarter?: boolean | undefined },
 ): { period: string | null; hasAnyMention: boolean; ambiguous: boolean } {
   const currentMonth = todayIso.slice(0, 7);
   const text = normalizeTextForMatch(rawText);
@@ -824,7 +833,7 @@ function extractCitExpensePeriodCandidates(
       outOfRangeYear = true;
       return;
     }
-    const candidate = resolveYearlessQuarter(q, currentMonth);
+    const candidate = resolveYearlessQuarter(q, currentMonth, Boolean(opts?.allowCurrentQuarter));
     if (zCitExpensePeriodStr.safeParse(candidate).success) addQuarter(candidate);
     else outOfRangeYear = true;
   });
@@ -903,7 +912,9 @@ function extractWcInventoryPeriodCandidates(
     )
     .replace(/\[DPHTK:[^\]]*\]/gi, ' ')
     .replace(/\b(?:top[- ]?3|60|90|180|2294|152|153|155|156|1381|632|131|331|1200|1210|1220|1230|1290|5000)\b/gi, ' ');
-  const citParsed = extractCitExpensePeriodCandidates(cleaned, todayIso, language);
+  const citParsed = extractCitExpensePeriodCandidates(cleaned, todayIso, language, {
+    allowCurrentQuarter: true,
+  });
   if (citParsed.period !== null) {
     return { period: citParsed.period, ambiguous: false };
   }
@@ -911,11 +922,6 @@ function extractWcInventoryPeriodCandidates(
     return { period: null, ambiguous: false };
   }
   const normalizedCleaned = normalizeTextForMatch(cleaned);
-  const bareYears = [
-    ...new Set(
-      (normalizedCleaned.match(/\b20\d{2}\b/g) ?? []).filter((y) => /^20\d{2}$/.test(y)),
-    ),
-  ];
   const hasMonthOrQuarterWord =
     /\b(?:quarter|q\s*[1-4]|quy\s*[1-4iv]|thang|month)\b/i.test(normalizedCleaned) ||
     /(?<!\p{L})quý(?![\p{L}])/iu.test(cleaned) ||
@@ -923,11 +929,25 @@ function extractWcInventoryPeriodCandidates(
       normalizedCleaned,
     ) ||
     (language === 'en' &&
-      /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i.test(
+      (/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i.test(
         normalizedCleaned,
-      ));
-  if (bareYears.length === 1 && !hasMonthOrQuarterWord) {
-    return { period: bareYears[0]!, ambiguous: false };
+      ) ||
+        /\b(?:in|for|of|by|from|to|month\s+of)\s+may\b|\bmay\s+(?:20\d{2}|[1-3]?\d)\b/i.test(
+          normalizedCleaned,
+        )));
+  if (!hasMonthOrQuarterWord) {
+    const curYear = Number(todayIso.slice(0, 4));
+    const bareYears = (normalizedCleaned.match(/\b20\d{2}\b/g) ?? []).filter((y) =>
+      /^20\d{2}$/.test(y),
+    );
+    const hasThisYear = /\b(?:nam\s+nay|this\s+year)\b/i.test(normalizedCleaned);
+    const hasLastYear = /\b(?:nam\s+(?:ngoai|truoc)|last\s+year)\b/i.test(normalizedCleaned);
+    const yearCandidates = new Set<string>(bareYears);
+    if (hasThisYear) yearCandidates.add(String(curYear));
+    if (hasLastYear) yearCandidates.add(String(curYear - 1));
+    if (yearCandidates.size === 1) {
+      return { period: [...yearCandidates][0]!, ambiguous: false };
+    }
   }
   return { period: null, ambiguous: true };
 }
@@ -1015,6 +1035,64 @@ export function deterministicVyLyDispatchPlanFallback(
       rationale: isEn
         ? `Prepare a review-only books health and unusual entries pack for ${month}; nothing is posted or marked reviewed.`
         : `Lập báo cáo sức khỏe sổ sách và bút toán bất thường tháng ${month} để rà soát; chưa ghi sổ hay đánh dấu đã xem.`,
+    };
+  }
+
+  // Route review-only working-capital & inventory-health requests before the generic AP/AR
+  // conflict check because covering both customer AR and supplier AP is this pack's purpose.
+  if (
+    matchesWcInventoryStrong &&
+    matchesCloseExplicit &&
+    !matchesBadDebtStrong &&
+    !matchesCitExpense &&
+    !matchesApAction &&
+    !matchesSequencedApAction &&
+    !matchesArAction
+  ) {
+    return {
+      kind: null,
+      month: null,
+      stage: null,
+      readTools: [],
+      rationale: isEn
+        ? 'Request mentions both month-end close and working capital/inventory health; please clarify one draft action.'
+        : 'Yêu cầu nhắc đến cả khóa sổ cuối tháng và vốn lưu động/sức khỏe tồn kho; vui lòng chọn rõ một tác vụ nháp.',
+    };
+  }
+
+  if (
+    matchesWcInventoryStrong &&
+    !matchesBadDebtStrong &&
+    !matchesCitExpense &&
+    !matchesApAction &&
+    !matchesSequencedApAction &&
+    !matchesArAction
+  ) {
+    const parsedPeriod = extractWcInventoryPeriodCandidates(rawTaskText, facts.todayIso, facts.language);
+    if (parsedPeriod.ambiguous) {
+      return {
+        kind: null,
+        month: null,
+        stage: null,
+        readTools: [],
+        rationale: isEn
+          ? 'Request mentions multiple or ambiguous periods; please specify one period (YYYY-MM, YYYY-Qn, or YYYY) for the working capital and inventory health briefing.'
+          : 'Yêu cầu nhắc đến nhiều kỳ hoặc ngày chưa rõ; vui lòng chọn rõ một kỳ (YYYY-MM, YYYY-Qn hoặc YYYY) cho báo cáo vốn lưu động và sức khỏe tồn kho.',
+      };
+    }
+    const targetPeriod = parsedPeriod.period;
+    return {
+      kind: 'working_capital_and_inventory_health_pack',
+      month: targetPeriod,
+      stage: null,
+      readTools: ['ly_receivables_aging', 'ly_payables_open'],
+      rationale: isEn
+        ? targetPeriod
+          ? `Prepare a review-only working capital (DSO/DPO, top-3 concentration, watchlist) and inventory health briefing for ${targetPeriod}; nothing is posted or sent.`
+          : 'Prepare a review-only working capital (DSO/DPO, top-3 concentration, watchlist) and inventory health briefing; nothing is posted or sent.'
+        : targetPeriod
+          ? `Lập báo cáo vốn lưu động (DSO/DPO, tập trung top 3, danh sách theo dõi) và sức khỏe tồn kho kỳ ${targetPeriod} để rà soát; chưa ghi sổ hay gửi.`
+          : 'Lập báo cáo vốn lưu động (DSO/DPO, tập trung top 3, danh sách theo dõi) và sức khỏe tồn kho để rà soát; chưa ghi sổ hay gửi.',
     };
   }
 
@@ -1166,60 +1244,6 @@ export function deterministicVyLyDispatchPlanFallback(
       rationale: isEn
         ? `Prepare a review-only CIT deductibility evidence and expense variance brief for ${period}; nothing is posted, sent, or transferred.`
         : `Lập báo cáo chứng từ chi phí được trừ TNDN và biến động chi phí kỳ ${period} để rà soát; chưa ghi sổ, gửi hay chuyển khoản.`,
-    };
-  }
-
-  if (
-    matchesWcInventoryStrong &&
-    matchesCloseExplicit &&
-    !matchesBadDebtStrong &&
-    !matchesCitExpense &&
-    !matchesApAction &&
-    !matchesArAction
-  ) {
-    return {
-      kind: null,
-      month: null,
-      stage: null,
-      readTools: [],
-      rationale: isEn
-        ? 'Request mentions both month-end close and working capital/inventory health; please clarify one draft action.'
-        : 'Yêu cầu nhắc đến cả khóa sổ cuối tháng và vốn lưu động/sức khỏe tồn kho; vui lòng chọn rõ một tác vụ nháp.',
-    };
-  }
-
-  if (
-    matchesWcInventoryStrong &&
-    !matchesBadDebtStrong &&
-    !matchesCitExpense &&
-    !matchesApAction &&
-    !matchesArAction
-  ) {
-    const parsedPeriod = extractWcInventoryPeriodCandidates(rawTaskText, facts.todayIso, facts.language);
-    if (parsedPeriod.ambiguous) {
-      return {
-        kind: null,
-        month: null,
-        stage: null,
-        readTools: [],
-        rationale: isEn
-          ? 'Request mentions multiple or ambiguous periods; please specify one period (YYYY-MM, YYYY-Qn, or YYYY) for the working capital and inventory health briefing.'
-          : 'Yêu cầu nhắc đến nhiều kỳ hoặc ngày chưa rõ; vui lòng chọn rõ một kỳ (YYYY-MM, YYYY-Qn hoặc YYYY) cho báo cáo vốn lưu động và sức khỏe tồn kho.',
-      };
-    }
-    const targetPeriod = parsedPeriod.period;
-    return {
-      kind: 'working_capital_and_inventory_health_pack',
-      month: targetPeriod,
-      stage: null,
-      readTools: ['ly_receivables_aging', 'ly_payables_open'],
-      rationale: isEn
-        ? targetPeriod
-          ? `Prepare a review-only working capital (DSO/DPO, top-3 concentration, watchlist) and inventory health briefing for ${targetPeriod}; nothing is posted or sent.`
-          : 'Prepare a review-only working capital (DSO/DPO, top-3 concentration, watchlist) and inventory health briefing; nothing is posted or sent.'
-        : targetPeriod
-          ? `Lập báo cáo vốn lưu động (DSO/DPO, tập trung top 3, danh sách theo dõi) và sức khỏe tồn kho kỳ ${targetPeriod} để rà soát; chưa ghi sổ hay gửi.`
-          : 'Lập báo cáo vốn lưu động (DSO/DPO, tập trung top 3, danh sách theo dõi) và sức khỏe tồn kho để rà soát; chưa ghi sổ hay gửi.',
     };
   }
 

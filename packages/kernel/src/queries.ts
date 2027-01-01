@@ -1348,7 +1348,7 @@ export const inboxGet = defineQuery({
           itemCount: parsedVyLyDraft.itemCount,
           taintedAiInput: parsedVyLyDraft.taintedAiInput,
         };
-      } else {
+      } else if (parsedVyLyDraft.draftType === 'working_capital_and_inventory_health_pack') {
         vyLyDraftPreview = {
           draftType: 'working_capital_and_inventory_health_pack',
           legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),

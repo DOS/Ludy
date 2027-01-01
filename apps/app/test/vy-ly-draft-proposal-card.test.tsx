@@ -510,5 +510,17 @@ describe('VyLyDraftProposalCard working capital & inventory health (#14273)', ()
     expect(enHtml).toContain('Pending provision draft');
     expect(enHtml).not.toContain('\u2014');
     expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    // DIO tile uses workingCapital.dioDays so it stays consistent with CCC (151-157 vs 152/153/155/156).
+    const base = makeWcInventoryDraft();
+    const mismatchDioHtml = renderCard(
+      'en',
+      makeWcInventoryDraft({
+        workingCapital: { ...base.workingCapital, dioDays: '25', cashConversionCycleDays: '41' },
+        inventoryHealth: { ...base.inventoryHealth, dioDays: '19' },
+      }),
+    );
+    expect(mismatchDioHtml).toContain('25d');
+    expect(mismatchDioHtml).not.toContain('19d');
   });
 });

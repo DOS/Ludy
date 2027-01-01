@@ -3343,7 +3343,7 @@ async function handleWorkingCapitalAndInventoryHealthPackDispatch(
     });
   }
 
-  const regime = inv.regime;
+  const regime = inv.regime; // Governs TK 2294/1290 provision accounts and citation when mid-period regime switch occurs.
   const isVnVnd = (regime === 'tt133' || regime === 'tt99') && currency === 'VND';
   const arOverdueDec = Decimal.max(money(wc.arAging.overdueTotal).toDecimalPlaces(4, Decimal.ROUND_HALF_UP), money('0'));
   const slowDeadDec = Decimal.max(money(inv.aging.slowDeadTotalValue).toDecimalPlaces(4, Decimal.ROUND_HALF_UP), money('0'));
@@ -3357,7 +3357,8 @@ async function handleWorkingCapitalAndInventoryHealthPackDispatch(
   const regimeLabel = ACCOUNTING_STANDARD_META[regime].shortLabel;
   const dsoLabel = wc.ratios.dsoDays ?? '-';
   const dpoLabel = wc.ratios.dpoDays ?? '-';
-  const dioLabel = inv.gl.dioDays ?? wc.ratios.dioDays ?? '-';
+  // Match CCC basis (151-157 in VN) rather than inventory-health DIO (152/153/155/156).
+  const dioLabel = wc.ratios.dioDays ?? '-';
   const reviewBriefRaw =
     lang === 'en'
       ? `${regimeLabel} (${wc.period}, as of ${wc.asOf}): DSO ${dsoLabel}d, DPO ${dpoLabel}d, DIO ${dioLabel}d. Top-3 AR ${wc.concentration.customerAr.top3SharePct}%, AP ${wc.concentration.supplierAp.top3SharePct}%, watchlist ${wc.watchlistSummary.totalCount} (${wc.watchlistSummary.criticalCount} critical). Slow/dead stock ${inv.aging.slowDeadTotalCount} SKUs (${canonical(slowDeadDec)} ${currency}); provision ${inv.provisionHint.proposalTag} (${inv.provisionHint.accounts.provision}: ${roundMoney4(inv.provisionHint.existing2294Balance)} ${currency}). Review only.`
