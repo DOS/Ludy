@@ -25,7 +25,7 @@ export type EditableFields = Omit<EditableParty, 'duplicates'> & {
   website?: string | null;
 };
 
-// All party lists, CRM detail/list queries, deals, activities, loyalty, and duplicate hints refresh together.
+// All party lists, CRM detail/list queries, deals, activities, loyalty, duplicate hints, and voucher print payloads refresh together.
 export const refreshParties = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.parties.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.crm.contacts.key() });
@@ -35,6 +35,8 @@ export const refreshParties = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.enrichment.key() });
   // The deal form's customer search reads the parties too: a contact just added must be found by it.
   void queryClient.invalidateQueries({ queryKey: orpc.crm.parties.key() });
+  // Printable voucher sheets embed counterparty name and address.
+  void queryClient.invalidateQueries({ queryKey: orpc.vouchers.printPayload.key() });
 };
 
 // A party's name and contact details, edited in a row under it by owners, admins and members. The version read goes
