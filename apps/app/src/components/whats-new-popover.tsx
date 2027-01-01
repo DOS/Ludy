@@ -39,7 +39,7 @@ export function WhatsNewPopoverContent({
   return (
     <div
       data-testid="whats-new-popover-content"
-      className="flex max-h-[min(30rem,calc(100dvh-6rem))] flex-col"
+      className="flex max-h-[min(30rem,var(--available-height,calc(100dvh-6rem)))] flex-col"
     >
       <div className="flex items-start justify-between gap-2 border-b border-border px-3.5 py-2.5">
         <div className="min-w-0">

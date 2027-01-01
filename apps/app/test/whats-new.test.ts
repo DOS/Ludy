@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Focused unit and SSR tests for #14200: What's New helpers (fail-safe localStorage),
-// bilingual WhatsNewPopover rendering, and non-overlapping NotificationCenterPopover badge layout.
+// Focused unit, SSR, and mounted interactive tests for #14200: What's New helpers (fail-safe localStorage),
+// bilingual WhatsNewPopover rendering/state transitions, and non-overlapping NotificationCenterPopover badge layout.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createElement, type ReactNode } from 'react';
+import { act, cloneElement, createElement, isValidElement, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 import {
@@ -16,8 +17,12 @@ import {
   readSeenWhatsNewId,
   type StorageLike,
 } from '../src/lib/whats-new.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
-const state = vi.hoisted(() => ({ qc: null as unknown as QueryClient }));
+const state = vi.hoisted(() => ({
+  qc: null as unknown as QueryClient,
+  lastPopoverOnOpenChange: null as ((nextOpen: boolean) => void) | null,
+}));
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['kernel', 'finance', 'notes', 'projects'], supportUrl: 'mailto:support@example.com' }),
@@ -40,6 +45,39 @@ vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: 'acme' }),
   useLocation: () => ({ pathname: '/acme/overview' }),
   useNavigate: () => () => Promise.resolve(),
+}));
+
+vi.mock('@ludy/ui/components/popover', () => ({
+  Popover: ({
+    open,
+    onOpenChange,
+    children,
+  }: {
+    open?: boolean;
+    onOpenChange?: (nextOpen: boolean) => void;
+    children?: ReactNode;
+  }) => {
+    state.lastPopoverOnOpenChange = onOpenChange ?? null;
+    return createElement('div', { 'data-slot': 'popover', 'data-open': String(Boolean(open)) }, children);
+  },
+  PopoverTrigger: ({
+    render,
+    children,
+    ...rest
+  }: {
+    render?: ReactNode;
+    children?: ReactNode;
+    [k: string]: unknown;
+  }) => {
+    if (isValidElement(render)) {
+      return cloneElement(render, rest, children ?? (render.props as { children?: ReactNode }).children);
+    }
+    return createElement('button', { type: 'button', ...rest }, children);
+  },
+  PopoverContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+    createElement('div', { 'data-slot': 'popover-content', ...rest }, children),
+  PopoverTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+    createElement('h2', { 'data-slot': 'popover-title', ...rest }, children),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -191,6 +229,95 @@ describe('WhatsNewPopover SSR', () => {
     const html = render('en', createElement(WhatsNewPopoverContent, { slug: 'acme' }));
     expect(html).not.toContain('data-testid="whats-new-shortcuts-btn"');
     expect(html).toContain('data-testid="whats-new-about-link"');
+  });
+});
+
+describe('WhatsNewPopover interactive behavior', () => {
+  const domHarness = createScopedDomHarness();
+
+  beforeEach(() => {
+    state.qc.clear();
+    state.lastPopoverOnOpenChange = null;
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    setActiveLocale('vi');
+  });
+
+  async function mountWithStorage(storage: StorageLike, node: ReactNode) {
+    setActiveLocale('en');
+    const body = domHarness.installScopedDom();
+    Object.defineProperty(globalThis.window, 'localStorage', {
+      value: storage,
+      configurable: true,
+      writable: true,
+    });
+    const doc = globalThis.document as unknown as {
+      querySelector: (selector: string) => FakeDomNode | null;
+      querySelectorAll: (selector: string) => FakeDomNode[];
+    };
+    doc.querySelector = (selector: string) => body.querySelector(selector);
+    doc.querySelectorAll = (selector: string) => body.querySelectorAll(selector);
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        createElement(QueryClientProvider, { client: state.qc }, createElement(I18nProvider, null, node)),
+      );
+    });
+    return { container };
+  }
+
+  it('shows unread dot on mount when unseen, writes ludy:whats-new-seen on open, clears dot, and closes before opening shortcuts', async () => {
+    const memory = createMemoryStorage();
+    memory.setItem(WHATS_NEW_SEEN_KEY, 'v0.3.113');
+    const onOpenShortcuts = vi.fn();
+
+    const { container } = await mountWithStorage(
+      memory,
+      createElement(WhatsNewPopover, { slug: 'acme', onOpenShortcuts }),
+    );
+
+    const trigger = container.querySelector('[data-testid="topbar-whats-new-btn"]');
+    expect(trigger?.getAttribute('data-unseen')).toBe('true');
+    expect(container.querySelector('[data-testid="whats-new-unread-dot"]')).not.toBeNull();
+
+    // Opening the popover marks latest seen and clears the unread dot immediately.
+    await act(async () => {
+      state.lastPopoverOnOpenChange?.(true);
+    });
+    expect(memory.store.get(WHATS_NEW_SEEN_KEY)).toBe('v0.3.114');
+    expect(trigger?.getAttribute('data-unseen')).toBe('false');
+    expect(container.querySelector('[data-testid="whats-new-unread-dot"]')).toBeNull();
+    expect(container.querySelector('[data-slot="popover"]')?.getAttribute('data-open')).toBe('true');
+
+    // Clicking the shortcuts action closes the popover and invokes onOpenShortcuts.
+    const shortcutsBtn = container.querySelector('[data-testid="whats-new-shortcuts-btn"]');
+    expect(shortcutsBtn).not.toBeNull();
+    await act(async () => {
+      shortcutsBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-slot="popover"]')?.getAttribute('data-open')).toBe('false');
+    expect(onOpenShortcuts).toHaveBeenCalledTimes(1);
+  });
+
+  it('remains usable and clears in-memory dot when localStorage throws', async () => {
+    const throwing = createThrowingStorage();
+    const { container } = await mountWithStorage(throwing, createElement(WhatsNewPopover, { slug: 'acme' }));
+
+    const trigger = container.querySelector('[data-testid="topbar-whats-new-btn"]');
+    expect(trigger?.getAttribute('data-unseen')).toBe('true');
+
+    await act(async () => {
+      state.lastPopoverOnOpenChange?.(true);
+    });
+    expect(trigger?.getAttribute('data-unseen')).toBe('false');
+    expect(container.querySelector('[data-testid="whats-new-unread-dot"]')).toBeNull();
   });
 });
 

@@ -214,6 +214,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       expect(idxWhatsNew).toBeGreaterThan(idxBell);
       expect(html).toContain('data-testid="topbar-notifications-badge"');
       expect(html).toContain('<span class="sr-only">Thông báo (3)</span>');
+      expect(html).toMatch(/data-testid="topbar-notifications-slot"[^>]*class="[^"]*\bw-16\b[^"]*\bjustify-end\b/);
       expect(html).toMatch(/data-testid="topbar-notifications-link"[^>]*class="[^"]*\bh-7\b[^"]*\bw-auto\b/);
       expect(html).not.toMatch(/data-testid="topbar-notifications-badge"[^>]*class="[^"]*\babsolute\b/);
       if (pathname === '/acme/notifications') {

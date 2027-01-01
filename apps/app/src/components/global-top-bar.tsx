@@ -273,13 +273,18 @@ export function GlobalTopBar({
           />
         ) : null}
 
-        <NotificationCenterPopover
-          slug={slug}
-          bellLabel={bellLabel}
-          unreadNotices={unreadNotices}
-          active={notificationsSelected}
-          triggerClassName={iconLinkClass(notificationsSelected)}
-        />
+        <div
+          data-testid="topbar-notifications-slot"
+          className="flex w-16 shrink-0 items-center justify-end"
+        >
+          <NotificationCenterPopover
+            slug={slug}
+            bellLabel={bellLabel}
+            unreadNotices={unreadNotices}
+            active={notificationsSelected}
+            triggerClassName={iconLinkClass(notificationsSelected)}
+          />
+        </div>
 
         <WhatsNewPopover slug={slug} onOpenShortcuts={onOpenShortcuts} />
       </div>
