@@ -83348,7 +83348,7 @@ export const en = {
     },
     hrOpsDispatch: {
       heading: 'HR Operations Dispatch (PDPL-safe)',
-      subtitle: 'Run 7 anonymized packs. Zero individual salaries, IDs, BHXH, names, or contract text sent to AI.',
+      subtitle: 'Run 8 anonymized packs. Zero individual salaries, IDs, BHXH, names, or contract text sent to AI.',
       pdplBadge: 'Anonymized counts only',
       adminOnlyBadge: 'Owner / admin only',
       hrUnavailable: 'The HR app is currently disabled or you do not have admin access.',
@@ -83391,6 +83391,30 @@ export const en = {
         timesheet_signoff_and_exceptions_pack: {
           title: 'Timesheet signoff & exceptions',
           hint: 'Unconfirmed, disputed, late/early & Art. 107 OT counts by dept',
+        },
+        pit_annual_reconcile_pack: {
+          title: 'Annual PIT (05/QTT-TNCN)',
+          hint: 'GL 3335 tie-out, 08/UQ & 03/TNCN readiness (1-person cohorts suppressed)',
+        },
+      },
+      pitAnnual: {
+        badgesLabel: 'Anonymized annual PIT reconciliation summary',
+        yearStatusBadge: '{year}: {status}',
+        yearUncheckedBadge: '{year}',
+        glUnavailable: 'GL 3335 unavailable',
+        totalsSuppressed: 'Annual totals suppressed (PDPL)',
+        expectedTotalBadge: 'Expected PIT: {amount}',
+        monthsBadge: 'Months: {mismatch} mismatch / {unposted} unposted / {partial} partial',
+        monthsUncheckedBadge: 'GL unchecked ({count} frozen run(s))',
+        missing03Badge: 'Missing 03/TNCN: {count}',
+        pendingAuthBadge: 'Pending 08/UQ: {count}',
+        suppressedMonthsBadge: 'Months suppressed (PDPL): {count}',
+        statuses: {
+          matched: 'Matched',
+          partial_payment: 'Partial payment',
+          mismatch: 'Mismatch',
+          unposted: 'Unposted',
+          not_due: 'Not due',
         },
       },
       timesheetExceptions: {

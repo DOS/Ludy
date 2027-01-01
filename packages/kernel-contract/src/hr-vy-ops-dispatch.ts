@@ -4,12 +4,13 @@
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface.
 // - No separate HR chat drawer or "Hoi Ly" buttons exist anywhere.
 // - Strictly owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed respected).
-// - All 7 monthly SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
-//   account/fund aggregate totals, department variance deltas and timesheet/exception buckets (with headcount = 1 suppression),
+// - All 8 SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
+//   account/fund aggregate totals, department variance deltas, timesheet/exception buckets, and annual PIT (05/QTT-TNCN)
+//   reconciliation totals/statuses (with headcount = 1 and complementary suppression),
 //   and day buckets.
 //   Zero salaries (individual or single-person), zero CCCDs, zero names, zero employee UUIDs,
 //   zero insurance_number_sealed values, zero hr_contract text, zero dispute_reason/resolution_note free text,
-//   zero sensitive journey items, and zero undisclosed exit journey items (#13735).
+//   zero individual tax rows, zero sensitive journey items, and zero undisclosed exit journey items (#13735).
 // - Zero auto-approve, zero auto-terminate, zero outbound Email/Zalo/SMS sends.
 import { z } from 'zod';
 import {
@@ -24,6 +25,7 @@ import {
 } from './hr-gl-reconcile.ts';
 import { HR_JOURNEY_MILESTONES, HR_JOURNEY_OWNER_ROLES } from './hr-journey.ts';
 import { HR_OT_CAP_WARNING_CODES } from './hr-overtime.ts';
+import { HR_PIT_ANNUAL_STATUSES } from './hr-pit-annual-reconcile.ts';
 import {
   HR_PAYROLL_VARIANCE_AI_MOVERS_MAX,
   HR_PAYROLL_VARIANCE_REASONS,
@@ -48,6 +50,7 @@ export const HR_VY_OPS_DISPATCH_KINDS = [
   'bhxh_gl_reconcile_pack',
   'payroll_variance_review_pack',
   'timesheet_signoff_and_exceptions_pack',
+  'pit_annual_reconcile_pack',
 ] as const;
 export type HrVyOpsDispatchKind = (typeof HR_VY_OPS_DISPATCH_KINDS)[number];
 export const zHrVyOpsDispatchKind = z.enum(HR_VY_OPS_DISPATCH_KINDS);
@@ -448,6 +451,63 @@ export const zHrVyOpsTimesheetSignoffExceptionsPack = z.strictObject({
 });
 export type HrVyOpsTimesheetSignoffExceptionsPack = z.infer<typeof zHrVyOpsTimesheetSignoffExceptionsPack>;
 
+export const zHrVyOpsPitAnnualMonthRow = z.strictObject({
+  month: zHrMonth,
+  frozenRunCount: z.number().int().nonnegative(),
+  status: z.enum(HR_PIT_ANNUAL_STATUSES),
+  suppressed: z.boolean(),
+  employeePit: z.string().nullable(),
+  contractorPit: z.string().nullable(),
+  expectedPit: z.string().nullable(),
+  gl3335Credit: z.string().nullable(),
+  gl3335Debit: z.string().nullable(),
+  delta: z.string().nullable(),
+});
+export type HrVyOpsPitAnnualMonthRow = z.infer<typeof zHrVyOpsPitAnnualMonthRow>;
+
+export const zHrVyOpsPitAnnualReconcilePack = z.strictObject({
+  kind: z.literal('pit_annual_reconcile_pack'),
+  taxYear: z.number().int().min(2020).max(2099),
+  glAvailable: z.boolean(),
+  status: z.enum(HR_PIT_ANNUAL_STATUSES),
+  totalsSuppressed: z.boolean(),
+  employeePitSuppressed: z.boolean(),
+  contractorPitSuppressed: z.boolean(),
+  totals: z.strictObject({
+    employeePitTotal: z.string().nullable(),
+    contractorPitTotal: z.string().nullable(),
+    expectedTotalPit: z.string().nullable(),
+    gl3335OpeningCredit: z.string().nullable(),
+    gl3335OpeningDebit: z.string().nullable(),
+    gl3335AnnualCredit: z.string().nullable(),
+    gl3335AnnualDebit: z.string().nullable(),
+    gl3335ClosingCredit: z.string().nullable(),
+    gl3335ClosingDebit: z.string().nullable(),
+    annualDelta: z.string().nullable(),
+    unpaidRemaining: z.string().nullable(),
+  }),
+  discrepancies: z.strictObject({
+    mismatchMonths: z.number().int().nonnegative(),
+    unpostedMonths: z.number().int().nonnegative(),
+    partialPaymentMonths: z.number().int().nonnegative(),
+    matchedMonths: z.number().int().nonnegative(),
+    notDueMonths: z.number().int().nonnegative(),
+    frozenRunCount: z.number().int().nonnegative(),
+  }),
+  suppressedMonthCount: z.number().int().nonnegative(),
+  checklist: z.strictObject({
+    total: z.number().int().nonnegative(),
+    eligible: z.number().int().nonnegative(),
+    authorized: z.number().int().nonnegative(),
+    pendingAuth: z.number().int().nonnegative(),
+    declined: z.number().int().nonnegative(),
+    missing03Tncn: z.number().int().nonnegative(),
+    erasedCount: z.number().int().nonnegative(),
+  }),
+  months: z.array(zHrVyOpsPitAnnualMonthRow).max(12),
+});
+export type HrVyOpsPitAnnualReconcilePack = z.infer<typeof zHrVyOpsPitAnnualReconcilePack>;
+
 export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsPayrollClosePack,
   zHrVyOpsProbationContractPack,
@@ -456,6 +516,7 @@ export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsBhxhGlReconcilePack,
   zHrVyOpsPayrollVarianceReviewPack,
   zHrVyOpsTimesheetSignoffExceptionsPack,
+  zHrVyOpsPitAnnualReconcilePack,
 ]);
 export type HrVyOpsPackPayload = z.infer<typeof zHrVyOpsPackPayload>;
 

@@ -95,7 +95,8 @@ export async function runHrVyOpsDispatchRpc(
 
   const isFreeText = !input.kind;
   let selectedKind = input.kind ?? null;
-  let selectedMonth = input.month ?? defaultMonth;
+  let selectedMonth: string | undefined =
+    input.month ?? (selectedKind === 'pit_annual_reconcile_pack' ? undefined : defaultMonth);
   let selectedHorizon = input.horizonDays ?? 30;
   let selectedJourneyFilter: 'all' | 'onboarding' | 'exit' = input.journeyFilter ?? 'all';
   let rationale: string | null = null;
@@ -117,6 +118,7 @@ export async function runHrVyOpsDispatchRpc(
       language,
       todayIso,
       defaultMonth,
+      ...(input.month !== undefined ? { explicitMonth: input.month } : {}),
     };
 
     let planned: HrVyOpsPlanResponse;
@@ -237,7 +239,10 @@ export async function runHrVyOpsDispatchRpc(
     }
 
     selectedKind = planned.plan.kind;
-    selectedMonth = input.month ?? planned.plan.month ?? defaultMonth;
+    selectedMonth =
+      input.month ??
+      planned.plan.month ??
+      (selectedKind === 'pit_annual_reconcile_pack' ? undefined : defaultMonth);
     selectedHorizon = input.horizonDays ?? planned.plan.horizonDays;
     selectedJourneyFilter = input.journeyFilter ?? planned.plan.journeyFilter;
     rationale = planned.plan.rationale;
@@ -254,7 +259,7 @@ export async function runHrVyOpsDispatchRpc(
     {
       kind: selectedKind,
       ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
-      month: selectedMonth,
+      ...(selectedMonth !== undefined ? { month: selectedMonth } : {}),
       horizonDays: selectedHorizon,
       journeyFilter: selectedJourneyFilter,
       stageTasks: input.stageTasks ?? false,

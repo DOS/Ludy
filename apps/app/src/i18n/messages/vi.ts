@@ -83354,7 +83354,7 @@ export const vi = {
     },
     hrOpsDispatch: {
       heading: 'Điều phối vận hành Nhân sự (an toàn PDPL)',
-      subtitle: 'Tổng hợp 7 gói ẩn danh. Không gửi lương cá nhân, CCCD, mã BHXH, tên hay nội dung HĐ cho AI.',
+      subtitle: 'Tổng hợp 8 gói ẩn danh. Không gửi lương cá nhân, CCCD, mã BHXH, tên hay nội dung HĐ cho AI.',
       pdplBadge: 'Chỉ số đếm ẩn danh',
       adminOnlyBadge: 'Chỉ chủ sở hữu / quản trị viên',
       hrUnavailable: 'Ứng dụng Nhân sự hiện đang tắt hoặc bạn không có quyền quản trị.',
@@ -83397,6 +83397,30 @@ export const vi = {
         timesheet_signoff_and_exceptions_pack: {
           title: 'Xác nhận công & ngoại lệ',
           hint: 'Chưa xác nhận, khiếu nại, trễ/sớm & cảnh báo OT Điều 107',
+        },
+        pit_annual_reconcile_pack: {
+          title: 'Quyết toán TNCN (05/QTT-TNCN)',
+          hint: 'Đối chiếu TK 3335, sẵn sàng 08/UQ & 03/TNCN (ẩn nhóm 1 người)',
+        },
+      },
+      pitAnnual: {
+        badgesLabel: 'Tóm tắt đối chiếu quyết toán thuế TNCN năm ẩn danh',
+        yearStatusBadge: '{year}: {status}',
+        yearUncheckedBadge: '{year}',
+        glUnavailable: 'Chưa có sổ cái TK 3335',
+        totalsSuppressed: 'Ẩn tổng năm (bảo vệ PDPL)',
+        expectedTotalBadge: 'Thuế TNCN dự kiến: {amount}',
+        monthsBadge: 'Tháng: {mismatch} lệch / {unposted} chưa HT / {partial} nộp một phần',
+        monthsUncheckedBadge: 'Chưa kiểm tra sổ cái ({count} kỳ lương đã chốt)',
+        missing03Badge: 'Thiếu 03/TNCN: {count}',
+        pendingAuthBadge: 'Chờ 08/UQ: {count}',
+        suppressedMonthsBadge: 'Ẩn tháng (PDPL): {count}',
+        statuses: {
+          matched: 'Khớp',
+          partial_payment: 'Nộp một phần',
+          mismatch: 'Lệch',
+          unposted: 'Chưa hạch toán',
+          not_due: 'Chưa phát sinh',
         },
       },
       timesheetExceptions: {

@@ -112,19 +112,19 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         defaultMonth: '2026-12',
       }),
     ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-11' });
-    // Intentionally excludes 05/QTT-TNCN (#2535/#2536), even when mentioning an account code.
+    // 05/QTT-TNCN now routes to Pack #8 pit_annual_reconcile_pack (including when TK 3335 is mentioned).
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
         taskText: 'Kiểm tra tờ khai 05/QTT-TNCN năm nay',
-      }).kind,
-    ).toBeNull();
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
         taskText: 'Đối chiếu 05/QTT-TNCN với TK 3335',
-      }).kind,
-    ).toBeNull();
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
     // Bare insurance mentions without reconcile intent must not hijack payroll or journey packs.
     expect(
       deterministicHrVyOpsPlanFallback({
@@ -806,5 +806,204 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(built.prompt).not.toContain('35000000');
     expect(built.prompt).not.toContain('riêng tư');
     expect(built.prompt).toContain('timesheet_signoff_and_exceptions_pack');
+  });
+
+  it('routes pit_annual_reconcile_pack deterministically and keeps dual-intent ambiguous (#14190)', () => {
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN năm 2025 với TK 3335',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Quyết toán thuế TNCN năm ngoái',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát thiếu 03/TNCN và chờ 08/UQ-QTT',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    // Explicit tax year takes precedence over deadline months and relative "this month".
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Quyết toán thuế TNCN năm 2025, hạn nộp tháng 3/2026',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Quyết toán thuế TNCN năm ngoái trong tháng này',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Quyết toán thuế TNCN năm trước',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    // Spelled-out Vietnamese and English tax names route to pit_annual_reconcile_pack.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Quyết toán thuế thu nhập cá nhân năm 2025',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'personal income tax finalization',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    // Q1 finalization season (Jan-Apr) defaults to previous tax year when omitted.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra quyết toán thuế TNCN',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    // Monthly English PIT reconciliation against GL 3335 must stay on bhxh_gl_reconcile_pack.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check monthly PIT reconciliation against GL 3335 for October 2026',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-10' });
+    // Explicit tax year takes precedence over relative year words.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu quyết toán thuế TNCN năm 2024 với năm trước',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    // Standalone non-deadline month-year and ISO YYYY-MM preserve their tax year, while Q1 filing year resolves to YYYY - 1.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN tháng 12/2025',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN tháng 2024-12',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu sổ cái TK 3335 quyết toán thuế TNCN năm 2025',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'PIT finalization Q1 2027',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'quyết toán TNCN quý 1 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    // Deadline phrases and relative "this month" must not hijack tax year in filing season.
+    for (const promptText of [
+      'Quyết toán thuế TNCN, hạn nộp tháng 3/2027',
+      'Quyết toán thuế TNCN, hạn nộp 31/3 năm 2027',
+      'Quyết toán thuế TNCN, hạn chót tháng 3 năm 2027',
+      'Quyết toán thuế TNCN, hạn nộp là ngày 31 tháng 3 năm 2027',
+      'Quyết toán thuế TNCN, hạn nộp ngày 31 tháng 3 năm 2027',
+      'Quyết toán thuế TNCN trước ngày 31/3/2027',
+      'Quyết toán thuế TNCN trong tháng này',
+      'annual PIT reconciliation, deadline March 31, 2027',
+      'annual PIT reconciliation, deadline is March 31, 2027',
+    ]) {
+      expect(
+        deterministicHrVyOpsPlanFallback({
+          ...FACTS,
+          todayIso: '2027-01-15',
+          defaultMonth: '2027-01',
+          taskText: promptText,
+          language: promptText.startsWith('annual') ? 'en' : 'vi',
+        }),
+        promptText,
+      ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    }
+    const q1Prompt = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      todayIso: '2027-01-15',
+      defaultMonth: '2027-01',
+      taskText: 'Kiểm tra quyết toán thuế TNCN',
+    });
+    expect(q1Prompt.prompt).toContain('DefaultMonth: 2026-12');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check annual PIT reconciliation for 2026',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check Q1 PIT finalization last year',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    // Monthly 05/KK-TNCN stays on bhxh_gl_reconcile_pack.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/KK-TNCN với TK 3335 tháng 2026-10',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-10' });
+    // Dual intent with C12, 3383, BHXH, or payroll close stays ambiguous.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN và C12 tháng 2026-10',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN và TK 3383',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN và BHXH',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check 05/QTT-TNCN and payroll close together',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    // Outbound LLM prompt contains zero employee names, salaries, or individual tax rows.
+    const built = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Quyết toán 05/QTT-TNCN năm 2026 cho Test Staff Private, thuế 12500000',
+    });
+    expect(built.prompt).not.toContain('Test Staff Private');
+    expect(built.prompt).not.toContain('12500000');
+    expect(built.prompt).toContain('pit_annual_reconcile_pack');
   });
 });
