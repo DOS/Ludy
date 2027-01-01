@@ -1398,6 +1398,9 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       ['Please send me the invoice.', 'Can you provide a VAT invoice if I place an order?'],
       ['Please send me the invoice.', 'Can you provide a VAT invoice if I place the order?'],
       ['Please send me the invoice.', 'Can you provide a VAT invoice if I want to order?'],
+      // Intentional conservative demotion: without explicit qty/"new"/repeat, mixed with invoice request stays support.
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if we order desks for our office?'],
+      ['Please send me the invoice.', 'Do you provide a VAT invoice with every order?'],
     ]) {
       const res = computeDeterministicLeadTriage({
         language: 'en',
@@ -1418,10 +1421,15 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       ['Please send me the invoice.', 'Can you provide a VAT invoice if we order a new batch?'],
       ['Please send me the invoice.', 'Can you provide a VAT invoice if I order ten chairs?'],
       ['Please send me the invoice.', 'Can you provide a VAT invoice if we order new desks?'],
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if we order a dozen chairs?'],
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if we order a hundred chairs?'],
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if we order a few chairs?'],
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if we order a couple of chairs?'],
       ['Please send me the invoice.', 'Can you provide a VAT invoice if we order more?'],
       ['Please send me the invoice.', 'Can you provide a VAT invoice if we order again?'],
       ['Please send me the invoice.', 'Can you provide a VAT invoice if I place an order for 50 chairs?'],
       ['Please send me the invoice.', 'I want to buy desks and can you provide a VAT invoice if I place an order?'],
+      ['Please send me the invoice.', 'Please book a demo and can you provide a VAT invoice if I order?'],
     ]) {
       const res = computeDeterministicLeadTriage({
         language: 'en',

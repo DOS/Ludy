@@ -231,7 +231,7 @@ const EN_INVOICE_CAPABILITY_CONDITIONAL_RE =
 const EN_INVOICE_CAPABILITY_BARE_RE =
   /\bdo you (?:issue|provide|offer|supply)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?(?:invoice|receipt)s?(?:\s+(?:for\s+(?:companies|businesses|business customers)|with\s+(?:every|each|all)\s+(?:orders?|purchases?)))?(?!\s+(?:for|to|of|from)\b)(?:,?\s*(?:please|pls|thanks|thank you))?(?:\s*\?|\s*\n|\s*$)/i;
 const EN_NEW_ORDER_QTY_OR_ITEM =
-  '(?:\\d+|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|dozen|several|multiple|many)|(?:(?:a|the)\\s+)?new\\s+[a-z][a-z0-9]*|more|another|again)';
+  '(?:\\d+|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|several|multiple|many)|(?:a\\s+)?(?:dozen|hundred|thousand)|a\\s+(?:few|couple)|(?:(?:a|the)\\s+)?new\\s+[a-z][a-z0-9]*|more|another|again)';
 const EN_CONDITIONAL_NEW_ORDER_FOLDED_RE = new RegExp(
   `(?<!\\bfor )\\b(?:(?:order|buy|purchase) ${EN_NEW_ORDER_QTY_OR_ITEM}|place (?:an|my|our|the) order for ${EN_NEW_ORDER_QTY_OR_ITEM})\\b`,
   'i',
@@ -387,17 +387,19 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
       const cEarlierBoughtDesc =
         /(?:^|[^\p{L}])(?:đã|da|vừa|vua)\s+mua\b/iu.test(nc) &&
         !/\b(?:khi\s+nao|bao\s+gio|giao\s+hang|shipping|delivery|ship)\b/i.test(fc);
+      const stripSuppressedEnInvoiceCap = (text: string): string => {
+        const withoutCond = text.replace(EN_INVOICE_CAPABILITY_CONDITIONAL_RE, ' ');
+        return allowBareEnInvoiceCap
+          ? withoutCond.replace(EN_INVOICE_CAPABILITY_BARE_RE, ' ')
+          : withoutCond;
+      };
       const cEnInvoiceCap = hasEnInvoiceCapability(fc, allowBareEnInvoiceCap);
       const cSuppressedEnInvoiceCap =
         hasInvoiceRequest && cEnInvoiceCap && !EN_CONDITIONAL_NEW_ORDER_FOLDED_RE.test(fc);
-      const ncForActive = cSuppressedEnInvoiceCap
-        ? nc.replace(EN_INVOICE_CAPABILITY_CONDITIONAL_RE, ' ')
-        : nc;
-      const fcForActive = cSuppressedEnInvoiceCap
-        ? fc.replace(EN_INVOICE_CAPABILITY_CONDITIONAL_RE, ' ')
-        : fc;
+      const ncForSales = cSuppressedEnInvoiceCap ? stripSuppressedEnInvoiceCap(nc) : nc;
+      const fcForSales = cSuppressedEnInvoiceCap ? stripSuppressedEnInvoiceCap(fc) : fc;
       const cRawActive =
-        ACTIVE_SALES_ACCENTED_RE.test(ncForActive) || ACTIVE_SALES_FOLDED_RE.test(fcForActive);
+        ACTIVE_SALES_ACCENTED_RE.test(ncForSales) || ACTIVE_SALES_FOLDED_RE.test(fcForSales);
       const cPastTimeBeforeVerb =
         /\b(?:hom qua|hom truoc|tuan truoc|thang truoc|lan truoc)\b.{0,24}\b(?:mua|dat|order)\b/i.test(
           fc,
@@ -411,7 +413,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
       const cActive = cRawActive && !cPastTimeGovernsRepeat;
       const cRepeat = REPEAT_INTENT_RE.test(nc);
       const cAfterPastConsult = cPast && AFTER_PAST_CONSULT_RE.test(nc);
-      const cSales = SALES_LEAD_ACCENTED_RE.test(nc) || SALES_LEAD_FOLDED_RE.test(fc);
+      const cSales = SALES_LEAD_ACCENTED_RE.test(ncForSales) || SALES_LEAD_FOLDED_RE.test(fcForSales);
       const cUsage =
         USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(fc) && !INVOICE_PRODUCT_FOLDED_RE.test(fc);
       const cAfterSalesStatus = AFTER_SALES_STATUS_FOLDED_RE.test(fc);
@@ -454,13 +456,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
           hasActiveSales = true;
           if (cRepeat) hasRepeatIntent = true;
         }
-        if (
-          cSales &&
-          (cActive ||
-            cNewQty ||
-            cPresentItem ||
-            (!cInvoiceReq && !cUsage && !cSuppressedEnInvoiceCap))
-        ) {
+        if (cSales && (cActive || cNewQty || cPresentItem || (!cInvoiceReq && !cUsage))) {
           hasSalesLeadMessage = true;
         }
         const isQualifyingSalesClause =
@@ -471,8 +467,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
             !cUsage &&
             !cAfterSalesStatus &&
             !cExistingOrderNoun &&
-            !cPostPurchaseHowTo &&
-            !cSuppressedEnInvoiceCap);
+            !cPostPurchaseHowTo);
         if (isQualifyingSalesClause) {
           if (hasPastPurchase && clauseIdx > lastPastPurchaseIdx) {
             hasNewOrderAfterPastPurchase = true;
