@@ -8,7 +8,7 @@
 // vouchers, and zero outbound sends.
 import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
-import { daysInCalendarMonth, zId, type AccountingRegime } from '@ludy/kernel-contract';
+import { daysInCalendarMonth, zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { evaluateDepreciationPreflight } from './depreciation-live.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -25,7 +25,7 @@ export interface FlowDepreciationDueCandidate {
   readonly status: 'active' | 'no_data';
   readonly month: string;
   readonly reportingDate: string;
-  readonly regime: AccountingRegime;
+  readonly regime: string;
   readonly currency: string;
   readonly periodLocked: boolean;
   readonly canPrepareProposal: boolean;
