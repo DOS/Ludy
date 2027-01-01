@@ -583,7 +583,10 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
     expect(insPack.deptCost.departments).toHaveLength(1);
     assertCostDeptSuppressed(insPack.deptCost.departments[0]!);
 
-    // Case 5: Diverging budget vs cost complement ranks (shared suppression set) + cross-month offers.
+    // Case 5: Diverging budget vs cost complement ranks (shared suppression set) with month-0 offers.
+    // D1 and D2 each have 1 month-0 offer (safe together as 2 offer contributors), D4 has 1 employee,
+    // so budget directly suppresses {D1, D2, D4} while cost initially suppresses {D4, D1}. Unification
+    // must propagate D2 into cost while leaving D3 (60M, 2 emps, 2 offers) visible in both views.
     const { orgId: divOrg, entityId: divEntity } = await createBudgetCaseOrg('Inv Pack9 Div Comp Org');
     const d1 = randomUUID();
     const d2 = randomUUID();
@@ -659,7 +662,7 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       `INSERT INTO ludy_hr.job_offer (org_id, id, legal_entity_id, candidate_id, opening_id, job_title, offered_base_wage, start_on, status, created_by)
        VALUES
          ($1, $2, $3, $4, $5, 'Eng D1', 19876543.00, '2026-10-20'::date, 'accepted', $6),
-         ($1, $7, $3, $8, $9, 'Eng D2', 11111111.00, '2026-12-20'::date, 'accepted', $6),
+         ($1, $7, $3, $8, $9, 'Eng D2', 11111111.00, '2026-10-20'::date, 'accepted', $6),
          ($1, $10, $3, $11, $12, 'Eng D3a', 20000000.00, '2026-10-20'::date, 'accepted', $6),
          ($1, $13, $3, $14, $12, 'Eng D3b', 20000000.00, '2026-10-20'::date, 'accepted', $6)`,
       [divOrg, randomUUID(), divEntity, c1, op1, owner, randomUUID(), c2, op2, randomUUID(), c3a, op3, randomUUID(), c3b],
@@ -738,6 +741,10 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
     );
     const jfPack = expectPack9(jfRes);
     assertNoSecrets(jfRes, ['33445566'], 'Case 6');
+    expect(jfPack.deptCost.departments).toHaveLength(2);
+    expect(jfPack.deptCost.departments.every((d) => !d.suppressed)).toBe(true);
+    expect(jfPack.budgetDepartments).toHaveLength(2);
+    expect(jfPack.budgetDepartments.every((d) => !d.suppressed)).toBe(true);
     expect(jfPack.deptCost.accountAllocations).toHaveLength(3);
     for (const a of jfPack.deptCost.accountAllocations) assertCostAllocationSuppressed(a);
 
