@@ -77,6 +77,7 @@ import {
   type HrFlowLifecycleCandidate,
   type HrFlowOverdueJourneyCandidate,
   type HrFlowOvertimeCapWarning,
+  type HrFlowShiftStaffingGap,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -495,6 +496,43 @@ function overtimeCapBucketOfCounts(counts: {
     return 'near';
   }
   return null;
+}
+
+interface HrShiftStaffingGapSnapshotRow {
+  legal_entity_id: string;
+  critical_count: number;
+  warn_count: number;
+  total_gaps: number;
+  bucket: string;
+}
+
+function shiftStaffingGapBucketOfCounts(counts: {
+  criticalCount: number;
+  warnCount: number;
+}): 'warn' | 'critical' | null {
+  if (counts.criticalCount > 0) return 'critical';
+  if (counts.warnCount > 0) return 'warn';
+  return null;
+}
+
+function shiftStaffingGapWeekWindow(todayIso: string): { dateFrom: string; dateTo: string } {
+  const [y, m, d] = todayIso.split('-').map(Number);
+  const dow = new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay();
+  const dateFrom = addCalendarDays(todayIso, -((dow + 6) % 7));
+  return { dateFrom, dateTo: addCalendarDays(dateFrom, 6) };
+}
+
+function isValidIsoCalendarDate(dateStr: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const ms = Date.UTC(y!, m! - 1, d!);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === dateStr;
+}
+
+function isoDateDiffDays(fromIso: string, toIso: string): number {
+  const [fy, fm, fd] = fromIso.split('-').map(Number);
+  const [ty, tm, td] = toIso.split('-').map(Number);
+  return Math.round((Date.UTC(ty!, tm! - 1, td!) - Date.UTC(fy!, fm! - 1, fd!)) / 86_400_000);
 }
 
 function formatSignInstallmentAmount(raw: string): string {
@@ -5724,6 +5762,68 @@ async function hydrateTriggerSnapshot(
       return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: true };
     }
 
+    case 'hr.shift.staffing_gap': {
+      // Strictly owner/admin scoped, confidential, non-PII aggregate counts only.
+      if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const defaultWin = shiftStaffingGapWeekWindow(vietnamDateIso(now));
+      const hasRefFrom = typeof ref.scalars.dateFrom === 'string';
+      const hasRefTo = typeof ref.scalars.dateTo === 'string';
+      if (hasRefFrom !== hasRefTo) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const dateFrom = hasRefFrom ? (ref.scalars.dateFrom as string) : defaultWin.dateFrom;
+      const dateTo = hasRefTo ? (ref.scalars.dateTo as string) : defaultWin.dateTo;
+      if (
+        !isValidIsoCalendarDate(dateFrom) ||
+        !isValidIsoCalendarDate(dateTo) ||
+        dateTo < dateFrom ||
+        isoDateDiffDays(dateFrom, dateTo) > 31
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const { rows } = await sql<HrShiftStaffingGapSnapshotRow>`
+        SELECT
+          legal_entity_id,
+          critical_count,
+          warn_count,
+          total_gaps,
+          bucket
+        FROM ludy_hr.flow_shift_staffing_gap_snapshot(
+          ${dateFrom}::date,
+          ${dateTo}::date,
+          ${legalEntityId}::uuid
+        )
+      `.execute(trx);
+      const row = rows[0];
+      if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(row.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const criticalCount = Math.max(0, Number(row.critical_count));
+      const warnCount = Math.max(0, Number(row.warn_count));
+      const totalGaps = criticalCount + warnCount;
+      const bucket = shiftStaffingGapBucketOfCounts({ criticalCount, warnCount });
+      if (!bucket || totalGaps === 0) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (typeof ref.scalars.bucket === 'string' && ref.scalars.bucket !== bucket) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      values['staffingGap.legalEntityId'] = row.legal_entity_id;
+      values['staffingGap.dateFrom'] = dateFrom;
+      values['staffingGap.dateTo'] = dateTo;
+      values['staffingGap.criticalCount'] = criticalCount;
+      values['staffingGap.warnCount'] = warnCount;
+      values['staffingGap.totalGaps'] = totalGaps;
+      values['staffingGap.bucket'] = bucket;
+      return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: true };
+    }
+
     case 'kernel.conversation.inbound_recorded': {
       const convId = ref.ids.conversationId ?? ref.recordId;
       if (!convId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -9212,6 +9312,166 @@ async function loadDryRunSamples(
       });
     }
 
+    case 'hr.shift.staffing_gap': {
+      // Defense-in-depth with RLS on shift_staffing_target / shift_assignment: only human owner/admin may preview.
+      // Aggregates directly in PostgreSQL under the caller's RLS scope (no definer bypass) matching
+      // ludy_hr.flow_shift_staffing_gap_snapshot and loadBranchStaffingGaps(..., includeCandidates: false).
+      if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+        return [];
+      }
+      if (effectiveEntityIds !== null && effectiveEntityIds.length === 0) {
+        return [];
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
+      if (appRows[0]?.enabled !== true) return [];
+      const { dateFrom, dateTo } = shiftStaffingGapWeekWindow(vietnamDateIso(new Date()));
+      const entityClause =
+        effectiveEntityIds === null
+          ? sql`TRUE`
+          : sql`t.legal_entity_id = ANY(${sql.val([...effectiveEntityIds])}::uuid[])`;
+      const assignEntityClause =
+        effectiveEntityIds === null
+          ? sql`TRUE`
+          : sql`sa.legal_entity_id = ANY(${sql.val([...effectiveEntityIds])}::uuid[])`;
+      const { rows } = await sql<HrShiftStaffingGapSnapshotRow>`
+        WITH days AS (
+          SELECT
+            g.work_date::date AS work_date,
+            EXTRACT(DOW FROM g.work_date)::smallint AS dow
+          FROM pg_catalog.generate_series(${dateFrom}::date, ${dateTo}::date, INTERVAL '1 day') AS g(work_date)
+        ),
+        effective_targets AS (
+          SELECT DISTINCT ON (
+            d.work_date,
+            t.legal_entity_id,
+            t.work_location_id,
+            t.department_id,
+            t.shift_template_id
+          )
+            d.work_date,
+            t.legal_entity_id AS le_id,
+            t.work_location_id,
+            t.department_id,
+            t.shift_template_id,
+            t.min_headcount,
+            t.target_headcount
+          FROM days d
+          INNER JOIN ludy_hr.shift_staffing_target t
+            ON t.org_id = ${ctx.orgId}::uuid
+           AND t.archived_at IS NULL
+           AND (t.day_of_week = d.dow OR t.day_of_week IS NULL)
+           AND ${entityClause}
+          INNER JOIN ludy_hr.shift_template st
+            ON st.org_id = t.org_id
+           AND st.legal_entity_id = t.legal_entity_id
+           AND st.id = t.shift_template_id
+           AND st.archived_at IS NULL
+          ORDER BY
+            d.work_date ASC,
+            t.legal_entity_id ASC,
+            t.work_location_id ASC NULLS FIRST,
+            t.department_id ASC NULLS FIRST,
+            t.shift_template_id ASC,
+            (t.day_of_week IS NULL) ASC
+        ),
+        active_assign AS (
+          SELECT
+            sa.legal_entity_id AS le_id,
+            sa.work_date,
+            sa.shift_template_id,
+            sa.work_location_id,
+            sa.department_id
+          FROM ludy_hr.shift_assignment sa
+          INNER JOIN ludy_hr.payroll_employee e
+            ON e.org_id = sa.org_id
+           AND e.id = sa.employee_id
+           AND e.legal_entity_id = sa.legal_entity_id
+          WHERE sa.org_id = ${ctx.orgId}::uuid
+            AND e.org_id = ${ctx.orgId}::uuid
+            AND e.erased_at IS NULL
+            AND sa.work_date >= ${dateFrom}::date
+            AND sa.work_date <= ${dateTo}::date
+            AND ${assignEntityClause}
+        ),
+        gap_rows AS (
+          SELECT
+            et.le_id,
+            et.min_headcount,
+            et.target_headcount,
+            COUNT(aa.shift_template_id)::integer AS assigned_count
+          FROM effective_targets et
+          LEFT JOIN active_assign aa
+            ON aa.le_id = et.le_id
+           AND aa.work_date = et.work_date
+           AND aa.shift_template_id = et.shift_template_id
+           AND (et.work_location_id IS NULL OR aa.work_location_id = et.work_location_id)
+           AND (et.department_id IS NULL OR aa.department_id = et.department_id)
+          WHERE et.target_headcount > 0 OR et.min_headcount > 0
+          GROUP BY
+            et.work_date,
+            et.le_id,
+            et.work_location_id,
+            et.department_id,
+            et.shift_template_id,
+            et.min_headcount,
+            et.target_headcount
+        ),
+        entity_counts AS (
+          SELECT
+            gr.le_id,
+            COUNT(*) FILTER (WHERE gr.assigned_count < gr.min_headcount)::integer AS critical_cnt,
+            COUNT(*) FILTER (
+              WHERE gr.assigned_count >= gr.min_headcount
+                AND gr.assigned_count < gr.target_headcount
+            )::integer AS warn_cnt
+          FROM gap_rows gr
+          WHERE gr.assigned_count < gr.target_headcount
+          GROUP BY gr.le_id
+        )
+        SELECT
+          ec.le_id AS legal_entity_id,
+          ec.critical_cnt AS critical_count,
+          ec.warn_cnt AS warn_count,
+          (ec.critical_cnt + ec.warn_cnt)::integer AS total_gaps,
+          CASE
+            WHEN ec.critical_cnt > 0 THEN 'critical'::text
+            ELSE 'warn'::text
+          END AS bucket
+        FROM entity_counts ec
+        WHERE (ec.critical_cnt + ec.warn_cnt) > 0
+        ORDER BY ec.le_id ASC
+        LIMIT ${limit}
+      `.execute(ctx.trx);
+
+      return rows.map((row) => {
+        const criticalCount = Math.max(0, Number(row.critical_count));
+        const warnCount = Math.max(0, Number(row.warn_count));
+        const totalGaps = criticalCount + warnCount;
+        const bucket = shiftStaffingGapBucketOfCounts({ criticalCount, warnCount }) ?? 'warn';
+        return {
+          recordId: row.legal_entity_id,
+          values: {
+            'staffingGap.legalEntityId': row.legal_entity_id,
+            'staffingGap.dateFrom': dateFrom,
+            'staffingGap.dateTo': dateTo,
+            'staffingGap.criticalCount': criticalCount,
+            'staffingGap.warnCount': warnCount,
+            'staffingGap.totalGaps': totalGaps,
+            'staffingGap.bucket': bucket,
+          },
+          summary: {
+            dateFrom,
+            dateTo,
+            bucket,
+            criticalCount,
+            warnCount,
+            totalGaps,
+          },
+        };
+      });
+    }
+
     case 'finance.voucher.recorded': {
       let q = ctx.trx
         .selectFrom('ludy_finance.cash_voucher')
@@ -10686,6 +10946,10 @@ async function collectTriggerAiContext(
     sourceText = '';
   } else if (triggerEvent === 'hr.overtime.cap_warning') {
     // Defense-in-depth: hr.overtime.cap_warning is confidential; never pass any field into an LLM prompt.
+    for (const k of Object.keys(facts)) delete facts[k];
+    sourceText = '';
+  } else if (triggerEvent === 'hr.shift.staffing_gap') {
+    // Defense-in-depth: hr.shift.staffing_gap is confidential; never pass any field into an LLM prompt.
     for (const k of Object.keys(facts)) delete facts[k];
     sourceText = '';
   } else if (
@@ -13357,6 +13621,102 @@ async function evaluateFlowScheduleCandidates(
         break;
       }
 
+      case 'hr.shift.staffing_gap': {
+        if (!ctx.installed('hr')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) break;
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) break;
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+        ) {
+          break;
+        }
+        if (flow.legal_entity_id !== null && !actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+          break;
+        }
+        if (flow.legal_entity_id === null && !actorCtx.wholeOrg && actorCtx.legalEntityIds.length === 0) {
+          break;
+        }
+        const { dateFrom, dateTo } = shiftStaffingGapWeekWindow(clock.date);
+        const gapLookup = await ctx.query<HrFlowShiftStaffingGap[]>(
+          'hr.flow.shift_staffing_gaps_eval',
+          {
+            dateFrom,
+            dateTo,
+            legalEntityId: flow.legal_entity_id,
+          },
+        );
+        if (gapLookup.status !== 'ok') break;
+        const gapRows: HrFlowShiftStaffingGap[] = gapLookup.value;
+        if (gapRows.length === 0) break;
+
+        const compactUuid = (id: string) => id.replaceAll('-', '').toLowerCase();
+        const keyPrefix = `sched:${flow.id}:shiftgap:`;
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const entries = gapRows
+          .filter((row) => actorHasEntityAccess(actorCtx, row.legalEntityId))
+          .filter((row) => {
+            const triggerMap = new Map<string, unknown>([
+              ['staffingGap.legalEntityId', row.legalEntityId],
+              ['staffingGap.dateFrom', row.dateFrom],
+              ['staffingGap.dateTo', row.dateTo],
+              ['staffingGap.criticalCount', row.criticalCount],
+              ['staffingGap.warnCount', row.warnCount],
+              ['staffingGap.totalGaps', row.totalGaps],
+              ['staffingGap.bucket', row.bucket],
+            ]);
+            return evaluateFlowConditions(
+              flowConditions,
+              triggerMap,
+              FLOW_TRIGGER_SPECS['hr.shift.staffing_gap'].fields,
+            );
+          })
+          .map((row) => ({
+            row,
+            idempotencyKey: `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.dateFrom.replaceAll('-', '')}:${row.bucket}`,
+          }));
+        if (entries.length === 0) break;
+
+        const checkKeys = entries.map((e) => e.idempotencyKey);
+        const { rows: foundRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key = ANY(${sql.val(checkKeys)}::text[])`.execute(ctx.trx);
+        const existing = new Set(foundRuns.map((f) => f.idempotency_key));
+
+        for (const entry of entries) {
+          if (candidates.length >= effectiveLimit) break;
+          if (existing.has(entry.idempotencyKey)) continue;
+          const { row, idempotencyKey } = entry;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'hr.shift.staffing_gap',
+            idempotencyKey,
+            rawPayload: {
+              legalEntityId: row.legalEntityId,
+              dateFrom: row.dateFrom,
+              dateTo: row.dateTo,
+              criticalCount: row.criticalCount,
+              warnCount: row.warnCount,
+              totalGaps: row.totalGaps,
+              bucket: row.bucket,
+            },
+          });
+        }
+        break;
+      }
+
       case 'sign.obligation.renewal_due': {
         const withinDays =
           typeof cfg.withinDays === 'number' && Number.isFinite(cfg.withinDays) && cfg.withinDays >= 1
@@ -13756,6 +14116,7 @@ export const flowInstallTemplate = defineCommand({
       'hr_payslip_published_close_tasks',
       'hr_journey_overdue_followup',
       'hr_overtime_cap_warning_review',
+      'shift_staffing_gap_review',
     ]);
     let channelId: string | null = overrides.channelId ?? null;
     if (!channelId && !privateSourceTemplates.has(spec.templateKey)) {

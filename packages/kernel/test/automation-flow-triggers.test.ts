@@ -1914,3 +1914,93 @@ describe('Wave 45-1 finance.fx.revaluation_due trigger & starter template (#1418
     expect(steps.some((s) => /^(finance)\.(voucher|journal|reverse|fx)/i.test(s.actionType))).toBe(false);
   });
 });
+
+describe('Wave 45-4 PDPL-safe hr.shift.staffing_gap trigger and template (#14191)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000901';
+  const EMP_ID = '00000000-0000-4000-8000-000000000902';
+
+  it('marks hr.shift.staffing_gap confidential with strictly non-PII aggregate fields', () => {
+    const spec = FLOW_TRIGGER_SPECS['hr.shift.staffing_gap'];
+    expect(spec.module).toBe('hr');
+    expect(spec.confidential).toBe(true);
+    expect(Object.keys(spec.fields).sort()).toEqual([
+      'staffingGap.bucket',
+      'staffingGap.criticalCount',
+      'staffingGap.dateFrom',
+      'staffingGap.dateTo',
+      'staffingGap.legalEntityId',
+      'staffingGap.totalGaps',
+      'staffingGap.warnCount',
+    ]);
+  });
+
+  it('normalizes hr.shift.staffing_gap (snake_case) while stripping candidate names, employee IDs, and branch names', () => {
+    const res = normalizeTriggerEvent('hr.shift.staffing_gap', {
+      legal_entity_id: ENTITY_ID,
+      date_from: '2026-12-28',
+      date_to: '2027-01-03',
+      critical_count: 2,
+      warn_count: 3,
+      total_gaps: 5,
+      bucket: 'critical',
+      employeeId: EMP_ID,
+      displayName: 'Nguyen Van Secret',
+      workLocationName: 'Chi nhanh Quan 1',
+      departmentName: 'Bep nong',
+      candidates: [{ employeeId: EMP_ID, displayName: 'Hidden Candidate' }],
+    });
+    expect(res).toEqual({
+      eventType: 'hr.shift.staffing_gap',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: {
+        dateFrom: '2026-12-28',
+        dateTo: '2027-01-03',
+        criticalCount: 2,
+        warnCount: 3,
+        totalGaps: 5,
+        bucket: 'critical',
+      },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [EMP_ID, 'Nguyen Van Secret', 'Chi nhanh Quan 1', 'Bep nong', 'Hidden Candidate']) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalid = normalizeTriggerEvent('hr.shift.staffing_gap', {
+      legalEntityId: ENTITY_ID,
+      dateFrom: '2026-12-99',
+      dateTo: 'bad',
+      bucket: 'over',
+    });
+    expect(invalid.scalars.dateFrom).toBeNull();
+    expect(invalid.scalars.dateTo).toBeNull();
+    expect(invalid.scalars.bucket).toBeNull();
+  });
+
+  it('registers shift_staffing_gap_review with hasAiStep=false, static content-free task, link-only notice, and zero Ask coworker copy', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('shift_staffing_gap_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('operations_hr');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('hr.shift.staffing_gap');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['hr']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/\bHỏi\s+\w+/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(String(steps[0]?.config.title)).not.toContain('{{');
+    expect(String(steps[0]?.config.description)).not.toContain('{{');
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+});
