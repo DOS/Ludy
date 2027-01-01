@@ -725,18 +725,7 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
     );
     expect(dispatch1.status).toBe('succeeded');
 
-    // 2. Unchanged lot set (including standalone note-only edit on lot C) returns [].
-    await app.execute(
-      'finance.stock_lot.save',
-      {
-        lotId: lotC.lotId,
-        itemId: lotC.itemId,
-        lotCode: 'DYN-LOT-C',
-        expiryDate: addDaysUtc(todayIso, 12),
-        note: 'Updated shelf label only',
-      },
-      { orgId: orgA, actor: asUser(ownerA), idempotencyKey: randomUUID() },
-    );
+    // 2. Unchanged lot set returns [].
     const sweepUnchanged = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
       { flowId: flow.id, limit: 10 },
@@ -841,6 +830,38 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
     expect(sweepNew.candidates).toHaveLength(1);
     expect(sweepNew.candidates[0]!.rawPayload.bucket).toBe('expiring');
     expect(sweepNew.candidates[0]!.idempotencyKey).not.toBe(restockKey);
+    await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: sweepNew.candidates[0]!.triggerEventId,
+        triggerEventType: 'finance.stock_lot.expiring_soon',
+        rawPayload: sweepNew.candidates[0]!.rawPayload,
+        idempotencyKey: sweepNew.candidates[0]!.idempotencyKey,
+        aiUnavailable: true,
+        aiUnavailableCode: 'AI_DISABLED',
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+
+    // 7. Standalone note-only edit on an already-alerted lot (same fingerprint) must NOT re-trigger.
+    await app.execute(
+      'finance.stock_lot.save',
+      {
+        lotId: lotC.lotId,
+        itemId: lotC.itemId,
+        lotCode: 'DYN-LOT-C',
+        expiryDate: addDaysUtc(todayIso, 12),
+        note: 'Updated shelf label only',
+      },
+      { orgId: orgA, actor: asUser(ownerA), idempotencyKey: randomUUID() },
+    );
+    const sweepNoteOnly = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sweepNoteOnly.candidates).toEqual([]);
   }, 60_000);
 
   it('evaluates flow.conditions per bucket without burning dedup keys or masking expiring bucket', async () => {
