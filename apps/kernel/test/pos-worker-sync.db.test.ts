@@ -498,6 +498,156 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
     expect(afterReconnect[0]?.lastTestState).toBeNull();
   });
 
+  it('rejects stale concurrent POS sync and stale failure writes without overwriting newer metadata or preview files (#14075)', async () => {
+    const orgA = await makeOrgWithOwner('stale');
+    const connectionId = await connectKiotViet(orgA.orgId, orgA.owner, 'stale-shop');
+    const store = createMemoryBlobStore();
+
+    const makeFetch = (code: string, total: string) => async (url: string) => {
+      if (url === 'https://id.kiotviet.vn/connect/token') return jsonResponse({ access_token: 'kv-secret-tok' });
+      return jsonResponse({
+        total: 1,
+        data: [
+          {
+            code,
+            purchaseDate: '2026-12-16T10:00:00+07:00',
+            status: 1,
+            subTotal: total,
+            discount: '0',
+            platformFee: '0',
+            shippingFee: '0',
+            totalPayment: total,
+            payments: [{ method: 'Cash' }],
+          },
+        ],
+      });
+    };
+
+    // Newer sync (t2 = 08:05Z) completes first.
+    const newerOutcome = await runPosConnectionSync(
+      {
+        runtime: worker,
+        broker,
+        store,
+        connectorOptions: {
+          fetchImpl: makeFetch('HD-NEW-1', '5000000'),
+          now: () => new Date('2026-12-30T08:05:00.000Z'),
+        },
+      },
+      { orgId: orgA.orgId, connectionId, periodYm: '2026-12' },
+    );
+    expect(newerOutcome.state).toBe('ok');
+    if (newerOutcome.state !== 'ok') throw new Error('Expected ok newer sync outcome');
+
+    // Older sync (t1 = 08:01Z) finishes AFTER the newer sync: must be skipped as stale_sync
+    // and must NOT overwrite lastSyncedAt, lastOrderCount, lastPeriodYm, or previewSha256.
+    const olderOutcome = await runPosConnectionSync(
+      {
+        runtime: worker,
+        broker,
+        store,
+        connectorOptions: {
+          fetchImpl: async (url) => {
+            if (url === 'https://id.kiotviet.vn/connect/token') return jsonResponse({ access_token: 'kv-secret-tok' });
+            return jsonResponse({
+              total: 2,
+              data: [
+                {
+                  code: 'HD-OLD-1',
+                  purchaseDate: '2026-11-10T10:00:00+07:00',
+                  status: 1,
+                  subTotal: '1000000',
+                  discount: '0',
+                  platformFee: '0',
+                  shippingFee: '0',
+                  totalPayment: '1000000',
+                  payments: [{ method: 'Cash' }],
+                },
+                {
+                  code: 'HD-OLD-2',
+                  purchaseDate: '2026-11-11T10:00:00+07:00',
+                  status: 1,
+                  subTotal: '1000000',
+                  discount: '0',
+                  platformFee: '0',
+                  shippingFee: '0',
+                  totalPayment: '1000000',
+                  payments: [{ method: 'Cash' }],
+                },
+              ],
+            });
+          },
+          now: () => new Date('2026-12-30T08:01:00.000Z'),
+        },
+      },
+      { orgId: orgA.orgId, connectionId, periodYm: '2026-11' },
+    );
+    expect(olderOutcome).toEqual({ state: 'skipped', reason: 'stale_sync' });
+
+    const listedAfterStale = await rt.query<
+      Array<{
+        lastTestState: string | null;
+        lastTestedAt: string | null;
+        lastSyncedAt: string | null;
+        lastOrderCount: number | null;
+        lastPeriodYm: string | null;
+        lastPreviewSha256: string | null;
+      }>
+    >('kernel.pos.list', { connectionId }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    expect(listedAfterStale[0]).toMatchObject({
+      lastTestState: 'works',
+      lastTestedAt: '2026-12-30T08:05:00.000Z',
+      lastSyncedAt: '2026-12-30T08:05:00.000Z',
+      lastOrderCount: 1,
+      lastPeriodYm: '2026-12',
+      lastPreviewSha256: newerOutcome.previewSha256,
+    });
+
+    // Newer preview file remains registered in ludy_kernel.file; stale sync did not register a second row.
+    const fileRows = await admin(
+      async (c) =>
+        (
+          await c.query<{ sha256: string }>(
+            `SELECT sha256 FROM ludy_kernel.file WHERE org_id = $1 AND source = 'import' AND content_type = 'application/json'`,
+            [orgA.orgId],
+          )
+        ).rows,
+    );
+    expect(fileRows.map((r) => r.sha256)).toEqual([newerOutcome.previewSha256]);
+
+    // A slow failing sync that started earlier (08:02Z) but fails later (08:10Z) must NOT clobber
+    // the newer sync's lastTestState='works' / lastTestedAt='08:05Z'.
+    let clockTick = 0;
+    const staleFailOutcome = await runPosConnectionSync(
+      {
+        runtime: worker,
+        broker,
+        store,
+        connectorOptions: {
+          fetchImpl: async () => jsonResponse({ error: 'timeout' }, 503),
+          now: () => {
+            clockTick += 1;
+            return new Date(clockTick === 1 ? '2026-12-30T08:02:00.000Z' : '2026-12-30T08:10:00.000Z');
+          },
+        },
+      },
+      { orgId: orgA.orgId, connectionId, periodYm: '2026-12' },
+    );
+    expect(staleFailOutcome).toEqual({ state: 'skipped', reason: 'stale_test' });
+    const listedAfterStaleFail = await rt.query<
+      Array<{
+        lastTestState: string | null;
+        lastTestedAt: string | null;
+        lastSyncedAt: string | null;
+      }>
+    >('kernel.pos.list', { connectionId }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    expect(listedAfterStaleFail[0]).toMatchObject({
+      lastTestState: 'works',
+      lastTestedAt: '2026-12-30T08:05:00.000Z',
+      lastSyncedAt: '2026-12-30T08:05:00.000Z',
+    });
+  });
+
   it('expires POS connection when owner leaves and dispatches finance.connection_attention to remaining admin', async () => {
     const orgA = await makeOrgWithOwner('exp');
     const secondAdmin = await upsertIdentity(db, {

@@ -65223,6 +65223,7 @@ export const en = {
         recurring_candidates_eval: 'Evaluate due recurring fixed-expense templates for an automation flow (read-only system query)',
         tax_deadline_candidates: 'Find approaching or overdue tax deadlines eligible for an automation flow sweep',
         tax_deadline_candidates_eval: 'Evaluate approaching or overdue tax deadlines for an automation flow (read-only system query)',
+        tax_deadline_preview: 'Preview approaching or overdue tax deadlines with VAT readiness checks for flow dry-runs',
       },
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       customs: {

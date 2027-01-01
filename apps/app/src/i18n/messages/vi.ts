@@ -65256,6 +65256,7 @@ export const vi = {
         recurring_candidates_eval: 'Đánh giá mẫu chi phí định kỳ đến hạn cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
         tax_deadline_candidates: 'Tìm nghĩa vụ thuế sắp đến hạn hoặc quá hạn đủ điều kiện quét cho quy trình tự động',
         tax_deadline_candidates_eval: 'Đánh giá nghĩa vụ thuế sắp đến hạn hoặc quá hạn cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
+        tax_deadline_preview: 'Xem trước nghĩa vụ thuế sắp đến hạn hoặc quá hạn kèm kiểm tra đối chiếu GTGT khi chạy thử quy trình',
       },
       debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       customs: {

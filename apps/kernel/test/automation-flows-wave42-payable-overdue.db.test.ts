@@ -509,4 +509,43 @@ suite('Ludy Flows Wave 42-4 finance.payable.overdue (#14047)', () => {
       expect(preflight.request.fallbackText).toContain('Không tự động chi tiền');
     }
   });
+
+  it('paginates legal entities past index 50 via keyset on (is_default, id) (#14075)', async () => {
+    const extraIds: string[] = [];
+    for (let i = 0; i < 52; i += 1) {
+      extraIds.push(randomUUID());
+    }
+    // Sort lexicographically to match Postgres uuid ASC order; the last UUID is strictly past index 50.
+    extraIds.sort();
+    const lastEntityId = extraIds[extraIds.length - 1]!;
+
+    await admin(async (c) => {
+      for (let i = 0; i < extraIds.length; i += 1) {
+        await c.query(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default, created_by)
+           VALUES ($1, $2, $3, 'branch', false, $4)`,
+          [orgA, extraIds[i], `Branch ${i + 1}`, ownerA],
+        );
+      }
+    });
+
+    await seedPayableInvoice({
+      orgId: orgA,
+      legalEntityId: lastEntityId,
+      supplierName: 'Beyond50 Supplier',
+      taxCode: '0109999999',
+      invoiceDate: addCalendarDays(todayIso, -40),
+      dueDate: addCalendarDays(todayIso, -12),
+      total: '3000000',
+      createdBy: ownerA,
+    });
+
+    const rows = await worker.execute<FlowOverduePayableCandidate[]>(
+      'finance.flow.overdue_payable_candidates',
+      { legalEntityIds: extraIds, asOfDate: todayIso, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(rows.some((r) => r.legalEntityId === lastEntityId)).toBe(true);
+    expect(rows.find((r) => r.legalEntityId === lastEntityId)?.bucketAmountDue).toBe('3000000');
+  });
 });

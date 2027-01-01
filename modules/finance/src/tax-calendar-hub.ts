@@ -456,6 +456,8 @@ export async function loadOpenVatReadinessSupplements(
     receiptsByKey: ReadonlyMap<string, TaxCalendarReceiptRef>;
     includeAmount: boolean;
     priorityPeriod?: string | null | undefined;
+    priorityPeriods?: ReadonlySet<string> | undefined;
+    maxEnrich?: number | undefined;
   },
 ): Promise<{ supplements: Map<string, TaxCalendarReadinessSupplement>; truncated: boolean }> {
   const supplements = new Map<string, TaxCalendarReadinessSupplement>();
@@ -471,15 +473,17 @@ export async function loadOpenVatReadinessSupplements(
     if (input.receiptsByKey.has(receiptKey('vat_01_gtgt', d.period))) return false;
     return true;
   });
+  const rankDue = (period: string): number => {
+    if (input.priorityPeriod && period === input.priorityPeriod) return 0;
+    if (input.priorityPeriods?.has(period)) return 1;
+    return 2;
+  };
+  const enrichCap = Math.max(1, Math.min(input.maxEnrich ?? MAX_OPEN_VAT_ENRICH, 4));
   const openVatDues = (
-    input.priorityPeriod
-      ? [...matchingOpenVatDues].sort((a, b) => {
-          const aMatch = a.period === input.priorityPeriod ? 0 : 1;
-          const bMatch = b.period === input.priorityPeriod ? 0 : 1;
-          return aMatch - bMatch;
-        })
+    input.priorityPeriod || input.priorityPeriods?.size
+      ? [...matchingOpenVatDues].sort((a, b) => rankDue(a.period) - rankDue(b.period))
       : matchingOpenVatDues
-  ).slice(0, MAX_OPEN_VAT_ENRICH);
+  ).slice(0, enrichCap);
 
   for (const d of openVatDues) {
     try {

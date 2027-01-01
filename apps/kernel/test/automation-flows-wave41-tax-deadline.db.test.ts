@@ -27,6 +27,7 @@ import {
   VY_ROUTINE_DOMAIN_READS,
   VY_ROUTINE_STARTERS,
   addCalendarDays,
+  onOrAfterWorkingDay,
   type FlowDryRunResult,
   type FlowView,
   type VyRoutineView,
@@ -44,6 +45,7 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let app: Runtime;
+  let appDb: ReturnType<typeof createDb>;
   let worker: Runtime;
   let orgA = '';
   let orgB = '';
@@ -210,6 +212,7 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
     const appBuilt = buildRuntime(login('ludy_app', 'test-app-pw'));
     const workerBuilt = buildRuntime(login('ludy_worker', 'test-worker-pw'));
     app = appBuilt.rt;
+    appDb = appBuilt.db;
     worker = workerBuilt.rt;
 
     ownerA = await upsertIdentity(appBuilt.db, {
@@ -517,5 +520,139 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
     );
     expect(vyDisabled.counts.finance_app_disabled).toBe(true);
     expect(vyDisabled.counts.tax_calendar_band).toBe('no_data');
+  });
+
+  it('matches live VAT readiness blockerCount in dry-run and paginates >50 legal entities (#14075)', async () => {
+    const ownerC = await upsertIdentity(appDb, {
+      issuer: 'test',
+      subject: `owner-c-${randomUUID()}`,
+      email: `owner-c-${randomUUID().slice(0, 8)}@flows.test`,
+      name: 'Owner C',
+    });
+    const orgC = (await createOrg(app, asUser(ownerC), 'Tax Parity Org')).orgId;
+    const entityC1 = await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgC],
+      );
+      return rows[0]!.id;
+    });
+
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.tenant SET vat_filing_period = 'month' WHERE org_id = $1`, [orgC]);
+      await c.query(
+        `INSERT INTO ludy_kernel.tax_profile (org_id, obligations, pit_filing_period, fiscal_year_end_month, updated_by, created_at)
+         VALUES ($1, ARRAY[]::text[], NULL, 12, $2, now() - interval '6 months')`,
+        [orgC, ownerC],
+      );
+    });
+
+    // Pick the newest monthly VAT period whose adjusted statutory due date (20th, shifted off
+    // weekends/holidays including Tet) is strictly inside [-89, +14] relative to todayIso.
+    const prevMonth = addCalendarDays(`${todayIso.slice(0, 7)}-01`, -1).slice(0, 7);
+    const twoMonthsAgo = addCalendarDays(`${prevMonth}-01`, -1).slice(0, 7);
+    const prevMonthDue = onOrAfterWorkingDay(`${todayIso.slice(0, 7)}-20`);
+    const maxDueIso = addCalendarDays(todayIso, 14);
+    const vatPeriod = prevMonthDue <= maxDueIso ? prevMonth : twoMonthsAgo;
+    const entryDate = `${vatPeriod}-15`;
+
+    // Seed a 33311 VAT output journal line with no matching sales invoice -> vat_ledger_mismatch (blockerCount = 1).
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      const jeId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, $3::date, 'VAT output mismatch seed', 'finance.journal_voucher', $4::uuid, $5::uuid)`,
+        [orgC, jeId, entryDate, randomUUID(), entityC1],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line
+           (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, 1, '131', '1000000', '0', $3::uuid),
+           ($1::uuid, $2::uuid, 2, '33311', '0', '1000000', $3::uuid)`,
+        [orgC, jeId, entityC1],
+      );
+      await c.query('COMMIT');
+    });
+
+    const dryRun = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { triggerType: 'schedule', triggerEvent: 'finance.tax_deadline.approaching', legalEntityId: entityC1, limit: 10 },
+      { orgId: orgC, actor: asUser(ownerC) },
+    );
+    const dryVat = dryRun.samples.find(
+      (s) => s.summary.obligation === 'vat_return' && s.summary.period === vatPeriod,
+    );
+    expect(dryVat).toBeDefined();
+
+    // Call live command with exact period filters just like fetchTaxDeadlineCandidateForDispatch.
+    const liveCandidates = await worker.execute<
+      Array<{
+        obligation: string | null;
+        period: string | null;
+        blockerCount: number;
+        readiness: string;
+        blockedCount: number;
+      }>
+    >(
+      'finance.flow.tax_deadline_candidates',
+      {
+        legalEntityId: entityC1,
+        horizonDays: 14,
+        limit: 10,
+        includeReadiness: true,
+        filterObligation: 'vat_return',
+        filterPeriod: vatPeriod,
+        filterDueDate: String(dryVat?.summary.dueDate ?? ''),
+      },
+      { orgId: orgC, actor: asSystem },
+    );
+
+    const liveVat = liveCandidates.find(
+      (c) => c.obligation === 'vat_return' && c.period === vatPeriod,
+    );
+    expect(liveVat).toBeDefined();
+    expect(dryVat?.summary.blockerCount).toBe(1);
+    expect(dryVat?.summary.readiness).toBe('blocked');
+    expect(dryVat?.summary.blockerCount).toBe(liveVat?.blockerCount);
+    expect(dryVat?.summary.readiness).toBe(liveVat?.readiness);
+    expect(dryVat?.summary.blockedCount).toBe(liveVat?.blockedCount);
+
+    // Keyset pagination past 50 legal entities on (is_default DESC, id ASC).
+    const extraIds: string[] = [];
+    for (let i = 0; i < 52; i += 1) {
+      extraIds.push(randomUUID());
+    }
+    extraIds.sort();
+    const lastEntityId = extraIds[extraIds.length - 1]!;
+    await admin(async (c) => {
+      for (let i = 0; i < extraIds.length; i += 1) {
+        await c.query(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default, created_by)
+           VALUES ($1, $2, $3, 'branch', false, $4)`,
+          [orgC, extraIds[i], `Branch ${i + 1}`, ownerC],
+        );
+      }
+    });
+    const approachingDate = addCalendarDays(todayIso, -7);
+    await seedFctAssessment({
+      orgId: orgC,
+      legalEntityId: lastEntityId,
+      invoiceDate: approachingDate,
+      period: approachingDate.slice(0, 7),
+      createdBy: ownerC,
+      taxCode: 'FOREIGN-TAX-52',
+    });
+
+    const pagedCandidates = await worker.execute<Array<{ legalEntityId: string; obligation: string | null }>>(
+      'finance.flow.tax_deadline_candidates',
+      { legalEntityIds: extraIds, horizonDays: 14, limit: 10, includeReadiness: false },
+      { orgId: orgC, actor: asSystem },
+    );
+    expect(
+      pagedCandidates.some((c) => c.legalEntityId === lastEntityId && c.obligation === 'fct_withholding'),
+    ).toBe(true);
   });
 });
