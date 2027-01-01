@@ -1257,6 +1257,7 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       'I bought a chair last week. Can you provide a VAT invoice?',
       'We received our chairs today, can you issue an invoice?',
       'Please send me the invoice for order #123. Can you provide a VAT invoice if I order?',
+      'I paid for the chairs. Please send me the invoice. Can you provide a VAT invoice if I order?',
       'Do you issue VAT invoices? Also please send me the invoice.',
       'Can you provide a VAT invoice? Xuất VAT giúp mình',
     ]) {
@@ -1299,6 +1300,99 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(twoMsgCapThenOrderInvoice.intent).toBe('support');
     expect(twoMsgCapThenOrderInvoice.tier).not.toBe('hot');
     expect(twoMsgCapThenOrderInvoice.tags).toContain('payment-invoice');
+
+    const threeMsgPaidInvoiceThenCap = computeDeterministicLeadTriage({
+      language: 'en',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: [
+        'I paid for the chairs.',
+        'Please send me the invoice.',
+        'Can you provide a VAT invoice if I order?',
+      ],
+    });
+    expect(threeMsgPaidInvoiceThenCap.intent).toBe('support');
+    expect(threeMsgPaidInvoiceThenCap.tier).not.toBe('hot');
+    expect(threeMsgPaidInvoiceThenCap.score).toBeLessThan(70);
+    expect(threeMsgPaidInvoiceThenCap.tags).toContain('payment-invoice');
+
+    const threeMsgPaidInvoiceThenCapDirect = computeDeterministicLeadTriage({
+      ...base,
+      language: 'en',
+      inboundMessages: [
+        'I paid for the chairs.',
+        'Please send me the invoice.',
+        'Can you provide a VAT invoice if I order?',
+      ],
+    });
+    expect(threeMsgPaidInvoiceThenCapDirect.intent).toBe('support');
+    expect(threeMsgPaidInvoiceThenCapDirect.tier).not.toBe('hot');
+    expect(threeMsgPaidInvoiceThenCapDirect.score).toBeLessThan(70);
+    expect(threeMsgPaidInvoiceThenCapDirect.tags).toContain('payment-invoice');
+
+    const twoMsgInvoiceReqThenCap = computeDeterministicLeadTriage({
+      language: 'en',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: [
+        'Please send me the invoice.',
+        'Can you provide a VAT invoice if I order?',
+      ],
+    });
+    expect(twoMsgInvoiceReqThenCap.intent).toBe('support');
+    expect(twoMsgInvoiceReqThenCap.tier).not.toBe('hot');
+    expect(twoMsgInvoiceReqThenCap.score).toBeLessThan(70);
+    expect(twoMsgInvoiceReqThenCap.tags).toContain('payment-invoice');
+
+    const returningBuyerFutureBatchMulti = computeDeterministicLeadTriage({
+      language: 'en',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: [
+        'I bought from you last month.',
+        'Can you issue VAT invoices if we order a new batch?',
+      ],
+    });
+    expect(returningBuyerFutureBatchMulti.intent).toBe('sales_lead');
+    expect(returningBuyerFutureBatchMulti.tier).toBe('hot');
+    expect(returningBuyerFutureBatchMulti.score).toBeGreaterThanOrEqual(70);
+
+    const paidBuyerFutureBatchNoInvoiceReq = computeDeterministicLeadTriage({
+      language: 'en',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: [
+        'I paid for the chairs last month.',
+        'Can you provide a VAT invoice if I order a new batch?',
+      ],
+    });
+    expect(paidBuyerFutureBatchNoInvoiceReq.intent).toBe('sales_lead');
+    expect(paidBuyerFutureBatchNoInvoiceReq.tier).toBe('hot');
+    expect(paidBuyerFutureBatchNoInvoiceReq.score).toBeGreaterThanOrEqual(70);
+
+    const mixedInvoiceReqWithActiveNewOrder = computeDeterministicLeadTriage({
+      language: 'en',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: [
+        'I paid for the chairs.',
+        'Please send me the invoice.',
+        'I want to order 5 more desks.',
+      ],
+    });
+    expect(mixedInvoiceReqWithActiveNewOrder.intent).toBe('sales_lead');
+    expect(mixedInvoiceReqWithActiveNewOrder.tier).toBe('hot');
+    expect(mixedInvoiceReqWithActiveNewOrder.score).toBeGreaterThanOrEqual(70);
 
     const leadFormPassivePurchased = computeDeterministicLeadTriage({
       language: 'en',

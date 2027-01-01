@@ -439,7 +439,14 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
           hasActiveSales = true;
           if (cRepeat) hasRepeatIntent = true;
         }
-        if (cSales && (cActive || cNewQty || cPresentItem || (!cInvoiceReq && !cUsage))) {
+        const cSuppressedEnInvoiceCap = hasInvoiceRequest && cEnInvoiceCap;
+        if (
+          cSales &&
+          (cActive ||
+            cNewQty ||
+            cPresentItem ||
+            (!cInvoiceReq && !cUsage && !cSuppressedEnInvoiceCap))
+        ) {
           hasSalesLeadMessage = true;
         }
         const isQualifyingSalesClause =
@@ -451,7 +458,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
             !cAfterSalesStatus &&
             !cExistingOrderNoun &&
             !cPostPurchaseHowTo &&
-            !(hasInvoiceRequest && hasPastPurchase && cEnInvoiceCap));
+            !cSuppressedEnInvoiceCap);
         if (isQualifyingSalesClause) {
           if (hasPastPurchase && clauseIdx > lastPastPurchaseIdx) {
             hasNewOrderAfterPastPurchase = true;
