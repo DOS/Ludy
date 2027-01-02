@@ -57,7 +57,6 @@ export function neutralizeMarkdownText(value: string): string {
     .replaceAll('>', '&gt;')
     .replaceAll('```', "'''")
     .replaceAll('@', '@\u200b')
-    .replaceAll('![', '!\\[')
     .replaceAll('[', '\\[')
     .replaceAll(']', '\\]');
 }
