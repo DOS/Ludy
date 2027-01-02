@@ -31,6 +31,15 @@ import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { financeModuleInstalled } from './quote-sign-handoff.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 
+function sameMoney(a: string, b: string): boolean {
+  if (a.trim() === '' || b.trim() === '') return false;
+  try {
+    return money(a).equals(money(b));
+  } catch {
+    return false;
+  }
+}
+
 function fullOrderUrl(path: string): string {
   if (typeof window === 'undefined') return path;
   return `${window.location.origin}${path}`;
@@ -334,38 +343,44 @@ export function OrderPaymentPanel({
 
   const isDraftEligibleForState = (draft: OrderPaymentReminderDraft, snapshot: ReminderDraftSnapshot): boolean => {
     if (snapshot.orderId !== orderId || !canDraftReminder) return false;
+    if (info && draft.currency !== currency) return false;
     if (info && snapshot.loaded) {
       if (info.paymentCode !== snapshot.paymentCode && !(snapshot.codeAllocated && info.paymentCode === null)) {
         return false;
       }
-      if (snapshot.total !== null && info.total !== snapshot.total) return false;
-      if (snapshot.amountDue !== null && (info.amountDue ?? info.total) !== snapshot.amountDue) return false;
+      if (snapshot.total !== null && !sameMoney(info.total, snapshot.total)) return false;
+      if (snapshot.amountDue !== null && !sameMoney(info.amountDue ?? info.total, snapshot.amountDue)) return false;
       if (hasMilestones !== snapshot.hasMilestones) return false;
     }
     if (snapshot.milestoneId !== null) {
       if (!hasMilestones) return !info;
       const target = milestones.find((m) => m.id === snapshot.milestoneId);
       if (!target || target.status !== 'pending' || target.proposedRefId !== null) return false;
-      if (snapshot.milestoneAmount !== null && target.amount !== snapshot.milestoneAmount) return false;
+      if (snapshot.milestoneAmount !== null && !sameMoney(target.amount, snapshot.milestoneAmount)) return false;
+      if (!sameMoney(draft.total, target.amount)) return false;
       if (target.paymentCode !== snapshot.milestonePaymentCode) return false;
       if (milestoneSummary.nextUnpaidPosition !== null && target.position !== milestoneSummary.nextUnpaidPosition) {
         return false;
       }
-    } else if (draft.milestonePosition != null && info && hasMilestones) {
+    } else if (draft.milestonePosition != null && info) {
+      if (!hasMilestones) return false;
       const target = milestones.find((m) => m.position === draft.milestonePosition);
       if (!target || target.status !== 'pending' || target.proposedRefId !== null) return false;
+      if (!sameMoney(draft.total, target.amount)) return false;
       if (draft.paymentCode !== null && (target.paymentCode ?? info.paymentCode) !== draft.paymentCode) return false;
       if (milestoneSummary.nextUnpaidPosition !== null && target.position !== milestoneSummary.nextUnpaidPosition) {
         return false;
       }
-    } else if (
-      info &&
-      !snapshot.loaded &&
-      draft.paymentCode !== null &&
-      info.paymentCode !== draft.paymentCode &&
-      !(snapshot.codeAllocated && info.paymentCode === null && snapshot.paymentCode === draft.paymentCode)
-    ) {
-      return false;
+    } else if (info && !snapshot.loaded) {
+      if (hasMilestones) return false;
+      if (
+        draft.paymentCode !== null &&
+        info.paymentCode !== draft.paymentCode &&
+        !(snapshot.codeAllocated && info.paymentCode === null && snapshot.paymentCode === draft.paymentCode)
+      ) {
+        return false;
+      }
+      if (!sameMoney(draft.total, info.amountDue ?? info.total)) return false;
     }
     return true;
   };
