@@ -72,10 +72,70 @@ vi.mock('@ludy/ui/components/tooltip', () => ({
 }));
 
 vi.mock('@ludy/ui/components/dropdown-menu', async () => {
-  const { createContext, createElement: h, useContext } = await import('react');
-  const MenuContext = createContext<{ open: boolean; onOpenChange?: ((open: boolean) => void) | undefined }>({
+  const { createContext, createElement: h, useContext, useLayoutEffect, useRef } = await import('react');
+  type FinalFocusProp =
+    | boolean
+    | { current: HTMLElement | null }
+    | ((closeType: 'keyboard' | 'mouse' | 'touch' | 'pen' | '') => boolean | HTMLElement | null | void)
+    | undefined;
+  const MenuContext = createContext<{
+    open: boolean;
+    onOpenChange?: ((open: boolean) => void) | undefined;
+    triggerRef: { current: HTMLElement | null };
+    closeTypeRef: { current: 'keyboard' | 'mouse' | 'touch' | 'pen' | '' };
+  }>({
     open: false,
+    triggerRef: { current: null },
+    closeTypeRef: { current: '' },
   });
+  function OpenMenuPopup({
+    children,
+    finalFocus,
+  }: {
+    children?: ReactNode;
+    finalFocus?: FinalFocusProp;
+  }) {
+    const ctx = useContext(MenuContext);
+    const { triggerRef, closeTypeRef } = ctx;
+    const finalFocusRef = useRef<FinalFocusProp>(finalFocus);
+    finalFocusRef.current = finalFocus;
+    useLayoutEffect(() => {
+      return () => {
+        const closeType = closeTypeRef.current;
+        closeTypeRef.current = '';
+        const ff = finalFocusRef.current;
+        const resolved = typeof ff === 'function' ? ff(closeType) : ff;
+        if (resolved === false) return;
+        const defaultTarget = triggerRef.current;
+        let target: HTMLElement | null = null;
+        if (resolved === undefined || resolved === true || resolved === null) {
+          target = defaultTarget;
+        } else if (typeof resolved === 'object' && 'current' in resolved) {
+          target = resolved.current ?? defaultTarget;
+        } else if (typeof resolved === 'object') {
+          target = resolved;
+        }
+        if (target && typeof target.focus === 'function') {
+          target.focus();
+        }
+      };
+    }, [triggerRef, closeTypeRef]);
+    return h(
+      'div',
+      {
+        role: 'menu',
+        'data-slot': 'dropdown-menu-content',
+        onKeyDown: (event: { key?: string; preventDefault?: () => void; stopPropagation?: () => void }) => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          ctx.closeTypeRef.current = 'keyboard';
+          ctx.onOpenChange?.(false);
+        },
+      },
+      children,
+    );
+  }
   return {
     DropdownMenu: ({
       open = false,
@@ -85,13 +145,35 @@ vi.mock('@ludy/ui/components/dropdown-menu', async () => {
       open?: boolean;
       onOpenChange?: (open: boolean) => void;
       children?: ReactNode;
-    }) => h(MenuContext.Provider, { value: { open, onOpenChange } }, children),
-    DropdownMenuTrigger: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
-      h('button', { type: 'button', ...rest }, children),
-    DropdownMenuContent: ({ children }: { children?: ReactNode }) => {
+    }) => {
+      const triggerRef = useRef<HTMLElement | null>(null);
+      const closeTypeRef = useRef<'keyboard' | 'mouse' | 'touch' | 'pen' | ''>('');
+      return h(MenuContext.Provider, { value: { open, onOpenChange, triggerRef, closeTypeRef } }, children);
+    },
+    DropdownMenuTrigger: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(MenuContext);
+      return h(
+        'button',
+        {
+          type: 'button',
+          ...rest,
+          ref: (el: HTMLElement | null) => {
+            ctx.triggerRef.current = el;
+          },
+        },
+        children,
+      );
+    },
+    DropdownMenuContent: ({
+      children,
+      finalFocus,
+    }: {
+      children?: ReactNode;
+      finalFocus?: FinalFocusProp;
+    }) => {
       const ctx = useContext(MenuContext);
       if (!ctx.open) return null;
-      return h('div', { role: 'menu', 'data-slot': 'dropdown-menu-content' }, children);
+      return h(OpenMenuPopup, { finalFocus }, children);
     },
     DropdownMenuItem: ({
       disabled,
@@ -114,6 +196,7 @@ vi.mock('@ludy/ui/components/dropdown-menu', async () => {
           ...rest,
           onClick: () => {
             if (disabled) return;
+            ctx.closeTypeRef.current = 'mouse';
             onClick?.();
             ctx.onOpenChange?.(false);
           },
@@ -1706,5 +1789,108 @@ describe('AppRail', () => {
       window.dispatchEvent({ type: 'pointerup', clientX: 92 } as unknown as Event);
     });
     expect(mockCollapsed).toBe(true);
+  });
+
+  it('returns focus to rail-app-link-<id> (and transient link) when dismissing right-click menu with Escape (#13247)', async () => {
+    mockCollapsed = true;
+    mockPathname = '/acme/accounting';
+    const threeApps: InstalledApp[] = [
+      ...mockApps,
+      {
+        id: 'crm' as AppId,
+        home: '/$slug/deals' as NavItem['to'],
+        groups: [{ id: 'crm' as AppGroupId, items: [{ to: '/$slug/deals', label: 'deals' as any, module: 'crm' } as NavItem] }],
+      },
+    ];
+
+    const body = domHarness.installScopedDom();
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return store.size;
+      },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={threeApps}
+          currentAppId={'finance' as AppId}
+          badges={{}}
+          appDots={{}}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+
+    const crmItem = body.querySelector('[data-testid="rail-app-item-crm"]')!;
+    const crmLink = body.querySelector('[data-testid="rail-app-link-crm"]')!;
+    const hiddenCrmTrigger = crmItem.querySelector('[data-rail-item-action="true"]')!;
+    expect(crmLink).not.toBeNull();
+    expect(hiddenCrmTrigger).not.toBeNull();
+
+    // Right-click CRM to open reorder menu, focus a menu item, then press Escape.
+    await act(async () => {
+      crmLink.dispatchEvent({ type: 'contextmenu', bubbles: true, cancelable: true });
+    });
+    const moveUpBtn = body.querySelector('[data-testid="rail-app-move-up-crm"]')!;
+    expect(moveUpBtn).not.toBeNull();
+    moveUpBtn.focus();
+    expect(document.activeElement).toBe(moveUpBtn);
+
+    await act(async () => {
+      moveUpBtn.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true });
+    });
+    expect(body.querySelector('[data-slot="dropdown-menu-content"]')).toBeNull();
+    expect(document.activeElement).toBe(crmLink);
+    expect(document.activeElement).not.toBe(hiddenCrmTrigger);
+
+    // Unpin active Finance via context menu -> AppRailItem unmounts cleanly and focus lands on the transient slot.
+    const financeLink = body.querySelector('[data-testid="rail-app-link-finance"]')!;
+    await act(async () => {
+      financeLink.dispatchEvent({ type: 'contextmenu', bubbles: true, cancelable: true });
+    });
+    const unpinFinanceBtn = body.querySelector('[data-testid="rail-app-unpin-finance"]')!;
+    expect(unpinFinanceBtn).not.toBeNull();
+    unpinFinanceBtn.focus();
+    await act(async () => {
+      unpinFinanceBtn.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const transientSlot = body.querySelector('[data-testid="rail-app-transient-finance"]')!;
+    const transientLink = body.querySelector('[data-testid="rail-app-transient-link-finance"]')!;
+    const hiddenTransientTrigger = transientSlot.querySelector('[data-rail-item-action="true"]')!;
+    expect(transientLink).not.toBeNull();
+    expect(hiddenTransientTrigger).not.toBeNull();
+    expect(document.activeElement).toBe(transientLink);
+
+    // Right-click the transient active slot, focus its Pin action, then press Escape -> focus returns to transient link.
+    await act(async () => {
+      transientLink.dispatchEvent({ type: 'contextmenu', bubbles: true, cancelable: true });
+    });
+    const pinFinanceBtn = body.querySelector('[data-testid="rail-app-pin-finance"]')!;
+    expect(pinFinanceBtn).not.toBeNull();
+    pinFinanceBtn.focus();
+    expect(document.activeElement).toBe(pinFinanceBtn);
+
+    await act(async () => {
+      pinFinanceBtn.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true });
+    });
+    expect(body.querySelector('[data-slot="dropdown-menu-content"]')).toBeNull();
+    expect(document.activeElement).toBe(transientLink);
+    expect(document.activeElement).not.toBe(hiddenTransientTrigger);
   });
 });

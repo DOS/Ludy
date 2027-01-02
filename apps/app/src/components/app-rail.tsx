@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -434,6 +435,15 @@ function AppRailItem({
 }) {
   const t = useTranslations('nav');
   const [menuOpen, setMenuOpen] = useState(false);
+  const anchorRef = useRef<HTMLAnchorElement | null>(null);
+  const setAnchorRefLatest = useRef(setAnchorRef);
+  useEffect(() => {
+    setAnchorRefLatest.current = setAnchorRef;
+  }, [setAnchorRef]);
+  const assignAnchorRef = useCallback((el: HTMLAnchorElement | null) => {
+    anchorRef.current = el;
+    setAnchorRefLatest.current(el);
+  }, []);
 
   const label = t(`apps.${app.id}`);
   const fullAriaLabel = badgeCount
@@ -471,7 +481,7 @@ function AppRailItem({
     // Plain anchor with router navigate so TanStack Router never overwrites aria-current="page"
     // onto a parent app icon when its home sub-app is pinned and active (#12161).
     <a
-      ref={setAnchorRef}
+      ref={assignAnchorRef}
       href={href}
       data-testid={`rail-app-link-${app.id}`}
       draggable={isDrawer ? undefined : canReorder}
@@ -549,7 +559,13 @@ function AppRailItem({
             data-rail-item-action="true"
             className="pointer-events-none absolute inset-0 opacity-0"
           />
-          <DropdownMenuContent side="right" align="start" sideOffset={6} className="w-52 min-w-52">
+          <DropdownMenuContent
+            side="right"
+            align="start"
+            sideOffset={6}
+            finalFocus={() => (anchorRef.current?.isConnected ? anchorRef.current : false)}
+            className="w-52 min-w-52"
+          >
             {total > 1 && (
               <>
                 <DropdownMenuItem
@@ -623,6 +639,15 @@ function TransientAppRailItem({
 }) {
   const t = useTranslations('nav');
   const [menuOpen, setMenuOpen] = useState(false);
+  const anchorRef = useRef<HTMLAnchorElement | null>(null);
+  const setAnchorRefLatest = useRef(setAnchorRef);
+  useEffect(() => {
+    setAnchorRefLatest.current = setAnchorRef;
+  }, [setAnchorRef]);
+  const assignAnchorRef = useCallback((el: HTMLAnchorElement | null) => {
+    anchorRef.current = el;
+    setAnchorRefLatest.current(el);
+  }, []);
   const label = t(`apps.${app.id}`);
   const transientHint = t('workplace.transientSlotLabel');
   const fullAriaLabel = badgeCount
@@ -635,7 +660,7 @@ function TransientAppRailItem({
 
   const anchor = (
     <a
-      ref={setAnchorRef}
+      ref={assignAnchorRef}
       href={href}
       data-testid={`rail-app-transient-link-${app.id}`}
       draggable={false}
@@ -708,7 +733,13 @@ function TransientAppRailItem({
             data-rail-item-action="true"
             className="pointer-events-none absolute inset-0 opacity-0"
           />
-          <DropdownMenuContent side="right" align="start" sideOffset={6} className="w-48 min-w-48">
+          <DropdownMenuContent
+            side="right"
+            align="start"
+            sideOffset={6}
+            finalFocus={() => (anchorRef.current?.isConnected ? anchorRef.current : false)}
+            className="w-48 min-w-48"
+          >
             <DropdownMenuItem
               data-testid={`rail-app-pin-${app.id}`}
               onClick={() => onPinToRail(app.id)}
