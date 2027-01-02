@@ -7,6 +7,7 @@ import {
   LIVE_ASK_SPEAKER_BRIEF,
   LIVE_ASK_SPEAKER_LIVE,
   LIVE_ASK_SPEAKER_NOTE,
+  buildLiveLineHits,
   deterministicLiveUuid,
   isBroadLiveQuestion,
   parseLeadingTimestampSeconds,
@@ -136,6 +137,105 @@ describe('deterministicLiveUuid and scratchpad line parsing (#12364)', () => {
     expect(matched).toHaveLength(1);
     expect(matched[0]!.text).toContain('chietkhau12phantram');
     expect(matched[0]!.text.length).toBeLessThanOrEqual(500);
+  });
+});
+
+describe('buildLiveLineHits (#12378)', () => {
+  const meta = {
+    meetingId: MEETING_ID,
+    meetingTitle: 'Họp chốt giá',
+    heldAt: '2026-12-24T03:00:00.000Z',
+  };
+
+  it('keeps short live_line rows as single hits with original row id and skips blank rows', () => {
+    const shortId = '00000000-0000-4000-8000-000000012378';
+    const hits = buildLiveLineHits(
+      [
+        { id: '00000000-0000-4000-8000-000000012377', start_seconds: 5, text: '   ' },
+        { id: shortId, start_seconds: 95, text: '  Khách đồng ý gói năm  ' },
+      ],
+      meta,
+    );
+
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toEqual({
+      meetingId: MEETING_ID,
+      meetingTitle: 'Họp chốt giá',
+      heldAt: '2026-12-24T03:00:00.000Z',
+      segmentId: shortId,
+      startSeconds: 95,
+      speakerLabel: LIVE_ASK_SPEAKER_LIVE,
+      text: 'Khách đồng ý gói năm',
+      stage: 'draft',
+    });
+  });
+
+  it('chunks long live_line rows (>500 chars) on word boundaries and preserves tail keywords', () => {
+    const rowId = '00000000-0000-4000-8000-000000012379';
+    const filler = Array.from({ length: 120 }, (_, i) => `noidung${i}`).join(' ');
+    const longText = `${filler} dieukhoanbaomat99`;
+    expect(longText.length).toBeGreaterThan(1000);
+
+    const hits = buildLiveLineHits([{ id: rowId, start_seconds: 95, text: longText }], meta);
+    const repeat = buildLiveLineHits([{ id: rowId, start_seconds: 95, text: longText }], meta);
+
+    expect(hits.length).toBeGreaterThanOrEqual(3);
+    expect(hits).toEqual(repeat);
+    expect(hits.every((h) => h.text.length <= 500)).toBe(true);
+    expect(hits.every((h) => h.startSeconds === 95)).toBe(true);
+    expect(hits.every((h) => h.speakerLabel === LIVE_ASK_SPEAKER_LIVE && h.stage === 'draft')).toBe(true);
+    expect(hits.every((h) => h.meetingId === MEETING_ID && h.meetingTitle === meta.meetingTitle && h.heldAt === meta.heldAt)).toBe(true);
+    expect(hits.every((h) => zId.safeParse(h.segmentId).success && h.segmentId !== rowId)).toBe(true);
+    expect(new Set(hits.map((h) => h.segmentId)).size).toBe(hits.length);
+    // Chunks stay in original chronological order.
+    expect(hits.map((h) => h.text).join(' ')).toBe(longText);
+
+    const matched = selectLiveAskLines({ notes: [], live: hits, brief: [] }, ['dieukhoanbaomat99']);
+    expect(matched).toHaveLength(1);
+    expect(matched[0]!.text).toContain('dieukhoanbaomat99');
+    expect(matched[0]!.text.length).toBeLessThanOrEqual(500);
+  });
+
+  it('preserves chunk order through selectLiveAskLines for fallback, keyword, and broad queries', () => {
+    const rowId = '00000000-0000-4000-8000-000000012380';
+    const filler = Array.from({ length: 120 }, (_, i) => `noidung${i}`).join(' ');
+    const longText = `${filler} ketthuc99`;
+    const hits = buildLiveLineHits([{ id: rowId, start_seconds: 95, text: longText }], meta);
+    expect(hits.length).toBeGreaterThanOrEqual(3);
+
+    const fallbackSelected = selectLiveAskLines({ notes: [], live: hits, brief: [] }, []);
+    expect(fallbackSelected.map((h) => h.text).join(' ')).toBe(longText);
+
+    const keywordSelected = selectLiveAskLines({ notes: [], live: hits, brief: [] }, ['noidung']);
+    expect(keywordSelected.map((h) => h.text).join(' ')).toBe(longText);
+
+    const broadSelected = selectLiveAskLines({ notes: [], live: hits, brief: [] }, ['noidung'], { broad: true });
+    expect(broadSelected.map((h) => h.text).join(' ')).toBe(longText);
+
+    // Non-broad keyword query mixing brief hits (startSeconds: 0) with an untimestamped multi-chunk note (startSeconds: 0)
+    // stays strictly ordered (transitive comparator) with note chunks preserved in sequence.
+    const noteChunks = parseLiveNoteLines(longText, meta);
+    expect(noteChunks.length).toBeGreaterThanOrEqual(3);
+    const briefHits = [makeHit('brief', 1, 'Thông tin noidung trước họp', 0)];
+    const mixedSelected = selectLiveAskLines({ notes: noteChunks, live: [], brief: briefHits }, ['noidung']);
+    expect(mixedSelected[0]!.speakerLabel).toBe(LIVE_ASK_SPEAKER_BRIEF);
+    expect(mixedSelected.slice(1).map((h) => h.text).join(' ')).toBe(longText);
+  });
+
+  it('caps expanded live_line chunks at 4000 while keeping the newest rows and tail chunks in order', () => {
+    // Each row exceeds 1,200 chars -> 3 chunks per row -> 1,500 * 3 = 4,500 chunks > 4,000 cap.
+    const filler = Array.from({ length: 120 }, (_, i) => `noidung${i}`).join(' ');
+    const rows = Array.from({ length: 1500 }, (_, i) => ({
+      id: deterministicLiveUuid(`live-cap:${i}`),
+      start_seconds: i,
+      text: `${filler} moc${i}`,
+    }));
+
+    const hits = buildLiveLineHits(rows, meta);
+    expect(hits).toHaveLength(4000);
+    expect(hits[hits.length - 1]!.text).toContain('moc1499');
+    expect(hits[hits.length - 1]!.startSeconds).toBe(1499);
+    expect(hits[0]!.startSeconds).toBeLessThanOrEqual(hits[hits.length - 1]!.startSeconds);
   });
 });
 
