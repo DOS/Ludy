@@ -181,6 +181,8 @@ describe('PartyBalanceConfirmationDialog & Ly Discrepancy Triage (#9889)', () =>
 
   it('renders online link creation button, copy-once link banner, lifecycle statuses, rotate/revoke controls, and Ly triage card without any chat UI', () => {
     setActiveLocale('vi');
+    // The dialog lists online requests only once org.get has answered for the route's org.
+    cache.current.setQueryData(['org', 'get', null], { slug: 'minh-khang', localizationPack: 'vn' });
     cache.current.setQueryData(
       [...listKey, { partyId: PARTY_ID, direction: '131', legalEntityId: ENTITY_ID, limit: 20 }],
       [disputedRow, sentRow],
