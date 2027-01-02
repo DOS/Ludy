@@ -65,6 +65,7 @@ export function VyLyDraftProposalCard({
   const isWcInventory = draft.draftType === 'working_capital_and_inventory_health_pack';
   const isTaxFiling = draft.draftType === 'tax_filing_and_purchase_reconcile_pack';
   const isCloseIntel = draft.draftType === 'close_intelligence_and_cap_guard_pack';
+  const isReconcileSync = draft.draftType === 'reconciliation_requests_and_sync_health_pack';
 
   const sourceLabel = isAr
     ? t('vyLyDraftArCardSource')
@@ -88,7 +89,9 @@ export function VyLyDraftProposalCard({
                       ? t('vyLyDraftTaxFilingCardSource')
                       : isCloseIntel
                         ? t('vyLyDraftCloseIntelCardSource')
-                        : t('vyLyDraftRecurringCardSource');
+                        : isReconcileSync
+                          ? t('vyLyDraftReconcileSyncCardSource')
+                          : t('vyLyDraftRecurringCardSource');
   const noSideEffectsLabel = isAr
     ? t('vyLyDraftArNoSideEffects')
     : isAp
@@ -111,7 +114,9 @@ export function VyLyDraftProposalCard({
                       ? t('vyLyDraftTaxFilingNoSideEffects')
                       : isCloseIntel
                         ? t('vyLyDraftCloseIntelNoSideEffects')
-                        : t('vyLyDraftRecurringNoSideEffects');
+                        : isReconcileSync
+                          ? t('vyLyDraftReconcileSyncNoSideEffects')
+                          : t('vyLyDraftRecurringNoSideEffects');
 
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="vy-ly-draft-proposal-card">
@@ -169,7 +174,9 @@ export function VyLyDraftProposalCard({
                           ? t('vyLyDraftTaxFilingExposureLabel')
                           : isCloseIntel
                             ? t('vyLyDraftCloseIntelExposureLabel')
-                            : t('vyLyDraftTotalAmount')}
+                            : isReconcileSync
+                              ? t('vyLyDraftReconcileSyncScopeLabel')
+                              : t('vyLyDraftTotalAmount')}
           </dt>
           <dd className="mt-1 text-base font-semibold text-foreground tabular-nums">
             {isTaxRisk
@@ -180,7 +187,9 @@ export function VyLyDraftProposalCard({
                 ? draft.hasData && draft.band !== 'no_data'
                   ? `${draft.score}/100`
                   : '-/100'
-                : f.money(draft.totalAmount, draft.currency)}
+                : isReconcileSync
+                  ? ACCOUNTING_STANDARD_META[draft.regime].shortLabel
+                  : f.money(draft.totalAmount, draft.currency)}
           </dd>
         </div>
         <div>
@@ -201,7 +210,9 @@ export function VyLyDraftProposalCard({
                           ? t('vyLyDraftPeriodLabel')
                           : isCloseIntel
                             ? t('vyLyDraftMonthLabel')
-                            : isRecurring
+                            : isReconcileSync
+                              ? t('vyLyDraftDispatchKey')
+                              : isRecurring
                     ? t('vyLyDraftMonthLabel')
                     : isVatTie
                       ? t('vyLyDraftPeriodLabel')
@@ -226,7 +237,9 @@ export function VyLyDraftProposalCard({
                           ? `${draft.period} · ${ACCOUNTING_STANDARD_META[draft.regime].shortLabel}`
                           : isCloseIntel
                             ? `${draft.month} · ${ACCOUNTING_STANDARD_META[draft.regime].shortLabel}`
-                            : isRecurring
+                            : isReconcileSync
+                              ? draft.dispatchKey
+                              : isRecurring
                     ? draft.month
                     : isVatTie
                       ? draft.period
@@ -1584,6 +1597,147 @@ export function VyLyDraftProposalCard({
         </div>
       )}
 
+      {isReconcileSync && (
+        <div className="space-y-3" data-testid="vy-ly-reconcile-sync-section">
+          {draft.reviewBrief && (
+            <p className="text-xs text-muted-foreground">{draft.reviewBrief}</p>
+          )}
+
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <span className="font-medium text-foreground">
+              {t('vyLyDraftReconcileSyncBcHeading')}
+            </span>
+            <dl className="grid gap-3 sm:grid-cols-4">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncTotalLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.balanceConfirmations.totalCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncAged7dLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.balanceConfirmations.agedOver7dCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncDisputedLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.balanceConfirmations.disputedCount} ({draft.balanceConfirmations.triagePendingCount})
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncConfirmedLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.balanceConfirmations.confirmedCount}
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <span className="font-medium text-foreground">
+              {t('vyLyDraftReconcileSyncDocHeading')}
+            </span>
+            <dl className="grid gap-3 sm:grid-cols-4">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncOpenLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.documentRequests.openCount}/{draft.documentRequests.totalCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncOverdueLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.documentRequests.overdueCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncReceivedReviewLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.documentRequests.receivedPendingReviewCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncRemindDueLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.documentRequests.reminderDueCount}
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          {draft.einvoiceNotices.applies && (
+            <div
+              className="space-y-2 rounded-md border border-border p-3 text-xs"
+              data-testid="vy-ly-reconcile-sync-einvoice-section"
+            >
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftReconcileSyncEinvoiceHeading')}
+              </span>
+              <dl className="grid gap-3 sm:grid-cols-4">
+                <div>
+                  <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncPendingAnyLabel')}</dt>
+                  <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                    {draft.einvoiceNotices.pendingAnyCount}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncBuyerTodoLabel')}</dt>
+                  <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                    {draft.einvoiceNotices.buyerNoticeTodoCount}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncFormTodoLabel')}</dt>
+                  <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                    {draft.einvoiceNotices.formTodoCount}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncCompletedLabel')}</dt>
+                  <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                    {draft.einvoiceNotices.completedCount}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          )}
+
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <span className="font-medium text-foreground">
+              {t('vyLyDraftReconcileSyncMisaHeading')}
+            </span>
+            <dl className="grid gap-3 sm:grid-cols-4">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncMisaQueuedSentLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.misaAmisSync.queuedCount + draft.misaAmisSync.sendingCount}/{draft.misaAmisSync.sentCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncMisaAcceptedLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.misaAmisSync.acceptedCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncMisaRefusedFailedLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.misaAmisSync.refusedCount}/{draft.misaAmisSync.failedCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftReconcileSyncMisaAmbiguousLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.misaAmisSync.ambiguousCount} ({draft.misaAmisSync.agedAmbiguousOver3dCount})
+                </dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
         <span className="text-xs text-subtle-foreground font-mono">
           {t('vyLyDraftDispatchKey')}: {draft.dispatchKey}
@@ -1719,6 +1873,41 @@ export function VyLyDraftProposalCard({
               className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('vyLyDraftOpenStockScreen')}
+            </Link>
+          </div>
+        )}
+        {isReconcileSync && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/$slug/customers"
+              params={{ slug }}
+              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('vyLyDraftOpenCustomersScreen')}
+            </Link>
+            <Link
+              to="/$slug/bank"
+              params={{ slug }}
+              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('vyLyDraftOpenBankScreen')}
+            </Link>
+            {draft.einvoiceNotices.applies && (
+              <Link
+                to="/$slug/sales-invoices"
+                params={{ slug }}
+                className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {t('vyLyDraftOpenSalesInvoicesScreen')}
+              </Link>
+            )}
+            <Link
+              to="/$slug/settings/connections"
+              params={{ slug }}
+              hash="integrations"
+              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('vyLyDraftOpenIntegrationsScreen')}
             </Link>
           </div>
         )}

@@ -2,7 +2,7 @@
 // Shared contracts for Wave 31-3 Vy -> Ly autonomous action-proposal dispatch (#13376):
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface (DESIGN.md 1.1).
 // - Ly (finance) is a hired operational coworker, never a chatbot or chat endpoint.
-// - All 13 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
+// - All 14 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
 //   1. month_end_close_pack (delegates to Wave 31-1 finance.close.autopilot_prepare)
 //   2. ar_reminder_drafts (unposted/unsent AR reminder draft proposal; zero Email/Zalo/SMS send)
 //   3. ap_payout_batch_draft (unposted AP payout batch draft proposal; zero bank transfer/posting)
@@ -16,6 +16,7 @@
 //  11. working_capital_and_inventory_health_pack (reads financeWorkingCapitalWorkbench + financeInventoryHealthWorkbench; zero post/send/transfer)
 //  12. tax_filing_and_purchase_reconcile_pack (reads collectMissing/reconcilePeriod + financeCitEstimate + loadFctPeriodReport + tax_filing_receipt; zero post/send/file)
 //  13. close_intelligence_and_cap_guard_pack (reads computeVarianceMemo + computeCashflowTaxTrends + computeCloseSummaryDraft + financeCapitalizationGuard + evaluateTbSupportingRollForwardPeriod + stockCloseCheck; zero post/send/file)
+//  14. reconciliation_requests_and_sync_health_pack (read-only aggregate SQL over balance_confirmation_request, document_request/item, einvoice_notice VN-only, and misa_amis_push; zero PII/free-text, zero post/send/file/push)
 import { z } from 'zod';
 import { zAccountingRegime } from './accounting-standards.ts';
 import { BAD_DEBT_KINDS } from './finance-bad-debt-provision.ts';
@@ -96,6 +97,7 @@ export const VY_LY_DISPATCH_KINDS = [
   'working_capital_and_inventory_health_pack',
   'tax_filing_and_purchase_reconcile_pack',
   'close_intelligence_and_cap_guard_pack',
+  'reconciliation_requests_and_sync_health_pack',
 ] as const;
 export type VyLyDispatchKind = (typeof VY_LY_DISPATCH_KINDS)[number];
 export const zVyLyDispatchKind = z.enum(VY_LY_DISPATCH_KINDS);
@@ -360,6 +362,15 @@ export const zVyLyCloseIntelligenceAndCapGuardPackInput = z.strictObject({
   taintedAiInput: z.boolean().optional(),
 });
 
+export const zVyLyReconciliationRequestsAndSyncHealthPackInput = z.strictObject({
+  kind: z.literal('reconciliation_requests_and_sync_health_pack'),
+  asOfDate: zLocalDate.optional(),
+  legalEntityId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+  idempotencyKey: zVyLyDispatchKey,
+  taintedAiInput: z.boolean().optional(),
+});
+
 export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyMonthEndCloseInput,
   zVyLyArReminderDraftsInput,
@@ -374,6 +385,7 @@ export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyWorkingCapitalAndInventoryHealthPackInput,
   zVyLyTaxFilingAndPurchaseReconcilePackInput,
   zVyLyCloseIntelligenceAndCapGuardPackInput,
+  zVyLyReconciliationRequestsAndSyncHealthPackInput,
 ]);
 export type VyLyDispatchInput = z.infer<typeof zVyLyDispatchInput>;
 
@@ -1110,6 +1122,72 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
     stockClose1381: z.strictObject({
       balance1381: zVyLySignedDecimalAmount,
       applies: z.boolean(),
+    }),
+    reviewBrief: z.string().max(600).nullable(),
+    totalAmount: zVyLyDecimalAmount,
+    itemCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+    requiresHumanApproval: z.literal(true),
+    outboundSendAllowed: z.literal(false),
+    ledgerPostAllowed: z.literal(false),
+    bankTransferAllowed: z.literal(false),
+    autoFilingAllowed: z.literal(false),
+  }),
+  z.strictObject({
+    source: z.literal('vy_to_ly'),
+    draftType: z.literal('reconciliation_requests_and_sync_health_pack'),
+    legalEntityId: zId,
+    dispatchKey: zVyLyDispatchKey,
+    dispatchRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    localizationPack: zLocalizationPack,
+    regime: zAccountingRegime,
+    balanceConfirmations: z.strictObject({
+      totalCount: z.number().int().nonnegative(),
+      draftCount: z.number().int().nonnegative(),
+      sentCount: z.number().int().nonnegative(),
+      viewedCount: z.number().int().nonnegative(),
+      confirmedCount: z.number().int().nonnegative(),
+      disputedCount: z.number().int().nonnegative(),
+      cancelledCount: z.number().int().nonnegative(),
+      triageNoneCount: z.number().int().nonnegative(),
+      triagePendingCount: z.number().int().nonnegative(),
+      triageCompletedCount: z.number().int().nonnegative(),
+      triageFailedCount: z.number().int().nonnegative(),
+      agedOver7dCount: z.number().int().nonnegative(),
+    }),
+    documentRequests: z.strictObject({
+      totalCount: z.number().int().nonnegative(),
+      openCount: z.number().int().nonnegative(),
+      overdueCount: z.number().int().nonnegative(),
+      reminderDueCount: z.number().int().nonnegative(),
+      completedCount: z.number().int().nonnegative(),
+      cancelledCount: z.number().int().nonnegative(),
+      totalItemCount: z.number().int().nonnegative(),
+      pendingItemCount: z.number().int().nonnegative(),
+      receivedPendingReviewCount: z.number().int().nonnegative(),
+      matchedItemCount: z.number().int().nonnegative(),
+      waivedItemCount: z.number().int().nonnegative(),
+    }),
+    einvoiceNotices: z.strictObject({
+      applies: z.boolean(),
+      totalCount: z.number().int().nonnegative(),
+      pendingAnyCount: z.number().int().nonnegative(),
+      buyerNoticeTodoCount: z.number().int().nonnegative(),
+      formTodoCount: z.number().int().nonnegative(),
+      completedCount: z.number().int().nonnegative(),
+    }),
+    misaAmisSync: z.strictObject({
+      totalCount: z.number().int().nonnegative(),
+      queuedCount: z.number().int().nonnegative(),
+      sendingCount: z.number().int().nonnegative(),
+      sentCount: z.number().int().nonnegative(),
+      acceptedCount: z.number().int().nonnegative(),
+      refusedCount: z.number().int().nonnegative(),
+      ambiguousCount: z.number().int().nonnegative(),
+      failedCount: z.number().int().nonnegative(),
+      agedAmbiguousOver3dCount: z.number().int().nonnegative(),
     }),
     reviewBrief: z.string().max(600).nullable(),
     totalAmount: zVyLyDecimalAmount,

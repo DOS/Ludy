@@ -1462,4 +1462,113 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
     expect(zVyLyDraftAckPayload.safeParse({ ...basePayload, outboundSendAllowed: true }).success).toBe(false);
     expect(zVyLyDraftAckPayload.safeParse({ ...basePayload, autoFilingAllowed: true }).success).toBe(false);
   });
+
+  it('Wave 51-4: validates reconciliation_requests_and_sync_health_pack input, request hash, and zero-side-effect payload (#14413)', () => {
+    const parsedInput = zVyLyDispatchInput.parse({
+      kind: 'reconciliation_requests_and_sync_health_pack',
+      asOfDate: '2026-12-31',
+      legalEntityId: ENTITY_ID,
+      lang: 'vi',
+      idempotencyKey: 'rs-pack-0001',
+    });
+    expect(parsedInput.kind).toBe('reconciliation_requests_and_sync_health_pack');
+
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'reconciliation_requests_and_sync_health_pack',
+        asOfDate: '2026-13-40',
+        idempotencyKey: 'rs-pack-bad-date',
+      }).success,
+    ).toBe(false);
+
+    const hDefault = computeVyLyDispatchRequestHash(ENTITY_ID, {
+      kind: 'reconciliation_requests_and_sync_health_pack',
+      idempotencyKey: 'rs-pack-hash-01',
+    });
+    const hExplicitVi = computeVyLyDispatchRequestHash(ENTITY_ID, {
+      kind: 'reconciliation_requests_and_sync_health_pack',
+      lang: 'vi',
+      idempotencyKey: 'rs-pack-hash-01',
+    });
+    const hDifferentDate = computeVyLyDispatchRequestHash(ENTITY_ID, {
+      kind: 'reconciliation_requests_and_sync_health_pack',
+      asOfDate: '2026-12-30',
+      lang: 'vi',
+      idempotencyKey: 'rs-pack-hash-01',
+    });
+    expect(hDefault).toBe(hExplicitVi);
+    expect(hExplicitVi).not.toBe(hDifferentDate);
+
+    const basePayload = {
+      source: 'vy_to_ly' as const,
+      draftType: 'reconciliation_requests_and_sync_health_pack' as const,
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'rs-pack-0001',
+      dispatchRequestHash: hExplicitVi,
+      asOfDate: '2026-12-31',
+      currency: 'VND',
+      localizationPack: 'vn' as const,
+      regime: 'tt99' as const,
+      balanceConfirmations: {
+        totalCount: 3,
+        draftCount: 0,
+        sentCount: 1,
+        viewedCount: 1,
+        confirmedCount: 0,
+        disputedCount: 1,
+        cancelledCount: 0,
+        triageNoneCount: 2,
+        triagePendingCount: 1,
+        triageCompletedCount: 0,
+        triageFailedCount: 0,
+        agedOver7dCount: 1,
+      },
+      documentRequests: {
+        totalCount: 2,
+        openCount: 1,
+        overdueCount: 1,
+        reminderDueCount: 1,
+        completedCount: 1,
+        cancelledCount: 0,
+        totalItemCount: 3,
+        pendingItemCount: 1,
+        receivedPendingReviewCount: 1,
+        matchedItemCount: 1,
+        waivedItemCount: 0,
+      },
+      einvoiceNotices: {
+        applies: true,
+        totalCount: 2,
+        pendingAnyCount: 1,
+        buyerNoticeTodoCount: 1,
+        formTodoCount: 1,
+        completedCount: 1,
+      },
+      misaAmisSync: {
+        totalCount: 5,
+        queuedCount: 1,
+        sendingCount: 0,
+        sentCount: 1,
+        acceptedCount: 1,
+        refusedCount: 1,
+        ambiguousCount: 1,
+        failedCount: 0,
+        agedAmbiguousOver3dCount: 1,
+      },
+      reviewBrief: 'As of 2026-12-31 review only',
+      totalAmount: '0',
+      itemCount: 6,
+      taintedAiInput: false,
+      requiresHumanApproval: true as const,
+      outboundSendAllowed: false as const,
+      ledgerPostAllowed: false as const,
+      bankTransferAllowed: false as const,
+      autoFilingAllowed: false as const,
+    };
+    expect(zVyLyDraftAckPayload.safeParse(basePayload).success).toBe(true);
+    expect(zVyLyDraftAckPayload.safeParse({ ...basePayload, ledgerPostAllowed: true }).success).toBe(false);
+    expect(zVyLyDraftAckPayload.safeParse({ ...basePayload, outboundSendAllowed: true }).success).toBe(false);
+    expect(zVyLyDraftAckPayload.safeParse({ ...basePayload, autoFilingAllowed: true }).success).toBe(false);
+    expect(zVyLyDraftAckPayload.safeParse({ ...basePayload, bankTransferAllowed: true }).success).toBe(false);
+  });
 });
