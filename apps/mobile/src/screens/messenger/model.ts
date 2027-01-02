@@ -8,6 +8,187 @@ export type MessengerMessageListResult = Awaited<ReturnType<LudyClient['messenge
 export type MessengerMessageView = MessengerMessageListResult['items'][number];
 
 export const MESSENGER_MESSAGE_MAX_LENGTH = 10_000;
+export const MESSENGER_MESSAGE_PAGE_LIMIT = 50;
+
+export interface MessengerThreadScope {
+  readonly serverUrl: string;
+  readonly orgSlug: string;
+  readonly userId: string | null;
+  readonly channelId: string;
+}
+
+export interface MessengerOlderPagesState {
+  readonly scopeKey: string;
+  readonly items: readonly MessengerMessageView[];
+  readonly nextCursor: string | null;
+  readonly hasMore: boolean;
+  readonly initialized: boolean;
+  readonly loading: boolean;
+  readonly error: boolean;
+}
+
+export interface ResolvedMessengerThreadTimeline {
+  readonly messages: MessengerMessageView[];
+  readonly nextCursor: string | null;
+  readonly hasMoreOlder: boolean;
+  readonly isLoadingOlder: boolean;
+  readonly hasOlderError: boolean;
+  readonly hasLoadedOlder: boolean;
+}
+
+export function buildMessengerThreadScopeKey(scope: MessengerThreadScope): string {
+  return JSON.stringify([scope.serverUrl, scope.orgSlug, scope.userId ?? '', scope.channelId]);
+}
+
+export function createInitialMessengerOlderPagesState(scopeKey: string): MessengerOlderPagesState {
+  return {
+    scopeKey,
+    items: [],
+    nextCursor: null,
+    hasMore: false,
+    initialized: false,
+    loading: false,
+    error: false,
+  };
+}
+
+/**
+ * Resolves the next `beforeId` cursor for older-message pagination, guarding against
+ * empty pages, blank cursors, and server cursor loops (`nextCursor === previousCursor`).
+ */
+export function resolveNextMessengerCursor(
+  page: Pick<MessengerMessageListResult, 'items' | 'hasMore' | 'nextCursor'> | null | undefined,
+  previousCursor?: string | null,
+): string | null {
+  if (!page || !page.hasMore || page.items.length === 0) {
+    return null;
+  }
+  if (typeof page.nextCursor !== 'string') {
+    return null;
+  }
+  const cursor = page.nextCursor.trim();
+  if (cursor.length === 0) {
+    return null;
+  }
+  if (previousCursor && cursor === previousCursor.trim()) {
+    return null;
+  }
+  return cursor;
+}
+
+/**
+ * Merges older and newer message snapshots, deduplicating by message ID so newer
+ * versions (edits, soft deletes, reactions, sent replies) always win, and returns
+ * messages in deterministic chronological order (oldest first).
+ */
+export function mergeMessengerMessages(
+  olderItems: readonly MessengerMessageView[],
+  newerItems: readonly MessengerMessageView[],
+): MessengerMessageView[] {
+  const byId = new Map<string, MessengerMessageView>();
+  for (const item of olderItems) {
+    byId.set(item.id, item);
+  }
+  for (const item of newerItems) {
+    byId.set(item.id, item);
+  }
+  return orderMessengerMessages(Array.from(byId.values()));
+}
+
+/**
+ * Merges a newly fetched older page into an already-loaded message collection,
+ * keeping newer versions of any overlapping message IDs intact.
+ */
+export function mergeOlderMessengerPage(
+  existingItems: readonly MessengerMessageView[],
+  olderPageItems: readonly MessengerMessageView[],
+): MessengerMessageView[] {
+  return mergeMessengerMessages(olderPageItems, existingItems);
+}
+
+/**
+ * Detects whether a fresh latest-page response jumped ahead by more than one page
+ * with zero overlap against retained history, which would otherwise create a silent
+ * gap in the middle of the thread.
+ */
+export function hasMessengerHistoryGap(
+  retainedItems: readonly MessengerMessageView[],
+  latestPage: Pick<MessengerMessageListResult, 'items' | 'hasMore'> | undefined,
+  excludeOverlapIds?: ReadonlySet<string>,
+): boolean {
+  if (!latestPage || !latestPage.hasMore) return false;
+  if (retainedItems.length === 0 || latestPage.items.length === 0) return false;
+
+  const confirmedRetained = excludeOverlapIds?.size
+    ? retainedItems.filter((item) => !excludeOverlapIds.has(item.id))
+    : retainedItems;
+  if (confirmedRetained.length === 0) return false;
+
+  const confirmedLatest = excludeOverlapIds?.size
+    ? latestPage.items.filter((item) => !excludeOverlapIds.has(item.id))
+    : latestPage.items;
+  if (confirmedLatest.length === 0) return false;
+
+  const retainedIds = new Set(confirmedRetained.map((item) => item.id));
+  for (const item of confirmedLatest) {
+    if (retainedIds.has(item.id)) {
+      return false;
+    }
+  }
+
+  const orderedRetained = orderMessengerMessages(confirmedRetained);
+  const orderedLatest = orderMessengerMessages(confirmedLatest);
+  const newestRetained = orderedRetained[orderedRetained.length - 1];
+  const oldestLatest = orderedLatest[0];
+  if (!newestRetained || !oldestLatest) return false;
+
+  const timeCmp = oldestLatest.createdAt.localeCompare(newestRetained.createdAt);
+  if (timeCmp !== 0) return timeCmp > 0;
+  return oldestLatest.id.localeCompare(newestRetained.id) > 0;
+}
+
+/**
+ * Combines the live latest-page query result with paginated older-page state for the active scope.
+ * Stale older-page state from a different channel/org/user scope is ignored synchronously.
+ */
+export function resolveMessengerThreadTimeline(
+  latestPage: MessengerMessageListResult | undefined,
+  olderState: MessengerOlderPagesState,
+  activeScopeKey: string,
+  channelId?: string,
+): ResolvedMessengerThreadTimeline {
+  const rawLatestItems = latestPage?.items ?? [];
+  const latestItems = channelId
+    ? rawLatestItems.filter((item) => item.channelId === channelId)
+    : rawLatestItems;
+  const scopedLatestPage =
+    latestPage && channelId
+      ? { items: latestItems, hasMore: latestPage.hasMore, nextCursor: latestPage.nextCursor }
+      : latestPage;
+  const scopeMatches = olderState.scopeKey === activeScopeKey;
+  if (!scopeMatches || !olderState.initialized) {
+    const nextCursor = resolveNextMessengerCursor(scopedLatestPage);
+    return {
+      messages: mergeMessengerMessages([], latestItems),
+      nextCursor,
+      hasMoreOlder: nextCursor !== null,
+      isLoadingOlder: scopeMatches ? olderState.loading : false,
+      hasOlderError: scopeMatches ? olderState.error : false,
+      hasLoadedOlder: false,
+    };
+  }
+
+  const messages = mergeMessengerMessages(olderState.items, latestItems);
+  const nextCursor = olderState.hasMore ? olderState.nextCursor : null;
+  return {
+    messages,
+    nextCursor,
+    hasMoreOlder: nextCursor !== null,
+    isLoadingOlder: olderState.loading,
+    hasOlderError: olderState.error,
+    hasLoadedOlder: true,
+  };
+}
 
 export interface PartitionedMessengerChannels {
   readonly channels: MessengerChannelView[];
