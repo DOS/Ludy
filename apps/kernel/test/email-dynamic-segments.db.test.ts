@@ -16,6 +16,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE,
   zEmailSegmentFilter,
   zId,
   type EmailAudience,
@@ -655,5 +656,196 @@ SUITE('Email dynamic CRM & email-activity audience segments (#8944)', () => {
     await exec(orgA, 'owner', 'kernel.mail.suppression.add', { email: 'marketing-stop@dynseg.test', scope: 'marketing' });
     expect(await preview({ addressQuery: 'pho dung thu' }, topicA)).toEqual({ totalMatched: 1, subscribedMailable: 1 });
     expect(await preview({ addressQuery: 'pho chan tiep thi' }, topicA)).toEqual({ totalMatched: 1, subscribedMailable: 0 });
+  });
+
+  it('masks behaviour segments and presets by distinct canonical party count in MCP while leaving ordinary segments unmasked (#14447)', async () => {
+    const orgMask = (await createOrg(runtime, asUser('owner'), 'Cong ty Masking 14447')).orgId;
+    const topicMask = (
+      await exec<{ id: string }>(orgMask, 'owner', 'email.topic.create', {
+        name: 'Bản tin Masking 14447',
+        preferenceText: 'Đồng ý nhận bản tin',
+        isDefault: true,
+      })
+    ).id;
+    const wonStageMask = (
+      await adminQuery<{ id: string }>(
+        `INSERT INTO ludy_crm.pipeline_stage (org_id, name, kind, position) VALUES ($1, 'Thắng', 'won', 1) RETURNING id`,
+        [orgMask],
+      )
+    ).rows[0]!.id;
+
+    // Seed 9 distinct canonical parties with won deals and 11 live email contact points:
+    // - 7 canonical parties with 1 email each (7 parties, 7 emails)
+    // - 1 canonical party with 2 email contact points (1 party, 2 emails)
+    // - 1 canonical party + 1 merged duplicate party, each with 1 email and a won deal (1 canonical party, 2 emails)
+    const canonicalParties: string[] = [];
+    for (let i = 0; i < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE - 1; i += 1) {
+      const c = await exec<{ id: string; partyId: string }>(orgMask, 'owner', 'email.contact.create', {
+        email: `mask-buyer-${i}@dynseg.test`,
+        name: `Mask Buyer ${i}`,
+        topicIds: [topicMask],
+        consentBasis: 'in_person',
+      });
+      canonicalParties.push(c.partyId);
+      await adminQuery(
+        `INSERT INTO ludy_crm.deal (org_id, party_id, title, stage_id, sort_key, closed_at, created_by)
+         VALUES ($1, $2, $3, $4, $5, now() - interval '5 days', $6)`,
+        [orgMask, c.partyId, `Won Mask ${i}`, wonStageMask, `m${i}`, users.owner],
+      );
+    }
+    // Second email on party 7 (still 9 distinct canonical parties, now 10 email contact points).
+    await adminQuery(
+      `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm, source_trust)
+       VALUES ($1, $2, 'email', 'mask-buyer-7-alt@dynseg.test', 'user')`,
+      [orgMask, canonicalParties[7]!],
+    );
+    // Merged duplicate of party 8 with its own email and won deal (still 9 distinct canonical parties, now 11 emails).
+    const dupParty = await exec<{ id: string; partyId: string }>(orgMask, 'owner', 'email.contact.create', {
+      email: 'mask-buyer-8-dup@dynseg.test',
+      name: 'Mask Buyer 8 Dup',
+      topicIds: [topicMask],
+      consentBasis: 'in_person',
+    });
+    await adminQuery(
+      `INSERT INTO ludy_crm.deal (org_id, party_id, title, stage_id, sort_key, closed_at, created_by)
+       VALUES ($1, $2, 'Won Mask Dup', $3, 'mdup', now() - interval '5 days', $4)`,
+      [orgMask, dupParty.partyId, wonStageMask, users.owner],
+    );
+    await exec(orgMask, 'owner', 'kernel.party.mark_duplicate', {
+      partyId: dupParty.partyId,
+      keepId: canonicalParties[8]!,
+    });
+
+    // Also add 2 organization contacts so an ordinary segment has a small non-masked count.
+    for (let i = 0; i < 2; i += 1) {
+      const orgContact = await exec<{ id: string; partyId: string }>(orgMask, 'owner', 'email.contact.create', {
+        email: `mask-org-${i}@dynseg.test`,
+        name: `Mask Org ${i}`,
+        topicIds: [topicMask],
+        consentBasis: 'in_person',
+      });
+      await adminQuery(`UPDATE ludy_kernel.party SET kind = 'organization' WHERE org_id = $1 AND id = $2`, [
+        orgMask,
+        orgContact.partyId,
+      ]);
+    }
+
+    const boughtSeg = await exec<EmailAudience>(orgMask, 'owner', 'email.audience.create', {
+      kind: 'segment',
+      name: 'Khách đã mua 90d (14447)',
+      filter: { behaviour: { preset: 'bought', withinDays: 90 } },
+    });
+    const ordinaryOrgSeg = await exec<EmailAudience>(orgMask, 'owner', 'email.audience.create', {
+      kind: 'segment',
+      name: 'Khách doanh nghiệp (14447)',
+      filter: { partyKind: 'organization' },
+    });
+
+    // Human UI list shows exact unmasked contact counts (computeAudienceCounts skips COUNT(DISTINCT)).
+    const humanList = await query<{ audiences: EmailAudience[] }>(orgMask, 'owner', 'email.audience.list', {
+      includeArchived: false,
+    });
+    expect(humanList.audiences.find((a) => a.id === boughtSeg.id)?.memberCount).toBe(11);
+    expect(humanList.audiences.find((a) => a.id === ordinaryOrgSeg.id)?.memberCount).toBe(2);
+
+    const companyGrantMask = randomUUID();
+    await adminQuery(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, 'c-mask-14447', 'Mask MCP', 'mcp.example.com', ARRAY['ludy.read'], 'o-mask-14447', clock_timestamp(), now() + interval '7 days', $3, 'company', NULL)`,
+      [orgMask, companyGrantMask, users.owner!],
+    );
+    const mcpMaskCtx = {
+      orgId: orgMask,
+      actor: {
+        type: 'user' as const,
+        userId: users.owner!,
+        aal: 'aal1' as const,
+        mcp: {
+          grantId: companyGrantMask,
+          clientId: 'c-mask-14447',
+          clientName: 'Mask MCP',
+          scopes: ['ludy.read'],
+          kind: 'company' as const,
+        },
+      },
+    };
+
+    // With 9 distinct canonical parties (11 emails >= 10), MCP masks BOTH email.mcp.audiences and email.mcp.segment_presets.
+    const maskedAudiences = await runtime.query<{ audiences: Array<{ id: string; memberCount: number }> }>(
+      'email.mcp.audiences',
+      {},
+      mcpMaskCtx,
+    );
+    expect(maskedAudiences.audiences.find((a) => a.id === boughtSeg.id)?.memberCount).toBe(0);
+    expect(maskedAudiences.audiences.find((a) => a.id === ordinaryOrgSeg.id)?.memberCount).toBe(2);
+
+    const maskedPresets = await runtime.query<{
+      presets: Array<{ preset: string; eligible: boolean; belowMinimum: boolean; count: number | null }>;
+    }>('email.mcp.segment_presets', { withinDays: 90 }, mcpMaskCtx);
+    expect(maskedPresets.presets.find((p) => p.preset === 'bought')).toEqual({
+      preset: 'bought',
+      eligible: false,
+      belowMinimum: true,
+      count: null,
+    });
+
+    // Adding the 10th distinct canonical party unmasks BOTH MCP reads to the exact contact-point count (12).
+    const tenthBuyer = await exec<{ id: string; partyId: string }>(orgMask, 'owner', 'email.contact.create', {
+      email: 'mask-buyer-9@dynseg.test',
+      name: 'Mask Buyer 9',
+      topicIds: [topicMask],
+      consentBasis: 'in_person',
+    });
+    await adminQuery(
+      `INSERT INTO ludy_crm.deal (org_id, party_id, title, stage_id, sort_key, closed_at, created_by)
+       VALUES ($1, $2, 'Won Mask 9', $3, 'm9', now() - interval '5 days', $4)`,
+      [orgMask, tenthBuyer.partyId, wonStageMask, users.owner],
+    );
+
+    const unmaskedAudiences = await runtime.query<{ audiences: Array<{ id: string; memberCount: number }> }>(
+      'email.mcp.audiences',
+      {},
+      mcpMaskCtx,
+    );
+    expect(unmaskedAudiences.audiences.find((a) => a.id === boughtSeg.id)?.memberCount).toBe(12);
+    expect(unmaskedAudiences.audiences.find((a) => a.id === ordinaryOrgSeg.id)?.memberCount).toBe(2);
+
+    const unmaskedPresets = await runtime.query<{
+      presets: Array<{ preset: string; eligible: boolean; belowMinimum: boolean; count: number | null }>;
+    }>('email.mcp.segment_presets', { withinDays: 90 }, mcpMaskCtx);
+    expect(unmaskedPresets.presets.find((p) => p.preset === 'bought')).toEqual({
+      preset: 'bought',
+      eligible: true,
+      belowMinimum: false,
+      count: 12,
+    });
+
+    // Cross-org isolation: orgB company MCP grant never sees orgMask's audiences.
+    const companyGrantB = randomUUID();
+    await adminQuery(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, 'c-orgb-14447', 'OrgB MCP', 'mcp.example.com', ARRAY['ludy.read'], 'o-orgb-14447', clock_timestamp(), now() + interval '7 days', $3, 'company', NULL)`,
+      [orgB, companyGrantB, users.foreign!],
+    );
+    const foreignAudiences = await runtime.query<{ audiences: Array<{ id: string }> }>(
+      'email.mcp.audiences',
+      {},
+      {
+        orgId: orgB,
+        actor: {
+          type: 'user',
+          userId: users.foreign!,
+          aal: 'aal1',
+          mcp: {
+            grantId: companyGrantB,
+            clientId: 'c-orgb-14447',
+            clientName: 'OrgB MCP',
+            scopes: ['ludy.read'],
+            kind: 'company',
+          },
+        },
+      },
+    );
+    expect(foreignAudiences.audiences.some((a) => a.id === boughtSeg.id)).toBe(false);
   });
 });

@@ -9,7 +9,7 @@
 //   whether another sender holds the domain, and three instants (verified, last checked, failing since). Never: the proof-of-control token, the DKIM selector or public key, a DNS error text, the sealed key, or who added it.
 // - templates: the id, kind, slot, locale, name and subject (plain lines), whether a version is published and the day it changed. Never the blocks, the versions, the allowed fields or who made it.
 // - topics: the id, the name (a plain line) and whether it is the default. Never the preference text shown to contacts, an archived topic or who made it.
-// - audiences: the id, kind (list or segment), name and description (plain lines), the member COUNT as the screen shows it (masked to 0 below EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE for behaviour segments and by distinct canonical party count for loyalty segments), the structured filter of a segment (topic, source trust, verified only, kind of party, behaviour)
+// - audiences: the id, kind (list or segment), name and description (plain lines), the member COUNT as the screen shows it (masked to 0 whenever fewer than EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE distinct canonical parties match for behaviour or loyalty segments), the structured filter of a segment (topic, source trust, verified only, kind of party, behaviour)
 //   WITHOUT its free-text search (a person's name or an address can be typed there) or loyalty filter fields and two instants. Never a member, a contact point, an address, a party name, an archived audience or who made it.
 // - campaigns: the id, name and subject (plain lines), status, the approval state worked out from the status (never a decision, a reason or who decided), topic and audience (id and plain-line name; a campaign keeps the name of one archived since, as the screen shows it), locale, whether an
 //   AI drafted it, the revision, the plan and run instants, the pause reason, the recipient, queued and skipped counts, and (on the list, once) whether click tracking is on and whether the org's marketing guard
@@ -46,7 +46,15 @@ import {
   type EngageWakeEmailFacts,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
-import { AUDIENCE_COLS, computeAudienceStats, countBehaviourPresetContacts, parseSegmentFilter, type AudienceRow } from './audiences.ts';
+import {
+  AUDIENCE_COLS,
+  computeAudienceStats,
+  countBehaviourPresetStats,
+  parseSegmentFilter,
+  requiresMcpSegmentPrivacyMask,
+  type AudienceRow,
+  type AudienceStats,
+} from './audiences.ts';
 import { effectiveSpfInclude, effectiveSpfOk } from './domain.ts';
 import { mcpLatestDecisions } from './mcp-decisions.ts';
 
@@ -290,6 +298,25 @@ export interface McpEmailAudience {
   updatedAt: string;
 }
 
+/**
+ * Unified k-anonymity masking invariant for MCP audience counts (#14447):
+ * - Behaviour and loyalty segments mask `memberCount` to 0 whenever fewer than
+ *   `EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE` distinct canonical parties match (failing closed
+ *   if `distinctPartyCount` is null). Once at least that many distinct canonical parties
+ *   match, the raw contact-point `memberCount` is returned so it matches the Audiences screen.
+ * - Static lists and ordinary non-behaviour/non-loyalty segments are not masked.
+ */
+export function maskMcpAudienceMemberCount(
+  filter: EmailSegmentFilter,
+  stats: Pick<AudienceStats, 'memberCount' | 'distinctPartyCount'>,
+): number {
+  if (!requiresMcpSegmentPrivacyMask(filter)) {
+    return stats.memberCount;
+  }
+  const distinctPartyCount = stats.distinctPartyCount ?? 0;
+  return distinctPartyCount < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE ? 0 : stats.memberCount;
+}
+
 // `ludy_email_audiences`: the org's lists and segments that are not archived, the newest first, each with its member count as the Audiences screen shows it.
 export const mcpEmailAudiences = defineQuery({
   name: 'email.mcp.audiences',
@@ -308,21 +335,11 @@ export const mcpEmailAudiences = defineQuery({
       .limit(MCP_EMAIL_AUDIENCES_MAX + 1)
       .execute()) as AudienceRow[];
     const kept = rows.slice(0, MCP_EMAIL_AUDIENCES_MAX);
-    const stats = await computeAudienceStats(ctx, kept);
+    const stats = await computeAudienceStats(ctx, kept, { distinctPartyCount: 'privacy_masked' });
     const audiences = kept.map((a): McpEmailAudience => {
       const parsed: EmailSegmentFilter = a.kind === 'segment' ? parseSegmentFilter(a.filter) : {};
-      const entry = stats.get(a.id);
-      const rawCount = entry?.memberCount ?? 0;
-      const distinctPartyCount = entry?.distinctPartyCount ?? 0;
-      const hasLoyaltyFilter =
-        (parsed.loyaltyTiers !== undefined && parsed.loyaltyTiers.length > 0) ||
-        parsed.minLtv !== undefined ||
-        typeof parsed.repeatBuyer === 'boolean';
-      const maskedCount =
-        (parsed.behaviour !== undefined && rawCount < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE) ||
-        (hasLoyaltyFilter && distinctPartyCount < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE)
-          ? 0
-          : rawCount;
+      const entry = stats.get(a.id) ?? { memberCount: 0, distinctPartyCount: null };
+      const maskedCount = a.kind === 'segment' ? maskMcpAudienceMemberCount(parsed, entry) : entry.memberCount;
       return {
         id: a.id,
         kind: a.kind,
@@ -359,7 +376,7 @@ export interface McpEmailSegmentPresets {
 }
 
 // `ludy_email_segment_presets`: counts only for the three built-in CRM behaviour presets (bought, quoted, booked) over the last N days (#6824).
-// Any preset below EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE is masked (eligible: false, belowMinimum: true, count: null) so a tiny segment cannot identify a person.
+// Any preset with fewer than EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE distinct canonical parties is masked (eligible: false, belowMinimum: true, count: null) so a tiny segment cannot identify a person.
 export const mcpEmailSegmentPresets = defineQuery({
   name: 'email.mcp.segment_presets',
   input: zMcpEmailSegmentPresetsInput,
@@ -381,13 +398,13 @@ export const mcpEmailSegmentPresets = defineQuery({
     }
     const presets: McpEmailSegmentPresetCount[] = [];
     for (const preset of EMAIL_BEHAVIOUR_PRESETS) {
-      const rawCount = await countBehaviourPresetContacts(ctx, { preset, withinDays: input.withinDays }, input.topicId);
-      const eligible = rawCount >= EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE;
+      const presetStats = await countBehaviourPresetStats(ctx, { preset, withinDays: input.withinDays }, input.topicId);
+      const eligible = presetStats.distinctPartyCount >= EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE;
       presets.push({
         preset,
         eligible,
         belowMinimum: !eligible,
-        count: eligible ? rawCount : null,
+        count: eligible ? presetStats.memberCount : null,
       });
     }
     return {

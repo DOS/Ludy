@@ -72,6 +72,24 @@ export function parseSegmentFilter(raw: unknown): EmailSegmentFilter {
   return parsed.success ? parsed.data : {};
 }
 
+export function hasLoyaltySegmentFilter(filter: EmailSegmentFilter): boolean {
+  return (
+    (filter.loyaltyTiers !== undefined && filter.loyaltyTiers.length > 0) ||
+    filter.minLtv !== undefined ||
+    typeof filter.repeatBuyer === 'boolean'
+  );
+}
+
+/**
+ * Segments that join CRM behaviour or loyalty signals require k-anonymity masking
+ * in MCP audience reads: counts are masked to 0 whenever fewer than
+ * `EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE` distinct canonical parties match, preventing
+ * multi-email or merged-duplicate parties from bypassing the minimum-person threshold.
+ */
+export function requiresMcpSegmentPrivacyMask(filter: EmailSegmentFilter): boolean {
+  return filter.behaviour !== undefined || hasLoyaltySegmentFilter(filter);
+}
+
 export function audienceView(row: AudienceRow, memberCount: number): EmailAudience {
   return {
     id: row.id,
@@ -351,21 +369,31 @@ async function countUnsuppressedEmails(
   return count;
 }
 
-export async function countBehaviourPresetContacts(
+export interface BehaviourPresetStats {
+  memberCount: number;
+  distinctPartyCount: number;
+}
+
+export async function countBehaviourPresetStats(
   ctx: AudienceQueryContext,
   behaviour: EmailBehaviourFilter,
   topicId?: string,
-): Promise<number> {
+): Promise<BehaviourPresetStats> {
   const partyIds = await resolveBehaviourPartyIds(ctx, behaviour);
-  if (partyIds.length === 0) return 0;
+  if (partyIds.length === 0) return { memberCount: 0, distinctPartyCount: 0 };
   let q = ctx.trx
     .selectFrom('ludy_kernel.contact_point as cp')
-    .select(sql<string>`count(*)::text`.as('cnt'))
+    .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'cp.org_id').onRef('p.id', '=', 'cp.party_id'))
+    .select([
+      sql<string>`count(*)::text`.as('cnt'),
+      sql<string>`count(DISTINCT COALESCE(p.duplicate_of, p.id))::text`.as('party_cnt'),
+    ])
     .where('cp.org_id', '=', ctx.orgId)
     .where('cp.kind', '=', 'email')
     .where('cp.erased_at', 'is', null)
     .where('cp.value_norm', 'is not', null)
-    .where('cp.party_id', 'in', partyIds);
+    .where('p.erased_at', 'is', null)
+    .where(sql<SqlBool>`cp.party_id = ANY(${[...partyIds]}::uuid[])`);
   if (topicId) {
     q = q.where((eb) =>
       eb.exists(
@@ -380,7 +408,19 @@ export async function countBehaviourPresetContacts(
     );
   }
   const row = await q.executeTakeFirst();
-  return Number(row?.cnt ?? '0');
+  return {
+    memberCount: Number(row?.cnt ?? '0'),
+    distinctPartyCount: Number(row?.party_cnt ?? '0'),
+  };
+}
+
+export async function countBehaviourPresetContacts(
+  ctx: AudienceQueryContext,
+  behaviour: EmailBehaviourFilter,
+  topicId?: string,
+): Promise<number> {
+  const stats = await countBehaviourPresetStats(ctx, behaviour, topicId);
+  return stats.memberCount;
 }
 
 function buildAudienceBaseQuery(
@@ -502,10 +542,7 @@ function buildAudienceBaseQuery(
             predicates.push(sql<SqlBool>`cp.party_id = ANY(${[...ids]}::uuid[])`);
           }
         }
-        const hasAnyLoyaltyRule =
-          (filter.loyaltyTiers !== undefined && filter.loyaltyTiers.length > 0) ||
-          filter.minLtv !== undefined ||
-          typeof filter.repeatBuyer === 'boolean';
+        const hasAnyLoyaltyRule = hasLoyaltySegmentFilter(filter);
         if (matchMode === 'all' && hasAnyLoyaltyRule) {
           const ids = resolved?.combinedLoyaltyPartyIds;
           if (!ids || ids.length === 0) {
@@ -701,15 +738,36 @@ export async function resolveSubscribedAudienceCandidates(
 
 export interface AudienceStats {
   memberCount: number;
-  distinctPartyCount: number;
+  /**
+   * Count of distinct canonical parties (`COALESCE(p.duplicate_of, p.id)`).
+   * Populated only when requested via `ComputeAudienceStatsOptions.distinctPartyCount`
+   * (e.g. for privacy-masked behaviour or loyalty segments in MCP reads); otherwise `null`
+   * so callers that do not mask skip the SQL `COUNT(DISTINCT ...)` cost.
+   */
+  distinctPartyCount: number | null;
+}
+
+export type DistinctPartyCountMode = 'none' | 'privacy_masked';
+
+export interface ComputeAudienceStatsOptions {
+  /**
+   * Controls when segment queries compute `COUNT(DISTINCT COALESCE(p.duplicate_of, p.id))`:
+   * - `'privacy_masked'` (default): compute only for segments requiring MCP k-anonymity masking
+   *   (behaviour or loyalty segments); other segments and static lists skip `COUNT(DISTINCT ...)`
+   *   and report `distinctPartyCount: null`.
+   * - `'none'`: skip `COUNT(DISTINCT ...)` for all audiences (used by `computeAudienceCounts`).
+   */
+  distinctPartyCount?: DistinctPartyCountMode;
 }
 
 export async function computeAudienceStats(
   ctx: AudienceQueryContext,
   audiences: readonly AudienceRow[],
+  options?: ComputeAudienceStatsOptions,
 ): Promise<Map<string, AudienceStats>> {
   const stats = new Map<string, AudienceStats>();
   const externalCache = new Map<string, string[]>();
+  const distinctMode: DistinctPartyCountMode = options?.distinctPartyCount ?? 'privacy_masked';
   const listIds = audiences.filter((a) => a.kind === 'list').map((a) => a.id);
   if (listIds.length > 0) {
     const rows = await ctx.trx
@@ -724,8 +782,7 @@ export async function computeAudienceStats(
       .groupBy('am.audience_id')
       .execute();
     for (const r of rows) {
-      const cnt = Number(r.cnt);
-      stats.set(r.audience_id, { memberCount: cnt, distinctPartyCount: cnt });
+      stats.set(r.audience_id, { memberCount: Number(r.cnt), distinctPartyCount: null });
     }
   }
   const nowMs = Date.now();
@@ -734,19 +791,28 @@ export async function computeAudienceStats(
       const filter = parseSegmentFilter(a.filter);
       const resolved = await resolveSegmentExternalPartySets(ctx, filter, externalCache);
       const { q } = buildAudienceBaseQuery(ctx, a, undefined, resolved, nowMs);
-      const row = await q
-        .clearSelect()
-        .select([
-          sql<string>`count(*)::text`.as('cnt'),
-          sql<string>`count(DISTINCT COALESCE(p.duplicate_of, p.id))::text`.as('party_cnt'),
-        ])
-        .executeTakeFirst();
-      stats.set(a.id, {
-        memberCount: Number(row?.cnt ?? '0'),
-        distinctPartyCount: Number(row?.party_cnt ?? '0'),
-      });
+      const needDistinctPartyCount = distinctMode === 'privacy_masked' && requiresMcpSegmentPrivacyMask(filter);
+      if (needDistinctPartyCount) {
+        const row = await q
+          .clearSelect()
+          .select([
+            sql<string>`count(*)::text`.as('cnt'),
+            sql<string>`count(DISTINCT COALESCE(p.duplicate_of, p.id))::text`.as('party_cnt'),
+          ])
+          .executeTakeFirst();
+        stats.set(a.id, {
+          memberCount: Number(row?.cnt ?? '0'),
+          distinctPartyCount: Number(row?.party_cnt ?? '0'),
+        });
+      } else {
+        const row = await q.clearSelect().select(sql<string>`count(*)::text`.as('cnt')).executeTakeFirst();
+        stats.set(a.id, {
+          memberCount: Number(row?.cnt ?? '0'),
+          distinctPartyCount: null,
+        });
+      }
     } else if (!stats.has(a.id)) {
-      stats.set(a.id, { memberCount: 0, distinctPartyCount: 0 });
+      stats.set(a.id, { memberCount: 0, distinctPartyCount: null });
     }
   }
   return stats;
@@ -756,7 +822,7 @@ export async function computeAudienceCounts(
   ctx: AudienceQueryContext,
   audiences: readonly AudienceRow[],
 ): Promise<Map<string, number>> {
-  const stats = await computeAudienceStats(ctx, audiences);
+  const stats = await computeAudienceStats(ctx, audiences, { distinctPartyCount: 'none' });
   const counts = new Map<string, number>();
   for (const [id, entry] of stats) {
     counts.set(id, entry.memberCount);
