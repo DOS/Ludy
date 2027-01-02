@@ -8492,6 +8492,30 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 }
                 return null;
               }
+              if (crm && ads && row.type === 'crm.booking.contact_verified') {
+                const bookingId = String(row.payload.booking_id ?? '');
+                const partyId = typeof row.payload.party_id === 'string' ? row.payload.party_id : null;
+                if (bookingId) {
+                  await boss.send(
+                    QUEUES.adsConversionEnqueue,
+                    {
+                      orgId: row.org_id,
+                      sourceType: 'booking',
+                      sourceId: bookingId,
+                      partyId,
+                      valueAmount: '0',
+                      currency: 'VND',
+                    } satisfies AdsConversionEnqueueJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.adsConversionEnqueue, `booking_verified:${bookingId}`),
+                      retryLimit: 3,
+                      retryDelay: 15,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+                return null;
+              }
               // A booking confirmed or moved (#1319): its reminders, each due at its lead before the start (none in the past).
               if (crm && row.type === 'crm.booking.scheduled') {
                 const bookingId = String(row.payload.booking_id);

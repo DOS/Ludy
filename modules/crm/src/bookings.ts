@@ -1376,6 +1376,9 @@ export const bookingConfirmContact = defineCommand({
       clickIdKind: bookingUtm.clickIdKind ?? null,
       touchedAt: booking.created_at ?? ctx.now,
     });
+    // Emit a dedicated ID-only event so ads conversion enqueue runs now that contact link is verified,
+    // without re-triggering booking reminder emails, calendar write-back, or flows (#13167).
+    await ctx.emit('crm.booking.contact_verified', { booking_id: booking.id, party_id: party.id });
     ctx.audit({ bookingId: booking.id, partyId: party.id, verifiedBy: userId, contactVerified: true });
     return { bookingId: booking.id, partyId: party.id, contactVerified: true };
   },

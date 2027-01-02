@@ -14,6 +14,7 @@ import { adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { runAdsConversionDeliver, runAdsConversionEnqueue, runAdsConversionSweep, sealAdsConversionToken } from '../src/ads-conversions.ts';
 import { runAdsConversionHealthAdvisor } from '../src/ads-conversion-health-ai.ts';
+import { runConversationIntake } from '../src/conversations-worker.ts';
 import { resealCredentials } from '../src/credential-reseal.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './invariant/fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -607,5 +608,301 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
     );
     expect(liveRetryCalls).toBe(1);
     expect(liveRetryOutcome).toBe('retry');
+  });
+
+  it('defers delivery while next_attempt_at is in the future to guard against overlapping sweeps (#13167)', async () => {
+    const destId = randomUUID();
+    const sealed = sealAdsConversionToken(vaultOld, orgId, destId, 'TOKEN-BACKOFF-GUARD-13167');
+    await runtime.execute<AdsConversionDestinationView>(
+      'ads.conversion.destination_save',
+      {
+        destinationId: destId,
+        platform: 'meta_capi',
+        label: 'Backoff Guard Pixel',
+        pixelOrDatasetId: '111222333',
+        testMode: false,
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: false,
+        triggerBookingScheduled: false,
+        secretKeyId: sealed.secretKeyId,
+        secretEnvelopeBase64: sealed.secretEnvelopeBase64,
+        maskedTokenSuffix: sealed.maskedTokenSuffix,
+      },
+      { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+    );
+    const partyId = randomUUID();
+    const orderId = randomUUID();
+    const adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
+    await adminClient.connect();
+    try {
+      await adminClient.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone) VALUES ($1, $2, 'person', 'Backoff Buyer', 'backoff-13167@example.com', '0283334401')`,
+        [orgId, partyId],
+      );
+    } finally {
+      await adminClient.end();
+    }
+    await runtime.execute(
+      'ads.conversion.consent_set',
+      { partyId, consentStatus: 'granted', consentSource: 'checkout' },
+      { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+    );
+    await runAdsConversionEnqueue(
+      { runtime: workerRuntime },
+      {
+        orgId,
+        sourceType: 'sales_order',
+        sourceId: orderId,
+        partyId,
+        valueAmount: '500000',
+        currency: 'VND',
+      },
+    );
+    const logs = await runtime.query<AdsConversionEventLogView[]>(
+      'ads.conversion.event_log',
+      { destinationId: destId, limit: 5 },
+      { actor: asOwner(), orgId },
+    );
+    const eventRow = logs.find((r) => r.sourceId === orderId)!;
+    expect(eventRow).toBeDefined();
+
+    const baseNow = new Date('2027-01-10T10:00:00.000Z');
+    const retryAfter = new Date(baseNow.getTime() + 60_000);
+    const adminClient2 = createDbClient({ connectionString: adminUrl }, dbIds);
+    await adminClient2.connect();
+    try {
+      await adminClient2.query(
+        `UPDATE ludy_ads.conversion_event_log SET status = 'queued', attempt_count = 1, next_attempt_at = $1 WHERE org_id = $2 AND id = $3`,
+        [retryAfter.toISOString(), orgId, eventRow.id],
+      );
+    } finally {
+      await adminClient2.end();
+    }
+
+    let vendorCalls = 0;
+    const earlyOutcome = await runAdsConversionDeliver(
+      {
+        runtime: workerRuntime,
+        workerDb,
+        broker: vaultOld,
+        now: () => baseNow,
+        egress: {
+          resolve: async () => {
+            vendorCalls += 1;
+            throw new Error('should_not_call_before_backoff');
+          },
+        },
+      },
+      { orgId, eventLogId: eventRow.id, destinationId: destId },
+    );
+    expect(earlyOutcome).toBe('skipped');
+    expect(vendorCalls).toBe(0);
+
+    const afterSkip = await runtime.query<AdsConversionEventLogView[]>(
+      'ads.conversion.event_log',
+      { destinationId: destId, limit: 5 },
+      { actor: asOwner(), orgId },
+    );
+    expect(afterSkip.find((r) => r.id === eventRow.id)?.attemptCount).toBe(1);
+
+    const dueOutcome = await runAdsConversionDeliver(
+      {
+        runtime: workerRuntime,
+        workerDb,
+        broker: vaultOld,
+        now: () => retryAfter,
+        egress: {
+          resolve: async () => {
+            vendorCalls += 1;
+            throw new Error('backoff_elapsed_reached_egress');
+          },
+        },
+      },
+      { orgId, eventLogId: eventRow.id, destinationId: destId },
+    );
+    expect(dueOutcome).toBe('retry');
+    expect(vendorCalls).toBe(1);
+  });
+
+  it('holds click IDs out of canonical attribution on unverified landing matches and keeps them for new parties (#13167)', async () => {
+    const existingPartyId = randomUUID();
+    const adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
+    await adminClient.connect();
+    try {
+      await adminClient.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone) VALUES ($1, $2, 'person', 'Victim Contact', 'victim-13167@example.com', '0283334402')`,
+        [orgId, existingPartyId],
+      );
+      const bucket = 'test-bucket-13167';
+      const existingNotice = JSON.stringify({
+        orgId,
+        submissionId: randomUUID(),
+        pageId: randomUUID(),
+        slug: 'promo-13167',
+        pageTitle: 'Promo 13167',
+        name: 'Spoofed Name',
+        email: 'victim-13167@example.com',
+        phone: '0283334402',
+        consentVersion: 'v1',
+        consentedAt: new Date().toISOString(),
+        utmSource: 'facebook',
+        utmMedium: 'cpc',
+        utmCampaign: 'spoof',
+        clickId: 'ATTACKER_FBCLID_13167',
+        clickIdKind: 'fbclid',
+      });
+      const freshNotice = JSON.stringify({
+        orgId,
+        submissionId: randomUUID(),
+        pageId: randomUUID(),
+        slug: 'promo-13167',
+        pageTitle: 'Promo 13167',
+        name: 'Real New Lead',
+        email: 'fresh-lead-13167@example.com',
+        phone: '0283334403',
+        consentVersion: 'v1',
+        consentedAt: new Date().toISOString(),
+        utmSource: 'facebook',
+        utmMedium: 'cpc',
+        utmCampaign: 'fresh',
+        clickId: 'LEGIT_FBCLID_13167',
+        clickIdKind: 'fbclid',
+      });
+      await adminClient.query(
+        `INSERT INTO ludy_kernel.conversation_inbound_pending (provider, bucket_key, body) VALUES ('landing_page', $1, pg_catalog.convert_to($2, 'UTF8')), ('landing_page', $1, pg_catalog.convert_to($3, 'UTF8'))`,
+        [bucket, existingNotice, freshNotice],
+      );
+    } finally {
+      await adminClient.end();
+    }
+
+    const intake = await runConversationIntake({ workerDb, runtime: workerRuntime });
+    expect(intake.stored).toBe(2);
+    expect(intake.dropped).toBe(0);
+
+    const adminCheck = createDbClient({ connectionString: adminUrl }, dbIds);
+    await adminCheck.connect();
+    try {
+      const victimTouch = await adminCheck.query<{ click_id: string | null; click_id_kind: string | null }>(
+        `SELECT click_id, click_id_kind FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2 AND deal_id IS NULL ORDER BY touch_role DESC LIMIT 1`,
+        [orgId, existingPartyId],
+      );
+      expect(victimTouch.rows).toHaveLength(1);
+      expect(victimTouch.rows[0]).toEqual({ click_id: null, click_id_kind: null });
+
+      const freshTouch = await adminCheck.query<{ click_id: string | null; click_id_kind: string | null }>(
+        `SELECT t.click_id, t.click_id_kind
+         FROM ludy_crm.attribution_touch t
+         JOIN ludy_kernel.party p ON p.org_id = t.org_id AND p.id = t.party_id
+         WHERE t.org_id = $1 AND p.email = 'fresh-lead-13167@example.com' AND t.deal_id IS NULL
+         ORDER BY t.touch_role DESC LIMIT 1`,
+        [orgId],
+      );
+      expect(freshTouch.rows[0]).toEqual({ click_id: 'LEGIT_FBCLID_13167', click_id_kind: 'fbclid' });
+    } finally {
+      await adminCheck.end();
+    }
+  });
+
+  it('keeps blocking unverified booking conversions until bookingConfirmContact verifies the link (#13167)', async () => {
+    const dest = await runtime.execute<AdsConversionDestinationView>(
+      'ads.conversion.destination_save',
+      {
+        platform: 'meta_capi',
+        label: 'Booking Verify Pixel',
+        pixelOrDatasetId: '444555666',
+        testMode: true,
+        enabled: true,
+        triggerSalesOrderPaid: false,
+        triggerDealWon: false,
+        triggerBookingScheduled: true,
+      },
+      { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const partyId = randomUUID();
+    const eventTypeId = randomUUID();
+    const bookingId = randomUUID();
+    const startsAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const endsAt = new Date(startsAt.getTime() + 30 * 60 * 1000);
+    const adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
+    await adminClient.connect();
+    try {
+      await adminClient.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone) VALUES ($1, $2, 'person', 'Booking VIP', 'booking-vip-13167@example.com', '0283334404')`,
+        [orgId, partyId],
+      );
+      await adminClient.query(
+        `INSERT INTO ludy_crm.event_type (org_id, id, slug, title, duration_min, host_user_id, active, created_by)
+         VALUES ($1, $2, 'tu-van-13167', 'Tư vấn 13167', 30, $3, true, $3)`,
+        [orgId, eventTypeId, ownerId],
+      );
+      await adminClient.query(
+        `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, starts_at, ends_at, status, visitor_name, email, phone, party_id, party_unverified, time_zone, request_token_sha256, attribution)
+         VALUES ($1, $2, $3, $4, $5, 'confirmed', 'Guest', 'booking-vip-13167@example.com', '0283334404', $6, true, 'Asia/Ho_Chi_Minh', $7, $8::jsonb)`,
+        [
+          orgId,
+          bookingId,
+          eventTypeId,
+          startsAt.toISOString(),
+          endsAt.toISOString(),
+          partyId,
+          'a'.repeat(64),
+          JSON.stringify({ utmSource: 'facebook', clickId: 'BOOKING_FBCLID_13167', clickIdKind: 'fbclid' }),
+        ],
+      );
+    } finally {
+      await adminClient.end();
+    }
+
+    await runtime.execute(
+      'ads.conversion.consent_set',
+      { partyId, consentStatus: 'granted', consentSource: 'crm_manual' },
+      { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 1. While party_unverified = true, conversion enqueue MUST return 0.
+    const blocked = await runAdsConversionEnqueue(
+      { runtime: workerRuntime },
+      { orgId, sourceType: 'booking', sourceId: bookingId, partyId: null, valueAmount: '0', currency: 'VND' },
+    );
+    expect(blocked).toEqual({ enqueued: 0, skippedNoConsent: 0, deduplicated: 0 });
+
+    // 2. Staff verifies booking contact -> emits crm.booking.contact_verified and records booking attribution.
+    await runtime.execute(
+      'crm.booking.confirm_contact',
+      { bookingId },
+      { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+    );
+    const adminCheck = createDbClient({ connectionString: adminUrl }, dbIds);
+    await adminCheck.connect();
+    try {
+      const ev = await adminCheck.query<{ payload: Record<string, unknown> }>(
+        `SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'crm.booking.contact_verified' AND payload ->> 'booking_id' = $2`,
+        [orgId, bookingId],
+      );
+      expect(ev.rows).toEqual([{ payload: { booking_id: bookingId, party_id: partyId } }]);
+    } finally {
+      await adminCheck.end();
+    }
+
+    // 3. Re-running enqueue after verification creates the queued Schedule conversion event with clickId.
+    const afterVerify = await runAdsConversionEnqueue(
+      { runtime: workerRuntime },
+      { orgId, sourceType: 'booking', sourceId: bookingId, partyId, valueAmount: '0', currency: 'VND' },
+    );
+    expect(afterVerify.enqueued).toBe(1);
+
+    const logs = await runtime.query<AdsConversionEventLogView[]>(
+      'ads.conversion.event_log',
+      { destinationId: dest.id, limit: 5 },
+      { actor: asOwner(), orgId },
+    );
+    const row = logs.find((r) => r.sourceId === bookingId);
+    expect(row?.eventName).toBe('Schedule');
+    expect(row?.status).toBe('queued');
+    expect(row?.hasClickId).toBe(true);
+    expect(row?.clickIdKind).toBe('fbclid');
   });
 });

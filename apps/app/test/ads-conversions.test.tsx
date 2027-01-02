@@ -225,4 +225,59 @@ describe('AdsConversionsPanel and PartyConversionConsentCard (#13108)', () => {
       { partyId, consentStatus: 'revoked', consentSource: 'crm_manual' },
     ]);
   });
+
+  it('polls conversionsEvents only while events are queued and invalidates summary queries on completion (#13167)', async () => {
+    const baseEvent = {
+      id: '00000000-0000-4000-8000-000000000901',
+      destinationId: '00000000-0000-4000-8000-000000000902',
+      destinationLabel: 'Meta Main',
+      platform: 'meta_capi' as const,
+      sourceType: 'test_event' as const,
+      sourceId: '00000000-0000-4000-8000-000000000903',
+      eventId: 'evt-1',
+      eventName: 'Purchase' as const,
+      eventTime: '2026-12-26T10:00:00.000Z',
+      valueAmount: '100000.00',
+      currency: 'VND',
+      hasEmailHash: true,
+      hasPhoneHash: true,
+      hasClickId: false,
+      clickIdKind: null,
+      transportMode: 'stub' as const,
+      attemptCount: 0,
+      nextAttemptAt: '2026-12-26T10:00:00.000Z',
+      sentAt: null,
+      responseStatus: null,
+      responseSummary: null,
+      lastErrorCode: null,
+      createdAt: '2026-12-26T10:00:00.000Z',
+    };
+    const eventsKey = ['ads', 'conversionsEvents', { limit: 30 }];
+    state.qc.setQueryData(['ads', 'conversionsDestinations'], []);
+    state.qc.setQueryData(['ads', 'conversionsHealth', { days: 30 }], EMPTY_HEALTH);
+    state.qc.setQueryData(eventsKey, [{ ...baseEvent, status: 'queued' }]);
+
+    const invalidateSpy = vi.spyOn(state.qc, 'invalidateQueries');
+    await mountNode(<AdsConversionsPanel canManage accounts={[]} />, 'vi');
+
+    const cachedQuery = state.qc.getQueryCache().find({ queryKey: eventsKey });
+    const observer = cachedQuery?.observers[0] as
+      | { options: { refetchInterval?: (q: unknown) => number | false } }
+      | undefined;
+    expect(typeof observer?.options.refetchInterval).toBe('function');
+    expect(observer?.options.refetchInterval?.(cachedQuery)).toBe(3_000);
+
+    await act(async () => {
+      state.qc.setQueryData(eventsKey, [{ ...baseEvent, status: 'sent', sentAt: '2026-12-26T10:00:05.000Z' }]);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(observer?.options.refetchInterval?.(cachedQuery)).toBe(false);
+    const invalidatedKeys = invalidateSpy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey));
+    expect(invalidatedKeys).toContain(JSON.stringify(['ads', 'conversionsDestinations']));
+    expect(invalidatedKeys).toContain(JSON.stringify(['ads', 'conversionsHealth']));
+    expect(invalidatedKeys).toContain(JSON.stringify(['ads', 'conversionsAdvisor']));
+    invalidateSpy.mockRestore();
+  });
 });

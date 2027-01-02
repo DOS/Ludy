@@ -5,7 +5,7 @@
 // Uy's operational signal-health digest (non-conversational), and the delivery log with VN PDPL
 // consent-gating indicators.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   ADS_CONVERSION_EVENT_STATUSES,
@@ -92,6 +92,8 @@ function statusBadgeVariant(
   return 'secondary';
 }
 
+const QUEUED_POLL_MS = 3_000;
+
 const refreshConversions = () =>
   Promise.all([
     queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsDestinations.key() }),
@@ -123,15 +125,30 @@ export function AdsConversionsPanel({
   const health = useQuery(
     orpc.ads.conversionsHealth.queryOptions({ input: { days } }),
   );
-  const events = useQuery(
-    orpc.ads.conversionsEvents.queryOptions({
+  const events = useQuery({
+    ...orpc.ads.conversionsEvents.queryOptions({
       input: {
         ...(destinationFilter !== 'all' ? { destinationId: destinationFilter } : {}),
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
         limit: 30,
       },
     }),
-  );
+    refetchInterval: (query) =>
+      query.state.data?.some((ev) => ev.status === 'queued') ? QUEUED_POLL_MS : false,
+  });
+  const hasQueuedEvent = (events.data ?? []).some((ev) => ev.status === 'queued');
+  const hadQueuedEvent = useRef(false);
+  useEffect(() => {
+    if (!events.data) return;
+    if (hadQueuedEvent.current && !hasQueuedEvent) {
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsDestinations.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsHealth.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsAdvisor.key() }),
+      ]);
+    }
+    hadQueuedEvent.current = hasQueuedEvent;
+  }, [events.data, hasQueuedEvent]);
   const advisor = useQuery({
     ...orpc.ads.conversionsAdvisor.queryOptions({
       input: { days, language: locale === 'en' ? 'en' : 'vi' },

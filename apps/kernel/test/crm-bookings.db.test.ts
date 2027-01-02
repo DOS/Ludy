@@ -771,6 +771,15 @@ suite('the public booking page on PostgreSQL (#1318)', () => {
     ).rows[0];
     expect(verifyAudit?.actor_id).toBe(o.host);
     expect(verifyAudit?.detail).toMatchObject({ verifiedBy: o.host, contactVerified: true, partyId: vipPartyId });
+    const verifyEvent = (
+      await admin((c) =>
+        c.query<{ payload: Record<string, unknown> }>(
+          "SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'crm.booking.contact_verified' AND payload ->> 'booking_id' = $2",
+          [o.orgId, vipBooking.id],
+        ),
+      )
+    ).rows;
+    expect(verifyEvent).toEqual([{ payload: { booking_id: vipBooking.id, party_id: vipPartyId } }]);
 
     // 4. Signed vs unsigned deal booking links (#8197, #8250):
     //    - Valid HMAC-signed dealToken bound to (org_id, event_type_id, deal_id, party_id) vouches the live party (party_unverified = false).

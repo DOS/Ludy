@@ -1226,6 +1226,7 @@ export const dealCreateFromLead = defineCommand({
         'id',
         'kind',
         'channel_connection_id',
+        'sender_unverified',
         'referral_ad_id',
         'lead_form_id',
         'campaign_id',
@@ -1331,7 +1332,11 @@ export const dealCreateFromLead = defineCommand({
       leadFormId: conv.lead_form_id,
       campaignId: conv.campaign_id,
     });
-    const leadUtm = parseStoredAttributionJson(conv.attribution);
+    const leadUtmRaw = parseStoredAttributionJson(conv.attribution);
+    // Hold click IDs out of canonical attribution on unverified lead fallback paths (#13167).
+    const leadUtm = conv.sender_unverified
+      ? { ...leadUtmRaw, clickId: null, clickIdKind: null }
+      : leadUtmRaw;
     // Lead ingest stores the true submission timestamp on `last_inbound_at` while `opened_at` is processing time.
     const leadTouchedAt = conv.last_inbound_at ?? conv.opened_at;
     let skipLandingFallback = false;

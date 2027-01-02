@@ -755,6 +755,10 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
         out.stored += done.stored;
         let dealId: string | null = null;
         if (done.conversationId && done.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) {
+          // Landing-page lead conversations are always `sender_unverified = true`. Hold click IDs out
+          // of canonical party attribution when matching an existing contact (or replaying a duplicate)
+          // so an unauthenticated caller cannot overwrite a victim's ad click ID (#13167).
+          const canRecordClickId = done.stored > 0 && done.partyCreated;
           try {
             await deps.runtime.execute(
               'crm.attribution.record',
@@ -767,8 +771,8 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 utmCampaign: leadInput.utmCampaign ?? null,
                 utmContent: leadInput.utmContent ?? null,
                 referrerHost: leadInput.referrerHost ?? null,
-                clickId: leadInput.clickId ?? null,
-                clickIdKind: leadInput.clickIdKind ?? null,
+                clickId: canRecordClickId ? (leadInput.clickId ?? null) : null,
+                clickIdKind: canRecordClickId ? (leadInput.clickIdKind ?? null) : null,
                 touchedAt: leadInput.consentedAt,
               },
               { actor: SYSTEM, orgId },

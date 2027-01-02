@@ -254,6 +254,13 @@ export async function runAdsConversionDeliver(
   }
 
   const now = deps.now ? deps.now() : new Date();
+  // Defer if an overlapping sweep job ran before the backoff window elapsed (e.g. after HTTP 429).
+  if (loaded.nextAttemptAtIso) {
+    const nextAttemptMs = Date.parse(loaded.nextAttemptAtIso);
+    if (Number.isFinite(nextAttemptMs) && nextAttemptMs > now.getTime()) {
+      return 'skipped';
+    }
+  }
   const nextAttemptNumber = loaded.attemptCount + 1;
 
   // Resolve click touch timestamp through the CRM query boundary so modules/ads performs zero cross-module SQL.

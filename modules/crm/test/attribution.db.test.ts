@@ -885,4 +885,97 @@ suite('CRM cross-channel attribution & UTM-to-revenue funnel on PostgreSQL (#123
       { touch_role: 'last', utm_source: 'google', utm_campaign: 'camp_b' },
     ]);
   });
+
+  it('holds click IDs out of canonical attribution on self-service checkout matches to existing contacts (#13167)', async () => {
+    const { orgId, owner } = await seedOrg();
+    const existingParty = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Existing Buyer', email: 'existing-checkout-13167@attr.test' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const pageId = randomUUID();
+    const existingOrderId = randomUUID();
+    const freshOrderId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_crm.sales_order (org_id, id, party_id, issuer_entity_id, number, order_date, status, currency, buyer_name, subtotal, vat_amount, total, source_channel, landing_page_id, created_by)
+       VALUES ($1, $2, $3, $4, 'DH-2027-9101', CURRENT_DATE, 'pending_confirmation', 'VND', 'Existing Buyer', 100000, 0, 100000, 'landing_page', $5, $6)`,
+      [orgId, existingOrderId, existingParty.partyId, entityId, pageId, owner],
+    );
+
+    await workerRt.execute(
+      'crm.sales_order.finalize_self_service',
+      {
+        orderId: existingOrderId,
+        pageId,
+        pageSlug: 'shop-13167',
+        utmSource: 'facebook',
+        clickId: 'SPOOFED_CHECKOUT_FBCLID',
+        clickIdKind: 'fbclid',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+
+    const existingTouch = (
+      await adminPool.query<{ click_id: string | null; click_id_kind: string | null }>(
+        `SELECT click_id, click_id_kind FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2 AND deal_id IS NULL ORDER BY touch_role DESC LIMIT 1`,
+        [orgId, existingParty.partyId],
+      )
+    ).rows[0];
+    expect(existingTouch?.click_id ?? null).toBeNull();
+    expect(existingTouch?.click_id_kind ?? null).toBeNull();
+
+    // Fresh external untrusted party created in the exact same transaction as the order retains clickId.
+    const txClient = await adminPool.connect();
+    let freshPartyId = '';
+    try {
+      await txClient.query('BEGIN');
+      freshPartyId = (
+        await txClient.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, kind, name, email, source_trust, actor_origin, tainted)
+           VALUES ($1, 'person', 'Fresh Checkout Buyer', 'fresh-checkout-13167@attr.test', 'external', 'ui', true)
+           RETURNING id`,
+          [orgId],
+        )
+      ).rows[0]!.id;
+      await txClient.query(
+        `INSERT INTO ludy_crm.sales_order (org_id, id, party_id, issuer_entity_id, number, order_date, status, currency, buyer_name, subtotal, vat_amount, total, source_channel, landing_page_id, created_by)
+         VALUES ($1, $2, $3, $4, 'DH-2027-9102', CURRENT_DATE, 'pending_confirmation', 'VND', 'Fresh Checkout Buyer', 100000, 0, 100000, 'landing_page', $5, $6)`,
+        [orgId, freshOrderId, freshPartyId, entityId, pageId, owner],
+      );
+      await txClient.query('COMMIT');
+    } catch (err) {
+      await txClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      txClient.release();
+    }
+
+    await workerRt.execute(
+      'crm.sales_order.finalize_self_service',
+      {
+        orderId: freshOrderId,
+        pageId,
+        pageSlug: 'shop-13167',
+        utmSource: 'facebook',
+        clickId: 'FRESH_CHECKOUT_FBCLID',
+        clickIdKind: 'fbclid',
+      },
+      { actor: SYSTEM, orgId, idempotencyKey: randomUUID() },
+    );
+
+    const freshTouch = (
+      await adminPool.query<{ click_id: string | null; click_id_kind: string | null }>(
+        `SELECT click_id, click_id_kind FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2 AND deal_id IS NULL ORDER BY touch_role DESC LIMIT 1`,
+        [orgId, freshPartyId],
+      )
+    ).rows[0];
+    expect(freshTouch).toEqual({ click_id: 'FRESH_CHECKOUT_FBCLID', click_id_kind: 'fbclid' });
+  });
 });

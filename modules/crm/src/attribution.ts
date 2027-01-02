@@ -373,6 +373,7 @@ export async function snapshotDealAttribution(
     // Auto-discover from the contact's latest linked conversation (if any) without manual setup.
     const { rows: convRows } = await sql<{
       provider: string | null;
+      sender_unverified: boolean;
       referral_ad_id: string | null;
       lead_form_id: string | null;
       campaign_id: string | null;
@@ -382,6 +383,7 @@ export async function snapshotDealAttribution(
     }>`
       SELECT
         ch.provider,
+        c.sender_unverified,
         c.referral_ad_id,
         c.lead_form_id,
         c.campaign_id,
@@ -401,6 +403,7 @@ export async function snapshotDealAttribution(
     const conv = convRows[0];
     if (conv) {
       const pair = parseStoredAttributionPair(conv.attribution);
+      const allowClickId = !conv.sender_unverified;
       const derivedKind = deriveSourceKindFromConversation({
         provider: conv.provider,
         referralAdId: conv.referral_ad_id,
@@ -418,8 +421,8 @@ export async function snapshotDealAttribution(
         utmCampaign: pair.first.utmCampaign,
         utmContent: pair.first.utmContent,
         referrerHost: pair.first.referrerHost,
-        clickId: pair.first.clickId ?? null,
-        clickIdKind: pair.first.clickIdKind ?? null,
+        clickId: allowClickId ? (pair.first.clickId ?? null) : null,
+        clickIdKind: allowClickId ? (pair.first.clickIdKind ?? null) : null,
         touchedAt: firstAt,
       });
       if (pair.last) {
@@ -436,8 +439,8 @@ export async function snapshotDealAttribution(
           utmCampaign: pair.last.utmCampaign,
           utmContent: pair.last.utmContent,
           referrerHost: pair.last.referrerHost,
-          clickId: pair.last.clickId ?? null,
-          clickIdKind: pair.last.clickIdKind ?? null,
+          clickId: allowClickId ? (pair.last.clickId ?? null) : null,
+          clickIdKind: allowClickId ? (pair.last.clickIdKind ?? null) : null,
           touchedAt: lastAt,
         });
       }
