@@ -42,6 +42,7 @@ type ReminderDraftSnapshot = {
   paymentCode: string | null;
   codeAllocated: boolean;
   total: string | null;
+  amountDue: string | null;
   hasMilestones: boolean;
   milestoneId: string | null;
   milestonePaymentCode: string | null;
@@ -95,6 +96,7 @@ export function OrderPaymentPanel({
     paymentCode: null,
     codeAllocated: false,
     total: null,
+    amountDue: null,
     hasMilestones: false,
     milestoneId: milestoneId ?? null,
     milestonePaymentCode: null,
@@ -295,12 +297,14 @@ export function OrderPaymentPanel({
   const confirmed = activeStatus === 'confirmed' || activeStatus === 'pending_confirmation';
   const canConfirmPaid = activeStatus === 'confirmed';
   const isZeroTotal = info !== undefined && !/[1-9]/.test(info.total);
+  const isZeroAmountDue = info !== undefined && !/[1-9]/.test(info.amountDue ?? info.total);
   const milestones: readonly SalesOrderPaymentMilestone[] = info?.milestones ?? [];
   const milestoneSummary = info?.milestoneSummary ?? null;
   const hasMilestones = milestones.length > 0 && milestoneSummary !== null;
   const canDraftReminder =
     canConfirmPaid &&
     !isZeroTotal &&
+    !isZeroAmountDue &&
     (!info ||
       (info.paymentStatus === 'unpaid' &&
         !linkedQuoteSettled &&
@@ -319,6 +323,7 @@ export function OrderPaymentPanel({
       paymentCode: info?.paymentCode ?? null,
       codeAllocated: false,
       total: info?.total ?? null,
+      amountDue: info ? (info.amountDue ?? info.total) : null,
       hasMilestones,
       milestoneId: targetMilestone?.id ?? milestoneId ?? null,
       milestonePaymentCode: targetMilestone?.paymentCode ?? null,
@@ -333,6 +338,7 @@ export function OrderPaymentPanel({
         return false;
       }
       if (snapshot.total !== null && info.total !== snapshot.total) return false;
+      if (snapshot.amountDue !== null && (info.amountDue ?? info.total) !== snapshot.amountDue) return false;
       if (hasMilestones !== snapshot.hasMilestones) return false;
     }
     if (snapshot.milestoneId !== null) {

@@ -543,4 +543,55 @@ describe('OrderPaymentPanel stale reminderDraft guards (#12425)', () => {
     });
     expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
   });
+
+  it.each([
+    [
+      'partial gift card application',
+      basePaymentInfo({ version: 2, giftCardCode: 'GC-PARTIAL', giftCardAppliedAmount: '400000', amountDue: '600000' }),
+      true,
+    ],
+    [
+      'full gift card application',
+      basePaymentInfo({ version: 2, giftCardCode: 'GC-FULL', giftCardAppliedAmount: '1000000', amountDue: '0' }),
+      false,
+    ],
+  ] as Array<[string, OrderPaymentInfo, boolean]>)(
+    'clears a visible draft and drops an in-flight draft after %s changes amountDue',
+    async (_label, nextInfo, shouldKeepButton) => {
+      await renderPanel();
+
+      // 1. Visible draft is cleared when amountDue changes.
+      await act(async () => {
+        clickNode(findByTestId(container, 'order-draft-reminder')!);
+        await flushAsync();
+      });
+      expect(testState.draftCalls).toBe(1);
+      expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+
+      await invalidatePaymentInfo(nextInfo);
+      expect(findByTestId(container, 'order-reminder-draft')).toBeNull();
+      expect(findByTestId(container, 'order-draft-reminder') !== null).toBe(shouldKeepButton);
+
+      // 2. In-flight draft is dropped when amountDue changes before resolving.
+      testState.paymentInfo = basePaymentInfo();
+      await invalidatePaymentInfo(basePaymentInfo());
+      replyInsertEvents = [];
+      const pendingDraft = createDeferred<OrderPaymentReminderDraft>();
+      testState.draftImpl = () => pendingDraft.promise;
+
+      await act(async () => {
+        clickNode(findByTestId(container, 'order-draft-reminder')!);
+        await flushAsync();
+      });
+      expect(testState.draftCalls).toBe(2);
+
+      await invalidatePaymentInfo(nextInfo);
+      await act(async () => {
+        pendingDraft.resolve(sampleDraft());
+        await flushAsync();
+      });
+      expect(findByTestId(container, 'order-reminder-draft')).toBeNull();
+      expect(replyInsertEvents).toHaveLength(0);
+    },
+  );
 });
