@@ -250,21 +250,41 @@ export async function canReadFilterTargets(
   return true;
 }
 
-/** Batch-resolves accessible party, deal, and project links for a set of meetings under caller RLS (zero N+1). */
-export async function resolveMeetingLinksBatch(
+export interface MeetingLinkPresence {
+  readonly hasCrmLink: boolean;
+  readonly hasProjectLink: boolean;
+}
+
+export interface MeetingLinksAndPresenceBatchResult {
+  readonly links: Map<string, MeetingListLink[]>;
+  readonly presence: Map<string, MeetingLinkPresence>;
+}
+
+/**
+ * Batch-resolves accessible party, deal, and project links (capped at 10 display badges per meeting)
+ * and aggregate link-kind presence flags across all authorized links under caller RLS (#12554, zero N+1).
+ */
+export async function resolveMeetingLinksAndPresenceBatch(
   ctx: QueryContext,
   meetingIds: readonly string[],
-): Promise<Map<string, MeetingListLink[]>> {
+  options?: { readonly includePresenceOverflow?: boolean },
+): Promise<MeetingLinksAndPresenceBatchResult> {
   const uniqueIds = uniqueStrings(meetingIds);
-  const out = new Map<string, MeetingListLink[]>();
-  if (uniqueIds.length === 0) return out;
+  const links = new Map<string, MeetingListLink[]>();
+  const presence = new Map<string, MeetingLinkPresence>();
+  if (uniqueIds.length === 0) return { links, presence };
 
+  const includePresenceOverflow = options?.includePresenceOverflow ?? true;
   const linkRows: Array<{
     meeting_id: string;
     party_id: string | null;
     deal_id: string | null;
     project_id: string | null;
   }> = [];
+  const overflowMeetingIds: string[] = [];
+  const sawDealMeetings = new Set<string>();
+  const sawProjectMeetings = new Set<string>();
+
   for (let i = 0; i < uniqueIds.length; i += TITLE_BATCH_MAX) {
     const chunk = uniqueIds.slice(i, i + TITLE_BATCH_MAX);
     const chunkRows = await ctx.trx
@@ -277,27 +297,46 @@ export async function resolveMeetingLinksBatch(
       .orderBy('id')
       .limit(MEETING_LINKS_BATCH_LIMIT)
       .execute();
+    for (const row of chunkRows) {
+      const mid = row.meeting_id.toLowerCase();
+      if (row.deal_id !== null) sawDealMeetings.add(mid);
+      if (row.project_id !== null) sawProjectMeetings.add(mid);
+    }
+    if (chunkRows.length === MEETING_LINKS_BATCH_LIMIT) {
+      overflowMeetingIds.push(...chunk);
+    }
     linkRows.push(...chunkRows);
   }
 
-  if (linkRows.length === 0) return out;
+  if (linkRows.length === 0) return { links, presence };
 
   const partyIds = uniqueStrings(linkRows.map((r) => r.party_id));
   const dealIds = uniqueStrings(linkRows.map((r) => r.deal_id));
   const projectIds = uniqueStrings(linkRows.map((r) => r.project_id));
 
   const partyNames = await resolvePartyNamesBatch(ctx, partyIds);
-  const dealTitles = await resolveDealTitlesBatch(ctx, dealIds);
-  const projectTitles = await resolveProjectTitlesBatch(ctx, projectIds);
+  const dealResult = await resolveDealTitlesBatchWithStatus(ctx, dealIds);
+  const projectResult = await resolveProjectTitlesBatchWithStatus(ctx, projectIds);
+
+  const mutablePresence = new Map<string, { hasCrmLink: boolean; hasProjectLink: boolean }>();
+  const markPresence = (meetingId: string, kind: 'crm' | 'project') => {
+    let entry = mutablePresence.get(meetingId);
+    if (!entry) {
+      entry = { hasCrmLink: false, hasProjectLink: false };
+      mutablePresence.set(meetingId, entry);
+    }
+    if (kind === 'crm') entry.hasCrmLink = true;
+    else entry.hasProjectLink = true;
+  };
 
   const seenPerMeeting = new Map<string, Set<string>>();
   const pushLink = (meetingId: string, link: MeetingListLink) => {
-    let bucket = out.get(meetingId);
+    let bucket = links.get(meetingId);
     let seen = seenPerMeeting.get(meetingId);
     if (!bucket || !seen) {
       bucket = [];
       seen = new Set();
-      out.set(meetingId, bucket);
+      links.set(meetingId, bucket);
       seenPerMeeting.set(meetingId, seen);
     }
     if (bucket.length >= LINKS_PER_MEETING_MAX) return;
@@ -312,21 +351,125 @@ export async function resolveMeetingLinksBatch(
     if (row.party_id !== null) {
       const partyId = row.party_id.toLowerCase();
       const name = partyNames.get(partyId);
-      if (name !== undefined) pushLink(meetingId, { kind: 'party', id: partyId, name });
+      if (name !== undefined) {
+        markPresence(meetingId, 'crm');
+        pushLink(meetingId, { kind: 'party', id: partyId, name });
+      }
     }
     if (row.deal_id !== null) {
       const dealId = row.deal_id.toLowerCase();
-      const deal = dealTitles.get(dealId);
-      if (deal !== undefined) pushLink(meetingId, { kind: 'deal', id: dealId, name: deal.title });
+      const deal = dealResult.titles.get(dealId);
+      if (deal !== undefined) {
+        markPresence(meetingId, 'crm');
+        pushLink(meetingId, { kind: 'deal', id: dealId, name: deal.title });
+      }
     }
     if (row.project_id !== null) {
       const projectId = row.project_id.toLowerCase();
-      const name = projectTitles.get(projectId);
-      if (name !== undefined) pushLink(meetingId, { kind: 'project', id: projectId, name });
+      const name = projectResult.titles.get(projectId);
+      if (name !== undefined) {
+        markPresence(meetingId, 'project');
+        pushLink(meetingId, { kind: 'project', id: projectId, name });
+      }
     }
   }
 
-  return out;
+  // Overflow path: only runs when a chunk hit MEETING_LINKS_BATCH_LIMIT (zero extra SQL on normal pages).
+  // Relies on the partial unique indexes (at most one deal and one project per meeting) and an RLS-filtered
+  // party join so every query stays bounded at TITLE_BATCH_MAX rows with zero unbounded scans.
+  if (includePresenceOverflow && overflowMeetingIds.length > 0) {
+    const missingPartyMeetings = overflowMeetingIds.filter((id) => !mutablePresence.get(id)?.hasCrmLink);
+    for (let i = 0; i < missingPartyMeetings.length; i += TITLE_BATCH_MAX) {
+      const chunk = missingPartyMeetings.slice(i, i + TITLE_BATCH_MAX);
+      const { rows } = await sql<{ meeting_id: string }>`
+        SELECT m.id AS meeting_id
+        FROM pg_catalog.unnest(${sql.val(chunk)}::uuid[]) AS m(id)
+        WHERE EXISTS (
+          SELECT 1
+          FROM ludy_meetings.meeting_link l
+          JOIN ludy_kernel.party p
+            ON p.org_id = l.org_id
+            AND p.id = l.party_id
+            AND p.duplicate_of IS NULL
+            AND p.erased_at IS NULL
+          WHERE l.org_id = ${ctx.orgId}::uuid
+            AND l.meeting_id = m.id
+            AND l.party_id IS NOT NULL
+        )
+        LIMIT ${TITLE_BATCH_MAX}`.execute(ctx.trx);
+      for (const row of rows) {
+        markPresence(row.meeting_id.toLowerCase(), 'crm');
+      }
+    }
+
+    if (!dealResult.moduleUnavailable) {
+      const missingDealMeetings = overflowMeetingIds.filter(
+        (id) => !mutablePresence.get(id)?.hasCrmLink && !sawDealMeetings.has(id),
+      );
+      let dealUnavailable = false;
+      for (let i = 0; i < missingDealMeetings.length && !dealUnavailable; i += TITLE_BATCH_MAX) {
+        const chunk = missingDealMeetings.slice(i, i + TITLE_BATCH_MAX);
+        const dealRows = await ctx.trx
+          .selectFrom('ludy_meetings.meeting_link')
+          .select(['meeting_id', 'deal_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where(sql<boolean>`meeting_id = ANY(${sql.val(chunk)}::uuid[])`)
+          .where('deal_id', 'is not', null)
+          .limit(TITLE_BATCH_MAX)
+          .execute();
+        const chunkDealIds = dealRows.flatMap((r) => (r.deal_id !== null ? [r.deal_id] : []));
+        if (chunkDealIds.length === 0) continue;
+        const resolved = await resolveDealTitlesBatchWithStatus(ctx, chunkDealIds);
+        dealUnavailable = resolved.moduleUnavailable;
+        for (const row of dealRows) {
+          if (row.deal_id !== null && resolved.titles.has(row.deal_id.toLowerCase())) {
+            markPresence(row.meeting_id.toLowerCase(), 'crm');
+          }
+        }
+      }
+    }
+
+    if (!projectResult.moduleUnavailable) {
+      const missingProjectMeetings = overflowMeetingIds.filter(
+        (id) => !mutablePresence.get(id)?.hasProjectLink && !sawProjectMeetings.has(id),
+      );
+      let projectUnavailable = false;
+      for (let i = 0; i < missingProjectMeetings.length && !projectUnavailable; i += TITLE_BATCH_MAX) {
+        const chunk = missingProjectMeetings.slice(i, i + TITLE_BATCH_MAX);
+        const projectRows = await ctx.trx
+          .selectFrom('ludy_meetings.meeting_link')
+          .select(['meeting_id', 'project_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where(sql<boolean>`meeting_id = ANY(${sql.val(chunk)}::uuid[])`)
+          .where('project_id', 'is not', null)
+          .limit(TITLE_BATCH_MAX)
+          .execute();
+        const chunkProjectIds = projectRows.flatMap((r) => (r.project_id !== null ? [r.project_id] : []));
+        if (chunkProjectIds.length === 0) continue;
+        const resolved = await resolveProjectTitlesBatchWithStatus(ctx, chunkProjectIds);
+        projectUnavailable = resolved.moduleUnavailable;
+        for (const row of projectRows) {
+          if (row.project_id !== null && resolved.titles.has(row.project_id.toLowerCase())) {
+            markPresence(row.meeting_id.toLowerCase(), 'project');
+          }
+        }
+      }
+    }
+  }
+
+  for (const [id, entry] of mutablePresence) {
+    presence.set(id, entry);
+  }
+
+  return { links, presence };
+}
+
+/** Batch-resolves accessible party, deal, and project links for a set of meetings under caller RLS (zero N+1). */
+export async function resolveMeetingLinksBatch(
+  ctx: QueryContext,
+  meetingIds: readonly string[],
+): Promise<Map<string, MeetingListLink[]>> {
+  return (await resolveMeetingLinksAndPresenceBatch(ctx, meetingIds, { includePresenceOverflow: false })).links;
 }
 
 interface RawOpenActionRow {
