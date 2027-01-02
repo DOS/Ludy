@@ -227,7 +227,13 @@ function unresolvedFailedItemSql(): RawBuilder<unknown> {
               other.supplier_payment_id = i.supplier_payment_id
               OR other.purchase_document_id = i.purchase_document_id
             )
-            AND other.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+            AND (
+              other.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+              OR (
+                other.status = 'failed'
+                AND (other.created_at, other.id) > (i.created_at, i.id)
+              )
+            )
         )
       )
     )

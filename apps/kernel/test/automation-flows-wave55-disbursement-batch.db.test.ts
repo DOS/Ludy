@@ -493,6 +493,23 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
         updatedAtSql: `pg_catalog.now() - interval '3 hours'`,
       }],
     });
+    // Earlier failed attempt on payFail -> superseded by newer failed retry bFail (must NOT double-count!).
+    await seedBatchWithItems({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      status: 'failed',
+      totalAmount: '2500000.5000',
+      approvedBy: ownerA,
+      createdAtSql: `pg_catalog.now() - interval '6 hours'`,
+      updatedAtSql: `pg_catalog.now() - interval '5 hours'`,
+      items: [{
+        supplierPaymentId: payFail.paymentId,
+        purchaseDocumentId: payFail.documentId,
+        amount: '2500000.5000',
+        status: 'failed',
+        updatedAtSql: `pg_catalog.now() - interval '5 hours'`,
+      }],
+    });
     const bFail = await seedBatchWithItems({
       orgId: orgA,
       legalEntityId: entityA1,
