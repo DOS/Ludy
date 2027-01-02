@@ -31,6 +31,7 @@ import type {
   TaxRiskExplanationState,
 } from './tax-risk-explanation.ts';
 import type { StatementsRegime } from './tt99-reports.ts';
+import { vatCutFindings, vatCutReport, type VatCutTransitionFacts, type VatCutTransitionReport } from './vat-cut-transition.ts';
 
 export const TAX_RISK_PAIR_KEYS = [
   'invoices_vat',
@@ -132,6 +133,8 @@ export interface TaxRiskAuditReport extends TaxRiskScoreResult {
   decree441Candidates?: TaxRiskDecree441Candidate[] | undefined;
   decree441Truncated?: boolean | undefined;
   decree441Scan?: TaxRiskDecree441ScanStatus | undefined;
+  // The end of the 8% VAT rate (#14427): present from the last month of the rate on, and in a later month only when it found something.
+  vatCutTransition?: VatCutTransitionReport | undefined;
   explainedCount?: number;
   reopenedCount?: number;
 }
@@ -587,6 +590,7 @@ export interface TaxRiskAuditFacts {
     unreviewedOffDay: number;
   };
   pair7CitDeductibilityProvisional?: TaxRiskPair7Facts;
+  vatCutTransition?: VatCutTransitionFacts | undefined;
 }
 
 function highestSeverityOf(findings: readonly TaxRiskFinding[]): TaxRiskSeverity | null {
@@ -727,6 +731,10 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
       amount: null,
     });
   }
+
+  const vatCut = facts.vatCutTransition;
+  const vatCutFound = vatCut ? vatCutFindings(vatCut) : [];
+  for (const f of vatCutFound) p1.push({ pair: 'invoices_vat', hardBlocker: false, ...f });
 
   // Pair 2: VAT Return <-> 133 / 3331 Ledger
   const p2: TaxRiskFinding[] = [];
@@ -1234,6 +1242,7 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
     ...(decree441Candidates ? { decree441Candidates } : {}),
     ...(decree441Truncated ? { decree441Truncated } : {}),
     ...(decree441Scan ? { decree441Scan } : {}),
+    ...(vatCut && (vatCut.window.stage !== 'later' || vatCutFound.length > 0) ? { vatCutTransition: vatCutReport(vatCut) } : {}),
   };
 }
 
@@ -1252,6 +1261,7 @@ export function legalRefIdForTaxRiskCode(
     case 'sales_number_gaps':
     case 'portal_list_not_uploaded':
     case 'unusual_duplicate_invoice':
+    case 'vat_cut_rate_after_end':
       return 'vn/nd/123-2020-cp/art-10';
     case 'vat_rate_split_estimate':
     case 'input_vat_133_mismatch':
@@ -1265,6 +1275,9 @@ export function legalRefIdForTaxRiskCode(
     case 'unusual_amount_outlier':
     case 'unusual_new_account':
     case 'unusual_off_day':
+    case 'vat_cut_late_spike':
+    case 'vat_cut_timing_mismatch':
+    case 'vat_cut_missing_evidence':
       return 'vn/luat/qlt-38-2019-qh14/art-17';
     case 'stock_close_open':
     case 'stock_negative_closing':

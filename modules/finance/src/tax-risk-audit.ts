@@ -103,6 +103,7 @@ import { latestRevision, reversedSource } from './source-entry.ts';
 import { statementsBooks } from './statements-regime.ts';
 import { financeUnusualEntryOpenCounts } from './unusual-entries.ts';
 import { loadVatReport } from './vat.ts';
+import { readVatCutTransition } from './vat-cut-transition.ts';
 import { vatLedgerTie } from './vat-ledger-tie.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -2194,6 +2195,8 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
       ? await hasMarketplaceOrOpeningVat(ctx, entity, b)
       : false;
 
+  const vatCutTransition = await readVatCutTransition(ctx, entity, b, vatReport);
+
   const gaps = salesNumberGaps(
     vatReport.output.documents.map((d) => ({ series: d.series, number: d.number, issueDate: d.issueDate })),
     { period: { from: b.from, to: b.last } },
@@ -2316,6 +2319,7 @@ export async function evaluateFinanceTaxRiskAuditPeriodRaw(
       unreviewedOffDay,
     },
     pair7CitDeductibilityProvisional: citPair7Facts,
+    vatCutTransition: vatCutTransition ?? undefined,
   });
 
   const withCitations = attachTaxRiskLegalCitations(evaluated, b.last);

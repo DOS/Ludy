@@ -638,6 +638,89 @@ describe('RiskControlView (#8259)', () => {
     expect(html).not.toMatch(/<div class="overflow-x-auto">\s*<div[^>]*data-slot="table-container"/);
   });
 
+  it('shows VAT-cut transition findings with their invoices, as a prompt to review and not a conclusion (#14427)', async () => {
+    const summary: FinanceRiskControlSummary = {
+      month: '2027-01',
+      legalEntityId: ENTITY_ID,
+      status: 'clean',
+      highValueThresholdVnd: '5000000',
+      thresholdCitation: RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
+      staleDays: 7,
+      totalFindings: 0,
+      severityCounts: { high: 0, medium: 0, low: 0 },
+      scannedPurchaseInvoices: 0,
+      totalPurchaseInvoices: 0,
+      purchaseInvoicesTruncated: false,
+      scannedStaleProposals: 0,
+      totalStaleProposals: 0,
+      staleProposalsTruncated: false,
+      truncated: false,
+      duplicateInvoices: [],
+      highValueMissingTaxCode: [],
+      stalePendingProposals: [],
+    };
+    const base = { pair: 'invoices_vat' as const, hardBlocker: false, asOfDate: '2027-01-31' };
+    const findings = [
+      { ...base, code: 'vat_cut_late_spike', severity: 'low' as const, count: 7, amount: '150000000' },
+      { ...base, code: 'vat_cut_rate_after_end', severity: 'high' as const, count: 4, amount: '4320000' },
+      { ...base, code: 'vat_cut_timing_mismatch', severity: 'medium' as const, count: 1, amount: '11000000' },
+    ];
+    const audit: TaxRiskAuditOut = {
+      ...CLEAN_AUDIT,
+      month: '2027-01',
+      pairs: CLEAN_AUDIT.pairs.map((p) => (p.key === 'invoices_vat' ? { ...p, status: 'finding' as const, highestSeverity: 'high' as const, findings } : p)),
+      findings,
+      vatCutTransition: {
+        stage: 'after',
+        endDate: '2026-12-31',
+        spike: { lateCount: 7, lateValue: '150000000', baselineMonths: 3, baselineCount: '4.7', baselineValue: '50000000' },
+        invoices: [
+          ...[1, 2, 3, 4].map((n) => ({
+            id: `00000000-0000-4000-8000-00000000010${n}`,
+            findingCode: 'vat_cut_rate_after_end' as const,
+            reference: `C27TAA ${n}`,
+            invoiceDate: '2027-01-05',
+            relatedDate: null,
+            counterparty: 'Khách A',
+            amount: '1080000',
+          })),
+          {
+            id: '00000000-0000-4000-8000-000000000109',
+            findingCode: 'vat_cut_timing_mismatch',
+            reference: 'C27TAA 9',
+            invoiceDate: '2027-01-04',
+            relatedDate: '2026-12-30',
+            counterparty: null,
+            amount: '11000000',
+          },
+        ],
+        truncated: true,
+      },
+    };
+
+    const vi = await renderRiskControl(summary, 'vi', { audit });
+    expect(vi).toContain('data-testid="vat-cut-review-vat_cut_late_spike"');
+    expect(vi).toContain('có thể hoàn toàn bình thường');
+    expect(vi).toContain('không phải kết luận sai phạm');
+    expect(vi).toContain('10129/CT-VP');
+    expect(vi).toContain('4,7 hóa đơn');
+    // The three largest first, the rest behind a button a keyboard and a finger can use.
+    expect(vi).toContain('C27TAA 3');
+    expect(vi).not.toContain('C27TAA 4');
+    expect(vi).toContain('aria-expanded="false"');
+    expect(vi).toContain('Xem 4 hóa đơn lớn nhất');
+    expect(vi).toContain('bán hoặc giao ngày 30/12/2026');
+    expect(vi).toContain('mới rà soát các hóa đơn lớn nhất');
+    expect(vi).not.toMatch(/Hỏi\s+Ly|trốn thuế|gian lận/i);
+
+    const en = await renderRiskControl(summary, 'en', { audit });
+    expect(en).toContain('not a finding of wrongdoing');
+    expect(en).toContain('Show the 4 largest invoices');
+
+    const global = await renderRiskControl(summary, 'en', { audit, org: { localizationPack: 'global', countryCode: 'US' } });
+    expect(global).not.toContain('vat-cut-review-');
+  });
+
   it('clearly distinguishes VAT non-cash flags from CIT Decree 441/2026/ND-CP verification items with AI off (#11958)', async () => {
     const decree441Summary: FinanceRiskControlSummary = {
       month: '2026-12',

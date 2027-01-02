@@ -55,6 +55,10 @@ describe('finance.tax_risk_explanation_draft', () => {
       'cit_provisional_under_80pct',
       'cit_decree441_cash_purchase_review',
       'cit_decree441_cash_payroll_review',
+      'vat_cut_late_spike',
+      'vat_cut_rate_after_end',
+      'vat_cut_timing_mismatch',
+      'vat_cut_missing_evidence',
       'unknown_custom_code',
     ];
     for (const findingCode of codes) {

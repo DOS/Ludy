@@ -95,6 +95,70 @@ interface FallbackTemplate {
 }
 
 const FALLBACK_BY_CODE: Readonly<Record<string, FallbackTemplate>> = {
+  vat_cut_late_spike: {
+    draftVi:
+      'Gợi ý giải trình: Doanh số hóa đơn nửa cuối tháng 12 cao hơn mức bình quân cùng kỳ các tháng trước, ngay trước khi hết giảm thuế GTGT. Mức tăng này có thể hoàn toàn bình thường do mùa vụ, khuyến mãi hoặc hợp đồng lớn. Kế toán cần nêu lý do kinh doanh và đối chiếu hóa đơn với việc giao hàng, hoàn thành dịch vụ thực tế.',
+    draftEn:
+      'Suggested explanation: Invoiced sales in the second half of December are above the average for the same days of the months before, just ahead of the end of the VAT reduction. The increase can be entirely ordinary, such as seasonal demand, a promotion or a large contract. Please state the business reason and reconcile the invoices with actual deliveries or completed services.',
+    checklistVi: [
+      'Bảng so sánh doanh số và số hóa đơn nửa cuối tháng 12 với các tháng trước kèm lý do kinh doanh',
+      'Đơn đặt hàng, hợp đồng hoặc chương trình khuyến mãi giải thích cho mức tăng',
+      'Phiếu xuất kho, biên bản giao hàng hoặc nghiệm thu của các hóa đơn lớn nhất',
+    ],
+    checklistEn: [
+      'Comparison of late-December sales and invoice counts with the months before, with the business reason',
+      'Orders, contracts or promotion programmes that explain the increase',
+      'Delivery notes or acceptance records for the largest invoices',
+    ],
+  },
+  vat_cut_rate_after_end: {
+    draftVi:
+      'Gợi ý giải trình: Có hóa đơn ghi thuế suất GTGT 8% lập sau ngày hết giảm thuế và chưa thấy căn cứ là hóa đơn điều chỉnh, thay thế cho giao dịch trong thời gian giảm thuế. Kế toán cần xác định thời điểm bán hàng; nếu giao dịch phát sinh sau ngày hết giảm thuế thì xem xét lập hóa đơn điều chỉnh hoặc thay thế với thuế suất đúng.',
+    draftEn:
+      'Suggested explanation: Some invoices show the 8% VAT rate but are dated after the reduction ended, and no record shows that they adjust or replace an invoice from the reduction period. Please confirm the time of supply; where the sale took place after the end date, consider issuing an adjustment or replacement invoice at the correct rate.',
+    checklistVi: [
+      'Danh sách hóa đơn 8% lập sau ngày hết giảm thuế kèm thời điểm giao hàng hoặc hoàn thành dịch vụ',
+      'Hóa đơn gốc và văn bản thỏa thuận nếu là hóa đơn điều chỉnh hoặc thay thế',
+      'Hóa đơn điều chỉnh hoặc thay thế với thuế suất đúng nếu xác định có sai sót',
+    ],
+    checklistEn: [
+      'List of 8% invoices dated after the reduction ended, with the delivery or completion date of each',
+      'Original invoice and written agreement where the invoice is an adjustment or a replacement',
+      'Adjustment or replacement invoice at the correct rate where an error is confirmed',
+    ],
+  },
+  vat_cut_timing_mismatch: {
+    draftVi:
+      'Gợi ý giải trình: Ngày lập hóa đơn và ngày bán hoặc giao hàng nằm ở hai phía của ngày hết giảm thuế GTGT. Chênh lệch có thể có lý do hợp lệ, ví dụ giao hàng nhiều lần hoặc thu tiền trước khi cung cấp dịch vụ. Kế toán cần xác định thời điểm lập hóa đơn theo quy định và xác nhận thuế suất đã áp dụng.',
+    draftEn:
+      'Suggested explanation: The invoice date and the sale or delivery date fall on different sides of the end of the VAT reduction. There can be a valid reason, such as staged delivery or payment collected before a service. Please determine the invoicing time under the rules and confirm the rate applied.',
+    checklistVi: [
+      'Phiếu xuất kho, biên bản giao hàng hoặc nghiệm thu thể hiện ngày chuyển giao thực tế',
+      'Hợp đồng, đơn đặt hàng và điều khoản giao hàng, thanh toán theo từng đợt',
+      'Ghi chú của kế toán về thời điểm lập hóa đơn và thuế suất áp dụng',
+    ],
+    checklistEn: [
+      'Delivery note or acceptance record showing the actual date of transfer',
+      'Contract, order and the terms for staged delivery or payment',
+      'Accountant note on the invoicing time and the rate applied',
+    ],
+  },
+  vat_cut_missing_evidence: {
+    draftVi:
+      'Gợi ý giải trình: Có hóa đơn giá trị cao lập quanh ngày hết giảm thuế GTGT nhưng trên hệ thống chưa gắn khoản thu hoặc chứng từ đi kèm. Khách hàng có thể chưa đến hạn thanh toán hoặc hồ sơ đang lưu ở nơi khác. Kế toán cần bổ sung chứng từ giao dịch thực tế và theo dõi khoản phải thu.',
+    draftEn:
+      'Suggested explanation: Some high-value invoices dated near the end of the VAT reduction have no receipt or supporting document linked in the system. The payment may not be due yet, or the file may be kept elsewhere. Please attach evidence of the actual transaction and follow up the receivable.',
+    checklistVi: [
+      'Hợp đồng hoặc đơn đặt hàng kèm điều khoản thanh toán của từng hóa đơn',
+      'Chứng từ thanh toán qua ngân hàng hoặc đối chiếu công nợ với khách hàng',
+      'Biên bản giao hàng hoặc nghiệm thu dịch vụ có xác nhận của hai bên',
+    ],
+    checklistEn: [
+      'Contract or order with the payment terms for each invoice',
+      'Bank payment evidence or a receivable confirmation with the customer',
+      'Delivery or service acceptance record confirmed by both sides',
+    ],
+  },
   cit_decree132_interest_cap: {
     draftVi:
       'Gợi ý giải trình: Doanh nghiệp có phát sinh giao dịch liên kết nên chi phí lãi vay thuần vượt trần theo Nghị định 132 cần được loại trừ tạm tính khỏi chi phí được trừ kỳ này và theo dõi chuyển kỳ tiếp theo trong thời hạn năm năm. Kế toán cần đối chiếu bảng tính EBITDA và tờ khai giao dịch liên kết trước khi quyết toán.',

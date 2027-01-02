@@ -777,6 +777,7 @@ export * from './domain/gnt-receipt-parser.ts';
 export * from './domain/bank-match.ts';
 export * from './domain/open-banking-match.ts';
 export * from './domain/tax-risk-audit.ts';
+export * from './domain/vat-cut-transition.ts';
 export * from './domain/tax-filing-receipt.ts';
 export * from './domain/htkk-draft-suite.ts';
 export {

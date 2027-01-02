@@ -47,6 +47,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CitExpenseEvidencePanel } from '../components/finance/cit-expense-evidence-panel.tsx';
+import { VatCutFindingReview, isVatCutFindingCode } from '../components/finance/vat-cut-finding-review.tsx';
 import {
   Decree441ChecklistDialog,
   downloadDecree441ReviewCsv,
@@ -83,6 +84,10 @@ const LINK_CLASS = 'inline-flex min-h-11 pointer-coarse:min-h-11 max-w-full item
 const WRAP_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left leading-snug';
 
 const KNOWN_FINDING_CODES = new Set<string>([
+  'vat_cut_late_spike',
+  'vat_cut_rate_after_end',
+  'vat_cut_timing_mismatch',
+  'vat_cut_missing_evidence',
   'portal_invoice_mismatch',
   'unfiled_supplementary_sales',
   'sales_number_gaps',
@@ -1625,6 +1630,15 @@ export function RiskControlView({ slug }: { slug: string }) {
                                     </Button>
                                   </div>
                                 </div>
+                              ) : null}
+                              {isVnOrg && isVatCutFindingCode(finding.code) ? (
+                                <VatCutFindingReview
+                                  code={finding.code}
+                                  count={finding.count}
+                                  transition={audit.vatCutTransition}
+                                  slug={slug}
+                                  bookCurrency={bookCurrency}
+                                />
                               ) : null}
                               {finding.legalRefId ? (
                                 <div className="flex flex-wrap items-center gap-2">
