@@ -410,6 +410,15 @@ describe('Mail Wave B search filter chips & composition (#13864)', () => {
     expect(beforeOperator.attachmentsOnly).toBe(true);
     expect(beforeOperator.tokens.map((t) => t.kind)).toEqual(['is_unread', 'has_attachment']);
 
+    // Removing an operator right after a bare `from:` must not promote trailing free text into a sender filter.
+    const danglingFromQuery = 'hoa don from: is:unread lan';
+    const danglingParsed = parseMailSearchQuery(danglingFromQuery);
+    const unreadToken = danglingParsed.tokens.find((t) => t.kind === 'is_unread')!;
+    const afterRemoveUnread = removeMailSearchToken(danglingFromQuery, unreadToken);
+    expect(afterRemoveUnread).toBe('hoa don lan');
+    expect(parseMailSearchQuery(afterRemoveUnread).fromTerms).toEqual([]);
+    expect(parseMailSearchQuery(afterRemoveUnread).freeText).toBe('hoa don lan');
+
     const beforeFromOperator = parseMailSearchQuery('from: from: minh');
     expect(beforeFromOperator.fromTerms).toEqual(['minh']);
     expect(beforeFromOperator.freeText).toBe('');
