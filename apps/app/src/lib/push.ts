@@ -55,19 +55,22 @@ export async function currentEndpoint(): Promise<string | null> {
 
 const SW_ACTIVATE_TIMEOUT_MS = 10_000;
 
-// A registration's worker once it is active: subscribe() and showNotification() need one, and
-// navigator.serviceWorker.ready never settles for a worker whose scope holds no page.
-function active(reg: ServiceWorkerRegistration): Promise<void> {
-  const activeWorker = reg.active;
-  const worker = activeWorker?.state === 'activating' ? activeWorker : (activeWorker ? null : (reg.installing ?? reg.waiting));
-  if (!worker) return Promise.resolve();
+interface PendingWorkerLike {
+  readonly state?: string;
+  addEventListener?: (type: 'statechange', listener: () => void) => void;
+  removeEventListener?: (type: 'statechange', listener: () => void) => void;
+}
+
+function waitForWorkerActivation(worker: PendingWorkerLike): Promise<void> {
   if (worker.state === 'activated') return Promise.resolve();
   if (worker.state === 'redundant') return Promise.reject(new Error('service worker not installed'));
+  const addListener = worker.addEventListener;
+  if (typeof addListener !== 'function') return Promise.resolve();
   return new Promise((resolve, reject) => {
     let settled = false;
     const cleanup = () => {
       clearTimeout(timer);
-      worker.removeEventListener('statechange', onStateChange);
+      worker.removeEventListener?.('statechange', onStateChange);
     };
     const onStateChange = () => {
       if (settled) return;
@@ -87,8 +90,35 @@ function active(reg: ServiceWorkerRegistration): Promise<void> {
       cleanup();
       reject(new Error('service worker activation timed out'));
     }, SW_ACTIVATE_TIMEOUT_MS);
-    worker.addEventListener('statechange', onStateChange);
+    addListener.call(worker, 'statechange', onStateChange);
   });
+}
+
+// A registration's worker once it is active: subscribe() and showNotification() need one, and
+// navigator.serviceWorker.ready never settles for a worker whose scope holds no page.
+function active(reg: ServiceWorkerRegistration): Promise<void> {
+  const activeWorker = reg.active;
+  const worker = activeWorker?.state === 'activating' ? activeWorker : (activeWorker ? null : (reg.installing ?? reg.waiting));
+  return worker ? waitForWorkerActivation(worker) : Promise.resolve();
+}
+
+// Waits for a pending installing/waiting (or activating) worker even when an older worker is still
+// active. Used after reg.update() when replacing an outdated worker on Android without making
+// enablePush() fail on unrelated background updates.
+export async function waitForServiceWorkerUpdate<
+  T extends {
+    readonly active?: unknown;
+    readonly installing?: unknown;
+    readonly waiting?: unknown;
+  },
+>(reg: T): Promise<T> {
+  const activeWorker = reg.active as PendingWorkerLike | null | undefined;
+  const pending =
+    (reg.installing as PendingWorkerLike | null | undefined) ??
+    (reg.waiting as PendingWorkerLike | null | undefined) ??
+    (activeWorker?.state === 'activating' ? activeWorker : null);
+  if (pending) await waitForWorkerActivation(pending);
+  return reg;
 }
 
 export function notificationServiceWorkerSupported(): boolean {

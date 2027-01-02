@@ -2057,4 +2057,82 @@ describe('createBackgroundBrowserNotifier', () => {
       vi.useRealTimers();
     }
   });
+
+  it('waits for an installing replacement worker after reg.update() even while oldWorker is still active', async () => {
+    vi.useFakeTimers();
+    try {
+      const listeners = new Set<() => void>();
+      const oldWorker = { postMessage: vi.fn() };
+      const newWorker = {
+        state: 'installing',
+        addEventListener: (_type: string, cb: () => void) => listeners.add(cb),
+        removeEventListener: (_type: string, cb: () => void) => listeners.delete(cb),
+        postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+          if (msg.type === SW_CAPABILITY_PING_MESSAGE) {
+            const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+            port?.postMessage?.({ version: 2, notifications: true });
+          }
+        },
+      };
+      const showNotification = vi.fn(() => Promise.resolve());
+      const reg: {
+        active: object;
+        installing: typeof newWorker | null;
+        waiting: null;
+        showNotification: typeof showNotification;
+        update: () => Promise<void>;
+      } = {
+        active: oldWorker,
+        installing: null,
+        waiting: null,
+        showNotification,
+        update: vi.fn(async () => {
+          // Simulates real browser timing: update() resolves while newWorker is still installing
+          // and oldWorker remains in reg.active.
+          reg.installing = newWorker;
+          setTimeout(() => {
+            newWorker.state = 'activated';
+            reg.active = newWorker;
+            reg.installing = null;
+            for (const cb of Array.from(listeners)) cb();
+          }, 500);
+        }),
+      };
+
+      class ThrowingNotification {
+        static permission: NotificationPermission = 'granted';
+        onclick: (() => unknown) | null = null;
+        constructor() {
+          throw new TypeError('Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead.');
+        }
+      }
+
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        isAndroid: () => true,
+        isEnabled: () => true,
+        getVisibilityState: () => 'hidden',
+        getNotificationApi: () => ThrowingNotification,
+        getServiceWorkerContainer: () => ({ getRegistration: async () => reg }),
+        ensureServiceWorker: async () => reg,
+        onNavigate: vi.fn(),
+        now: () => 1_000,
+      });
+
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'vi', settled: true });
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'vi', settled: true });
+
+      // Old worker ping times out at 4000ms, update() kicks off install, activation lands 500ms later.
+      await vi.advanceTimersByTimeAsync(4_100);
+      expect(reg.update).toHaveBeenCalledTimes(1);
+      expect(showNotification).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(showNotification).toHaveBeenCalledTimes(1);
+      expect(listeners.size).toBe(0);
+      notifier.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

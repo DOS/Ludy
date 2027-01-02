@@ -7,6 +7,7 @@ import {
   deviceOf,
   ensureNotificationServiceWorker,
   notificationServiceWorkerSupported,
+  waitForServiceWorkerUpdate,
 } from './push.ts';
 
 export const UNREAD_TITLE_PREFIX_MAX = 99;
@@ -834,6 +835,8 @@ export interface ServiceWorkerActiveLike {
 
 export interface ServiceWorkerRegistrationLike {
   readonly active?: ServiceWorkerActiveLike | unknown;
+  readonly installing?: ServiceWorkerActiveLike | unknown;
+  readonly waiting?: ServiceWorkerActiveLike | unknown;
   readonly showNotification?: (title: string, options?: NotificationOptions) => Promise<void> | void;
   readonly getNotifications?: (filter?: { tag?: string }) => Promise<ReadonlyArray<{ close?: () => void }>>;
   readonly update?: () => Promise<void> | void;
@@ -1277,13 +1280,24 @@ export function createBackgroundBrowserNotifier(
                 clearPendingTimer();
                 return;
               }
+              const candidateReg = refreshedReg ?? notifyReg;
+              try {
+                await waitForServiceWorkerUpdate(candidateReg);
+              } catch {
+                // Ignore update activation failure/timeout; fall through cleanly below.
+              }
+              if (seq !== swDispatchSeq || disposed || !hasBaseline) return;
+              if (isSuppressedByGuards() || !hasPendingBucketIncrease()) {
+                syncBaselineToObserved();
+                clearPendingTimer();
+                return;
+              }
               if (
-                refreshedReg &&
-                refreshedReg.active &&
-                refreshedReg.active !== prevActive &&
-                typeof refreshedReg.showNotification === 'function'
+                candidateReg.active &&
+                candidateReg.active !== prevActive &&
+                typeof candidateReg.showNotification === 'function'
               ) {
-                notifyReg = refreshedReg;
+                notifyReg = candidateReg;
                 supportsClick = await verifySwNotificationsCapability(notifyReg.active, pingTimeoutMs);
                 if (seq !== swDispatchSeq || disposed || !hasBaseline) return;
                 if (isSuppressedByGuards() || !hasPendingBucketIncrease()) {
