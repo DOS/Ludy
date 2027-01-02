@@ -1401,7 +1401,9 @@ export function toggleAppRailHidden(
     ? [...current, appId]
     : current.filter((id) => id !== appId);
   if (hiding) removePendingAppRailPin(orgKey, appId);
-  return setAppRailHidden(orgKey, next);
+  const result = setAppRailHidden(orgKey, next);
+  if (!hiding && next.length === 0) queuePendingAppRailPinIfUnseeded(orgKey, appId);
+  return result;
 }
 
 function queuePendingAppRailPinIfUnseeded(orgKey: string | null | undefined, appId: AppId): boolean {

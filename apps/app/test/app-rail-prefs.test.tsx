@@ -704,6 +704,18 @@ describe('app-rail-prefs', () => {
     expect(readAppRailHidden('unpin-before-seed')).toEqual(['crm', 'marketing', 'sign', 'analytics']);
     expect(store.has(appRailPendingPinsStorageKey('unpin-before-seed')!)).toBe(false);
 
+    // Same flow via the normal pin button (toggleAppRailHidden): pin, toggle off, toggle on, then seed.
+    expect(pinAppRailApp('toggle-repin-before-seed', 'hr')).toBe(true);
+    expect(toggleAppRailHidden('toggle-repin-before-seed', 'hr')).toEqual(['hr']);
+    expect(store.has(appRailPendingPinsStorageKey('toggle-repin-before-seed')!)).toBe(false);
+    expect(toggleAppRailHidden('toggle-repin-before-seed', 'hr')).toEqual([]);
+    expect(store.get(appRailPendingPinsStorageKey('toggle-repin-before-seed')!)).toBe(JSON.stringify(['hr']));
+    expect(
+      ensureAppRailB1Preset('toggle-repin-before-seed', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: false }),
+    ).toBe(true);
+    expect(readAppRailHidden('toggle-repin-before-seed')).toEqual(['crm', 'marketing', 'sign', 'analytics']);
+    expect(store.has(appRailPendingPinsStorageKey('toggle-repin-before-seed')!)).toBe(false);
+
     // Fail-closed cleanup: explicit null/blank orgKey does not wipe other orgs' pending pins.
     expect(pinAppRailApp('cleanup-a', 'hr')).toBe(true);
     expect(pinAppRailApp('cleanup-b', 'crm')).toBe(true);
