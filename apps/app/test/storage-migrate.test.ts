@@ -217,6 +217,11 @@ describe('legacy key migration across app stores (#3966)', () => {
     rememberGithubOAuthAttempt('gh1', { slug: 'acme', projectId: 'p1', taskKeyPrefix: 'ACME', backfillTaskNumbers: true });
     expect(takeGithubOAuthAttempt('gh1')).toEqual({ slug: 'acme', projectId: 'p1', taskKeyPrefix: 'ACME', backfillTaskNumbers: true });
     expect(takeGithubOAuthAttempt('gh1')).toBeNull();
+    // An attempt for the whole org has no project (#14106); an entry that names neither is not a GitHub attempt.
+    rememberGithubOAuthAttempt('gh2', { slug: 'acme', projectId: null, taskKeyPrefix: null, backfillTaskNumbers: false });
+    expect(takeGithubOAuthAttempt('gh2')).toEqual({ slug: 'acme', projectId: null, taskKeyPrefix: null, backfillTaskNumbers: false });
+    rememberOAuthAttempt('gh3', 'acme');
+    expect(takeGithubOAuthAttempt('gh3')).toBeNull();
 
     const uid = 'AbCdEfGhIjKlMnOpQr';
     session.setItem('crove-pending-oauth-interaction', JSON.stringify({ uid, savedAt: Date.now() }));

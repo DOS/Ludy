@@ -5,9 +5,9 @@
 // In standalone self-hosted mode (externalAgentEnabled false/absent), zero DOS Cloud calls are made.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { isGlobalPack } from '@ludy/kernel-contract';
+import { isGlobalPack, type GitProvider } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -31,6 +31,10 @@ import {
   type NativeIntegrationItem,
 } from '../lib/integrations-hub.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+
+const GitAccountsDialog = lazy(() =>
+  import('../components/git-accounts-dialog.tsx').then((m) => ({ default: m.GitAccountsDialog })),
+);
 
 const MESSAGING_PROVIDERS = new Set(['zalo_oa', 'zalo', 'messenger', 'telegram', 'whatsapp', 'email', 'line', 'tiktok_shop', 'bio_inquiry', 'landing_page', 'web_chat', 'web_inquiry']);
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
@@ -239,12 +243,15 @@ function NativeIntegrationCard({
   orgSlug,
   canManage,
   onInspect,
+  onManageGit,
 }: {
   item: NativeIntegrationItem;
   orgSlug: string;
   canManage: boolean;
   onInspect: (item: NativeIntegrationItem) => void;
+  onManageGit: (provider: GitProvider) => void;
 }) {
+  const gitProvider = item.gitProvider;
   const t = useTranslations('integrationsHub');
   const badgeVariant = item.status === 'connected' ? 'success' : 'secondary';
   const statusText =
@@ -299,6 +306,17 @@ function NativeIntegrationCard({
             </Link>
           ) : item.adminManaged && !canManage ? (
             <span className="text-xs text-subtle-foreground">{t('actions.adminOnly')}</span>
+          ) : gitProvider ? (
+            <Button
+              type="button"
+              variant={item.status === 'connected' ? 'outline' : 'default'}
+              size="sm"
+              className="min-h-11"
+              onClick={() => onManageGit(gitProvider)}
+              data-testid={`integration-manage-${item.id}`}
+            >
+              {actionLabel}
+            </Button>
           ) : (
             <Link
               to={item.to}
@@ -321,6 +339,7 @@ export function SettingsIntegrationsHubPage() {
   const [selectedCategory, setSelectedCategory] = useState<'all' | IntegrationCategory>('all');
   const [search, setSearch] = useState('');
   const [activeDrawerItem, setActiveDrawerItem] = useState<NativeIntegrationItem | null>(null);
+  const [gitDialogProvider, setGitDialogProvider] = useState<GitProvider | null>(null);
 
   const org = useQuery(orpc.org.get.queryOptions());
   const modules = installedModules();
@@ -333,6 +352,7 @@ export function SettingsIntegrationsHubPage() {
   const hasMeetings = modules.includes('meetings');
   const hasAds = modules.includes('ads');
   const hasFinance = modules.includes('finance');
+  const hasProjects = modules.includes('projects');
   const canManage = canManageExternalConnectors(org.data?.role);
   const globalPack = org.data ? isGlobalPack(org.data) : false;
 
@@ -376,6 +396,10 @@ export function SettingsIntegrationsHubPage() {
     ...orpc.misaAmis.connections.list.queryOptions(),
     enabled: Boolean(org.data) && hasFinance && !globalPack,
   });
+  const gitAccountsQuery = useQuery({
+    ...orpc.projects.github.accounts.queryOptions({ input: {} }),
+    enabled: Boolean(org.data) && hasProjects && canManage,
+  });
   const mcpGrantsQuery = useQuery({
     ...orpc.mcp.grant.list.queryOptions({ input: {} }),
     enabled: Boolean(org.data) && mcpEnabled,
@@ -396,6 +420,10 @@ export function SettingsIntegrationsHubPage() {
           (row) => isActiveStatus(row.status) && !MESSAGING_PROVIDERS.has(row.provider),
         ).length
       : undefined;
+
+    const gitAccounts = gitAccountsQuery.data?.accounts;
+    const gitCount = (provider: GitProvider) =>
+      (gitAccounts ?? []).filter((a) => a.orgWide && a.gitProvider === provider && isActiveStatus(a.status)).length;
 
     const now = Date.now();
     return buildNativeIntegrationsCatalog({
@@ -429,6 +457,9 @@ export function SettingsIntegrationsHubPage() {
         ...(misaAmisQuery.data !== undefined
           ? { misaAmis: misaAmisQuery.data.filter((m) => isActiveStatus(m.status)).length }
           : {}),
+        ...(gitAccounts !== undefined
+          ? { gitGithub: gitCount('github'), gitGitlab: gitCount('gitlab'), gitBitbucket: gitCount('bitbucket') }
+          : {}),
         ...(orgApiKeysQuery.data !== undefined
           ? { apiKeys: orgApiKeysQuery.data.items.filter((k) => k.revokedAt === null).length }
           : {}),
@@ -450,6 +481,7 @@ export function SettingsIntegrationsHubPage() {
     bankFeedsQuery.data,
     einvoiceQuery.data,
     misaAmisQuery.data,
+    gitAccountsQuery.data,
     orgApiKeysQuery.data,
     mcpGrantsQuery.data,
   ]);
@@ -560,6 +592,7 @@ export function SettingsIntegrationsHubPage() {
                   orgSlug={org.data.slug}
                   canManage={canManage}
                   onInspect={setActiveDrawerItem}
+                  onManageGit={setGitDialogProvider}
                 />
               ))}
             </div>
@@ -574,6 +607,17 @@ export function SettingsIntegrationsHubPage() {
           />
         )}
       </div>
+
+      {gitDialogProvider !== null && canManage && (
+        <Suspense fallback={null}>
+          <GitAccountsDialog
+            key={gitDialogProvider}
+            provider={gitDialogProvider}
+            orgSlug={org.data.slug}
+            onClose={() => setGitDialogProvider(null)}
+          />
+        </Suspense>
+      )}
 
       <IntegrationConfigDrawer
         open={activeDrawerItem !== null}
@@ -610,6 +654,18 @@ export function SettingsIntegrationsHubPage() {
               </Link>
             ) : activeDrawerItem.adminManaged && !canManage ? (
               <span className="text-xs text-subtle-foreground">{t('actions.adminOnly')}</span>
+            ) : activeDrawerItem.gitProvider ? (
+              <Button
+                type="button"
+                size="sm"
+                className="min-h-11"
+                onClick={() => {
+                  setGitDialogProvider(activeDrawerItem.gitProvider ?? null);
+                  setActiveDrawerItem(null);
+                }}
+              >
+                {activeDrawerItem.status === 'connected' ? t('actions.manage') : t('actions.connect')}
+              </Button>
             ) : (
               <Link
                 to={activeDrawerItem.to}

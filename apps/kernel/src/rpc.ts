@@ -41,6 +41,14 @@ import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFe
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
+import {
+  connectGitAccount,
+  listGitAccountRepos,
+  pickAuthorizedInstallation,
+  pickedGitAccountRepo,
+  rotateGitAccountHook,
+  type GitAccountDeps,
+} from './projects-git-accounts.ts';
 import { listeningHookKeyHash } from './social-listening-webhook.ts';
 import { runSocialListeningAiTriage } from './social-listening-ai.ts';
 import { runInboxWorkloadDigestAi } from './inbox-routing-ai.ts';
@@ -184,7 +192,10 @@ import {
   saveChannelOAuthAttemptMeta,
 } from './auth-oauth-attempt.ts';
 import {
+  isOrgGitAccount,
+  isProjectOwnedGitAccount,
   parseGitItemUrl,
+  type GitAccountsListResult,
   type GithubBindingGetResult,
   type GithubBindingSaveResult,
   type GithubHookSetResult,
@@ -4241,6 +4252,28 @@ export function createRpcHandler(
   const inProjects = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
     if (!projects) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Dự án chưa được bật' });
     return inOrg(context, fn);
+  };
+  // Organization-level Git accounts (#14106): what connecting one needs, refused in plain words when the server lacks it.
+  const gitAccountDeps = (): GitAccountDeps => {
+    if (!channels || channels.broker.id === 'none') {
+      throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối trên máy chủ');
+    }
+    return {
+      runtime,
+      broker: channels.broker,
+      github: channels.github,
+      gitlab: channels.gitlab,
+      bitbucket: channels.bitbucket,
+      webhookBase: channels.apiUrl ?? channels.publicUrl ?? '',
+      failure: githubFailure,
+    };
+  };
+  const githubAppDeps = () => {
+    const { broker, github } = gitAccountDeps();
+    if (!github || !github.hasAppCredentials || !github.hasAppOAuth || !github.oauthClientId || !channels?.publicUrl) {
+      throw new DomainError('GITHUB_APP_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình GitHub App');
+    }
+    return { broker, github };
   };
   const projectsCommand =
     (name: string) =>
@@ -20995,9 +21028,34 @@ export function createRpcHandler(
       github: {
         bindingGet: os.projects.github.bindingGet.handler(projectsQuery('projects.github.binding.get')),
         bindingSave: os.projects.github.bindingSave.handler(({ context, input }) =>
-          inProjects(context, (orgId, actor) => {
-            const { idempotencyKey, ...rest } = input;
-            return runtime.execute('projects.github.binding.save', rest, { actor, orgId, idempotencyKey });
+          inProjects(context, async (orgId, actor) => {
+            const { idempotencyKey, repo: picked, ...settings } = input;
+            const readBinding = async () =>
+              (await runtime.query<GithubBindingGetResult>('projects.github.binding.get', { projectId: input.projectId }, { actor, orgId })).binding;
+            const rest = picked
+              ? {
+                  ...settings,
+                  repo: await pickedGitAccountRepo(
+                    { runtime, github: channels?.github, failure: githubFailure },
+                    { orgId, actor },
+                    input.channelConnectionId,
+                    picked.externalRepoId,
+                  ),
+                }
+              : settings;
+            const old = await readBinding();
+            const saved = await runtime.execute<GithubBindingSaveResult>('projects.github.binding.save', rest, { actor, orgId, idempotencyKey });
+            // The project's own connection serves nothing once the project moved to another account, so its token is dropped (#14106).
+            // Read again first: a replayed save returns its old answer, while the project may use `old` right now.
+            if (
+              old &&
+              isProjectOwnedGitAccount(old.externalAccountId, input.projectId) &&
+              old.channelConnectionId !== saved.binding.channelConnectionId &&
+              (await readBinding())?.channelConnectionId === saved.binding.channelConnectionId
+            ) {
+              await runtime.execute('kernel.channel.disconnect', { connectionId: old.channelConnectionId }, { actor, orgId }).catch(() => {});
+            }
+            return saved;
           }),
         ),
         connectPat: os.projects.github.connectPat.handler(({ context, input }) =>
@@ -21056,6 +21114,7 @@ export function createRpcHandler(
             const targetConnectionId = saved.binding.channelConnectionId;
             if (
               previous.binding &&
+              isProjectOwnedGitAccount(previous.binding.externalAccountId, input.projectId) &&
               (previous.binding.provider === 'github_pat' ||
                 previous.binding.provider === 'gitlab_pat' ||
                 previous.binding.provider === 'bitbucket_token') &&
@@ -21146,6 +21205,7 @@ export function createRpcHandler(
             const targetConnectionId = saved.binding.channelConnectionId;
             if (
               previous.binding &&
+              isProjectOwnedGitAccount(previous.binding.externalAccountId, input.projectId) &&
               (previous.binding.provider === 'github_pat' ||
                 previous.binding.provider === 'gitlab_pat' ||
                 previous.binding.provider === 'bitbucket_token') &&
@@ -21238,6 +21298,7 @@ export function createRpcHandler(
             const targetConnectionId = saved.binding.channelConnectionId;
             if (
               previous.binding &&
+              isProjectOwnedGitAccount(previous.binding.externalAccountId, input.projectId) &&
               (previous.binding.provider === 'github_pat' ||
                 previous.binding.provider === 'gitlab_pat' ||
                 previous.binding.provider === 'bitbucket_token') &&
@@ -21347,31 +21408,7 @@ export function createRpcHandler(
                 throw githubFailure(error);
               });
 
-            let targetInstallationId: string;
-            if (input.installationId) {
-              if (!userInstallations.some((inst) => inst.installationId === input.installationId)) {
-                throw new DomainError(
-                  'GITHUB_INSTALLATION_NOT_AUTHORIZED',
-                  403,
-                  'Tài khoản GitHub vừa xác thực không có quyền trên bản cài đặt GitHub App này',
-                );
-              }
-              targetInstallationId = input.installationId;
-            } else if (userInstallations.length === 0) {
-              throw new DomainError(
-                'GITHUB_NO_INSTALLATIONS',
-                422,
-                'Tài khoản GitHub này chưa cài đặt ứng dụng Ludy trên tài khoản hoặc tổ chức nào',
-              );
-            } else if (userInstallations.length > 1) {
-              throw new DomainError(
-                'GITHUB_MULTIPLE_INSTALLATIONS',
-                422,
-                'Tài khoản GitHub đang có nhiều bản cài đặt; hãy chọn cụ thể một bản cài đặt trên GitHub rồi thử lại',
-              );
-            } else {
-              targetInstallationId = userInstallations[0]!.installationId;
-            }
+            const targetInstallationId = pickAuthorizedInstallation(userInstallations, input.installationId);
 
             const previous = await runtime.query<GithubBindingGetResult>(
               'projects.github.binding.get',
@@ -21420,7 +21457,11 @@ export function createRpcHandler(
               throw error;
             }
             const targetConnectionId = saved.binding.channelConnectionId;
-            if (previous.binding?.provider === 'github_pat' && previous.binding.channelConnectionId !== targetConnectionId) {
+            if (
+              previous.binding &&
+              isProjectOwnedGitAccount(previous.binding.externalAccountId, input.projectId) &&
+              previous.binding.channelConnectionId !== targetConnectionId
+            ) {
               await runtime
                 .execute('kernel.channel.disconnect', { connectionId: previous.binding.channelConnectionId }, { actor, orgId })
                 .catch(() => {});
@@ -21451,6 +21492,10 @@ export function createRpcHandler(
               current.binding.provider !== 'bitbucket_token'
             ) {
               throw new DomainError('GITHUB_PAT_ONLY', 409, 'Chỉ kết nối bằng token cá nhân mới dùng đường dẫn webhook riêng');
+            }
+            // The webhook address of an org account serves every project that uses it (#14106): only Integrations rotates it.
+            if (isOrgGitAccount(current.binding.externalAccountId)) {
+              throw new DomainError('GITHUB_ACCOUNT_SHARED', 409, 'Tài khoản Git này dùng chung cho cả tổ chức. Hãy cấp lại URL webhook trong Trung tâm tích hợp');
             }
             if (input.webhookSecret !== undefined) {
               throw new DomainError('GITHUB_PAT_ROTATE_SECRET_RECONNECT', 422, 'Để thay đổi webhook secret, hãy kết nối lại ở biểu mẫu trên');
@@ -21489,7 +21534,7 @@ export function createRpcHandler(
               if (!channels.github.hasAppCredentials) {
                 throw new DomainError('GITHUB_APP_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình GitHub App');
               }
-              if (!current.binding.externalAccountId) {
+              if (!current.binding.externalAccountId || current.binding.connectionStatus !== 'active') {
                 throw new DomainError('GITHUB_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối GitHub đang hoạt động');
               }
               const repos = await channels.github.listInstallationRepos(current.binding.externalAccountId).catch((error: unknown) => {
@@ -21568,6 +21613,96 @@ export function createRpcHandler(
               422,
               'Với kết nối token, hãy dán lại token để tải danh sách kho mới hoặc chọn từ danh sách đã nạp khi kết nối',
             );
+          }),
+        ),
+        // Organization-level Git accounts (#14106): connected once in Settings -> Integrations, picked by any project.
+        accounts: os.projects.github.accounts.handler(projectsQuery('projects.github.accounts')),
+        accountConnect: os.projects.github.accountConnect.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được tài khoản Git');
+            return connectGitAccount(gitAccountDeps(), { orgId, actor }, input);
+          }),
+        ),
+        accountRotateHook: os.projects.github.accountRotateHook.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xoay được webhook Git');
+            return rotateGitAccountHook(gitAccountDeps(), { orgId, actor }, input.connectionId);
+          }),
+        ),
+        accountRepos: os.projects.github.accountRepos.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách kho mã nguồn');
+            return listGitAccountRepos({ runtime, github: channels?.github, failure: githubFailure }, { orgId, actor }, input.connectionId);
+          }),
+        ),
+        accountAppOAuthStart: os.projects.github.accountAppOAuthStart.handler(({ context }) =>
+          inProjects(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được GitHub App');
+            const { github } = githubAppDeps();
+            const info = await runtime.query<GitAccountsListResult>('projects.github.accounts', {}, { actor, orgId });
+            const nonce = randomBytes(32).toString('base64url');
+            // The state is bound to the org here, as a project's attempt is bound to its project: neither can finish the other.
+            const begun = await runtime.execute<{ attemptId: string; expiresAt: string }>(
+              'kernel.channel.oauth_begin',
+              { provider: 'github_app', stateHash: githubOAuthStateDigest(nonce, `org:${orgId}`), codeVerifier: null },
+              { actor, orgId },
+            );
+            await saveChannelOAuthAttemptMeta(runtime, {
+              state: nonce,
+              provider: 'github_app',
+              orgId,
+              userId: actor.userId,
+              returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
+            });
+            const authorizeUrl = info.appSlug
+              ? `https://github.com/apps/${encodeURIComponent(info.appSlug)}/installations/new?state=${encodeURIComponent(nonce)}`
+              : `https://github.com/login/oauth/authorize?${new URLSearchParams({
+                  client_id: github.oauthClientId ?? '',
+                  redirect_uri: oauthRedirectUri('github_app'),
+                  state: nonce,
+                }).toString()}`;
+            return { authorizeUrl, state: nonce, expiresAt: begun.expiresAt };
+          }),
+        ),
+        accountConnectApp: os.projects.github.accountConnectApp.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được GitHub App');
+            const { github, broker } = githubAppDeps();
+            // Consume the single-use state bound to this org BEFORE any GitHub call.
+            await runtime.execute<{ codeVerifier: string | null }>(
+              'kernel.channel.oauth_consume',
+              { provider: 'github_app', stateHash: githubOAuthStateDigest(input.state, `org:${orgId}`) },
+              { actor, orgId },
+            );
+            await destroyChannelOAuthAttemptMeta(runtime, input.state).catch(() => undefined);
+            const refused = (error: unknown): never => {
+              throw githubFailure(error);
+            };
+            const userAccessToken = await github
+              .exchangeOAuthCode({ code: input.code, redirectUri: oauthRedirectUri('github_app') })
+              .catch(refused);
+            const userInstallations = await github.listUserInstallations(userAccessToken).catch(refused);
+            const summary = await github
+              .getInstallation(pickAuthorizedInstallation(userInstallations, input.installationId))
+              .catch(refused);
+            const sealed = broker.seal(JSON.stringify({ installationId: summary.installationId }), {
+              orgId,
+              provider: 'github_app',
+              externalAccountId: summary.installationId,
+            });
+            const conn = await runtime.execute<{ connectionId: string; reconnected: boolean }>(
+              'kernel.channel.connect',
+              {
+                provider: 'github_app',
+                externalAccountId: summary.installationId,
+                displayName: summary.accountLogin,
+                scopes: [],
+                expiresAt: null,
+                credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+              } satisfies ChannelConnectInput,
+              { actor, orgId },
+            );
+            return { connectionId: conn.connectionId, displayName: summary.accountLogin };
           }),
         ),
         repoBind: os.projects.github.repoBind.handler(({ context, input }) =>

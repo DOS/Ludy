@@ -1416,6 +1416,43 @@ suite('Projects GitHub Integration Slice 1 on PostgreSQL (#5158)', () => {
     expect(connAuto.status).toBe(200);
     expect(String(connAuto.body?.connectionId ?? '')).not.toBe('');
 
+    // #14106: the org-level attempt is bound to the org, so neither flow can finish the other's, and it is single use.
+    const crossFlow = await rpc(app, 'projects/github/appOAuthStart', owner, { projectId: proj1a }, orgOne.slug);
+    const projectStateOnOrg = await rpc(
+      app,
+      'projects/github/accountConnectApp',
+      owner,
+      { state: String(crossFlow.body?.state ?? ''), code: 'code-install-888' },
+      orgOne.slug,
+    );
+    expect(projectStateOnOrg.status).toBe(400);
+    const orgStart = await rpc(app, 'projects/github/accountAppOAuthStart', owner, {}, orgOne.slug);
+    expect(orgStart.status).toBe(200);
+    const orgStateOnProject = await rpc(
+      app,
+      'projects/github/connectApp',
+      owner,
+      { projectId: proj1a, state: String(orgStart.body?.state ?? ''), code: 'code-install-888', idempotencyKey: randomUUID() },
+      orgOne.slug,
+    );
+    expect(orgStateOnProject.status).toBe(400);
+    const orgUnowned = await rpc(app, 'projects/github/accountAppOAuthStart', owner, {}, orgOne.slug);
+    const notMine = await rpc(
+      app,
+      'projects/github/accountConnectApp',
+      owner,
+      { state: String(orgUnowned.body?.state ?? ''), code: 'code-other-user', installationId: '888' },
+      orgOne.slug,
+    );
+    expect(notMine.status).toBe(403);
+    const orgFinish = await rpc(app, 'projects/github/accountAppOAuthStart', owner, {}, orgOne.slug);
+    const finish = { state: String(orgFinish.body?.state ?? ''), code: 'code-install-888' };
+    const orgConnected = await rpc(app, 'projects/github/accountConnectApp', owner, finish, orgOne.slug);
+    expect(orgConnected.status).toBe(200);
+    expect(orgConnected.body?.connectionId).toBe(connAuto.body?.connectionId);
+    const orgReplay = await rpc(app, 'projects/github/accountConnectApp', owner, finish, orgOne.slug);
+    expect(orgReplay.status).toBe(409);
+
     // B1.2: Another org cannot claim installation 888 while orgOne holds an active/non-revoked connection -> 409 CHANNEL_ACCOUNT_TAKEN.
     const startOrgTwo = await rpc(app, 'projects/github/appOAuthStart', outsider, { projectId: proj2 }, orgTwo.slug);
     const takenErr = await rpc(

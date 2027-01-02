@@ -2,6 +2,7 @@
 // Unified Integrations Hub catalog & external agent connectors client (#11756).
 // Pure catalog helpers let unit tests verify categorization, live status aggregation,
 // role gating, and standalone self-host fallback (zero external calls when unconfigured).
+import type { GitProvider } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
 import { accessToken } from './auth.ts';
 import { apiErrorFromResponse } from './errors.ts';
@@ -26,9 +27,9 @@ export type NativeIntegrationRoute =
   | '/$slug/settings/connections'
   | '/$slug/settings/sales'
   | '/$slug/settings/security'
+  | '/$slug/settings/integrations'
   | '/$slug/ads'
   | '/$slug/sign/settings'
-  | '/$slug/projects'
   | '/$slug/ai-connections'
   | '/$slug/agents';
 
@@ -39,6 +40,8 @@ export interface NativeIntegrationItem {
   descriptionKey: string;
   to: NativeIntegrationRoute;
   hash?: string | undefined;
+  /** Set on a Git provider's card: it is connected and managed in a dialog on this screen, not on another one (#14106). */
+  gitProvider?: GitProvider | undefined;
   requiredModules?: readonly string[] | undefined;
   /** True when the screen requires owner/admin role to manage org-wide config. */
   adminManaged: boolean;
@@ -57,6 +60,9 @@ export interface NativeIntegrationLiveCounts {
   bankFeeds: number;
   einvoice: number;
   misaAmis: number;
+  gitGithub: number;
+  gitGitlab: number;
+  gitBitbucket: number;
   apiKeys: number;
   mcpGrants: number;
 }
@@ -227,15 +233,40 @@ export function buildNativeIntegrationsCatalog(input: BuildNativeCatalogInput): 
     },
     // Developer
     {
-      id: 'projects-git',
+      id: 'git-github',
       category: 'developer',
-      nameKey: 'items.projectsGit.name',
-      descriptionKey: 'items.projectsGit.description',
-      to: '/$slug/projects',
+      nameKey: 'items.gitGithub.name',
+      descriptionKey: 'items.gitGithub.description',
+      to: '/$slug/settings/integrations',
+      gitProvider: 'github',
       requiredModules: ['projects'],
       adminManaged: true,
-      connectedCount: 0,
-      status: hasAnyModule(installed, ['projects']) ? 'configure' : 'module_off',
+      connectedCount: c.gitGithub ?? 0,
+      status: resolveStatus(installed, ['projects'], c.gitGithub),
+    },
+    {
+      id: 'git-gitlab',
+      category: 'developer',
+      nameKey: 'items.gitGitlab.name',
+      descriptionKey: 'items.gitGitlab.description',
+      to: '/$slug/settings/integrations',
+      gitProvider: 'gitlab',
+      requiredModules: ['projects'],
+      adminManaged: true,
+      connectedCount: c.gitGitlab ?? 0,
+      status: resolveStatus(installed, ['projects'], c.gitGitlab),
+    },
+    {
+      id: 'git-bitbucket',
+      category: 'developer',
+      nameKey: 'items.gitBitbucket.name',
+      descriptionKey: 'items.gitBitbucket.description',
+      to: '/$slug/settings/integrations',
+      gitProvider: 'bitbucket',
+      requiredModules: ['projects'],
+      adminManaged: true,
+      connectedCount: c.gitBitbucket ?? 0,
+      status: resolveStatus(installed, ['projects'], c.gitBitbucket),
     },
     {
       id: 'org-api-keys',

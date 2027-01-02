@@ -3,13 +3,20 @@
 import { sql } from 'kysely';
 import type { BoardTaskStatus } from '@ludy/kernel-contract';
 import {
+  GITHUB_PROVIDERS,
   GITHUB_REPOS_PER_PROJECT_MAX,
   auditValue,
+  decodeGitRepoScopes,
   formatProjectTaskKey,
+  gitAccountProjectId,
   gitProviderFromConnectionProvider,
   isGithubProviderId,
+  isOrgGitAccount,
+  isProjectOwnedGitAccount,
   isValidGitDetailsUrl,
   tableWrite,
+  zGitAccountSourceInput,
+  zGitAccountsListInput,
   zGithubApplyInboundEventInput,
   zGithubBindingGetInput,
   zGithubBindingSaveInput,
@@ -31,6 +38,8 @@ import {
   zGithubTaskLinkAddInput,
   zGithubTaskLinkRemoveInput,
   zGithubTaskLinksQueryInput,
+  type GitAccountSource,
+  type GitAccountsListResult,
   type GitProvider,
   type GithubApplyInboundEventInput,
   type GithubApplyInboundEventResult,
@@ -56,7 +65,7 @@ import {
   type GithubTaskLinkView,
   type GithubTaskLinksQueryResult,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { projectsManifest } from './manifest.ts';
 import { assertNotArchived, assertTaskNotCheckedOut, loadProject, projectNotFound, taskNotFound, userOf, WRITERS } from './shared.ts';
@@ -342,6 +351,172 @@ export const projectGithubBindingGet = defineQuery({
   },
 });
 
+// The org's Git accounts for Settings -> Integrations and the project picker (#14106). Owners and admins only, like connecting one.
+export const projectGithubAccounts = defineQuery({
+  name: 'projects.github.accounts',
+  input: zGitAccountsListInput,
+  access: ADMINS,
+  handler: async (ctx): Promise<GitAccountsListResult> => {
+    userOf(ctx.actor);
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'external_account_id', 'display_name', 'status', 'connected_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', 'in', [...GITHUB_PROVIDERS])
+      .where('status', '<>', 'revoked')
+      // Shared accounts first, newest first: the limit can only cut old connections that belong to a single project.
+      .orderBy(sql`(pg_catalog.strpos(external_account_id, ':') > 0)`, 'asc')
+      .orderBy('connected_at', 'desc')
+      .orderBy('id', 'asc')
+      .limit(200)
+      .execute();
+    // Counted under the caller's row-level security: a private project the caller cannot open is not counted.
+    const counts =
+      rows.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_projects.github_project_binding')
+            .select((eb) => ['channel_connection_id', eb.fn.countAll<string>().as('n')])
+            .where('org_id', '=', ctx.orgId)
+            .where('channel_connection_id', 'in', rows.map((r) => r.id))
+            .groupBy('channel_connection_id')
+            .execute();
+    const ownerIds = rows.flatMap((r) => gitAccountProjectId(r.external_account_id) ?? []);
+    const owners =
+      ownerIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_projects.project')
+            .select(['id', 'name'])
+            .where('org_id', '=', ctx.orgId)
+            .where(sql<string>`id::text`, 'in', ownerIds)
+            .execute();
+    const nameOf = new Map(owners.map((p) => [p.id, p.name]));
+    const tokenIds = rows.filter((r) => r.provider !== 'github_app').map((r) => r.id);
+    const hooks =
+      tokenIds.length === 0
+        ? []
+        : (
+            await sql<{ id: string; standing: GithubHookStanding }>`
+            SELECT c.id, h.standing
+              FROM unnest(${tokenIds}::uuid[]) AS c(id)
+              CROSS JOIN LATERAL ludy_projects.github_webhook_hook_status(c.id) h`.execute(ctx.trx)
+          ).rows;
+    const hookOf = new Map(hooks.map((h) => [h.id, h.standing]));
+    const countOf = new Map(counts.map((c) => [c.channel_connection_id, Number(c.n)]));
+    return {
+      brokerConfigured: githubBrokerAvailable,
+      appConfigured: githubAppInfo.configured,
+      appSlug: githubAppInfo.slug,
+      accounts: rows.flatMap((row) =>
+        isGithubProviderId(row.provider)
+          ? [
+              {
+                id: row.id,
+                provider: row.provider,
+                gitProvider: gitProviderFromConnectionProvider(row.provider),
+                displayName: row.display_name,
+                status: row.status,
+                orgWide: isOrgGitAccount(row.external_account_id),
+                projectCount: countOf.get(row.id) ?? 0,
+                hookStanding: row.provider === 'github_app' ? null : (hookOf.get(row.id) ?? 'none'),
+                projectName: nameOf.get(gitAccountProjectId(row.external_account_id) ?? '') ?? null,
+                connectedAt: new Date(row.connected_at).toISOString(),
+              },
+            ]
+          : [],
+      ),
+    };
+  },
+});
+
+// One active organization account, for the API's own use (listing its repositories, rotating its webhook address).
+export const projectGithubAccountSource = defineQuery({
+  name: 'projects.github.account_source',
+  input: zGitAccountSourceInput,
+  access: ADMINS,
+  handler: async (ctx, input): Promise<GitAccountSource> => {
+    userOf(ctx.actor);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'external_account_id', 'scopes'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .where('status', '=', 'active')
+      .executeTakeFirst();
+    if (!row || !isGithubProviderId(row.provider) || !isOrgGitAccount(row.external_account_id)) {
+      throw new DomainError('GITHUB_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy tài khoản Git đang hoạt động của tổ chức');
+    }
+    return {
+      connectionId: row.id,
+      provider: row.provider,
+      externalAccountId: row.external_account_id,
+      repos: row.provider === 'github_app' ? [] : decodeGitRepoScopes(gitProviderFromConnectionProvider(row.provider), row.scopes),
+    };
+  },
+});
+
+// Binds a repository to a project's binding, or refreshes the one already bound, within the project's repository limit.
+async function bindProjectRepo(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor' | 'now'>,
+  projectId: string,
+  binding: { readonly id: string; readonly provider: GitProvider },
+  repo: {
+    readonly externalRepoId: string;
+    readonly repoFullName: string;
+    readonly defaultBranch: string | undefined;
+    readonly webhookConfigured: boolean | undefined;
+  },
+): Promise<void> {
+  const isGithub = binding.provider === 'github';
+  if (isGithub && !/^[1-9][0-9]{0,19}$/.test(repo.externalRepoId)) {
+    throw new DomainError('GITHUB_REPO_ID_INVALID', 400, 'Mã kho GitHub phải là số nguyên dương');
+  }
+  const bound = await ctx.trx
+    .selectFrom('ludy_projects.github_project_repo')
+    .select(['id', 'provider', 'external_repo_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('project_id', '=', projectId)
+    .execute();
+  const existing = bound.find((r) => r.provider === binding.provider && r.external_repo_id === repo.externalRepoId);
+  if (existing) {
+    await ctx.trx
+      .updateTable('ludy_projects.github_project_repo')
+      .set({
+        repo_full_name: repo.repoFullName,
+        default_branch: repo.defaultBranch ?? 'main',
+        ...(repo.webhookConfigured !== undefined ? { webhook_configured: repo.webhookConfigured } : {}),
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+    return;
+  }
+  if (bound.length >= GITHUB_REPOS_PER_PROJECT_MAX) {
+    throw new DomainError(
+      'GITHUB_REPO_LIMIT_REACHED',
+      409,
+      `Mỗi dự án chỉ gắn tối đa ${GITHUB_REPOS_PER_PROJECT_MAX} kho mã nguồn`,
+    );
+  }
+  await ctx.trx
+    .insertInto('ludy_projects.github_project_repo')
+    .values({
+      org_id: ctx.orgId,
+      project_id: projectId,
+      binding_id: binding.id,
+      provider: binding.provider,
+      github_repo_id: isGithub ? repo.externalRepoId : null,
+      external_repo_id: repo.externalRepoId,
+      repo_full_name: repo.repoFullName,
+      default_branch: repo.defaultBranch ?? 'main',
+      webhook_configured: repo.webhookConfigured ?? false,
+      created_by: userOf(ctx.actor),
+      created_at: ctx.now,
+    })
+    .execute();
+}
+
 export const projectGithubBindingSave = defineCommand({
   name: 'projects.github.binding.save',
   input: zGithubBindingSaveInput,
@@ -371,6 +546,19 @@ export const projectGithubBindingSave = defineCommand({
       'created_at',
       'updated_at',
     ]),
+    tableWrite(TABLES, 'ludy_projects', 'github_project_repo', [
+      'org_id',
+      'project_id',
+      'binding_id',
+      'provider',
+      'github_repo_id',
+      'external_repo_id',
+      'repo_full_name',
+      'default_branch',
+      'webhook_configured',
+      'created_by',
+      'created_at',
+    ]),
     tableWrite(TABLES, 'ludy_projects', 'project_task', ['task_number']),
   ],
   target: projectTarget,
@@ -381,7 +569,7 @@ export const projectGithubBindingSave = defineCommand({
 
     const conn = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['id', 'provider', 'status'])
+      .select(['id', 'provider', 'status', 'external_account_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.channelConnectionId)
       .executeTakeFirst();
@@ -415,6 +603,15 @@ export const projectGithubBindingSave = defineCommand({
       .where('project_id', '=', project.id)
       .forUpdate()
       .executeTakeFirst();
+
+    // A connection made from another project's own form belongs to that project (#14106): only an org account is shared.
+    if (
+      !isOrgGitAccount(conn.external_account_id) &&
+      !isProjectOwnedGitAccount(conn.external_account_id, project.id) &&
+      existing?.channel_connection_id !== conn.id
+    ) {
+      throw new DomainError('GITHUB_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối Git đang hoạt động');
+    }
 
     const nextPrefix = input.taskKeyPrefix !== undefined ? input.taskKeyPrefix : (existing?.task_key_prefix ?? null);
     let nextTaskNumber = existing?.next_task_number ?? 1;
@@ -484,6 +681,27 @@ export const projectGithubBindingSave = defineCommand({
       throw error;
     }
 
+    // Repositories of another provider cannot sync through the new account and would only use up the limit.
+    let removedRepos = 0;
+    if (existing) {
+      const removed = await ctx.trx
+        .deleteFrom('ludy_projects.github_project_repo')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('provider', '<>', gitProvider)
+        .executeTakeFirst();
+      removedRepos = Number(removed.numDeletedRows);
+    }
+    if (input.repo) {
+      const row = await ctx.trx
+        .selectFrom('ludy_projects.github_project_binding')
+        .select(['id', 'provider'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .executeTakeFirstOrThrow();
+      await bindProjectRepo(ctx, project.id, row, { ...input.repo, webhookConfigured: true });
+    }
+
     let backfilledCount = 0;
     if (input.githubEnabled && nextPrefix !== null && input.backfillTaskNumbers === true) {
       const missingTasks = await ctx.trx
@@ -523,7 +741,12 @@ export const projectGithubBindingSave = defineCommand({
       githubEnabled: binding.githubEnabled,
       taskKeyPrefix: binding.taskKeyPrefix,
       backfilledCount,
+      channelConnectionId: conn.id,
+      provider: gitProvider,
+      removedRepos,
+      ...(input.repo ? { externalRepoId: input.repo.externalRepoId } : {}),
     });
+    if (input.repo) await ctx.emit('projects.github.repo_bound', { projectId: project.id });
     await ctx.emit('projects.github.binding_saved', { projectId: project.id, githubEnabled: binding.githubEnabled });
     return { binding, backfilledCount };
   },
@@ -552,7 +775,7 @@ export const projectGithubRepoBind = defineCommand({
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ binding: GithubProjectBindingView }> => {
-    const userId = userOf(ctx.actor);
+    userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(project);
 
@@ -571,62 +794,12 @@ export const projectGithubRepoBind = defineCommand({
     if (!resolvedExternalId) {
       throw new DomainError('GITHUB_REPO_ID_REQUIRED', 400, 'Thiếu mã kho mã nguồn');
     }
-    const isGithub = bindingRow.provider === 'github';
-    if (isGithub && !/^[1-9][0-9]{0,19}$/.test(resolvedExternalId)) {
-      throw new DomainError('GITHUB_REPO_ID_INVALID', 400, 'Mã kho GitHub phải là số nguyên dương');
-    }
-
-    const existing = await ctx.trx
-      .selectFrom('ludy_projects.github_project_repo')
-      .select(['id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('project_id', '=', project.id)
-      .where('provider', '=', bindingRow.provider)
-      .where('external_repo_id', '=', resolvedExternalId)
-      .executeTakeFirst();
-
-    if (existing) {
-      await ctx.trx
-        .updateTable('ludy_projects.github_project_repo')
-        .set({
-          repo_full_name: input.repoFullName,
-          default_branch: input.defaultBranch ?? 'main',
-          ...(input.webhookConfigured !== undefined ? { webhook_configured: input.webhookConfigured } : {}),
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.id)
-        .execute();
-    } else {
-      const bound = await ctx.trx
-        .selectFrom('ludy_projects.github_project_repo')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', project.id)
-        .execute();
-      if (bound.length >= GITHUB_REPOS_PER_PROJECT_MAX) {
-        throw new DomainError(
-          'GITHUB_REPO_LIMIT_REACHED',
-          409,
-          `Mỗi dự án chỉ gắn tối đa ${GITHUB_REPOS_PER_PROJECT_MAX} kho mã nguồn`,
-        );
-      }
-      await ctx.trx
-        .insertInto('ludy_projects.github_project_repo')
-        .values({
-          org_id: ctx.orgId,
-          project_id: project.id,
-          binding_id: bindingRow.id,
-          provider: bindingRow.provider,
-          github_repo_id: isGithub ? resolvedExternalId : null,
-          external_repo_id: resolvedExternalId,
-          repo_full_name: input.repoFullName,
-          default_branch: input.defaultBranch ?? 'main',
-          webhook_configured: input.webhookConfigured ?? false,
-          created_by: userId,
-          created_at: ctx.now,
-        })
-        .execute();
-    }
+    await bindProjectRepo(ctx, project.id, bindingRow, {
+      externalRepoId: resolvedExternalId,
+      repoFullName: input.repoFullName,
+      defaultBranch: input.defaultBranch,
+      webhookConfigured: input.webhookConfigured,
+    });
 
     const view = await loadBindingView(ctx.trx, ctx.orgId, project.id, true);
     if (!view) throw new DomainError('GITHUB_BINDING_NOT_FOUND', 404, 'Không tìm thấy cấu hình Git');
@@ -801,12 +974,16 @@ async function resolveTaskLinkTarget(
     .innerJoin('ludy_kernel.channel_connection as c', (join) =>
       join.onRef('c.org_id', '=', 'b.org_id').onRef('c.id', '=', 'b.channel_connection_id'),
     )
-    .select(['b.id', 'b.github_enabled', 'b.provider as git_provider', 'c.provider', 'c.external_account_id'])
+    .select(['b.id', 'b.github_enabled', 'b.provider as git_provider', 'c.provider', 'c.external_account_id', 'c.status as connection_status'])
     .where('b.org_id', '=', orgId)
     .where('b.project_id', '=', project.id)
     .executeTakeFirst();
   if (!binding || !binding.github_enabled) {
     throw new DomainError('GITHUB_DISABLED', 409, 'Dự án này chưa bật tích hợp Git');
+  }
+  // A disconnected GitHub App installation must not be read through the server's own App key (#14106).
+  if (binding.connection_status !== 'active') {
+    throw new DomainError('GITHUB_NOT_CONNECTED', 409, 'Dự án chưa kết nối Git đang hoạt động');
   }
 
   const boundRepo = await trx
@@ -1815,9 +1992,11 @@ export const projectGithubOutboundContext = defineQuery({
         .select('id')
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
+        // A link kept from the previous provider must never act on a repository of the same name at the new one (#14106).
+        .where('provider', '=', linkRow.provider)
         .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${linkRow.repo_full_name})`)
         .executeTakeFirst();
-      repoBound = Boolean(boundRow);
+      repoBound = Boolean(boundRow) && binding?.gitProvider === linkRow.provider;
     }
     return {
       projectArchived: project.status === 'archived' || project.is_template,
@@ -2138,7 +2317,8 @@ export const projectGithubAiIssueMatchSource = defineQuery({
       githubEnabled: true,
       provider: binding.provider,
       gitProvider: binding.gitProvider,
-      externalAccountId: binding.externalAccountId,
+      // Null once disconnected, so the API never reads live issues through a revoked installation (#14106).
+      externalAccountId: binding.connectionStatus === 'active' ? binding.externalAccountId : null,
       repos: binding.repos.map((r) => ({ provider: r.provider, repoFullName: r.repoFullName })),
       existingLinkKeys: existingKeys,
       cachedIssues,
@@ -2204,6 +2384,7 @@ export const projectGithubCreateIssue = defineCommand({
       .where('project_id', '=', project.id)
       .where('task_id', '=', taskRow.task_id)
       .where('kind', '=', 'issue')
+      .where('provider', '=', targetRepo.provider)
       .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${targetRepo.repoFullName})`)
       .executeTakeFirst();
 
@@ -2287,6 +2468,7 @@ export const projectGithubCreateIssueContext = defineQuery({
           .where('project_id', '=', project.id)
           .where('task_id', '=', input.taskId)
           .where('kind', '=', 'issue')
+          .where('provider', '=', repo.provider)
           .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${repo.repoFullName})`)
           .executeTakeFirst()
       : undefined;
@@ -2445,6 +2627,8 @@ export const projectGithubCommands = [
 ];
 
 export const projectGithubQueries = [
+  projectGithubAccounts,
+  projectGithubAccountSource,
   projectGithubBindingGet,
   projectGithubHookStatus,
   projectGithubLinkPrepare,

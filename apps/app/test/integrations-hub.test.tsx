@@ -103,6 +103,15 @@ function renderHub(opts: {
   qc.setQueryData(['bankFeeds', 'connections'], [{ id: 'bf-1', status: 'active' }]);
   qc.setQueryData(['org', 'apiKeys', 'list'], { items: [{ id: 'k-1', revokedAt: null }] });
   qc.setQueryData(['mcp', 'grant', 'list'], []);
+  qc.setQueryData(['projects', 'github', 'accounts'], {
+    brokerConfigured: true,
+    appConfigured: false,
+    appSlug: null,
+    accounts: [
+      { id: 'g-1', provider: 'github_app', gitProvider: 'github', displayName: 'acme', status: 'active', orgWide: true, projectCount: 2, hookStanding: null, projectName: null, connectedAt: '2026-12-01T00:00:00Z' },
+      { id: 'g-2', provider: 'gitlab_pat', gitProvider: 'gitlab', displayName: '@linh', status: 'expired', orgWide: true, projectCount: 0, hookStanding: 'active', projectName: null, connectedAt: '2026-12-01T00:00:00Z' },
+    ],
+  });
   if (opts.externalAgentEnabled) {
     qc.setQueryData(['external-connectors', ORG_ID], {
       enabled: true,
@@ -133,6 +142,8 @@ describe('Integrations Hub catalog helpers (#11756)', () => {
         calendars: 1,
         bankFeeds: 1,
         einvoice: 0,
+        gitGithub: 1,
+        gitGitlab: 0,
       },
     });
 
@@ -145,7 +156,9 @@ describe('Integrations Hub catalog helpers (#11756)', () => {
     expect(items.find((i) => i.id === 'ads-accounts')).toMatchObject({ status: 'module_off' });
     expect(items.find((i) => i.id === 'einvoice')).toMatchObject({ status: 'disconnected', connectedCount: 0 });
     expect(items.find((i) => i.id === 'misa-amis')).toMatchObject({ status: 'unknown' });
-    expect(items.find((i) => i.id === 'projects-git')).toMatchObject({ status: 'configure' });
+    expect(items.find((i) => i.id === 'git-github')).toMatchObject({ status: 'connected', connectedCount: 1, gitProvider: 'github' });
+    expect(items.find((i) => i.id === 'git-gitlab')).toMatchObject({ status: 'disconnected', connectedCount: 0 });
+    expect(items.find((i) => i.id === 'git-bitbucket')).toMatchObject({ status: 'unknown', to: '/$slug/settings/integrations' });
     expect(items.find((i) => i.id === 'ai-coworkers')).toMatchObject({ status: 'configure' });
   });
 
@@ -185,6 +198,19 @@ describe('SettingsIntegrationsHubPage rendering (#11756)', () => {
     expect(html).toContain('data-testid="integration-card-messaging-channels"');
     expect(html).toContain('data-testid="integration-card-bank-feeds"');
     expect(html).not.toContain('data-testid="dos-claw-connectors-section"');
+  });
+
+  it('shows live Git provider status and manages accounts on this screen, for admins only (#14106)', () => {
+    const card = (html: string, id: string) => html.split(`data-testid="integration-card-${id}"`)[1]?.split('data-testid="integration-card-')[0] ?? '';
+    const owner = renderHub({ role: 'owner' });
+    expect(card(owner, 'git-github')).toContain('Đã kết nối (1)');
+    expect(card(owner, 'git-github')).toContain('data-testid="integration-manage-git-github"');
+    // An expired account is not counted as connected.
+    expect(card(owner, 'git-gitlab')).toContain('Chưa kết nối');
+    expect(card(owner, 'git-bitbucket')).toContain('Chưa kết nối');
+    const member = renderHub({ role: 'member' });
+    expect(member).toContain('data-testid="integration-card-git-github"');
+    expect(member).not.toContain('data-testid="integration-manage-git-github"');
   });
 
   it('renders DOS Claw Connectors bridge for org owners when Agent Gateway is configured', () => {
