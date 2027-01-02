@@ -1850,7 +1850,7 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
       month: null,
       horizonDays: 30,
     });
-    // Genuine dual-intent stays ambiguous (kind: null).
+    // Genuine dual-intent stays ambiguous (kind: null) regardless of word order.
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
@@ -1860,9 +1860,40 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Kiểm tra chứng chỉ và hợp đồng sắp hết hạn',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra chứng chỉ và thử việc hết hạn',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Gia hạn hợp đồng và kỷ luật lao động',
       }).kind,
     ).toBeNull();
+    // Safety/license alias expiry routes cleanly to Pack #12.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra ATLĐ sắp hết hạn',
+      }).kind,
+    ).toBe('certificates_and_discipline_compliance_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'PCCC hết hạn',
+      }).kind,
+    ).toBe('certificates_and_discipline_compliance_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Giấy phép hành nghề sắp gia hạn',
+      }).kind,
+    ).toBe('certificates_and_discipline_compliance_pack');
     // Existing probation/contract routing remains intact.
     expect(
       deterministicHrVyOpsPlanFallback({

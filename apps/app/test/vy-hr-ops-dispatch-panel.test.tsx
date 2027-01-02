@@ -1530,7 +1530,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(suppressedBadges!.textContent).toContain('Chứng chỉ sắp hết hạn: ẩn (PDPL)');
     expect(suppressedBadges!.textContent).toContain('Thiếu tệp minh chứng: 3');
     expect(suppressedBadges!.textContent).toContain('Nhóm chứng chỉ ẩn (PDPL): 2');
-    expect(suppressedBadges!.textContent).toContain('Đến hạn xóa án tích Điều 126: ẩn (PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Đến hạn xóa kỷ luật Điều 126: ẩn (PDPL)');
     expect(suppressedBadges!.textContent).toContain('Hình thức kỷ luật ẩn (PDPL): 1');
     expect(container.textContent).not.toContain('Hỏi Ly');
     expect(container.textContent).not.toContain('Hỏi Uy');
@@ -1542,8 +1542,8 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     const unsuppressedBadges = container.querySelector('[data-testid="vy-hr-ops-certs-discipline-badges"]');
     expect(unsuppressedBadges!.textContent).toContain('Chứng chỉ hết hạn: 2');
     expect(unsuppressedBadges!.textContent).toContain('Sắp hết hạn (60 ngày): 3');
-    expect(unsuppressedBadges!.textContent).toContain('Nhân sự chưa có chứng chỉ: 2');
-    expect(unsuppressedBadges!.textContent).toContain('Đến hạn xóa án tích Điều 126: 2');
+    expect(unsuppressedBadges!.textContent).toContain('Nhân sự chưa có chứng chỉ còn hiệu lực: 2');
+    expect(unsuppressedBadges!.textContent).toContain('Đến hạn xóa kỷ luật Điều 126: 2');
     expect(unsuppressedBadges!.textContent).toContain('Thiếu biên bản họp kỷ luật: 2');
   });
 });

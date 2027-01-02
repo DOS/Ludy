@@ -4962,7 +4962,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
          ($1, $2, $6, 'Secret Cert Emp One', 'active', NULL, NULL, $7),
          ($1, $3, $6, 'Secret Cert Emp Two', 'active', NULL, NULL, $7),
          ($1, $4, $6, 'Secret Cert Emp Three', 'active', NULL, NULL, $7),
-         ($1, $5, $6, 'Erased Cert Emp', 'ended', '2020-01-01'::date, pg_catalog.now(), $7)`,
+         ($1, $5, $6, 'Erased Cert Emp', 'ended', '2020-01-01'::date, NULL, $7)`,
       [orgId, e1, e2, e3, eErased, entityId, owner],
     );
 
@@ -4977,19 +4977,22 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     // - e1: 1 expired mandatory safety_atld certificate (solo expired & solo safety_atld -> suppressed!)
     // - e2: 1 expiring in 15d fire_pccc certificate (solo expiring30d -> suppressed!)
     // - e3: 1 expiring in 45d fire_pccc certificate (expiring60d has 2 emps, expiring30d has 1 -> complementary suppressed!)
+    // - e2: 1 in_progress training (must NOT be counted as expired/expiring)
     // - eErased: 1 valid cert -> excluded, counted in erasedExcludedCount
     // - e1: 1 renewed cert (excluded)
     await adminPool.query(
       `INSERT INTO ludy_hr.employee_certificate
-         (org_id, id, legal_entity_id, employee_id, category, record_kind, is_mandatory, title, issuer, certificate_no, issued_on, expires_on, note, status, created_by)
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issuer, certificate_no, issued_on, expires_on, note, status, created_by)
        VALUES
-         ($1, $2, $7, $8, 'safety_atld', 'certificate', true, 'Secret ATLD', $12, $13, $15::date, $16::date, $14, 'valid', $19),
-         ($1, $3, $7, $9, 'fire_pccc', 'certificate', false, 'Secret PCCC 1', $12, NULL, $15::date, $17::date, NULL, 'valid', $19),
-         ($1, $4, $7, $10, 'fire_pccc', 'certificate', false, 'Secret PCCC 2', $12, NULL, $15::date, $18::date, NULL, 'valid', $19),
-         ($1, $5, $7, $11, 'training_course', 'training', false, 'Erased Training', NULL, NULL, $15::date, $16::date, NULL, 'valid', $19),
-         ($1, $6, $7, $8, 'safety_atld', 'certificate', true, 'Old Renewed', NULL, NULL, $15::date, $16::date, NULL, 'renewed', $19)`,
+         ($1, $2, $8, $9, 'safety_atld', 'certificate', 'completed', true, 'Secret ATLD', $13, $14, $16::date, $17::date, $15, 'valid', $20),
+         ($1, $3, $8, $10, 'fire_pccc', 'certificate', 'completed', false, 'Secret PCCC 1', $13, NULL, $16::date, $18::date, NULL, 'valid', $20),
+         ($1, $4, $8, $11, 'fire_pccc', 'certificate', 'completed', false, 'Secret PCCC 2', $13, NULL, $16::date, $19::date, NULL, 'valid', $20),
+         ($1, $5, $8, $10, 'training_course', 'training', 'in_progress', false, 'In Progress Course', NULL, NULL, $16::date, $17::date, NULL, 'valid', $20),
+         ($1, $6, $8, $12, 'training_course', 'training', 'completed', false, 'Erased Training', NULL, NULL, $16::date, $17::date, NULL, 'valid', $20),
+         ($1, $7, $8, $9, 'safety_atld', 'certificate', 'completed', true, 'Old Renewed', NULL, NULL, $16::date, $17::date, NULL, 'renewed', $20)`,
       [
         orgId,
+        randomUUID(),
         randomUUID(),
         randomUUID(),
         randomUUID(),
@@ -5014,10 +5017,10 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     // Org 1 discipline:
     // - e1: 1 active khien_trach with expunged_after_on = NULL issued 120d ago (computeDisciplineExpungedAfterOn -> overdue!)
     //   and missing hearing_held_on/hearing_reference -> solo active employee so ALL discipline counts suppressed & byForm empty!
-    // - eErased: 1 active discipline -> excluded, counted in erasedExcludedCount
+    // - eErased: 1 active discipline -> inserted before setting erased_at (insert guard), excluded & counted in erasedExcludedCount
     await adminPool.query(
       `INSERT INTO ludy_hr.employee_recognition_discipline
-         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, summary, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, created_by)
+         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, summary, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
        VALUES
          ($1, $2, $4, $5, 'discipline', 'khien_trach', $7, $8, $10::date, NULL, $9, NULL, 'active', $11),
          ($1, $3, $4, $6, 'discipline', 'khien_trach', 'Erased disc', NULL, $10::date, NULL, NULL, NULL, 'active', $11)`,
@@ -5034,6 +5037,10 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
         addDaysIso(todayVn, -120),
         owner,
       ],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET erased_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`,
+      [orgId, eErased],
     );
 
     const res = await rt.execute<HrVyOpsDispatchResult>(
@@ -5090,7 +5097,8 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(res.pack.certificates.activeEmployeeCount).toBe(3);
       expect(res.pack.certificates.erasedExcludedCount).toBe(1);
       expect(res.pack.certificates.validSuppressed).toBe(false);
-      expect(res.pack.certificates.validCount).toBe(3);
+      // 3 completed certs + 1 in_progress training (in_progress must not count as expired/expiring).
+      expect(res.pack.certificates.validCount).toBe(4);
       expect(res.pack.certificates.expired.suppressed).toBe(true);
       expect(res.pack.certificates.expired.recordCount).toBeNull();
       expect(res.pack.certificates.expiredMandatory.suppressed).toBe(true);
@@ -5100,9 +5108,14 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(res.pack.certificates.expiringWithinHorizon.suppressed).toBe(true);
       expect(res.pack.certificates.missingEvidence.suppressed).toBe(false);
       expect(res.pack.certificates.missingEvidence.recordCount).toBe(3);
-      // Both safety_atld (solo, omitted) and fire_pccc (complementary suppression) are omitted!
-      expect(res.pack.certificates.categories).toEqual([]);
+      // e1 only has an expired cert -> employeesWithoutValidCert = 1 -> suppressed!
+      expect(res.pack.certificates.employeesWithoutValidCert.suppressed).toBe(true);
+      // safety_atld & training_course are solo (omitted), fire_pccc stays visible with sub-column complementary suppression.
       expect(res.pack.certificates.suppressedCategoryCount).toBe(2);
+      expect(res.pack.certificates.categories.every((c) => c.category !== 'safety_atld')).toBe(true);
+      const fireCat = res.pack.certificates.categories.find((c) => c.category === 'fire_pccc');
+      expect(fireCat?.suppressed).toBe(true);
+      expect(fireCat?.missingEvidenceCount).toBeNull();
 
       // Discipline: solo active employee -> suppressed & byForm empty (no form name leaked).
       expect(res.pack.discipline.erasedExcludedCount).toBe(1);
@@ -5152,7 +5165,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.employee_recognition_discipline
-         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, created_by)
+         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
        VALUES
          ($1, $2, $4, $5, 'discipline', 'khien_trach', 'Disc 1', $7::date, $7::date, 'REF-1', NULL, 'active', $8),
          ($1, $3, $4, $6, 'discipline', 'khien_trach', 'Disc 2', $7::date, $7::date, 'REF-2', NULL, 'active', $8)`,
