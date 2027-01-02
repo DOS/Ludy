@@ -697,48 +697,74 @@ suite('sign.vy_ops Pack #4 obligations_and_milestones_pack RBAC, confidentiality
     );
 
     // 12. Org C confidential-only dataset (hr_contract proposed + confirmed, meeting_minutes hidden + visible).
-    const orgCHrPropEnvId = await seedEnvelope({
-      orgId: orgC,
-      userId: ownerC,
-      title: 'INV-ORGC-HR-PROP-14502',
-      status: 'completed',
-      sourceKind: 'hr_contract',
-      file: fileHrC,
-    });
+    //     Seed 501 hr_contract rows per query (proposed + confirmed pending) so any SQL filter regression
+    //     trips OBLIGATIONS_SCAN_LIMIT (500) and leaks via truncated = true even if JS filtering remains.
     await adminPool.query(
-      `INSERT INTO ${ids.schema('sign')}.envelope_obligation (
+      `WITH inserted_envs AS (
+         INSERT INTO ${ids.schema('sign')}.envelope (
+           org_id, title, status, routing_mode, source_kind, source_id, source_file_id,
+           source_storage_key, source_generation, source_sha256, inspect_status, seal_status,
+           sealed_sha256, retained_org_visible, retained_reader_ids, sent_at, completed_at, created_by
+         )
+         SELECT
+           $1, 'INV-ORGC-HR-PROP-BULK-' || g, 'completed', 'sequential', 'hr_contract', NULL, $2,
+           $3, $4, $5, 'passed', 'sealed',
+           pg_catalog.md5(g::text) || pg_catalog.md5((g + 1000)::text),
+           NULL, NULL, now() - interval '24 hours', now() - interval '2 hours', $6
+         FROM pg_catalog.generate_series(1, 501) AS g
+         RETURNING org_id, id
+       )
+       INSERT INTO ${ids.schema('sign')}.envelope_obligation (
          org_id, envelope_id, status, contract_value, currency, proposal_json, obligations_json, created_by
-       ) VALUES ($1, $2, 'proposed', 3333331, 'VND', $3::jsonb, '[]'::jsonb, $4)`,
+       )
+       SELECT
+         org_id, id, 'proposed', 3333331, 'VND', $7::jsonb, '[]'::jsonb, $6
+       FROM inserted_envs`,
       [
         orgC,
-        orgCHrPropEnvId,
+        fileHrC.id,
+        fileHrC.storageKey,
+        fileHrC.generation,
+        fileHrC.sha256,
+        ownerC,
         JSON.stringify({
           counterpartyName: 'INV-ORGC-HR-PARTY',
           contractValue: '3333331',
           currency: 'VND',
           obligations: [{ id: 'chp1', title: 'INV-ORGC-HR-M1', dueDate: dPlus3, pageNumber: 1, quoteExcerpt: 'INV-ORGC-HR-QUOTE' }],
         }),
-        ownerC,
       ],
     );
-    const orgCHrConfEnvId = await seedEnvelope({
-      orgId: orgC,
-      userId: ownerC,
-      title: 'INV-ORGC-HR-CONF-14502',
-      status: 'completed',
-      sourceKind: 'hr_contract',
-      file: fileHrC,
-    });
     await adminPool.query(
-      `INSERT INTO ${ids.schema('sign')}.envelope_obligation (
+      `WITH inserted_envs AS (
+         INSERT INTO ${ids.schema('sign')}.envelope (
+           org_id, title, status, routing_mode, source_kind, source_id, source_file_id,
+           source_storage_key, source_generation, source_sha256, inspect_status, seal_status,
+           sealed_sha256, retained_org_visible, retained_reader_ids, sent_at, completed_at, created_by
+         )
+         SELECT
+           $1, 'INV-ORGC-HR-CONF-BULK-' || g, 'completed', 'sequential', 'hr_contract', NULL, $2,
+           $3, $4, $5, 'passed', 'sealed',
+           pg_catalog.md5((g + 2000)::text) || pg_catalog.md5((g + 3000)::text),
+           NULL, NULL, now() - interval '24 hours', now() - interval '2 hours', $6
+         FROM pg_catalog.generate_series(1, 501) AS g
+         RETURNING org_id, id
+       )
+       INSERT INTO ${ids.schema('sign')}.envelope_obligation (
          org_id, envelope_id, status, counterparty_name, contract_value, currency,
          obligations_json, confirmed_by, confirmed_at, created_by
-       ) VALUES ($1, $2, 'confirmed', 'INV-ORGC-EMP', 3333332, 'VND', $3::jsonb, $4, now(), $4)`,
+       )
+       SELECT
+         org_id, id, 'confirmed', 'INV-ORGC-EMP', 3333332, 'VND', $7::jsonb, $6, now(), $6
+       FROM inserted_envs`,
       [
         orgC,
-        orgCHrConfEnvId,
-        JSON.stringify([{ id: 'chc1', title: 'INV-ORGC-CONF-M1', dueDate: dMinus4, status: 'pending' }]),
+        fileHrC.id,
+        fileHrC.storageKey,
+        fileHrC.generation,
+        fileHrC.sha256,
         ownerC,
+        JSON.stringify([{ id: 'chc1', title: 'INV-ORGC-CONF-M1', dueDate: dMinus4, status: 'pending' }]),
       ],
     );
     const orgCMinHiddenEnvId = await seedEnvelope({
@@ -812,10 +838,9 @@ suite('sign.vy_ops Pack #4 obligations_and_milestones_pack RBAC, confidentiality
       dismissedEnvId,
       orgBPropEnvId,
       orgBConfEnvId,
-      orgCHrPropEnvId,
-      orgCHrConfEnvId,
       orgCMinHiddenEnvId,
       orgCMinVisibleEnvId,
+      branchEntityA,
       companyGrantA,
       memberGrantA,
       'INV-PROPOSED-TITLE-14502',
@@ -833,8 +858,8 @@ suite('sign.vy_ops Pack #4 obligations_and_milestones_pack RBAC, confidentiality
       'INV-DISMISSED-OBL-14502',
       'INV-ORGB-PROP-OBL-14502',
       'INV-ORGB-CONF-OBL-14502',
-      'INV-ORGC-HR-PROP-14502',
-      'INV-ORGC-HR-CONF-14502',
+      'INV-ORGC-HR-PROP-BULK-',
+      'INV-ORGC-HR-CONF-BULK-',
       'INV-ORGC-MIN-HIDDEN-14502',
       'INV-ORGC-MIN-VISIBLE-14502',
       'INV-PROP-PARTY-14502',
@@ -927,6 +952,13 @@ suite('sign.vy_ops Pack #4 obligations_and_milestones_pack RBAC, confidentiality
     expect(readiness.appEnabled).toBe(true);
     expect(readiness.supportedPacks).toContain('obligations_and_milestones_pack');
 
+    const tasksBeforeReadOnly = (
+      await adminPool!.query<{ cnt: string }>(
+        `SELECT pg_catalog.count(*)::text AS cnt FROM ${ids.schema('kernel')}.task WHERE org_id = $1`,
+        [orgA],
+      )
+    ).rows[0]!.cnt;
+
     const ownerRes = await app.execute<SignVyOpsDispatchResult>(
       SIGN_VY_OPS_DISPATCH_COMMAND,
       { kind: 'obligations_and_milestones_pack', horizonDays: 30, language: 'vi', stageTasks: false },
@@ -944,6 +976,7 @@ suite('sign.vy_ops Pack #4 obligations_and_milestones_pack RBAC, confidentiality
       expect(res.autoSent).toBe(0);
       expect(res.autoSigned).toBe(0);
       expect(res.tokensMinted).toBe(0);
+      expect(res.stagedTaskIds).toEqual([]);
       expect(res.pack.kind).toBe('obligations_and_milestones_pack');
       if (res.pack.kind === 'obligations_and_milestones_pack') {
         expect(Object.keys(res.pack).sort()).toEqual([
@@ -1017,6 +1050,14 @@ suite('sign.vy_ops Pack #4 obligations_and_milestones_pack RBAC, confidentiality
       { kind: 'obligations_and_milestones_pack', horizonDays: 7, language: 'vi', stageTasks: false },
       { actor: browser(ownerA), orgId: orgA },
     );
+    expect(horizon7Res.stagedTaskIds).toEqual([]);
+    const tasksAfterReadOnly = (
+      await adminPool!.query<{ cnt: string }>(
+        `SELECT pg_catalog.count(*)::text AS cnt FROM ${ids.schema('kernel')}.task WHERE org_id = $1`,
+        [orgA],
+      )
+    ).rows[0]!.cnt;
+    expect(tasksAfterReadOnly).toBe(tasksBeforeReadOnly);
     expect(horizon7Res.pack.kind).toBe('obligations_and_milestones_pack');
     if (horizon7Res.pack.kind === 'obligations_and_milestones_pack') {
       expect(horizon7Res.pack.horizonDays).toBe(7);
@@ -1033,12 +1074,21 @@ suite('sign.vy_ops Pack #4 obligations_and_milestones_pack RBAC, confidentiality
     }
   });
 
-  it('emits zero counts, zero buckets, and empty currency totals for confidential-only org', async () => {
+  it('emits zero counts, zero buckets, empty currency totals, truncated = false (>500 confidential rows), and zero staged tasks for confidential-only org', async () => {
     const res = await app.execute<SignVyOpsDispatchResult>(
       SIGN_VY_OPS_DISPATCH_COMMAND,
-      { kind: 'obligations_and_milestones_pack', horizonDays: 30, language: 'en', stageTasks: false },
+      { kind: 'obligations_and_milestones_pack', horizonDays: 30, language: 'en', stageTasks: true },
       { actor: browser(ownerC), orgId: orgC },
     );
+    expect(res.draftTasks).toEqual([]);
+    expect(res.stagedTaskIds).toEqual([]);
+    const orgCTasks = (
+      await adminPool!.query<{ cnt: string }>(
+        `SELECT pg_catalog.count(*)::text AS cnt FROM ${ids.schema('kernel')}.task WHERE org_id = $1`,
+        [orgC],
+      )
+    ).rows[0]!.cnt;
+    expect(orgCTasks).toBe('0');
     expect(res.pack.kind).toBe('obligations_and_milestones_pack');
     if (res.pack.kind === 'obligations_and_milestones_pack') {
       expect(res.pack.counts).toEqual({
@@ -1077,6 +1127,14 @@ suite('sign.vy_ops Pack #4 obligations_and_milestones_pack RBAC, confidentiality
       { kind: 'obligations_and_milestones_pack', horizonDays: 30, language: 'en', stageTasks: false },
       { actor: browser(ownerB), orgId: orgB },
     );
+    expect(res.stagedTaskIds).toEqual([]);
+    const orgBTasks = (
+      await adminPool!.query<{ cnt: string }>(
+        `SELECT pg_catalog.count(*)::text AS cnt FROM ${ids.schema('kernel')}.task WHERE org_id = $1`,
+        [orgB],
+      )
+    ).rows[0]!.cnt;
+    expect(orgBTasks).toBe('0');
     expect(res.pack.kind).toBe('obligations_and_milestones_pack');
     if (res.pack.kind === 'obligations_and_milestones_pack') {
       expect(res.pack.counts).toEqual({
