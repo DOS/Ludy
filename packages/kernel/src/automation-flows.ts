@@ -2598,6 +2598,120 @@ async function fetchSealCertExpiringCandidateForDispatch(
   return row;
 }
 
+interface FlowScheduledSendMissedCandidateShape {
+  readonly hasData: boolean;
+  readonly status: 'active';
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly bucket: 'd7_plus' | 'h72_168' | 'h24_72' | 'failed_recent';
+  readonly totalAffectedCount: number;
+  readonly missedCount: number;
+  readonly stuckOverdueCount: number;
+  readonly missedFailedCount: number;
+  readonly failedOtherCount: number;
+  readonly oldestAgeHours: number;
+  readonly lt24hCount: number;
+  readonly h24_72Count: number;
+  readonly d3_7Count: number;
+  readonly d7PlusCount: number;
+  readonly truncated: boolean;
+  readonly needsReview: boolean;
+  readonly runKey: string;
+}
+
+function flowScheduledSendMissedBucketLabel(
+  bucket: string,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    if (bucket === 'd7_plus') return 'Missed >= 7 days';
+    if (bucket === 'h72_168') return 'Missed 3-7 days';
+    if (bucket === 'h24_72') return 'Missed 24-72 hours';
+    return 'Recent failure (< 24h)';
+  }
+  if (bucket === 'd7_plus') return 'Quá hạn >= 7 ngày';
+  if (bucket === 'h72_168') return 'Quá hạn 3-7 ngày';
+  if (bucket === 'h24_72') return 'Quá hạn 24-72 giờ';
+  return 'Thất bại gần đây (< 24 giờ)';
+}
+
+function flowScheduledSendMissedFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const period = String(triggerMap.get('scheduledSend.period') ?? '');
+  const asOfDate = String(triggerMap.get('scheduledSend.asOfDate') ?? '');
+  const bucket = String(triggerMap.get('scheduledSend.bucket') ?? 'failed_recent');
+  const bucketLabel = flowScheduledSendMissedBucketLabel(bucket, language);
+  const totalAffected = Number(triggerMap.get('scheduledSend.totalAffectedCount') ?? 0);
+  const missedCount = Number(triggerMap.get('scheduledSend.missedCount') ?? 0);
+  const stuckOverdue = Number(triggerMap.get('scheduledSend.stuckOverdueCount') ?? 0);
+  const missedFailed = Number(triggerMap.get('scheduledSend.missedFailedCount') ?? 0);
+  const failedOther = Number(triggerMap.get('scheduledSend.failedOtherCount') ?? 0);
+  const oldestAgeHours = Number(triggerMap.get('scheduledSend.oldestAgeHours') ?? 0);
+  const lt24h = Number(triggerMap.get('scheduledSend.lt24hCount') ?? 0);
+  const h24_72 = Number(triggerMap.get('scheduledSend.h24_72Count') ?? 0);
+  const d3_7 = Number(triggerMap.get('scheduledSend.d3_7Count') ?? 0);
+  const d7Plus = Number(triggerMap.get('scheduledSend.d7PlusCount') ?? 0);
+  if (language === 'en') {
+    return `eSign scheduled send review ${period} (${bucketLabel}, as of ${asOfDate}): ${totalAffected} non-confidential draft(s) need attention (${missedCount} missed: ${stuckOverdue} stuck overdue, ${missedFailed} missed event; ${failedOther} other failure; oldest ${oldestAgeHours}h). Age buckets: <24h=${lt24h}, 24-72h=${h24_72}, 3-7d=${d3_7}, >=7d=${d7Plus}. Excludes hr_contract, meeting_minutes, and retained_org_visible=false envelopes. Zero titles, emails, or IDs included. Human reviews and manually resends or reschedules; zero auto-send.`;
+  }
+  return `Rà soát lịch gửi hồ sơ eSign kỳ ${period} (${bucketLabel}, chốt ${asOfDate}): ${totalAffected} hồ sơ nháp không mật cần kiểm tra (${missedCount} bị lỡ: ${stuckOverdue} kẹt quá hạn, ${missedFailed} sự kiện bỏ lỡ; ${failedOther} lỗi khác; lâu nhất ${oldestAgeHours} giờ). Nhóm tuổi: <24h=${lt24h}, 24-72h=${h24_72}, 3-7d=${d3_7}, >=7d=${d7Plus}. Đã loại trừ hr_contract, meeting_minutes và hồ sơ retained_org_visible=false. Không nêu tiêu đề, email hay ID. Người dùng duyệt và tự gửi lại hoặc hẹn giờ lại; hệ thống không tự động gửi.`;
+}
+
+async function fetchScheduledSendMissedCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowScheduledSendMissedCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'sign') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('sign')) {
+    return 'module_disabled';
+  }
+  if (
+    flowLegalEntityId !== null ||
+    !actorCtx.wholeOrg ||
+    !actorCtx.activeMember ||
+    !actorCtx.accountActive ||
+    (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+  ) {
+    return null;
+  }
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+      ? rawPeriod
+      : null;
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const preferredBucket =
+    rawBucket === 'd7_plus' ||
+    rawBucket === 'h72_168' ||
+    rawBucket === 'h24_72' ||
+    rawBucket === 'failed_recent'
+      ? rawBucket
+      : null;
+  // Evaluate against live DB clock (pg_catalog.now()) matching evaluateFlowScheduleCandidates;
+  // never truncate live dispatch to 00:00:00Z from caller asOfDate.
+  const lookup = await ctx.query<FlowScheduledSendMissedCandidateShape | null>(
+    'sign.flow.scheduled_send_missed_eval',
+    {
+      ...(period ? { period } : {}),
+      ...(preferredBucket ? { preferredBucket } : {}),
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const row = lookup.value;
+  if (!row || !row.hasData) return null;
+  return row;
+}
+
 function flowMonthEndStatusLabel(status: string, language: 'vi' | 'en' = 'vi'): string {
   return language === 'en'
     ? (FLOW_MONTH_END_STATUS_LABELS_EN[status] ?? status)
@@ -4869,6 +4983,7 @@ async function hydrateTriggerSnapshot(
     readonly missingInvoicesCandidate?: FlowMissingInvoicesCandidateShape | null | 'module_disabled';
     readonly documentRequestOverdueCandidate?: FlowDocumentRequestOverdueCandidateShape | null | 'module_disabled';
     readonly sealCertExpiringCandidate?: FlowSealCertExpiringCandidateShape | null | 'module_disabled';
+    readonly scheduledSendMissedCandidate?: FlowScheduledSendMissedCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
   },
 ): Promise<HydratedTriggerResult> {
@@ -5299,6 +5414,50 @@ async function hydrateTriggerSnapshot(
       values['sealCert.needsReview'] = candidate.needsReview;
       values['sealCert.hasData'] = candidate.hasData;
       // Intentional runtime confidential: false so metered AI and R1 task interpolation run on strictly non-secret fields;
+      // offboarding export omission remains enforced via offboarding.ts and FLOW_TRIGGER_SPECS.
+      return { ok: true, values, recordEntityId: null, confidential: false };
+    }
+
+    case 'sign.scheduled_send.missed': {
+      if (
+        !actorCtx.wholeOrg ||
+        flowLegalEntityId !== null ||
+        (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'sign') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const candidate = flowRunContext?.scheduledSendMissedCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly aggregate counts and age buckets only (zero envelope titles, signer emails,
+      // envelope/user IDs, raw error free text, or runKey).
+      values['scheduledSend.asOfDate'] = candidate.asOfDate;
+      values['scheduledSend.period'] = candidate.period;
+      values['scheduledSend.bucket'] = candidate.bucket;
+      values['scheduledSend.bucketLabel'] = flowScheduledSendMissedBucketLabel(candidate.bucket, 'vi');
+      values['scheduledSend.totalAffectedCount'] = candidate.totalAffectedCount;
+      values['scheduledSend.missedCount'] = candidate.missedCount;
+      values['scheduledSend.stuckOverdueCount'] = candidate.stuckOverdueCount;
+      values['scheduledSend.missedFailedCount'] = candidate.missedFailedCount;
+      values['scheduledSend.failedOtherCount'] = candidate.failedOtherCount;
+      values['scheduledSend.oldestAgeHours'] = candidate.oldestAgeHours;
+      values['scheduledSend.lt24hCount'] = candidate.lt24hCount;
+      values['scheduledSend.h24_72Count'] = candidate.h24_72Count;
+      values['scheduledSend.d3_7Count'] = candidate.d3_7Count;
+      values['scheduledSend.d7PlusCount'] = candidate.d7PlusCount;
+      values['scheduledSend.truncated'] = candidate.truncated;
+      values['scheduledSend.needsReview'] = candidate.needsReview;
+      values['scheduledSend.hasData'] = candidate.hasData;
+      // Intentional runtime confidential: false so metered AI and R1 task interpolation run on strictly aggregate non-PII counts;
       // offboarding export omission remains enforced via offboarding.ts and FLOW_TRIGGER_SPECS.
       return { ok: true, values, recordEntityId: null, confidential: false };
     }
@@ -8882,6 +9041,15 @@ export const flowDispatch = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const scheduledSendMissedCandidate =
+      input.triggerEventType === 'sign.scheduled_send.missed'
+        ? await fetchScheduledSendMissedCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -8907,6 +9075,7 @@ export const flowDispatch = defineCommand({
         ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
         ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
         ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
+        ...(scheduledSendMissedCandidate !== undefined ? { scheduledSendMissedCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -9320,6 +9489,9 @@ export const flowDispatch = defineCommand({
           const isSealCertExpiringReview =
             input.triggerEventType === 'sign.seal_cert.expiring_soon' &&
             step.actionType === 'ai.summarize';
+          const isScheduledSendMissedReview =
+            input.triggerEventType === 'sign.scheduled_send.missed' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallbackBodyRaw =
             step.actionType === 'ai.draft' &&
@@ -9376,9 +9548,11 @@ export const flowDispatch = defineCommand({
                                         ? flowDocumentRequestOverdueFallbackSummary(triggerMap, fallbackLang)
                                         : isSealCertExpiringReview
                                           ? flowSealCertExpiringFallbackSummary(triggerMap, fallbackLang)
-                                          : signStuckFallback
-                                            ? truncateUtf8Bytes(signStuckFallback.body, 1500)
-                                            : 'Ludy Flow deterministic fallback';
+                                          : isScheduledSendMissedReview
+                                            ? flowScheduledSendMissedFallbackSummary(triggerMap, fallbackLang)
+                                            : signStuckFallback
+                                              ? truncateUtf8Bytes(signStuckFallback.body, 1500)
+                                              : 'Ludy Flow deterministic fallback';
           const fallbackSubject = customFallbackSubject
             ? truncateUtf8Bytes(customFallbackSubject.value, 140)
             : signStuckFallback
@@ -9401,7 +9575,8 @@ export const flowDispatch = defineCommand({
             isFctUnassessedReview ||
             isMissingInvoicesReview ||
             isDocumentRequestOverdueReview ||
-            isSealCertExpiringReview
+            isSealCertExpiringReview ||
+            isScheduledSendMissedReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
@@ -13534,6 +13709,34 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `BYO PDF seal certificate expiry review (period=${String(hydratedValues['sealCert.period'] ?? '')}, asOfDate=${String(hydratedValues['sealCert.asOfDate'] ?? '')}, mode=${String(hydratedValues['sealCert.mode'] ?? '')}, expiryStatus=${String(hydratedValues['sealCert.expiryStatus'] ?? '')}, bucket=${String(hydratedValues['sealCert.bucket'] ?? '')}): daysUntilExpiry=${String(hydratedValues['sealCert.daysUntilExpiry'] ?? 0)}, expiredCount=${String(hydratedValues['sealCert.expiredCount'] ?? 0)}, expiringSoonCount=${String(hydratedValues['sealCert.expiringSoonCount'] ?? 0)}, sevenDayCount=${String(hydratedValues['sealCert.sevenDayCount'] ?? 0)}, fourteenDayCount=${String(hydratedValues['sealCert.fourteenDayCount'] ?? 0)}, thirtyDayCount=${String(hydratedValues['sealCert.thirtyDayCount'] ?? 0)}. Zero serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, or ciphertext provided. Self-signed $0 default stays silent. Owner/admin renews manually with MFA step-up; zero auto-changes.`;
+  } else if (triggerEvent === 'sign.scheduled_send.missed') {
+    // Strict allowlist: keep only aggregate counts and age buckets
+    // (excludes runKey, envelope titles, signer emails, envelope/user IDs, and raw error free text).
+    const allowedScheduledSendKeys = new Set([
+      'scheduledSend.asOfDate',
+      'scheduledSend.period',
+      'scheduledSend.bucket',
+      'scheduledSend.bucketLabel',
+      'scheduledSend.totalAffectedCount',
+      'scheduledSend.missedCount',
+      'scheduledSend.stuckOverdueCount',
+      'scheduledSend.missedFailedCount',
+      'scheduledSend.failedOtherCount',
+      'scheduledSend.oldestAgeHours',
+      'scheduledSend.lt24hCount',
+      'scheduledSend.h24_72Count',
+      'scheduledSend.d3_7Count',
+      'scheduledSend.d7PlusCount',
+      'scheduledSend.truncated',
+      'scheduledSend.needsReview',
+      'scheduledSend.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedScheduledSendKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `eSign scheduled send missed/failed review (period=${String(hydratedValues['scheduledSend.period'] ?? '')}, asOfDate=${String(hydratedValues['scheduledSend.asOfDate'] ?? '')}, bucket=${String(hydratedValues['scheduledSend.bucket'] ?? '')}): totalAffectedCount=${String(hydratedValues['scheduledSend.totalAffectedCount'] ?? 0)}, missedCount=${String(hydratedValues['scheduledSend.missedCount'] ?? 0)}, stuckOverdueCount=${String(hydratedValues['scheduledSend.stuckOverdueCount'] ?? 0)}, missedFailedCount=${String(hydratedValues['scheduledSend.missedFailedCount'] ?? 0)}, failedOtherCount=${String(hydratedValues['scheduledSend.failedOtherCount'] ?? 0)}, oldestAgeHours=${String(hydratedValues['scheduledSend.oldestAgeHours'] ?? 0)}, lt24hCount=${String(hydratedValues['scheduledSend.lt24hCount'] ?? 0)}, h24_72Count=${String(hydratedValues['scheduledSend.h24_72Count'] ?? 0)}, d3_7Count=${String(hydratedValues['scheduledSend.d3_7Count'] ?? 0)}, d7PlusCount=${String(hydratedValues['scheduledSend.d7PlusCount'] ?? 0)}, truncated=${String(Boolean(hydratedValues['scheduledSend.truncated']))}. Excludes hr_contract, meeting_minutes, and retained_org_visible=false envelopes. Zero titles, signer emails, IDs/UUIDs, or error free text provided. Human-approved resend only; zero auto-send.`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -13991,6 +14194,15 @@ export const flowAiPreflight = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const scheduledSendMissedCandidate =
+      triggerEvent === 'sign.scheduled_send.missed'
+        ? await fetchScheduledSendMissedCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -14016,6 +14228,7 @@ export const flowAiPreflight = defineCommand({
         ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
         ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
         ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
+        ...(scheduledSendMissedCandidate !== undefined ? { scheduledSendMissedCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -14078,6 +14291,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.missing_invoices.detected' &&
       triggerEvent !== 'finance.document_request.overdue' &&
       triggerEvent !== 'sign.seal_cert.expiring_soon' &&
+      triggerEvent !== 'sign.scheduled_send.missed' &&
       typeof step.config.sourceText === 'string' &&
       step.config.sourceText.trim().length > 0
         ? resolveStepString(step.config.sourceText, aiSnapshot, taintedStepIds, 4000).value
@@ -14159,7 +14373,9 @@ export const flowAiPreflight = defineCommand({
                                     ? flowDocumentRequestOverdueFallbackSummary(snapshot.trigger, language)
                                     : triggerEvent === 'sign.seal_cert.expiring_soon'
                                       ? flowSealCertExpiringFallbackSummary(snapshot.trigger, language)
-                                      : undefined;
+                                      : triggerEvent === 'sign.scheduled_send.missed'
+                                        ? flowScheduledSendMissedFallbackSummary(snapshot.trigger, language)
+                                        : undefined;
         fallbackTainted =
           triggerEvent === 'finance.payable.overdue' ||
           triggerEvent === 'finance.advance.overdue' ||
@@ -14173,7 +14389,8 @@ export const flowAiPreflight = defineCommand({
           triggerEvent === 'finance.fct.unassessed_due' ||
           triggerEvent === 'finance.missing_invoices.detected' ||
           triggerEvent === 'finance.document_request.overdue' ||
-          triggerEvent === 'sign.seal_cert.expiring_soon'
+          triggerEvent === 'sign.seal_cert.expiring_soon' ||
+          triggerEvent === 'sign.scheduled_send.missed'
             ? Boolean(resolvedFallback?.tainted)
             : fallbackText
               ? resolvedFallback!.tainted
@@ -17166,6 +17383,109 @@ async function evaluateFlowScheduleCandidates(
         candidates.push({
           triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
           triggerEventType: 'sign.seal_cert.expiring_soon',
+          idempotencyKey,
+          rawPayload: {
+            period: row.period,
+            bucket: row.bucket,
+          },
+        });
+        break;
+      }
+
+      case 'sign.scheduled_send.missed': {
+        // Org-wide scheduled send aggregate check; fail closed for entity-scoped flows
+        // or non-whole-org / non-admin acting users.
+        if (flow.legal_entity_id !== null) {
+          break;
+        }
+        if (!ctx.installed('sign')) {
+          break;
+        }
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'sign') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          !actorCtx.wholeOrg ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+        ) {
+          break;
+        }
+        const keyPrefix = `sched:${flow.id}:schedsend:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const lookup = await ctx.query<FlowScheduledSendMissedCandidateShape | null>(
+          'sign.flow.scheduled_send_missed_eval',
+          { excludeRunKeys },
+        );
+        if (lookup.status !== 'ok') {
+          break;
+        }
+        const row = lookup.value;
+        if (!row || !row.hasData || !row.runKey) {
+          break;
+        }
+        const triggerMap = new Map<string, unknown>([
+          ['scheduledSend.asOfDate', row.asOfDate],
+          ['scheduledSend.period', row.period],
+          ['scheduledSend.bucket', row.bucket],
+          ['scheduledSend.bucketLabel', flowScheduledSendMissedBucketLabel(row.bucket, 'vi')],
+          ['scheduledSend.totalAffectedCount', row.totalAffectedCount],
+          ['scheduledSend.missedCount', row.missedCount],
+          ['scheduledSend.stuckOverdueCount', row.stuckOverdueCount],
+          ['scheduledSend.missedFailedCount', row.missedFailedCount],
+          ['scheduledSend.failedOtherCount', row.failedOtherCount],
+          ['scheduledSend.oldestAgeHours', row.oldestAgeHours],
+          ['scheduledSend.lt24hCount', row.lt24hCount],
+          ['scheduledSend.h24_72Count', row.h24_72Count],
+          ['scheduledSend.d3_7Count', row.d3_7Count],
+          ['scheduledSend.d7PlusCount', row.d7PlusCount],
+          ['scheduledSend.truncated', row.truncated],
+          ['scheduledSend.needsReview', row.needsReview],
+          ['scheduledSend.hasData', row.hasData],
+        ]);
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        if (
+          !evaluateFlowConditions(
+            flowConditions,
+            triggerMap,
+            FLOW_TRIGGER_SPECS['sign.scheduled_send.missed'].fields,
+          )
+        ) {
+          break;
+        }
+        const idempotencyKey = `${keyPrefix}${row.runKey}`;
+        if (await alreadyHasRun(idempotencyKey)) {
+          break;
+        }
+        candidates.push({
+          triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+          triggerEventType: 'sign.scheduled_send.missed',
           idempotencyKey,
           rawPayload: {
             period: row.period,

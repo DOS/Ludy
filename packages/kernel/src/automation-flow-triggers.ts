@@ -143,6 +143,29 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'sealCert.hasData': { kind: 'boolean' },
     },
   },
+  'sign.scheduled_send.missed': {
+    module: 'sign',
+    confidential: true,
+    fields: {
+      'scheduledSend.asOfDate': { kind: 'string' },
+      'scheduledSend.period': { kind: 'string' },
+      'scheduledSend.bucket': { kind: 'string' },
+      'scheduledSend.bucketLabel': { kind: 'string' },
+      'scheduledSend.totalAffectedCount': { kind: 'number' },
+      'scheduledSend.missedCount': { kind: 'number' },
+      'scheduledSend.stuckOverdueCount': { kind: 'number' },
+      'scheduledSend.missedFailedCount': { kind: 'number' },
+      'scheduledSend.failedOtherCount': { kind: 'number' },
+      'scheduledSend.oldestAgeHours': { kind: 'number' },
+      'scheduledSend.lt24hCount': { kind: 'number' },
+      'scheduledSend.h24_72Count': { kind: 'number' },
+      'scheduledSend.d3_7Count': { kind: 'number' },
+      'scheduledSend.d7PlusCount': { kind: 'number' },
+      'scheduledSend.truncated': { kind: 'boolean' },
+      'scheduledSend.needsReview': { kind: 'boolean' },
+      'scheduledSend.hasData': { kind: 'boolean' },
+    },
+  },
   'sign.obligation.renewal_due': {
     module: 'sign',
     confidential: true,
@@ -1398,6 +1421,39 @@ export function normalizeTriggerEvent(
       const rawBucket = readStr(rawPayload, 'bucket');
       const bucket =
         rawBucket === 'expired' || rawBucket === 'd7' || rawBucket === 'd14' || rawBucket === 'd30'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: null,
+        ids: {},
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'sign.scheduled_send.missed': {
+      // Strictly exclude caller-supplied counts, envelope IDs, titles, signer emails, error codes,
+      // or free text. Aggregate counts and age buckets are always hydrated authoritatively via
+      // sign.flow.scheduled_send_missed_eval.
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'd7_plus' ||
+        rawBucket === 'h72_168' ||
+        rawBucket === 'h24_72' ||
+        rawBucket === 'failed_recent'
           ? rawBucket
           : null;
       return {

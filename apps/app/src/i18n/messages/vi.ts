@@ -1415,6 +1415,7 @@ export const vi = {
       sign_obligation_renewal_due: 'Hợp đồng đến hạn gia hạn (30/14/7 ngày)',
       sign_installment_due: 'Đợt thanh toán eSign đến hạn / quá hạn (định kỳ)',
       sign_seal_cert_expiring_soon: 'Chứng thư niêm phong PDF (BYO) sắp hết hạn hoặc đã hết hạn (định kỳ)',
+      sign_scheduled_send_missed: 'Lịch gửi hồ sơ eSign bị lỡ hoặc thất bại (định kỳ)',
       finance_payment_collection_received: 'Nhận tiền về tài khoản',
       finance_voucher_recorded: 'Ghi nhận phiếu thu chi',
       finance_bank_imported: 'Nhập sao kê ngân hàng cần rà soát',
@@ -70382,6 +70383,7 @@ export const vi = {
       flow: {
         propose_draft: 'Chuẩn bị đề xuất tạo hồ sơ hợp đồng nháp eSign từ quy trình tự động',
         seal_cert_expiring_eval: 'Đánh giá trạng thái hết hạn chứng thư niêm phong PDF (BYO) cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
+        scheduled_send_missed_eval: 'Đánh giá số lượng tổng hợp lịch gửi hồ sơ eSign bị lỡ hoặc thất bại cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
       },
       folder: {
         create: 'Tạo thư mục lưu trữ hồ sơ ký',
