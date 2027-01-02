@@ -139,7 +139,8 @@ async function readInvoices(ctx: QueryContext, entity: string, b: MonthBounds): 
   }));
 }
 
-// The invoices that have a receipt naming them, a settlement in foreign currency, or a supporting file a person routed to them.
+// The invoices that have a receipt naming them, a settlement in foreign currency, goods taken out of stock for one of their lines, or a file linked to them (routed from the intake, or received
+// on a document request matched to the invoice, as the supplier scan reads it).
 async function documentsWithEvidence(ctx: QueryContext, entity: string, ids: readonly string[]): Promise<Set<string>> {
   const found = new Set<string>();
   if (ids.length === 0) return found;
@@ -154,7 +155,26 @@ async function documentsWithEvidence(ctx: QueryContext, entity: string, ids: rea
       AND i.legal_entity_id = ${entity}::uuid
       AND i.status IN ('approved', 'routed')
       AND i.target_kind = 'supporting_doc'
-      AND i.routed_entity_id = ANY(${sql.val([...ids])}::uuid[])`.execute(ctx.trx);
+      AND i.routed_entity_id = ANY(${sql.val([...ids])}::uuid[])
+    UNION
+    SELECT q.matched_document_id::text
+    FROM ludy_finance.document_request_item q
+    WHERE q.org_id = ${ctx.orgId}::uuid
+      AND q.legal_entity_id = ${entity}::uuid
+      AND q.matched_document_id = ANY(${sql.val([...ids])}::uuid[])
+      AND pg_catalog.cardinality(q.received_file_ids) > 0
+    UNION
+    SELECT m.document_id::text
+    FROM ludy_finance.stock_move m
+    WHERE m.org_id = ${ctx.orgId}::uuid
+      AND m.legal_entity_id = ${entity}::uuid
+      AND m.source_type = 'document_line'
+      AND m.quantity < 0
+      AND m.document_id = ANY(${sql.val([...ids])}::uuid[])
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_finance.stock_move r
+        WHERE r.org_id = m.org_id AND r.reverses_move_id = m.id
+      )`.execute(ctx.trx);
   for (const r of rows) found.add(r.id.toLowerCase());
   return found;
 }
@@ -185,7 +205,14 @@ export async function readVatCutTransition(
   const scanned = await readInvoices(ctx, entity, b);
   const invoices = scanned.slice(0, VAT_CUT_SCAN_LIMIT);
 
+  // The end of the reduction does not touch an invoice of the last month with no reduced line. One dated after it is checked at any rate: a sale made before the end may have been billed at 10%.
+  const notReduced = new Set(
+    [...vat.output.documents, ...vat.supplementary.documents]
+      .filter((d) => d.issueDate <= endDate && !d.rates.some((r) => r.rate === '8' || r.rate === 'other'))
+      .map((d) => d.id.toLowerCase()),
+  );
   const timing = invoices.flatMap((i) => {
+    if (notReduced.has(i.id.toLowerCase())) return [];
     const relatedDate = vatCutDateAcross(i, endDate);
     return relatedDate === null ? [] : [{ ...i, relatedDate }];
   });

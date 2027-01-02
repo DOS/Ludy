@@ -127,6 +127,19 @@ suite('VAT-cut transition screening (#14427)', () => {
       );
     });
 
+  // The stock an invoice's own line took out, for a sale with no order.
+  const shipLine = (o: Org, documentId: string, date: string) =>
+    admin(async (c) => {
+      const item = randomUUID();
+      await c.query(`INSERT INTO ludy_finance.stock_item (org_id, id, legal_entity_id, code, name, unit, stock_account) VALUES ($1, $2, $3, $4, 'Hang hoa', 'cai', '156')`, [
+        o.orgId, item, o.entity, `H-${item.slice(0, 8)}`,
+      ]);
+      await c.query(
+        `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt) VALUES ($1, $2, $3, $4, -1, 'document_line', $5, 1, 1)`,
+        [o.orgId, o.entity, item, date, documentId],
+      );
+    });
+
   // An issued e-invoice draft with a sale date of its own. The states a draft goes through are not under test, so the fixture is written with the triggers off.
   const issuedDraft = (o: Org, input: { symbol: string; number: string; date: string; saleDate: string; total: string }) =>
     admin(async (c) => {
@@ -275,6 +288,10 @@ suite('VAT-cut transition screening (#14427)', () => {
     await deliver(o, same, '2026-12-29');
     const early = await sale(o, { number: '1', date: '2026-12-30', subtotal: '1000000', rate: '8', orderId: across });
     await sale(o, { number: '2', date: '2026-12-30', subtotal: '1000000', rate: '8', orderId: same });
+    // At 10% the end of the reduction changes nothing for a December invoice.
+    const standard = randomUUID();
+    await deliver(o, standard, '2027-01-02');
+    await sale(o, { number: '3', date: '2026-12-30', subtotal: '1000000', rate: '10', orderId: standard });
     const report = await audit(o, '2026-12');
     expect(finding(report, 'vat_cut_timing_mismatch')).toMatchObject({ severity: 'medium', hardBlocker: false, count: 1 });
     expect(listed(report, 'vat_cut_timing_mismatch')).toEqual([early]);
@@ -291,6 +308,8 @@ suite('VAT-cut transition screening (#14427)', () => {
     await sale(o, { number: '4', date: '2026-12-22', subtotal: '60000000', rate: '8', orderId: order });
     await sale(o, { number: '5', date: '2026-12-22', subtotal: '10000000', rate: '8' });
     await sale(o, { number: '6', date: '2026-12-10', subtotal: '70000000', rate: '8' });
+    const shipped = await sale(o, { number: '7', date: '2026-12-23', subtotal: '80000000', rate: '8' });
+    await shipLine(o, shipped, '2026-12-23');
     expect(new Set(listed(await audit(o, '2026-12'), 'vat_cut_missing_evidence'))).toEqual(new Set([bare, paid, filed]));
 
     await receive(o, paid, '2026-12-25', '43200000');
