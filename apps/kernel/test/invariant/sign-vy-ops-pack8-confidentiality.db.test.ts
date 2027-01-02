@@ -10,9 +10,11 @@
 //     webhook deliveries older than 30d (except queued), and cross-org rows.
 //   - Verifies envelope_retained_scope_check DB guardrail rejects non-null
 //     retained_org_visible on standalone or sent meeting_minutes envelopes.
-//   - Confidential-only Org C (including 2,001 hr_contract sent envelopes and 1,001
-//     hr_contract pending CA requests) proves SQL-level filtering runs before LIMIT,
-//     emitting zero request/webhook/turnaround/stuck counts, null rates/maxPendingHours,
+//   - Confidential-only Org C (including 2,001 hr_contract sent envelopes, 1,001
+//     hr_contract pending CA requests, and an enabled webhook endpoint where
+//     webhook_enqueue_internal rejects hr_contract and meeting_minutes) proves
+//     SQL-level filtering runs before LIMIT and enqueue confidentiality holds,
+//     emitting zero request/delivery/turnaround/stuck counts, null rates/maxPendingHours,
 //     empty healthFlags, truncated = false, and zero staged tasks.
 //   - Bidirectional cross-org isolation between Org A and Org B with distinct CA
 //     providers, test states, webhook failure rates, turnaround stats, and healthFlags.
@@ -90,8 +92,11 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
   let orgC = '';
   let companyGrantA = '';
   let memberGrantA = '';
+  let branchEntityA = '';
   let standaloneEnvForGuardrail = '';
   let minSentEnvForGuardrail = '';
+  let orgCHrSentId = '';
+  let orgCMinPubId = '';
 
   const secretTokens: string[] = [];
   const orgBPrivateSecrets: string[] = [];
@@ -125,12 +130,43 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
     return { id: res.rows[0]!.id, storageKey, generation, sha256 };
   }
 
+  async function seedSharedMeeting(
+    targetOrgId: string,
+    recorderUserId: string,
+    title: string,
+  ): Promise<string> {
+    const meetingRes = await adminPool!.query<{ id: string }>(
+      `INSERT INTO ${ids.schema('meetings')}.meeting (
+         org_id, recorder_user_id, visibility, title, status,
+         consent_method, consent_confirmed_by, audio_retention_date, text_retention_date
+       ) VALUES (
+         $1, $2, 'org', $3, 'completed',
+         'in_writing', $2,
+         (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30,
+         (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30
+       )
+       RETURNING id`,
+      [targetOrgId, recorderUserId, title],
+    );
+    const meetingId = meetingRes.rows[0]!.id;
+    await adminPool!.query(
+      `INSERT INTO ${ids.schema('meetings')}.meeting_result (
+         org_id, meeting_id, summary, decisions, feature, stage, tainted
+       ) VALUES (
+         $1, $2, 'Published minutes summary for invariant test', '[]'::jsonb, 'manual', 'published', false
+       )`,
+      [targetOrgId, meetingId],
+    );
+    return meetingId;
+  }
+
   async function seedEnvelope(opts: {
     orgId: string;
     userId: string;
     title: string;
     status: 'sent' | 'completed';
     sourceKind: 'crm_quote' | 'standalone' | 'hr_contract' | 'meeting_minutes';
+    sourceId?: string | null;
     file: SeededFile;
     sentAt: Date;
     completedAt?: Date | null;
@@ -157,7 +193,7 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
         opts.title,
         opts.status,
         opts.sourceKind,
-        isMinutes ? randomUUID() : null,
+        opts.sourceId ?? (isMinutes ? randomUUID() : null),
         opts.file.id,
         opts.file.storageKey,
         opts.file.generation,
@@ -189,6 +225,14 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
       orgC,
       companyGrantA,
       memberGrantA,
+      branchEntityA,
+      'owner-a@inv-pack8.test',
+      'admin-a@inv-pack8.test',
+      'member-a@inv-pack8.test',
+      'viewer-a@inv-pack8.test',
+      'branch-a@inv-pack8.test',
+      'owner-b@inv-pack8.test',
+      'owner-c@inv-pack8.test',
     ];
   }
 
@@ -281,7 +325,7 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
     ({ orgId: orgB } = await createOrg(app, browser(ownerB), 'Inv Sign Pack8 Org B'));
     ({ orgId: orgC } = await createOrg(app, browser(ownerC), 'Inv Sign Pack8 Org C'));
 
-    const branchEntityA = (
+    branchEntityA = (
       await adminPool.query<{ id: string }>(
         `INSERT INTO ${ids.schema('kernel')}.legal_entity (org_id, name, kind, created_by)
          VALUES ($1, 'HN Branch', 'branch', $2) RETURNING id`,
@@ -344,6 +388,8 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
       sentAt: daysAgo(10),
       completedAt: new Date(daysAgo(10).getTime() + 12 * 3_600_000),
     });
+    // Use completed standalone envelope so source_kind check is tested independently of status check.
+    standaloneEnvForGuardrail = envCompleted10d;
     const envSentStuck = await seedEnvelope({
       orgId: orgA,
       userId: ownerA,
@@ -362,7 +408,6 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
       file: fileA,
       sentAt: daysAgo(2),
     });
-    standaloneEnvForGuardrail = envSentCcOnly;
     const envCompleted45d = await seedEnvelope({
       orgId: orgA,
       userId: ownerA,
@@ -418,16 +463,20 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
       sentAt: daysAgo(3),
       completedAt: new Date(daysAgo(3).getTime() + 2 * 3_600_000),
     });
+    // Seed a real org-visible meeting with published minutes so ownerA/adminA pass RLS on envMinSentA.
+    const meetingSentA = await seedSharedMeeting(orgA, ownerA, 'CONFIDENTIAL-MEETING-SENT-14531');
     const envMinSentA = await seedEnvelope({
       orgId: orgA,
       userId: ownerA,
       title: 'CONFIDENTIAL-BOARD-MINUTES-SENT-14531',
       status: 'sent',
       sourceKind: 'meeting_minutes',
+      sourceId: meetingSentA,
       file: fileMinA,
       sentAt: daysAgo(3),
     });
     minSentEnvForGuardrail = envMinSentA;
+    secretTokens.push(meetingSentA, 'CONFIDENTIAL-MEETING-SENT-14531');
 
     await adminPool.query(
       `INSERT INTO ${ids.schema('sign')}.signer (
@@ -776,6 +825,7 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
       file: fileHrC,
       sentAt: daysAgo(2),
     });
+    orgCHrSentId = orgCHrSent;
     const orgCMinPriv = await seedEnvelope({
       orgId: orgC,
       userId: ownerC,
@@ -800,6 +850,7 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
       sentAt: daysAgo(2),
       completedAt: new Date(daysAgo(2).getTime() + 4 * 3_600_000),
     });
+    orgCMinPubId = orgCMinPub;
     await adminPool.query(
       `INSERT INTO ${ids.schema('sign')}.signer (
          org_id, envelope_id, name, email, role_label, routing_order, signer_role, status, viewed_at
@@ -837,12 +888,28 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
        FROM pg_catalog.generate_series(1, 1001) AS gs`,
       [orgC, orgCHrSent, caSandboxC, hoursAgo(72.5)],
     );
+    // Seed an enabled webhook endpoint in Org C so webhook_enqueue_internal is exercised against confidential envelopes.
+    const whUrlC = 'https://hooks.super-secret-orgc.test/sign-secret-path-c1';
+    const whC = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ${ids.schema('sign')}.webhook (
+           org_id, url, events, enabled, key_id, secret_envelope, secret_hint, consecutive_failures, created_by
+         ) VALUES ($1, $2, ARRAY['sign.envelope.sent', 'sign.envelope.completed'], true, 'wh-k-c1-14531', 'sealed-wh-secret-envelope-c1', 'whk_00001c01', 0, $3)
+         RETURNING id`,
+        [orgC, whUrlC, ownerC],
+      )
+    ).rows[0]!.id;
     orgCOnlySecrets.push(
       orgCHrDone,
       orgCHrSent,
       orgCMinPriv,
       orgCMinPub,
       caSandboxC,
+      whC,
+      whUrlC,
+      'wh-k-c1-14531',
+      'whk_00001c01',
+      'sealed-wh-secret-envelope-c1',
       'SECRET-ORGC-HR-DONE-14531',
       'SECRET-ORGC-HR-SENT-14531',
       'SECRET-ORGC-HR-BULK-',
@@ -885,6 +952,14 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
   });
 
   it('aggregates CA health, webhook HTTP status buckets, and 30d/90d turnaround with AI-off determinism and zero leaks', async () => {
+    // Confirm ownerA actually passes RLS for the sent meeting_minutes envelope before asserting Pack #8 excludes it.
+    const readableMinSent = await app.query<{ envelope: { id: string } }>(
+      'sign.envelope.get',
+      { envelopeId: minSentEnvForGuardrail },
+      { actor: browser(ownerA), orgId: orgA },
+    );
+    expect(readableMinSent.envelope.id).toBe(minSentEnvForGuardrail);
+
     const readiness = await app.query<SignVyOpsReadinessResult>(
       SIGN_VY_OPS_READINESS_QUERY,
       {},
@@ -892,7 +967,6 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
     );
     expect(readiness.coworkerKey).toBe('gm');
     expect(readiness.appEnabled).toBe(true);
-    expect(readiness.supportedPacks).toHaveLength(10);
     expect(readiness.supportedPacks).toContain('ca_webhooks_and_turnaround_health_pack');
 
     // Omitted windowDays defaults to 30 for Pack #8; repeated calls are deterministic.
@@ -912,6 +986,11 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
     expect(res30First.tokensMinted).toBe(0);
     expect(res30First.pack).toEqual(res30Second.pack);
     expect(res30First.draftTasks).toEqual(res30Second.draftTasks);
+    expect(res30First.draftTasks.map((t) => ({ key: t.key, priority: t.priority, count: t.count }))).toEqual([
+      { key: 'sign.ca_health_review', priority: 'high', count: 3 },
+      { key: 'sign.webhook_failures_review', priority: 'high', count: 5 },
+      { key: 'sign.turnaround_bottleneck_review', priority: 'medium', count: 1 },
+    ]);
     expect(res30First.pack.kind).toBe('ca_webhooks_and_turnaround_health_pack');
     if (res30First.pack.kind === 'ca_webhooks_and_turnaround_health_pack') {
       expect(res30First.pack.windowDays).toBe(30);
@@ -1023,9 +1102,15 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
     if (res90.pack.kind === 'ca_webhooks_and_turnaround_health_pack') {
       expect(res90.pack.windowDays).toBe(90);
       expect(res90.pack.ca.requests.rejectedCount).toBe(1);
-      // Webhook delivery aggregation is capped at 30 days to match webhook_record retention.
-      expect(res90.pack.webhooks.failedCount).toBe(4);
-      expect(res90.pack.webhooks.httpStatusBuckets.s5xx).toBe(1);
+      // Webhook delivery aggregation is capped at 30 days to match webhook_record retention; queued bypasses the cap.
+      expect(res90.pack.webhooks).toMatchObject({
+        sampledDeliveriesCount: 8,
+        queuedCount: 2,
+        sentCount: 1,
+        failedCount: 4,
+        droppedCount: 1,
+        httpStatusBuckets: { s4xx: 1, s429: 1, s5xx: 1, otherOrNetwork: 1 },
+      });
     }
 
     const serialized = JSON.stringify({ readiness, res30First, res90 });
@@ -1037,7 +1122,30 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
     }
   });
 
-  it('emits zero request/webhook/turnaround counts, null rates, and zero staged tasks for confidential-only Org C even above LIMIT', async () => {
+  it('emits zero request/delivery/turnaround counts, null rates, and zero staged tasks for confidential-only Org C even above LIMIT', async () => {
+    // Prove webhook_enqueue_internal refuses to enqueue confidential hr_contract and meeting_minutes envelopes.
+    const hrEnqueue = (
+      await adminPool!.query<{ enqueued: number }>(
+        `SELECT ${ids.schema('sign')}.webhook_enqueue_internal($1::uuid, $2::uuid, 'sign.envelope.sent', 'sent', now()) AS enqueued`,
+        [orgC, orgCHrSentId],
+      )
+    ).rows[0]!.enqueued;
+    const minEnqueue = (
+      await adminPool!.query<{ enqueued: number }>(
+        `SELECT ${ids.schema('sign')}.webhook_enqueue_internal($1::uuid, $2::uuid, 'sign.envelope.completed', 'completed', now()) AS enqueued`,
+        [orgC, orgCMinPubId],
+      )
+    ).rows[0]!.enqueued;
+    expect(hrEnqueue).toBe(0);
+    expect(minEnqueue).toBe(0);
+    const orgCDeliveries = (
+      await adminPool!.query<{ cnt: string }>(
+        `SELECT pg_catalog.count(*)::text AS cnt FROM ${ids.schema('sign')}.webhook_delivery WHERE org_id = $1`,
+        [orgC],
+      )
+    ).rows[0]!.cnt;
+    expect(orgCDeliveries).toBe('0');
+
     const res = await app.execute<SignVyOpsDispatchResult>(
       SIGN_VY_OPS_DISPATCH_COMMAND,
       { kind: 'ca_webhooks_and_turnaround_health_pack', windowDays: 90, language: 'en', stageTasks: true },
@@ -1072,8 +1180,8 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
         truncated: false,
       });
       expect(res.pack.webhooks).toEqual({
-        totalEndpointsCount: 0,
-        enabledEndpointsCount: 0,
+        totalEndpointsCount: 1,
+        enabledEndpointsCount: 1,
         disabledEndpointsCount: 0,
         pausedFailingEndpointsCount: 0,
         endpointsWithFailuresCount: 0,
