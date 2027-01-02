@@ -31,6 +31,7 @@ import { LANDING_PAGE_SUBMIT_BODY_MAX, landingPageCsp } from '../../src/landing-
 import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
 import { WindowRateLimiter } from '../../src/public-edge.ts';
 import { RateLimiter } from '../../src/rate-limit.ts';
+import { contextToken } from './fixtures/context-token.ts';
 import {
   auditRoleFunctionExecute,
   createDbClient,
@@ -768,7 +769,31 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
     );
     expect(orgAReused.slug).toBe(reservedSlug);
 
-    // 5. Definer-only MACHINERY table refuses direct runtime role access.
+    // 5. Forged cross-org INSERT under org B's context targeting org A's org_id and reserved slug
+    //    must fail with RLS WITH CHECK (42501) rather than 23505 (no cross-tenant slug ownership oracle).
+    const forgedClient = await appPool.connect();
+    try {
+      await forgedClient.query('BEGIN');
+      await forgedClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+        orgB.orgId,
+        contextToken(orgB.owner, orgB.orgId),
+      ]);
+      await expect(
+        forgedClient.query(
+          `INSERT INTO ludy_social.landing_page (org_id, id, slug, title, headline, status, created_by)
+           VALUES ($1::uuid, $2::uuid, $3, 'Forged Org', 'Blocked by RLS', 'draft', $4::uuid)`,
+          [orgA.orgId, randomUUID(), reservedSlug, orgB.owner],
+        ),
+      ).rejects.toMatchObject({
+        code: '42501',
+        message: expect.stringMatching(/new row violates row-level security policy/i),
+      });
+    } finally {
+      await forgedClient.query('ROLLBACK').catch(() => {});
+      forgedClient.release();
+    }
+
+    // 6. Definer-only MACHINERY table refuses direct runtime role access.
     await expect(appPool.query(`SELECT * FROM ludy_social.landing_page_slug_tombstone LIMIT 1`)).rejects.toThrow(/permission denied/);
     await expect(workerPool.query(`SELECT * FROM ludy_social.landing_page_slug_tombstone LIMIT 1`)).rejects.toThrow(/permission denied/);
   });
