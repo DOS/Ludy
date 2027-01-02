@@ -288,6 +288,19 @@ export {
   compactEinvoiceNoticePendingRunKey,
   EINVOICE_NOTICE_PENDING_BUCKET_KEYS,
 } from './einvoice-notice-flow.ts';
+import {
+  misaAmisPushAttentionFlowQueries,
+} from './misa-amis-push-flow.ts';
+export type {
+  FlowMisaAmisPushAttentionCandidate,
+  FlowMisaAmisPushAttentionEntry,
+  MisaAmisPushAttentionBucketKey,
+} from './misa-amis-push-flow.ts';
+export {
+  compactMisaAmisPushAttentionRunKey,
+  MISA_AMIS_PUSH_ATTENTION_BUCKET_KEYS,
+  PUSH_STUCK_QUEUED_MINUTES,
+} from './misa-amis-push-flow.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
@@ -1120,6 +1133,7 @@ export const financeQueries: FinanceQueryList = [
   ...documentRequestOverdueFlowQueries,
   ...balanceConfirmationDisputedFlowQueries,
   ...einvoiceNoticePendingFlowQueries,
+  ...misaAmisPushAttentionFlowQueries,
   ...recurringSalesInvoiceQueries,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,
