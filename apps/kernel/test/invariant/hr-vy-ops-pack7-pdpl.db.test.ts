@@ -635,9 +635,21 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
     expect(emptyPack.signoff.total).toBe(0);
     expect(emptyPack.exceptions.retainedLockBlockerCount).toBe(0);
     expect(emptyPack.suppressedDepartmentCount).toBe(2);
-    expect(emptyPack.departments).toHaveLength(2);
-    assertDeptSuppressedNull(emptyPack.departments[0]!, 'Case 1 unpublished D1');
+    expect(emptyPack.departments).toHaveLength(3);
+    expect(emptyPack.departments[0]).toMatchObject({
+      alias: 'D1',
+      headcount: 2,
+      suppressed: false,
+      pendingCount: 0,
+      confirmedCount: 0,
+      disputedCount: 0,
+      resolvedCount: 0,
+      missingCheckoutCount: 0,
+      lateCount: 0,
+      earlyLeaveCount: 0,
+    });
     assertDeptSuppressedNull(emptyPack.departments[1]!, 'Case 1 unpublished D2');
+    assertDeptSuppressedNull(emptyPack.departments[2]!, 'Case 1 unpublished D3');
     assertNoSecrets(emptyRes, secrets, 'Case 1 unpublished month');
 
     // Stale snapshot blocker: clean attendance logs + confirmed row + missing_checkout_count = 1
