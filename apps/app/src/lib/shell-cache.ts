@@ -625,25 +625,12 @@ function subscribeVyPanelCache(listener: () => void): () => void {
   };
 }
 
-function readVyLeftSidebarOpenSnapshot(): boolean {
-  return readVyLeftSidebarOpen();
-}
-
 function readVyRightPanelOpenSnapshot(): boolean {
   return readVyRightPanelOpen();
 }
 
-function updateVyLeftSidebarOpen(next: boolean | ((prev: boolean) => boolean)): void {
-  void setVyLeftSidebarOpen(next);
-}
-
 function updateVyRightPanelOpen(next: boolean | ((prev: boolean) => boolean)): void {
   void setVyRightPanelOpen(next);
-}
-
-export function useVyLeftSidebarOpen(): readonly [boolean, (next: boolean | ((prev: boolean) => boolean)) => void] {
-  const open = useSyncExternalStore(subscribeVyPanelCache, readVyLeftSidebarOpenSnapshot, () => true);
-  return [open, updateVyLeftSidebarOpen] as const;
 }
 
 export function useVyRightPanelOpen(): readonly [boolean, (next: boolean | ((prev: boolean) => boolean)) => void] {
