@@ -40,6 +40,7 @@ import {
   buildWrapupDisplayNotes,
   computePendingWrapupLinkSyncs,
   createInitialWrapupState,
+  liftWrapupLinkBaselineOnServerMeeting,
   mergeWrapupStateWithRecording,
   normalizeWrapupUuid,
   resolveWrapupTargetLabel,
@@ -195,6 +196,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
   projectTargetsRef.current = projectTargets;
   const nextStepSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingNextStepPersistRef = useRef<PostRecordWrapupState | null>(null);
+  const reconciledMeetingKeyRef = useRef<string | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const onWrapupStateChangeRef = useRef(onWrapupStateChange);
@@ -290,6 +292,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
   useEffect(() => {
     if (!visible || !recording || !wrapupScope || role === 'viewer') return;
     cancelPendingNextStepSave();
+    reconciledMeetingKeyRef.current = null;
     const hydrateSeq = ++hydrateSeqRef.current;
     const startEpoch = wrapupCache.epoch();
     const targetScopeKey = scopeKey;
@@ -327,10 +330,19 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         setNextStepInput(merged.nextStepText);
         hydratedRef.current = true;
         setHydrated(true);
-        // Snapshot the initial captured notes to offline cache if no record existed yet
-        // (or if an older record lacked the note snapshot) so background uploader flushing
-        // of recording.pendingNotes can never erase notes on subsequent reopens.
-        if (!persisted || (persisted.capturedNotes.length === 0 && merged.capturedNotes.length > 0)) {
+        // Snapshot the initial captured notes and any newly lifted serverMeetingId/link baseline
+        // to offline cache so background uploader flushing or later reopens stay consistent.
+        const baselineChanged =
+          persisted !== null &&
+          (persisted.serverMeetingId !== merged.serverMeetingId ||
+            persisted.initialPartyId !== merged.initialPartyId ||
+            persisted.initialProjectId !== merged.initialProjectId ||
+            persisted.linksReconciled !== merged.linksReconciled);
+        if (
+          !persisted ||
+          (persisted.capturedNotes.length === 0 && merged.capturedNotes.length > 0) ||
+          baselineChanged
+        ) {
           void wrapupCache
             .saveRecord(wrapupScope, merged, {
               expectedEpoch: startEpoch,
@@ -371,14 +383,184 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     cancelPendingNextStepSave,
   ]);
 
-  // Keep serverMeetingId live if the background queue uploader creates the server meeting while sheet is open.
+  const persistWrapup = useCallback(
+    async (next: PostRecordWrapupState): Promise<boolean> => {
+      if (!wrapupScope || role === 'viewer') return false;
+      if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) return false;
+      const expectedEpoch = wrapupCache.epoch();
+      const saved = await wrapupCache.saveRecord(wrapupScope, next, {
+        expectedEpoch,
+        isSessionStillActive: () =>
+          isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }),
+      });
+      if (saved && mountedRef.current && scopeKeyRef.current === scopeKey) {
+        onWrapupStateChangeRef.current?.(saved.recordingId, saved);
+        return true;
+      }
+      return false;
+    },
+    [wrapupScope, role, serverUrl, orgSlug, userId, wrapupCache, scopeKey],
+  );
+
+  const recordingServerMeetingId = recording?.serverMeetingId ?? null;
+  const recordingPartyId = recording?.partyId ?? null;
+  const recordingProjectId = recording?.projectId ?? null;
+
+  // Keep serverMeetingId and uploader-created link baseline live if the background queue
+  // uploader creates (or replaces) the server meeting while the sheet is open (#13131).
   useEffect(() => {
-    const liveServerId = normalizeWrapupUuid(recording?.serverMeetingId);
+    if (!visible || !hydrated || !hydratedRef.current) return;
+    const liveServerId = normalizeWrapupUuid(recordingServerMeetingId);
     if (!liveServerId) return;
-    setWrapupState((prev) =>
-      prev.serverMeetingId === liveServerId ? prev : { ...prev, serverMeetingId: liveServerId },
-    );
-  }, [recording?.serverMeetingId]);
+    const current = wrapupStateRef.current;
+    if (normalizeWrapupUuid(current.serverMeetingId) !== liveServerId) {
+      reconciledMeetingKeyRef.current = null;
+    }
+    const next = liftWrapupLinkBaselineOnServerMeeting(current, {
+      serverMeetingId: recordingServerMeetingId,
+      partyId: recordingPartyId,
+      projectId: recordingProjectId,
+    });
+    if (next === current) return;
+    const stamped: PostRecordWrapupState = {
+      ...next,
+      updatedAtMs: Date.now(),
+    };
+    wrapupStateRef.current = stamped;
+    setWrapupState(stamped);
+    void persistWrapup(stamped);
+  }, [
+    visible,
+    hydrated,
+    recordingServerMeetingId,
+    recordingPartyId,
+    recordingProjectId,
+    persistWrapup,
+  ]);
+
+  const effectiveServerMeetingId =
+    normalizeWrapupUuid(recordingServerMeetingId) ?? wrapupState.serverMeetingId;
+
+  // Reconcile actual server links once when serverMeetingId becomes available and online so
+  // targets attached by the background uploader (including mid-upload clears or fallback drops)
+  // are accurately reflected in the sync baseline (#13131).
+  useEffect(() => {
+    if (
+      !visible ||
+      !hydrated ||
+      !hydratedRef.current ||
+      isReadOnly ||
+      role === 'viewer' ||
+      !effectiveServerMeetingId ||
+      Boolean(onSyncLink) ||
+      wrapupState.linksReconciled ||
+      !wrapupScope
+    ) {
+      return;
+    }
+    const attemptKey = `${scopeKey}\0${effectiveServerMeetingId}`;
+    if (reconciledMeetingKeyRef.current === attemptKey) {
+      return;
+    }
+    if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) {
+      return;
+    }
+    const listFn = clientFor(serverUrl)?.meetings?.links?.list;
+    if (typeof listFn !== 'function') {
+      return;
+    }
+
+    reconciledMeetingKeyRef.current = attemptKey;
+    const startEpoch = wrapupCache.epoch();
+    const activeScopeKey = scopeKeyRef.current;
+    const seqBefore = actionSeqRef.current;
+
+    void listFn({ meetingId: effectiveServerMeetingId })
+      .then((listed) => {
+        if (
+          !mountedRef.current ||
+          !hydratedRef.current ||
+          role === 'viewer' ||
+          scopeKeyRef.current !== activeScopeKey ||
+          reconciledMeetingKeyRef.current !== attemptKey ||
+          actionSeqRef.current !== seqBefore ||
+          busyRef.current ||
+          wrapupCache.epoch() !== startEpoch ||
+          !isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }) ||
+          normalizeWrapupUuid(wrapupStateRef.current.serverMeetingId) !==
+            effectiveServerMeetingId ||
+          wrapupStateRef.current.linksReconciled
+        ) {
+          return;
+        }
+        const rows = Array.isArray(listed) ? listed : [];
+        const partyIds: string[] = [];
+        const projectIds: string[] = [];
+        for (const row of rows) {
+          if (!row || typeof row !== 'object') continue;
+          const kind = (row as { kind?: unknown }).kind;
+          const targetId = normalizeWrapupUuid((row as { targetId?: unknown }).targetId);
+          if (!targetId) continue;
+          if (kind === 'party') partyIds.push(targetId);
+          else if (kind === 'project') projectIds.push(targetId);
+        }
+        const current = wrapupStateRef.current;
+        const resolvedPartyId =
+          current.partyId && partyIds.includes(current.partyId)
+            ? current.partyId
+            : (partyIds[0] ?? null);
+        const resolvedProjectId =
+          current.projectId && projectIds.includes(current.projectId)
+            ? current.projectId
+            : (projectIds[0] ?? null);
+        const reconciled: PostRecordWrapupState = {
+          ...current,
+          serverMeetingId: effectiveServerMeetingId,
+          initialPartyId: resolvedPartyId,
+          initialProjectId: resolvedProjectId,
+          syncedPartyId: resolvedPartyId,
+          syncedProjectId: resolvedProjectId,
+          linksReconciled: true,
+          updatedAtMs: Date.now(),
+        };
+        wrapupStateRef.current = reconciled;
+        setWrapupState(reconciled);
+        void persistWrapup(reconciled);
+      })
+      .catch((err) => {
+        if (
+          !mountedRef.current ||
+          !hydratedRef.current ||
+          role === 'viewer' ||
+          scopeKeyRef.current !== activeScopeKey ||
+          reconciledMeetingKeyRef.current !== attemptKey ||
+          wrapupCache.epoch() !== startEpoch ||
+          !isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }) ||
+          normalizeWrapupUuid(wrapupStateRef.current.serverMeetingId) !== effectiveServerMeetingId
+        ) {
+          return;
+        }
+        if (isAuthBlockingError(err) || isStepUpRequired(err) || isMfaRequired(err)) {
+          void session.reportKernelError(err);
+          onCloseRef.current();
+        }
+      });
+  }, [
+    visible,
+    hydrated,
+    isReadOnly,
+    role,
+    effectiveServerMeetingId,
+    onSyncLink,
+    wrapupState.linksReconciled,
+    wrapupScope,
+    scopeKey,
+    wrapupCache,
+    serverUrl,
+    orgSlug,
+    userId,
+    persistWrapup,
+  ]);
 
   const capturedNotes = useMemo(
     () => buildWrapupDisplayNotes(wrapupState.capturedNotes, locale),
@@ -420,9 +602,6 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     ],
   );
 
-  const effectiveServerMeetingId =
-    normalizeWrapupUuid(recording?.serverMeetingId) ?? wrapupState.serverMeetingId;
-
   const pendingSyncs = useMemo(
     () =>
       computePendingWrapupLinkSyncs({
@@ -456,25 +635,6 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
       wrapupCache.epoch() === startEpoch &&
       isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }),
     [role, wrapupCache, serverUrl, orgSlug, userId],
-  );
-
-  const persistWrapup = useCallback(
-    async (next: PostRecordWrapupState): Promise<boolean> => {
-      if (!wrapupScope || role === 'viewer') return false;
-      if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) return false;
-      const expectedEpoch = wrapupCache.epoch();
-      const saved = await wrapupCache.saveRecord(wrapupScope, next, {
-        expectedEpoch,
-        isSessionStillActive: () =>
-          isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }),
-      });
-      if (saved && mountedRef.current && scopeKeyRef.current === scopeKey) {
-        onWrapupStateChange?.(saved.recordingId, saved);
-        return true;
-      }
-      return false;
-    },
-    [wrapupScope, role, serverUrl, orgSlug, userId, wrapupCache, scopeKey, onWrapupStateChange],
   );
 
   const updateQueuedRecordingLinks = useCallback(

@@ -962,6 +962,206 @@ describe('PostRecordWrapupSheet UI workflows (#13105)', () => {
     driver.unmount();
   });
 
+  it('reconciles uploader-attached links when serverMeetingId appears after offline selection (online via meetings.links.list and fallback via lifted baseline) (#13131)', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const wrapupCache = createPostRecordWrapupCache(kv);
+    const initialRecording = makeQueuedRecording({
+      id: 'rec-offline-upload-race',
+      status: 'queued',
+      serverMeetingId: null,
+      partyId: null,
+      projectId: null,
+    });
+
+    let serverLinks: Array<{ id: string; kind: string; targetId: string }> = [
+      { id: 'uploaded-party-a', kind: 'party', targetId: PARTY_1 },
+      { id: 'uploaded-project-a', kind: 'project', targetId: PROJECT_1 },
+    ];
+    runtimeHarness.linksList.mockImplementation(async () => [...serverLinks]);
+    runtimeHarness.linksRemove.mockImplementation(async (payload: unknown) => {
+      const p = payload as { linkId: string };
+      serverLinks = serverLinks.filter((l) => l.id !== p.linkId);
+      return { removed: true };
+    });
+    runtimeHarness.linksAdd.mockImplementation(async (payload: unknown) => {
+      const p = payload as { kind: string; targetId: string };
+      if (p.kind === 'project' && serverLinks.some((l) => l.kind === 'project')) {
+        throw Object.assign(new Error('MEETING_HAS_PROJECT'), { code: 'MEETING_HAS_PROJECT' });
+      }
+      const added = { id: `added-${p.kind}-${p.targetId}`, kind: p.kind, targetId: p.targetId };
+      serverLinks.push(added);
+      return added;
+    });
+
+    const baseProps: SheetProps = {
+      visible: true,
+      recording: initialRecording,
+      serverUrl: SERVER,
+      orgId: ORG_ID,
+      orgSlug: ORG_SLUG,
+      userId: USER_A,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+      partyTargets: [
+        { id: PARTY_1, name: 'Công ty Minh Phát' },
+        { id: PARTY_2, name: 'Công ty Ánh Dương' },
+      ],
+      projectTargets: [
+        { id: PROJECT_1, name: 'Dự án ERP Pha 1' },
+        { id: PROJECT_2, name: 'Dự án Kho Vận' },
+      ],
+      sharePort: {
+        shareText: vi.fn(async () => 'shared' as const),
+        copyText: vi.fn(async () => true),
+      },
+      wrapupCache,
+      onClose: vi.fn(),
+    };
+
+    const driver = createDriver(PostRecordWrapupSheet, baseProps);
+    let tree = await driver.settle();
+
+    // User picks Customer A and Project A while offline.
+    const party1Chip = walkElements(
+      tree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Công ty Minh Phát',
+    )[0];
+    (party1Chip!.props['onPress'] as () => void)();
+    tree = await driver.settle();
+
+    const project1Chip = walkElements(
+      tree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Dự án ERP Pha 1',
+    )[0];
+    (project1Chip!.props['onPress'] as () => void)();
+    tree = await driver.settle();
+
+    // Background uploader finishes and attaches PARTY_1 & PROJECT_1 on SERVER_MEETING_1.
+    driver.setProps({
+      ...baseProps,
+      recording: {
+        ...initialRecording,
+        status: 'uploaded',
+        serverMeetingId: SERVER_MEETING_1,
+        partyId: PARTY_1,
+        projectId: PROJECT_1,
+      },
+    });
+    tree = await driver.settle();
+    expect(runtimeHarness.linksList).toHaveBeenCalledWith({ meetingId: SERVER_MEETING_1 });
+
+    // Server already matches PARTY_1 and PROJECT_1, so no redundant sync button is shown.
+    expect(findByTestId(tree, 'wrapup-sync-links-button')).toBeUndefined();
+
+    // User clears Customer A -> None and switches Project A -> B.
+    const partyNoneChip = walkElements(
+      tree,
+      (el) =>
+        el.type === stubComponents.ChoiceChip &&
+        el.props['accessibilityLabel'] === 'Khách hàng: Chưa chọn',
+    )[0];
+    (partyNoneChip!.props['onPress'] as () => void)();
+    tree = await driver.settle();
+
+    const project2Chip = walkElements(
+      tree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Dự án Kho Vận',
+    )[0];
+    (project2Chip!.props['onPress'] as () => void)();
+    tree = await driver.settle();
+
+    // Sync button appears and cleanly removes PARTY_1 + replaces PROJECT_1 with PROJECT_2.
+    const syncBtn = findByTestId(tree, 'wrapup-sync-links-button');
+    expect(syncBtn).toBeDefined();
+    await (syncBtn!.props['onPress'] as () => Promise<void>)();
+    tree = await driver.settle();
+
+    expect(runtimeHarness.linksRemove).toHaveBeenCalledWith({
+      meetingId: SERVER_MEETING_1,
+      linkId: 'uploaded-party-a',
+    });
+    expect(runtimeHarness.linksRemove).toHaveBeenCalledWith({
+      meetingId: SERVER_MEETING_1,
+      linkId: 'uploaded-project-a',
+    });
+    expect(runtimeHarness.linksAdd).toHaveBeenCalledTimes(1);
+    expect(runtimeHarness.linksAdd).toHaveBeenCalledWith({
+      meetingId: SERVER_MEETING_1,
+      kind: 'project',
+      targetId: PROJECT_2,
+    });
+    expect(serverLinks.map((l) => `${l.kind}:${l.targetId}`)).toEqual([`project:${PROJECT_2}`]);
+    expect(findByTestId(tree, 'wrapup-sync-links-button')).toBeUndefined();
+    driver.unmount();
+
+    // Fallback test when meetings.links.list fails: lifted baseline still emits remove/replace.
+    runtimeHarness.linksList.mockClear();
+    runtimeHarness.linksRemove.mockClear();
+    runtimeHarness.linksList.mockRejectedValueOnce(new Error('NETWORK_DOWN'));
+    runtimeHarness.linksList.mockImplementation(async () => [
+      { id: 'fallback-party-a', kind: 'party', targetId: PARTY_1 },
+    ]);
+    const fallbackRec = makeQueuedRecording({
+      id: 'rec-offline-upload-fallback',
+      status: 'queued',
+      serverMeetingId: null,
+      partyId: null,
+      projectId: null,
+    });
+    const fallbackDriver = createDriver(PostRecordWrapupSheet, {
+      ...baseProps,
+      recording: fallbackRec,
+    });
+    let fbTree = await fallbackDriver.settle();
+
+    const fbParty1 = walkElements(
+      fbTree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Công ty Minh Phát',
+    )[0];
+    (fbParty1!.props['onPress'] as () => void)();
+    fbTree = await fallbackDriver.settle();
+
+    fallbackDriver.setProps({
+      ...baseProps,
+      recording: {
+        ...fallbackRec,
+        status: 'uploaded',
+        serverMeetingId: SERVER_MEETING_1,
+        partyId: PARTY_1,
+        projectId: null,
+      },
+    });
+    fbTree = await fallbackDriver.settle();
+    expect(runtimeHarness.linksList).toHaveBeenCalledTimes(1);
+    const fbAfterFail = await wrapupCache.loadRecord(
+      { serverUrl: SERVER, orgSlug: ORG_SLUG, userId: USER_A },
+      'rec-offline-upload-fallback',
+    );
+    expect(fbAfterFail?.linksReconciled).toBe(false);
+    expect(fbAfterFail?.initialPartyId).toBe(PARTY_1);
+
+    const fbPartyNone = walkElements(
+      fbTree,
+      (el) =>
+        el.type === stubComponents.ChoiceChip &&
+        el.props['accessibilityLabel'] === 'Khách hàng: Chưa chọn',
+    )[0];
+    (fbPartyNone!.props['onPress'] as () => void)();
+    fbTree = await fallbackDriver.settle();
+
+    const fbSyncBtn = findByTestId(fbTree, 'wrapup-sync-links-button');
+    expect(fbSyncBtn).toBeDefined();
+    await (fbSyncBtn!.props['onPress'] as () => Promise<void>)();
+    fbTree = await fallbackDriver.settle();
+    expect(runtimeHarness.linksRemove).toHaveBeenCalledWith({
+      meetingId: SERVER_MEETING_1,
+      linkId: 'fallback-party-a',
+    });
+    expect(findByTestId(fbTree, 'wrapup-sync-links-button')).toBeUndefined();
+    fallbackDriver.unmount();
+  });
+
   it('keeps snapshotted notes, stable exclusions, and offline display names when uploader shrinks/clears pendingNotes while open and after remount', async () => {
     const { kv } = makeMemoryKeyValue();
     const wrapupCache = createPostRecordWrapupCache(kv);

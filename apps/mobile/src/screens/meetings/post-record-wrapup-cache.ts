@@ -574,35 +574,42 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
     return done ? 'completed' : 'failed';
   }
 
+  type ReadRecordsResult =
+    | { status: 'ok'; records: Record<string, PostRecordWrapupState> }
+    | { status: 'other_scope' }
+    | { status: 'corrupt' }
+    | { status: 'read_error' };
+
   async function readRecordsForScopeUnlocked(
     meta: StoredMeta,
     canonical: PostRecordWrapupScope,
-  ): Promise<Record<string, PostRecordWrapupState> | null> {
+  ): Promise<ReadRecordsResult> {
     const metaScope = canonicalizeScope({
       serverUrl: meta.serverUrl,
       orgSlug: meta.orgSlug,
       userId: meta.userId,
     });
     if (!metaScope || !scopesMatch(metaScope, canonical)) {
-      return null;
+      return { status: 'other_scope' };
     }
     const parts: string[] = [];
     try {
       for (let i = 0; i < meta.chunks; i += 1) {
         const part = await kv.get(chunkKey(meta.gen, i));
         if (part === null || utf8ByteLength(part) > POST_RECORD_WRAPUP_CHUNK_MAX_BYTES) {
-          return null;
+          return { status: 'corrupt' };
         }
         parts.push(part);
       }
     } catch {
-      return null;
+      return { status: 'read_error' };
     }
     try {
       const parsed: unknown = JSON.parse(parts.join(''));
-      return validateAndSanitizePayload(parsed, canonical);
+      const records = validateAndSanitizePayload(parsed, canonical);
+      return records ? { status: 'ok', records } : { status: 'corrupt' };
     } catch {
-      return null;
+      return { status: 'corrupt' };
     }
   }
 
@@ -720,8 +727,8 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
           await flushCleanup(cleanupRes.value, meta?.gen);
         }
         if (!meta) return {};
-        const records = await readRecordsForScopeUnlocked(meta, canonical);
-        return records ?? {};
+        const readRes = await readRecordsForScopeUnlocked(meta, canonical);
+        return readRes.status === 'ok' ? readRes.records : {};
       });
     },
 
@@ -746,9 +753,9 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
           await flushCleanup(cleanupRes.value, meta?.gen);
         }
         if (!meta) return null;
-        const records = await readRecordsForScopeUnlocked(meta, canonical);
-        if (!records) return null;
-        return (ownProp(records, cleanId) as PostRecordWrapupState | undefined) ?? null;
+        const readRes = await readRecordsForScopeUnlocked(meta, canonical);
+        if (readRes.status !== 'ok') return null;
+        return (ownProp(readRes.records, cleanId) as PostRecordWrapupState | undefined) ?? null;
       });
     },
 
@@ -771,10 +778,14 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
 
         const metaRes = await readMetaResult();
         if (!metaRes.ok) return null;
-        const existing = metaRes.value
+        const readRes = metaRes.value
           ? await readRecordsForScopeUnlocked(metaRes.value, canonical)
-          : null;
-        const nextRecords: Record<string, PostRecordWrapupState> = existing ? { ...existing } : {};
+          : ({ status: 'empty' } as const);
+        // Fail closed on transient SecureStore chunk read errors so sibling offline wrap-up
+        // records in the same scope are never overwritten (#13131).
+        if (readRes.status === 'read_error') return null;
+        const nextRecords: Record<string, PostRecordWrapupState> =
+          readRes.status === 'ok' ? { ...readRes.records } : {};
         nextRecords[cleanRecord.recordingId] = cleanRecord;
 
         const written = await writeRecordsUnlocked(
@@ -807,10 +818,12 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
 
         const metaRes = await readMetaResult();
         if (!metaRes.ok || !metaRes.value) return false;
-        const existing = await readRecordsForScopeUnlocked(metaRes.value, canonical);
-        if (!existing || !Object.hasOwn(existing, cleanId)) return false;
+        const existingRes = await readRecordsForScopeUnlocked(metaRes.value, canonical);
+        if (existingRes.status !== 'ok' || !Object.hasOwn(existingRes.records, cleanId)) {
+          return false;
+        }
 
-        const nextRecords = { ...existing };
+        const nextRecords = { ...existingRes.records };
         delete nextRecords[cleanId];
         const written = await writeRecordsUnlocked(canonical, nextRecords, Date.now(), options);
         return written !== null;
