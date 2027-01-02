@@ -204,6 +204,9 @@ const MACHINERY = new Set([
   // reached only by definers with RLS enabled and zero login role grants. Lands before its table (PENDING_TABLES).
   'ludy_social.api_key',
   'ludy_social.chat_alert_target',
+  // #12258 (Step 0): definer-only tombstone/reservation table preserving once-published landing page slugs across deletion and rename:
+  // reached only by trigger/definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_social.landing_page_slug_tombstone',
   // #9894 (Step 0): definer-only CredentialBroker-sealed HMAC signing secret envelope per BYO social listening webhook source: reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
   'ludy_social.listening_source_secret',
 ]);
@@ -406,6 +409,8 @@ const PENDING_TABLES = new Set<string>([
   // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr and ludy_social.campaign_qr_scan_daily graduated to active RLS checks.
   // #12848 (Wave I4, graduated from Step 0 #12854): ludy_social.marketing_campaign and ludy_social.marketing_campaign_item graduated to active RLS checks.
   // #13453 (Social external REST API v1, graduated from Step 0 #13462): ludy_social.api_key graduated to active MACHINERY RLS checks.
+  // #12258 (Step 0): definer-only tombstone/reservation table preserving once-published landing page slugs across deletion and rename. Lands before its migration.
+  'ludy_social.landing_page_slug_tombstone',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -15587,6 +15592,16 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #12258 (Step 0): definer-only tombstone/reservation table preserving once-published landing page slugs across deletion and rename; zero login role grants; lands in PENDING_TABLES before its migration.
+  'ludy_social.landing_page_slug_tombstone': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        slug: `rls-lp-slug-${tag()}`,
+      },
+    }),
   },
   'ludy_social.landing_page_submission': {
     make: (o) => {
