@@ -1250,7 +1250,7 @@ export function buildDryRunExplorerDecision(
 const HTTP_REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const MAX_NAVIGATION_REDIRECT_HOPS = 5;
 const MAX_PENDING_REDIRECT_RESPONSES = 16;
-const PENDING_REDIRECT_RESPONSE_TTL_MS = 30_000;
+const PENDING_REDIRECT_RESPONSE_TTL_MS = 5_000;
 const REDIRECT_DROPPED_BODY_HEADERS = new Set([
   'content-encoding',
   'content-language',
@@ -1601,21 +1601,29 @@ export async function createPlaywrightExplorerDriver(options: {
             // in-scope redirect stub (which always triggers a GET navigation) so the browser
             // commits the destination URL without a second network fetch or TOCTOU window.
             const initialMethod = (req.method?.() ?? 'GET').toUpperCase();
-            if (initialMethod === 'GET') {
-              const pendingKey = buildPendingRedirectCacheKey(isMainFrame, initialCheck.resolvedUrl);
-              const cachedEntry = pendingRedirectResponses.get(pendingKey);
-              if (cachedEntry) {
-                pendingRedirectResponses.delete(pendingKey);
-                if (Date.now() - cachedEntry.createdAt < PENDING_REDIRECT_RESPONSE_TTL_MS) {
-                  try {
-                    await route.fulfill({ response: cachedEntry.response }).catch(() => {});
-                  } finally {
-                    await cachedEntry.response.dispose?.().catch(() => {});
-                  }
-                  return;
+            const pendingKey = buildPendingRedirectCacheKey(isMainFrame, initialCheck.resolvedUrl);
+            const cachedEntry = initialMethod === 'GET' ? pendingRedirectResponses.get(pendingKey) : undefined;
+            if (cachedEntry) {
+              pendingRedirectResponses.delete(pendingKey);
+              if (Date.now() - cachedEntry.createdAt < PENDING_REDIRECT_RESPONSE_TTL_MS) {
+                try {
+                  await route.fulfill({ response: cachedEntry.response }).catch(() => {});
+                } finally {
+                  await cachedEntry.response.dispose?.().catch(() => {});
                 }
-                await cachedEntry.response.dispose?.().catch(() => {});
+                return;
               }
+              await cachedEntry.response.dispose?.().catch(() => {});
+            } else if (isMainFrame) {
+              // Any new main-frame navigation supersedes earlier unconsumed main-frame stubs.
+              const superseded: PlaywrightApiResponseLike[] = [];
+              for (const [key, entry] of pendingRedirectResponses.entries()) {
+                if (key.startsWith('main:')) {
+                  pendingRedirectResponses.delete(key);
+                  superseded.push(entry.response);
+                }
+              }
+              await Promise.all(superseded.map((res) => res.dispose?.().catch(() => {})));
             }
 
             // Inspect HTTP 3xx redirect chains hop-by-hop before fulfilling so out-of-scope

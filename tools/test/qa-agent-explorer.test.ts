@@ -1482,7 +1482,7 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     });
     expect(post307Res.abortedWith).toBeUndefined();
     expect(post307Hop0.isDisposed()).toBe(true);
-    // Intentionally leave post307Final unconsumed to verify redirectPwDriver.close() disposes pending cache entries
+    expect(post307Final.isDisposed()).toBe(false);
 
     const head303Hop0 = makeMockApiResponse({
       status: 303,
@@ -1507,6 +1507,8 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     expect(head303Res.fulfilledWith).toBe(head303Final.response);
     expect(head303Hop0.isDisposed()).toBe(true);
     expect(head303Final.isDisposed()).toBe(true);
+    // The superseding main-frame navigation immediately evicted and disposed the unconsumed post307Final entry
+    expect(post307Final.isDisposed()).toBe(true);
 
     // Case 6: Subframe same-origin URL returning 302 to external origin or /login is aborted BEFORE loading target
     for (const badSubLoc of ['https://evil.example/iframe', '/login']) {
@@ -1595,10 +1597,25 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     expect(subresourceRes.abortedWith).toBeUndefined();
     expect(subresourceRes.fetchCalls).toHaveLength(0);
 
-    // Closing driver disposes any unconsumed cached redirect responses (e.g. post307Final)
-    expect(post307Final.isDisposed()).toBe(false);
+    // Closing driver disposes any unconsumed cached redirect responses
+    const unconsumedHop0 = makeMockApiResponse({
+      status: 302,
+      url: `${BASE_URL}/${ORG_SLUG}/old`,
+      headers: { location: `/${ORG_SLUG}/new` },
+    });
+    const unconsumedFinal = makeMockApiResponse({
+      status: 200,
+      url: `${BASE_URL}/${ORG_SLUG}/new`,
+      headers: { 'content-type': 'text/html' },
+    });
+    await invokeNavRoute({
+      url: `${BASE_URL}/${ORG_SLUG}/old`,
+      onFetch: (fetchOpts) => (!fetchOpts?.url ? unconsumedHop0.response : unconsumedFinal.response),
+    });
+    expect(unconsumedHop0.isDisposed()).toBe(true);
+    expect(unconsumedFinal.isDisposed()).toBe(false);
     await redirectPwDriver.close();
-    expect(post307Final.isDisposed()).toBe(true);
+    expect(unconsumedFinal.isDisposed()).toBe(true);
 
     // Case 9: Body-stripped POST->GET redirect without context.request.fetch fails closed instead of leaking POST body via route.fetch
     let noReqRouteHandler: ((r: PlaywrightRouteLike) => Promise<void> | void) | undefined;
