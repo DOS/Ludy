@@ -5,7 +5,7 @@
 // Uy's operational signal-health digest (non-conversational), and the delivery log with VN PDPL
 // consent-gating indicators.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   ADS_CONVERSION_EVENT_STATUSES,
@@ -92,6 +92,9 @@ function statusBadgeVariant(
   return 'secondary';
 }
 
+const QUEUED_POLL_MS = 3_000;
+const QUEUED_DUE_WINDOW_MS = 60_000;
+
 const refreshConversions = () =>
   Promise.all([
     queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsDestinations.key() }),
@@ -123,15 +126,58 @@ export function AdsConversionsPanel({
   const health = useQuery(
     orpc.ads.conversionsHealth.queryOptions({ input: { days } }),
   );
-  const events = useQuery(
-    orpc.ads.conversionsEvents.queryOptions({
+  const destEnabledRef = useRef<Map<string, boolean>>(new Map());
+  useEffect(() => {
+    destEnabledRef.current = new Map((destinations.data ?? []).map((d) => [d.id, d.enabled]));
+  }, [destinations.data]);
+
+  const isDueQueuedEvent = (ev: {
+    status: string;
+    sourceType: string;
+    destinationId: string;
+    nextAttemptAt: string | null;
+  }): boolean => {
+    if (ev.status !== 'queued') return false;
+    if (ev.sourceType !== 'test_event' && destEnabledRef.current.get(ev.destinationId) === false) {
+      return false;
+    }
+    if (ev.nextAttemptAt === null) return true;
+    const dueMs = Date.parse(ev.nextAttemptAt);
+    return Number.isFinite(dueMs) && dueMs <= Date.now() + QUEUED_DUE_WINDOW_MS;
+  };
+
+  const events = useQuery({
+    ...orpc.ads.conversionsEvents.queryOptions({
       input: {
         ...(destinationFilter !== 'all' ? { destinationId: destinationFilter } : {}),
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
         limit: 30,
       },
     }),
-  );
+    refetchInterval: (query) =>
+      query.state.data?.some(isDueQueuedEvent) ? QUEUED_POLL_MS : false,
+  });
+  const filterKey = `${destinationFilter}:${statusFilter}`;
+  const hasQueuedEvent = (events.data ?? []).some((ev) => ev.status === 'queued');
+  const prevQueuedState = useRef<{ filterKey: string; hadQueued: boolean }>({
+    filterKey,
+    hadQueued: false,
+  });
+  useEffect(() => {
+    if (!events.data) return;
+    if (
+      prevQueuedState.current.filterKey === filterKey &&
+      prevQueuedState.current.hadQueued &&
+      !hasQueuedEvent
+    ) {
+      // Refresh non-AI summaries only; avoid auto-invalidating the metered Uy advisor query.
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsDestinations.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsHealth.key() }),
+      ]);
+    }
+    prevQueuedState.current = { filterKey, hadQueued: hasQueuedEvent };
+  }, [events.data, filterKey, hasQueuedEvent]);
   const advisor = useQuery({
     ...orpc.ads.conversionsAdvisor.queryOptions({
       input: { days, language: locale === 'en' ? 'en' : 'vi' },

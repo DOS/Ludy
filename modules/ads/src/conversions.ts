@@ -1484,6 +1484,7 @@ export interface ConversionDeliveryLoadOutput {
   status: AdsConversionEventStatus;
   transportMode: AdsConversionTransportMode;
   attemptCount: number;
+  nextAttemptAtIso: string | null;
 }
 
 // System-only query used by `ads-conversion-deliver` worker to load one queued event and its destination.
@@ -1522,6 +1523,7 @@ export const adsConversionDeliveryLoad = defineQuery({
         'e.status',
         'e.transport_mode',
         'e.attempt_count',
+        'e.next_attempt_at',
       ])
       .where('e.org_id', '=', ctx.orgId)
       .where('e.id', '=', input.eventLogId)
@@ -1565,6 +1567,7 @@ export const adsConversionDeliveryLoad = defineQuery({
       status: row.status as AdsConversionEventStatus,
       transportMode: row.transport_mode as AdsConversionTransportMode,
       attemptCount: row.attempt_count,
+      nextAttemptAtIso: iso(row.next_attempt_at),
     };
   },
 });

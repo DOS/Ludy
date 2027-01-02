@@ -2144,6 +2144,25 @@ export const salesOrderFinalizeSelfService = defineCommand({
       clickId: input.clickId ?? null,
       clickIdKind: input.clickIdKind ?? null,
     });
+    // Compare timestamps in SQL (microsecond precision) to detect whether landing_page_checkout
+    // created a fresh untrusted party in the same transaction or matched a pre-existing contact.
+    // Hold click IDs out of canonical attribution on pre-existing unverified matches (#13167).
+    const partyMatch = await sql<{ created_with_order: boolean }>`
+      SELECT (
+        o.source_channel = 'landing_page'
+        AND p.source_trust = 'external'
+        AND p.actor_origin = 'ui'
+        AND p.verified_at IS NULL
+        AND p.created_at = o.created_at
+      ) AS created_with_order
+      FROM ludy_crm.sales_order o
+      JOIN ludy_kernel.party p
+        ON p.org_id = o.org_id AND p.id = o.party_id
+      WHERE o.org_id = ${ctx.orgId}::uuid
+        AND o.id = ${order.id}::uuid
+    `.execute(ctx.trx);
+    const partyCreatedWithOrder = partyMatch.rows[0]?.created_with_order === true;
+
     await recordPartyAttributionTouch(ctx, {
       partyId: order.party_id,
       sourceKind: 'landing_page',
@@ -2153,8 +2172,8 @@ export const salesOrderFinalizeSelfService = defineCommand({
       utmCampaign: utm.utmCampaign,
       utmContent: utm.utmContent,
       referrerHost: utm.referrerHost,
-      clickId: utm.clickId ?? null,
-      clickIdKind: utm.clickIdKind ?? null,
+      clickId: partyCreatedWithOrder ? (utm.clickId ?? null) : null,
+      clickIdKind: partyCreatedWithOrder ? (utm.clickIdKind ?? null) : null,
       touchedAt: new Date(order.created_at),
     });
 

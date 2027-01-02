@@ -225,4 +225,110 @@ describe('AdsConversionsPanel and PartyConversionConsentCard (#13108)', () => {
       { partyId, consentStatus: 'revoked', consentSource: 'crm_manual' },
     ]);
   });
+
+  it('polls conversionsEvents only while events are queued and invalidates summary queries on completion (#13167)', async () => {
+    const baseEvent = {
+      id: '00000000-0000-4000-8000-000000000901',
+      destinationId: '00000000-0000-4000-8000-000000000902',
+      destinationLabel: 'Meta Main',
+      platform: 'meta_capi' as const,
+      sourceType: 'test_event' as const,
+      sourceId: '00000000-0000-4000-8000-000000000903',
+      eventId: 'evt-1',
+      eventName: 'Purchase' as const,
+      eventTime: '2026-12-26T10:00:00.000Z',
+      valueAmount: '100000.00',
+      currency: 'VND',
+      hasEmailHash: true,
+      hasPhoneHash: true,
+      hasClickId: false,
+      clickIdKind: null,
+      transportMode: 'stub' as const,
+      attemptCount: 0,
+      nextAttemptAt: '2026-12-26T10:00:00.000Z',
+      sentAt: null,
+      responseStatus: null,
+      responseSummary: null,
+      lastErrorCode: null,
+      createdAt: '2026-12-26T10:00:00.000Z',
+    };
+    const eventsKey = ['ads', 'conversionsEvents', { limit: 30 }];
+    state.qc.setQueryData(['ads', 'conversionsDestinations'], [
+      {
+        id: baseEvent.destinationId,
+        adAccountId: null,
+        platform: 'meta_capi',
+        label: 'Meta Main',
+        pixelOrDatasetId: '123456',
+        conversionActionId: null,
+        testMode: true,
+        testEventCode: null,
+        enabled: false,
+        hasSecret: false,
+        maskedTokenSuffix: null,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: false,
+        triggerBookingScheduled: false,
+        consecutiveFailures: 0,
+        lastSentAt: null,
+        lastErrorCode: null,
+        createdAt: '2026-12-26T10:00:00.000Z',
+        updatedAt: '2026-12-26T10:00:00.000Z',
+      },
+    ]);
+    state.qc.setQueryData(['ads', 'conversionsHealth', { days: 30 }], EMPTY_HEALTH);
+    state.qc.setQueryData(eventsKey, [{ ...baseEvent, status: 'queued' }]);
+
+    const invalidateSpy = vi.spyOn(state.qc, 'invalidateQueries');
+    await mountNode(<AdsConversionsPanel canManage accounts={[]} />, 'vi');
+
+    const cachedQuery = state.qc.getQueryCache().find({ queryKey: eventsKey });
+    const observer = cachedQuery?.observers[0] as
+      | { options: { refetchInterval?: (q: unknown) => number | false } }
+      | undefined;
+    expect(typeof observer?.options.refetchInterval).toBe('function');
+    // Synthetic test events still poll even when the destination is paused.
+    expect(observer?.options.refetchInterval?.(cachedQuery)).toBe(3_000);
+
+    // Non-test queued events on a paused destination or far in backoff do NOT poll.
+    await act(async () => {
+      state.qc.setQueryData(eventsKey, [
+        { ...baseEvent, sourceType: 'sales_order' as const, status: 'queued' as const },
+      ]);
+      await Promise.resolve();
+    });
+    expect(observer?.options.refetchInterval?.(cachedQuery)).toBe(false);
+
+    await act(async () => {
+      state.qc.setQueryData(eventsKey, [
+        {
+          ...baseEvent,
+          status: 'queued' as const,
+          nextAttemptAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+        },
+      ]);
+      await Promise.resolve();
+    });
+    expect(observer?.options.refetchInterval?.(cachedQuery)).toBe(false);
+
+    // Restore a due queued event, then transition to sent -> refreshes destinations/health (not advisor).
+    await act(async () => {
+      state.qc.setQueryData(eventsKey, [{ ...baseEvent, status: 'queued' as const }]);
+      await Promise.resolve();
+    });
+    invalidateSpy.mockClear();
+
+    await act(async () => {
+      state.qc.setQueryData(eventsKey, [{ ...baseEvent, status: 'sent', sentAt: '2026-12-26T10:00:05.000Z' }]);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(observer?.options.refetchInterval?.(cachedQuery)).toBe(false);
+    const invalidatedKeys = invalidateSpy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey));
+    expect(invalidatedKeys).toContain(JSON.stringify(['ads', 'conversionsDestinations']));
+    expect(invalidatedKeys).toContain(JSON.stringify(['ads', 'conversionsHealth']));
+    expect(invalidatedKeys).not.toContain(JSON.stringify(['ads', 'conversionsAdvisor']));
+    invalidateSpy.mockRestore();
+  });
 });
