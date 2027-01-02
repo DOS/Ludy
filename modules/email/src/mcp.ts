@@ -312,7 +312,14 @@ export const mcpEmailAudiences = defineQuery({
     const audiences = kept.map((a): McpEmailAudience => {
       const parsed: EmailSegmentFilter = a.kind === 'segment' ? parseSegmentFilter(a.filter) : {};
       const rawCount = counts.get(a.id) ?? 0;
-      const maskedCount = parsed.behaviour !== undefined && rawCount < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE ? 0 : rawCount;
+      const hasLoyaltyFilter =
+        (parsed.loyaltyTiers !== undefined && parsed.loyaltyTiers.length > 0) ||
+        parsed.minLtv !== undefined ||
+        typeof parsed.repeatBuyer === 'boolean';
+      const maskedCount =
+        (parsed.behaviour !== undefined || hasLoyaltyFilter) && rawCount < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE
+          ? 0
+          : rawCount;
       return {
         id: a.id,
         kind: a.kind,
