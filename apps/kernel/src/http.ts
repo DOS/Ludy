@@ -10392,7 +10392,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (!view) return landingNotFound(c);
           return c.html(
             renderLandingPage(slug, view, config.BRAND_NAME, {
-              values: safeValues,
+              values: landingValuesForView(safeValues, normalized, view),
               promoPreview: preview,
               utms: safeUtms,
               referrerHost,

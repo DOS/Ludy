@@ -1058,11 +1058,11 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
     // Seed a published landing page with a mini-catalog item directly via admin for checkout SQL definer testing.
     const slug = `gc-shop-${randomUUID().slice(0, 8)}`;
     const itemId = randomUUID();
-    const pageId = await admin(async (c) => {
-      const lp = await c.query<{ id: string }>(
+    const { id: pageId, updatedAt: pageUpdatedAt } = await admin(async (c) => {
+      const lp = await c.query<{ id: string; updated_at: string }>(
         `INSERT INTO ludy_social.landing_page (org_id, slug, status, title, headline, catalog_enabled, created_by, updated_by, published_at)
          VALUES ($1::uuid, $2, 'published', 'Cua hang qua tang', 'Uu dai', true, $3::uuid, $3::uuid, now())
-         RETURNING id`,
+         RETURNING id, pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`,
         [orgId, slug, owner],
       );
       await c.query(
@@ -1070,7 +1070,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
          VALUES ($1::uuid, $2::uuid, $3::uuid, 1, 'custom', 'Combo Qua Tet', 1200000.0000, 'VND', '0%', true, $4::uuid)`,
         [orgId, itemId, lp.rows[0]!.id, owner],
       );
-      return lp.rows[0]!.id;
+      return { id: lp.rows[0]!.id, updatedAt: lp.rows[0]!.updated_at };
     });
 
     // Bare short prefix without the high-entropy suffix is rejected with uniform P0003 gift_card_invalid.
@@ -1110,6 +1110,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
           ${slug},
           ${JSON.stringify({
             pageId,
+            pageUpdatedAt,
             buyerName: 'Nguyen Minh',
             phone: '0901234567',
             email: 'minh@giftcards.test',
@@ -1140,6 +1141,7 @@ suite('CRM Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave
           slug,
           JSON.stringify({
             pageId,
+            pageUpdatedAt,
             buyerName: 'Nguyen Minh',
             phone: '0901234567',
             email: 'minh@giftcards.test',
