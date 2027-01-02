@@ -619,7 +619,7 @@ export function MailThreadList({
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto group-data-[vy-dock-floating=true]/main:pb-20">
+      <div className="flex-1 overflow-y-auto group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20">
         {loading && threads.length === 0 ? (
           <div role="status" data-testid="mail-thread-list-loading" className="flex flex-col gap-3 p-3">
             <span className="sr-only">Đang tải hội thoại...</span>

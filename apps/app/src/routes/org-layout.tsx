@@ -666,8 +666,8 @@ export function OrgLayout() {
     shortcutsOpen ||
     menuOpen ||
     vyDockSuppressed ||
-    isVyDockHiddenPath(pathname);
-  const vyDockCompact = isVyDockCompactPath(pathname);
+    isVyDockHiddenPath(contentPathname);
+  const vyDockCompact = isVyDockCompactPath(contentPathname);
   const vyDockAiAvailable =
     orgDetail.isSuccess &&
     canUseVy &&

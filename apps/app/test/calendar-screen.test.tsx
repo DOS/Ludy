@@ -2435,6 +2435,7 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     expect(timeGridWrapper?.parentElement).toBe(scrollContainer);
     expect(scrollContainer!.getAttribute('class') ?? '').toContain('overflow-y-auto');
     expect(scrollContainer!.getAttribute('class') ?? '').toContain('group-data-[vy-dock-floating=true]/main:pb-20');
+    expect(scrollContainer!.getAttribute('class') ?? '').toContain('group-data-[vy-dock-floating=true]/main:scroll-pb-20');
 
     // Timed grid isolates its z-index layer at z-0 below the z-20 sticky header
     const timeGridClasses = timeGridWrapper!.getAttribute('class') ?? '';
@@ -2522,6 +2523,7 @@ describe('CalendarPage mounted DOM (#13243)', () => {
 
     const calendarDesktopSidebar = container.querySelector('[data-testid="calendar-desktop-sidebar"]') as FakeDomNode | null;
     expect(calendarDesktopSidebar?.getAttribute('class') ?? '').toContain('group-data-[vy-dock-floating=true]/main:pb-20');
+    expect(calendarDesktopSidebar?.getAttribute('class') ?? '').toContain('group-data-[vy-dock-floating=true]/main:scroll-pb-20');
 
     const heading = container.querySelector('[data-testid="calendar-range-heading"]') as FakeDomNode | null;
     const headingClasses = heading?.getAttribute('class') ?? '';

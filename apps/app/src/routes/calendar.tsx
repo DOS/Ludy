@@ -1060,7 +1060,7 @@ export function CalendarPage() {
         {sidebarOpen && (
           <aside
             data-testid="calendar-desktop-sidebar"
-            className="hidden w-60 shrink-0 flex-col overflow-y-auto border-r border-border/60 bg-background md:flex group-data-[vy-dock-floating=true]/main:pb-20"
+            className="hidden w-60 shrink-0 flex-col overflow-y-auto border-r border-border/60 bg-background md:flex group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20"
           >
             {sidebarNode}
           </aside>

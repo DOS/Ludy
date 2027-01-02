@@ -672,7 +672,7 @@ export function MailThreadReader({
         </div>
       ) : null}
 
-      <div className="flex-1 space-y-4 overflow-y-auto p-4 group-data-[vy-dock-floating=true]/main:pb-20">
+      <div className="flex-1 space-y-4 overflow-y-auto p-4 group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20">
         {thread && (
           <>
         {ambiguousOrFailedMessages.map((msg) => (

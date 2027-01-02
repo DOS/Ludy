@@ -57,7 +57,7 @@ export function MailFolderRail({
       aria-label="Hộp thư và thư mục"
       data-testid="mail-folder-rail"
       className={cn(
-        'flex h-full min-h-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground',
+        'flex h-full min-h-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground max-lg:group-data-[vy-dock-floating=true]/main:pb-20',
         className,
       )}
     >
@@ -75,7 +75,7 @@ export function MailFolderRail({
         </Button>
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto px-2 pb-3 group-data-[vy-dock-floating=true]/main:pb-20">
+      <div className="flex-1 space-y-4 overflow-y-auto px-2 pb-3 lg:group-data-[vy-dock-floating=true]/main:pb-20 lg:group-data-[vy-dock-floating=true]/main:scroll-pb-20">
         <section aria-label="Danh sách hộp thư">
           <div className="flex items-center justify-between gap-1 px-2 pb-1.5">
             <span className="text-xs font-medium text-muted-foreground">Hộp thư</span>

@@ -3,6 +3,7 @@
 // Switches live between Tabbed Navigation (default 1-line project header with feature tabs)
 // and Accordion Sidebar Navigation (project feature links nested under each project in the sidebar).
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { parseOrgPathname } from './org-path.ts';
 import { isVyWorkspacePath } from './vy.ts';
 
 export type ProjectNavMode = 'tabbed' | 'accordion';
@@ -205,23 +206,30 @@ function isReadableWorkspacePath(pathname: string): boolean {
 // Teamwork list/workspace routes (Team tasks list, My Work, Projects list + detail, Notes, Meetings list), Social Inbox, Messenger, Vy Workspace, Deals, Quotes, Sales Orders, Contacts (list + detail, excluding /contacts/import), Companies (list + detail, excluding /companies/import), and Bookings drop the shell padding/max-width cap.
 export function isFullBleedWorkspacePath(pathname: string): boolean {
   if (isVyWorkspacePath(pathname)) return true;
-  const clean = pathname.replace(/\/+$/, '');
+  const parsed = parseOrgPathname(pathname);
+  if (!parsed || parsed.segments.length === 0) return false;
+  const rel = parsed.screen.toLowerCase();
   return (
-    /^(?:\/o)?\/[^/]+\/tasks$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/projects(?:\/[^/]+)?$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/my-work(?:\/.*)?$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/notes(?:\/.*)?$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/meetings$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/social\/inbox$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/messenger(?:\/.*)?$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/deals(?:\/.*)?$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/quotes$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/orders$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/contacts(?:\/(?!import(?:\/|$))[^/]+)?$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/companies(?:\/(?!import(?:\/|$))[^/]+)?$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/bookings$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/calendar$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/mail(?:\/.*)?$/.test(clean)
+    rel === 'tasks' ||
+    /^projects(?:\/[^/]+)?$/.test(rel) ||
+    rel === 'my-work' ||
+    rel.startsWith('my-work/') ||
+    rel === 'notes' ||
+    rel.startsWith('notes/') ||
+    rel === 'meetings' ||
+    rel === 'social/inbox' ||
+    rel === 'messenger' ||
+    rel.startsWith('messenger/') ||
+    rel === 'deals' ||
+    rel.startsWith('deals/') ||
+    rel === 'quotes' ||
+    rel === 'orders' ||
+    /^contacts(?:\/(?!import(?:\/|$))[^/]+)?$/.test(rel) ||
+    /^companies(?:\/(?!import(?:\/|$))[^/]+)?$/.test(rel) ||
+    rel === 'bookings' ||
+    rel === 'calendar' ||
+    rel === 'mail' ||
+    rel.startsWith('mail/')
   );
 }
 
@@ -232,11 +240,15 @@ export function isFullBleedWorkspacePath(pathname: string): boolean {
 // relies on the shell scroller, so both stay on the shell scroller to preserve scrolling.
 export function isSelfScrollingFullBleedPath(pathname: string): boolean {
   if (isVyWorkspacePath(pathname)) return true;
-  const clean = (pathname.split(/[?#]/, 1)[0] ?? '').replace(/\/+$/, '');
+  const parsed = parseOrgPathname(pathname);
+  if (!parsed || parsed.segments.length === 0) return false;
+  const rel = parsed.screen.toLowerCase();
   return (
-    /^(?:\/o)?\/[^/]+\/calendar$/i.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/messenger(?:\/.*)?$/i.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/mail(?:\/.*)?$/i.test(clean)
+    rel === 'calendar' ||
+    rel === 'messenger' ||
+    rel.startsWith('messenger/') ||
+    rel === 'mail' ||
+    rel.startsWith('mail/')
   );
 }
 

@@ -1193,7 +1193,7 @@ export function MailWorkspace({
         <aside
           aria-label="Bảng phím tắt bàn phím"
           data-testid="mail-shortcuts-help"
-          className="absolute right-4 bottom-4 z-20 w-80 max-w-[calc(100%-2rem)] rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-sm"
+          className="absolute right-4 bottom-4 z-40 w-80 max-w-[calc(100%-2rem)] rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-sm group-data-[vy-dock-floating=true]/main:bottom-20"
         >
           <div className="flex items-center justify-between gap-2 pb-2">
             <h2 className="text-sm font-semibold text-foreground">Phím tắt bàn phím</h2>

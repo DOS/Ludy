@@ -319,11 +319,13 @@ describe('isSelfScrollingFullBleedPath (#14471)', () => {
       '/o/acme/mail?folder=sent',
     ]) {
       expect(isSelfScrollingFullBleedPath(path), path).toBe(true);
+      expect(isFullBleedWorkspacePath(path), path).toBe(true);
     }
   });
 
   it('excludes shell-scrolled, xl-only split, and non-matching routes to prevent clipped scrolling', () => {
     for (const path of [
+      '/calendar',
       '/acme/social/inbox',
       '/o/acme/social/inbox',
       '/acme/notes',
