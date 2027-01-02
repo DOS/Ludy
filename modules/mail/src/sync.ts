@@ -2220,7 +2220,7 @@ export const mailSyncApply = defineCommand({
                 writeback_cursor_id = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN NULL ELSE writeback_cursor_id END,
                 writeback_attempts = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN 0 ELSE writeback_attempts END,
                 writeback_next_attempt_at = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN NULL ELSE writeback_next_attempt_at END,
-                writeback_last_error = CASE WHEN pending_read IS NULL AND pending_flag IS NULL THEN NULL ELSE writeback_last_error END,
+                writeback_last_error = CASE WHEN (pending_read IS NULL AND pending_flag IS NULL) OR pg_catalog.starts_with(writeback_last_error, 'MAILBOX_WRITEBACK_UNLOCATED_MOVE_PAGE:') THEN NULL ELSE writeback_last_error END,
                 updated_at = ${ctx.now}
             WHERE org_id = ${ctx.orgId}::uuid
               AND mailbox_id = ${mailbox.id}::uuid
@@ -2820,9 +2820,21 @@ export const mailSyncApply = defineCommand({
 const MAX_WRITEBACK_ATTEMPTS = 12;
 const WRITEBACK_LEASE_SECONDS = 300;
 const WRITEBACK_MAX_MESSAGES_PER_THREAD = 500;
+const UNLOCATED_MOVE_PAGE_MARKER_PREFIX = 'MAILBOX_WRITEBACK_UNLOCATED_MOVE_PAGE:';
+
+function formatUnlocatedMovePageMarker(moveGen: number | string): string {
+  return `${UNLOCATED_MOVE_PAGE_MARKER_PREFIX}${moveGen}`;
+}
+
+function hasUnlocatedMovePageMarker(lastError: string | null, moveGen: string | number | null): boolean {
+  return moveGen != null && lastError === formatUnlocatedMovePageMarker(moveGen);
+}
 
 function sanitizeWritebackErrorCode(raw: string): string {
   const cleaned = raw.trim().replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 128);
+  if (cleaned.startsWith(UNLOCATED_MOVE_PAGE_MARKER_PREFIX)) {
+    return 'MAILBOX_WRITEBACK_UNLOCATED_MOVE';
+  }
   return cleaned.length > 0 ? cleaned : 'MAILBOX_WRITEBACK_FAILED';
 }
 
@@ -2845,6 +2857,7 @@ type ClaimedWritebackThreadRow = {
   writeback_cursor_id: string | null;
   writeback_lease_until: Date | null;
   writeback_attempts: number;
+  writeback_last_error: string | null;
 };
 
 export const mailSyncWritebackClaim = defineCommand({
@@ -2903,7 +2916,8 @@ export const mailSyncWritebackClaim = defineCommand({
                   t.writeback_cursor_at,
                   t.writeback_cursor_id,
                   t.writeback_lease_until,
-                  t.writeback_attempts
+                  t.writeback_attempts,
+                  t.writeback_last_error
       )
       SELECT c.*,
              f.kind AS target_folder_kind,
@@ -3036,6 +3050,11 @@ export const mailSyncWritebackClaim = defineCommand({
         });
       }
 
+      const hasPriorUnlocatedMove =
+        t.writeback_cursor_at !== null &&
+        t.writeback_cursor_id !== null &&
+        hasUnlocatedMovePageMarker(t.writeback_last_error, t.pending_move_gen);
+
       items.push({
         threadId: t.id,
         writebackGen: Number(t.writeback_gen),
@@ -3054,6 +3073,7 @@ export const mailSyncWritebackClaim = defineCommand({
         attempts: t.writeback_attempts,
         hasMoreMessages,
         nextMessageCursor,
+        ...(hasPriorUnlocatedMove ? { hasPriorUnlocatedMove: true } : {}),
         messages,
       });
     }
@@ -3097,6 +3117,7 @@ export const mailSyncWritebackAck = defineCommand({
         'pending_read_gen',
         'pending_flag',
         'pending_flag_gen',
+        'writeback_last_error',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', input.mailboxId)
@@ -3290,13 +3311,35 @@ export const mailSyncWritebackAck = defineCommand({
       input.claimedLeaseUntil != null && thread.writeback_lease_until != null
         ? thread.writeback_lease_until.getTime() === Date.parse(input.claimedLeaseUntil)
         : genStillCurrent;
+    const canMutatePagination = genStillCurrent && leaseStillOwned;
     const nextCursorPatch =
-      genStillCurrent && input.nextMessageCursor !== undefined
+      canMutatePagination && input.nextMessageCursor !== undefined
         ? {
             writeback_cursor_at: input.nextMessageCursor ? new Date(input.nextMessageCursor.createdAt) : null,
             writeback_cursor_id: input.nextMessageCursor ? input.nextMessageCursor.id : null,
           }
         : {};
+    const unlocatedMoveGenToPersist =
+      canMutatePagination &&
+      !moveMatches &&
+      input.nextMessageCursor != null &&
+      input.unlocatedMoveGen != null &&
+      thread.pending_move_gen != null &&
+      Number(thread.pending_move_gen) === input.unlocatedMoveGen
+        ? input.unlocatedMoveGen
+        : null;
+    const hasExistingPageMarker =
+      thread.writeback_last_error != null &&
+      thread.writeback_last_error.startsWith(UNLOCATED_MOVE_PAGE_MARKER_PREFIX);
+    const nextUnlocatedMarkerPatch =
+      unlocatedMoveGenToPersist !== null
+        ? { writeback_last_error: formatUnlocatedMovePageMarker(unlocatedMoveGenToPersist) }
+        : (canMutatePagination &&
+              (input.nextMessageCursor === null || input.unlocatedMoveGen === null) &&
+              hasExistingPageMarker) ||
+            (moveMatches && hasExistingPageMarker)
+          ? { writeback_last_error: null }
+          : {};
 
     if (moveMatches || readMatches || flagMatches) {
       await ctx.trx
@@ -3313,6 +3356,7 @@ export const mailSyncWritebackAck = defineCommand({
           ...(readMatches ? { pending_read: null, pending_read_gen: null, pending_read_at: null } : {}),
           ...(flagMatches ? { pending_flag: null, pending_flag_gen: null } : {}),
           ...nextCursorPatch,
+          ...nextUnlocatedMarkerPatch,
           ...(leaseStillOwned ? { writeback_lease_until: null } : {}),
           ...(allCleared
             ? {
@@ -3328,11 +3372,12 @@ export const mailSyncWritebackAck = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.threadId)
         .execute();
-    } else if (genStillCurrent || leaseStillOwned) {
+    } else if (leaseStillOwned) {
       await ctx.trx
         .updateTable('ludy_mail.thread')
         .set({
           ...nextCursorPatch,
+          ...nextUnlocatedMarkerPatch,
           ...(leaseStillOwned ? { writeback_lease_until: null } : {}),
           updated_at: ctx.now,
         })
@@ -3387,6 +3432,9 @@ export const mailSyncWritebackFail = defineCommand({
         'pending_flag',
         'pending_flag_gen',
         'writeback_attempts',
+        'writeback_cursor_at',
+        'writeback_cursor_id',
+        'writeback_last_error',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', input.mailboxId)
@@ -3454,6 +3502,14 @@ export const mailSyncWritebackFail = defineCommand({
           ? new Date(ctx.now.getTime() + (clearedAny ? 60_000 : backoffSeconds * 1000))
           : null;
 
+    // If an earlier page recorded an unlocated move marker and a later page now fails (or the move gives up
+    // with nothing else pending), rewind the pagination cursor atomically so retries re-verify earlier pages
+    // instead of resuming past page 1 once writeback_last_error is overwritten (#14447).
+    const rewindCursorForPriorUnlocated =
+      (thread.writeback_cursor_at !== null || thread.writeback_cursor_id !== null) &&
+      (hasUnlocatedMovePageMarker(thread.writeback_last_error, thread.pending_move_gen) ||
+        (clearMove && !stillPending));
+
     await ctx.trx
       .updateTable('ludy_mail.thread')
       .set({
@@ -3467,6 +3523,9 @@ export const mailSyncWritebackFail = defineCommand({
           : {}),
         ...(clearRead ? { pending_read: null, pending_read_gen: null, pending_read_at: null } : {}),
         ...(clearFlag ? { pending_flag: null, pending_flag_gen: null } : {}),
+        ...(rewindCursorForPriorUnlocated
+          ? { writeback_cursor_at: null, writeback_cursor_id: null }
+          : {}),
         writeback_lease_until: null,
         writeback_attempts: nextAttempts,
         writeback_next_attempt_at: nextAttemptAt,
