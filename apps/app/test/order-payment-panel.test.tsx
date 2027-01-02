@@ -628,4 +628,57 @@ describe('OrderPaymentPanel stale reminderDraft guards (#12425)', () => {
     });
     expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
   });
+
+  it('drops a reminder draft started before initial paymentInfo loads when amountDue drops with the same paymentCode', async () => {
+    const initialLoad = createDeferred<OrderPaymentInfo>();
+    testState.paymentInfoImpl = () => initialLoad.promise;
+    testState.draftImpl = async () => sampleDraft({ total: '1000000', paymentCode: 'LDYDH0001' });
+
+    await renderPanel();
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-draft-reminder')!);
+      await flushAsync();
+    });
+    expect(testState.draftCalls).toBe(1);
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+
+    // A partial gift card landed with the same paymentCode before initial paymentInfo resolved.
+    await act(async () => {
+      initialLoad.resolve(
+        basePaymentInfo({
+          version: 2,
+          paymentCode: 'LDYDH0001',
+          giftCardCode: 'GC-PARTIAL',
+          giftCardAppliedAmount: '400000',
+          amountDue: '600000',
+        }),
+      );
+      await flushAsync();
+    });
+    expect(findByTestId(container, 'order-reminder-draft')).toBeNull();
+  });
+
+  it('drops a reminder draft started before initial paymentInfo loads when a milestone amount changed', async () => {
+    const initialLoad = createDeferred<OrderPaymentInfo>();
+    testState.paymentInfoImpl = () => initialLoad.promise;
+    testState.draftImpl = async () =>
+      sampleDraft({
+        total: '500000',
+        paymentCode: 'LDYDHMS01AAAA',
+        milestonePosition: 1,
+      });
+
+    await renderPanel();
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-draft-reminder')!);
+      await flushAsync();
+    });
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+
+    await act(async () => {
+      initialLoad.resolve(milestonePaymentInfo({ amount: '300000' }, { version: 2 }));
+      await flushAsync();
+    });
+    expect(findByTestId(container, 'order-reminder-draft')).toBeNull();
+  });
 });
