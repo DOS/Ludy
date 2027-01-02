@@ -229,6 +229,7 @@ export function MailPage() {
   const navigate = useNavigate();
   const router = useRouter();
   const t = useTranslations('ludyMail');
+  const tNav = useTranslations('nav');
   const locale = useLocale();
   const aiLanguage: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
   const { unpinItem } = useAppRailPinControl();
@@ -4061,6 +4062,7 @@ export function MailPage() {
         >
           <MailWorkspace
             className="min-h-0 flex-1"
+            resizeFoldersLabel={tNav('sidebarResize.mail')}
             attachmentSlot={
               uploadingAttachmentCount > 0 ? (
                 <p role="status" className="text-xs text-muted-foreground" data-testid="mail-composer-uploading">

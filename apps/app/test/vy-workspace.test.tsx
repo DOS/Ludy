@@ -689,17 +689,14 @@ describe('VyWorkspacePage', () => {
     });
     expect(container.querySelector('[data-testid="coworker-chat-empty"]')).not.toBeNull();
 
-    // Collapsing Left Sidebar hides desktop aside and exposes reopen trigger in top strip.
-    await act(async () => {
-      clickNode(sidebar.querySelector('[data-testid="vy-left-sidebar-collapse"]')!);
-    });
-    expect(container.querySelector('[data-testid="vy-left-sidebar"]')).toBeNull();
-    const expandLeft = container.querySelector('[data-testid="vy-left-sidebar-expand"]')!;
-    expect(expandLeft).not.toBeNull();
-    await act(async () => {
-      clickNode(expandLeft);
-    });
-    expect(container.querySelector('[data-testid="vy-left-sidebar"]')).not.toBeNull();
+    // Desktop Left Sidebar has no collapse toggle and exposes a bounded resize handle (#14472).
+    expect(sidebar.querySelector('[data-testid="vy-left-sidebar-collapse"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-left-sidebar-expand"]')).toBeNull();
+    const vyResizeHandle = sidebar.querySelector('[data-testid="sidebar-resize-handle-vy-threads"]');
+    expect(vyResizeHandle).not.toBeNull();
+    expect(vyResizeHandle?.getAttribute('role')).toBe('separator');
+    expect(vyResizeHandle?.getAttribute('aria-valuemin')).toBe('200');
+    expect(Number(vyResizeHandle?.getAttribute('aria-valuemax'))).toBeLessThanOrEqual(360);
 
     // User's persisted expanded brief choice survives remount even when active threads exist.
     await act(async () => {
@@ -815,6 +812,16 @@ describe('VyWorkspacePage', () => {
     expect(mobileContainer.querySelector('[data-testid="vy-left-sidebar"]')).toBeNull();
     expect(mobileContainer.querySelector('[data-testid="vy-left-sidebar-expand"]')).toBeNull();
     expect(mobileContainer.querySelector('[data-testid="vy-right-panel-expand"]')).toBeNull();
+
+    // Compact desktop (1180px) defaults to right rail open with a conversations switcher to reach the left sidebar (#14472).
+    const compactContainer = await mountPage('vi', 1180);
+    expect(compactContainer.querySelector('[data-testid="vy-left-sidebar"]')).toBeNull();
+    const compactSwitchBtn = compactContainer.querySelector('[data-testid="vy-compact-conversations-btn"]');
+    expect(compactSwitchBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(compactSwitchBtn!);
+    });
+    expect(compactContainer.querySelector('[data-testid="vy-left-sidebar"]')).not.toBeNull();
   });
 
   it('renders Option B simplified sidebar order with top search and only 2 daily shortcuts even when empty (#13950)', async () => {

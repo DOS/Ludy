@@ -129,9 +129,6 @@ const topBar = (
   pathname: string,
   locale: 'vi' | 'en' = 'vi',
   extra?: {
-    hasSecondary?: boolean;
-    secondaryCollapsed?: boolean;
-    onToggleSecondary?: () => void;
     onOpenQuickCapture?: () => void;
     quickCreate?: typeof defaultQuickCreate;
     unreadNotices?: string | null;
@@ -139,15 +136,11 @@ const topBar = (
 ) => {
   state.pathname = pathname;
   state.links = [];
-  const hasSecondary = extra?.hasSecondary ?? Boolean(appOfPath(pathname) || pathname.startsWith('/acme/settings'));
   return render(
     locale,
     <GlobalTopBar
       slug="acme"
       pathname={pathname}
-      hasSecondary={hasSecondary}
-      secondaryCollapsed={extra?.secondaryCollapsed ?? false}
-      onToggleSecondary={extra?.onToggleSecondary}
       onOpenPalette={() => undefined}
       paletteKeys="Ctrl K"
       quickCreateItems={extra?.quickCreate ?? defaultQuickCreate}
@@ -558,8 +551,8 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
       expect(desktopSidebar).not.toContain('href="/acme/notifications"');
       expect(desktopSidebar).not.toContain('data-testid="rail-settings-link"');
 
-      // Slim 40px Global Top Bar omits `[` toggle when hasSecondary is false, keeping Home logo, Cmd+K search, Vy, +, and Bell.
-      const barNoSecondary = topBar(path, 'vi', { hasSecondary: false, onToggleSecondary: () => undefined });
+      // Slim 40px Global Top Bar omits desktop sidebar collapse toggle across all routes (#14472), keeping Home logo, Cmd+K search, Vy, +, and Bell.
+      const barNoSecondary = topBar(path, 'vi');
       expect(barNoSecondary).toContain('data-testid="global-top-bar"');
       expect(barNoSecondary).toContain('h-10');
       expect(barNoSecondary).toContain('data-testid="topbar-home-link"');
@@ -576,15 +569,15 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
       expect(barNoSecondary).toContain('focus-visible:ring-3');
 
       // Viewer / no quick-create actions omits `+` cleanly without shifting Logo.
-      const barViewerEn = topBar(path, 'en', { hasSecondary: true, onToggleSecondary: () => undefined, quickCreate: [] });
-      expect(barViewerEn).toContain('data-testid="sidebar-toggle-btn"');
+      const barViewerEn = topBar(path, 'en', { quickCreate: [] });
+      expect(barViewerEn).not.toContain('data-testid="sidebar-toggle-btn"');
       expect(barViewerEn).not.toContain('data-testid="shell-quick-capture-btn"');
       expect(barViewerEn).toContain(`<span class="truncate">${enMessages.palette.open}</span><span class="sr-only"> (Ctrl K)</span>`);
       expect(desktopRail(path, 'en')).toContain(`<span class="sr-only">Account: chu.cong.ty@example.com · ${LONG_NAME}</span>`);
     },
   );
 
-  it('renders `[` collapse/expand toggle in GlobalTopBar on every desktop route and unmounts desktop sidebar content when collapsed', () => {
+  it('omits desktop sidebar collapse toggle in GlobalTopBar and keeps ShellNav expanded on desktop (#14472)', () => {
     for (const path of ['/acme/overview', '/acme/journal', '/acme/settings']) {
       const expandedSidebar = shell(path, 'vi', undefined, undefined, {
         mode: 'sidebar',
@@ -595,37 +588,9 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
       expect(expandedSidebar).not.toContain('data-testid="sidebar-toggle-btn"');
       expect(expandedSidebar).not.toContain('data-testid="account-menu-trigger"');
 
-      const expandedBar = topBar(path, 'vi', {
-        hasSecondary: true,
-        secondaryCollapsed: false,
-        onToggleSecondary: () => undefined,
-      });
-      expect(expandedBar).toContain('data-testid="sidebar-toggle-btn"');
-      expect(expandedBar).toContain('aria-expanded="true"');
-      expect(expandedBar).toContain(`aria-label="${viMessages.nav.collapseSidebar}"`);
-
-      const collapsedSidebar = shell(path, 'vi', undefined, undefined, {
-        mode: 'sidebar',
-        secondaryCollapsed: true,
-      });
-      expect(collapsedSidebar).toBe('');
-
-      const collapsedBar = topBar(path, 'vi', {
-        hasSecondary: true,
-        secondaryCollapsed: true,
-        onToggleSecondary: () => undefined,
-      });
-      expect(collapsedBar).toContain('data-testid="sidebar-toggle-btn"');
-      expect(collapsedBar).toContain('aria-expanded="false"');
-      expect(collapsedBar).toContain(`aria-label="${viMessages.nav.expandSidebar}"`);
+      const bar = topBar(path, 'vi');
+      expect(bar).not.toContain('data-testid="sidebar-toggle-btn"');
     }
-
-    const enCollapsedBar = topBar('/acme/settings', 'en', {
-      hasSecondary: true,
-      secondaryCollapsed: true,
-      onToggleSecondary: () => undefined,
-    });
-    expect(enCollapsedBar).toContain(`aria-label="${enMessages.nav.expandSidebar}"`);
   });
 
   it('keeps mobile NavDrawer expanded on Overview and even when desktop secondaryCollapsed is true', () => {
@@ -695,14 +660,15 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
     // Analytics desktop subsidebar is suppressed (rail-only full width).
     expect(shell('/acme/analytics', 'vi', undefined, undefined, { mode: 'sidebar' })).toBe('');
 
-    // Desktop sidebar width in org-layout uses unified 224px (w-56 via DESKTOP_SUB_SIDEBAR_WIDTH_CLASS) beside 76px AppRail (300px total), collapsing cleanly to w-0, inside the DingTalk-style rounded top-left inset workspace sheet, and mounts RouteTabStrip above Outlet (#11740, #12674, #13301, #13348).
+    // Desktop sidebar width in org-layout defaults to unified 224px (DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH) with bounded resize handle inside the DingTalk-style rounded top-left inset workspace sheet, and mounts RouteTabStrip above Outlet (#11740, #12674, #13301, #13348, #14472).
     const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
     expect(orgLayout).toContain('md:bg-sidebar');
     expect(orgLayout).toContain('data-testid="desktop-workspace-sheet"');
     expect(orgLayout).toContain('md:rounded-tl-2xl md:border-t md:border-l md:border-border/70 md:bg-background');
     expect(orgLayout).toContain('overflow-hidden');
-    expect(orgLayout).toContain('w-0 border-r-0');
-    expect(orgLayout).toContain('DESKTOP_SUB_SIDEBAR_WIDTH_CLASS');
+    expect(orgLayout).toContain('DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH');
+    expect(orgLayout).toContain('SidebarResizeHandle');
+    expect(orgLayout).toContain('md:w-[var(--ludy-sidebar-w)]');
     expect(orgLayout).toContain('border-r border-border/60');
     expect(orgLayout).toContain('<RouteTabStrip');
   });

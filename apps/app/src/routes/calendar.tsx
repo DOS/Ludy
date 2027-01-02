@@ -17,12 +17,13 @@ import {
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOptGroup, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Sheet, SheetBody, SheetContent, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
+import { SidebarResizeHandle } from '../components/sidebar-resize-handle.tsx';
+import { useResizableSidebar } from '../lib/resizable-sidebar.ts';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import {
   CalendarEventModal,
@@ -122,6 +123,7 @@ export function CalendarPage() {
   const rawSearch = useSearch({ strict: false }) as { view?: CalendarViewMode; date?: string };
   const navigate = useNavigate();
   const t = useTranslations('calendarScreen');
+  const tNav = useTranslations('nav');
   const locale = useLocale();
   const timeZone = useMemo(() => browserTimeZone(), []);
   const [todayYmd, setTodayYmd] = useState(() => todayLocalYmd(timeZone));
@@ -151,7 +153,13 @@ export function CalendarPage() {
       : 'week';
   const anchorYmd = rawSearch.date && parseYmd(rawSearch.date) ? rawSearch.date : todayYmd;
 
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const filterSidebarResize = useResizableSidebar({
+    id: 'calendar-filters',
+    minWidth: 200,
+    defaultWidth: 240,
+    maxWidth: 360,
+    reservedViewportWidth: 76 + 400,
+  });
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [finderOpen, setFinderOpen] = useState(false);
   const [slotDurationMin, setSlotDurationMin] = useState(30);
@@ -814,18 +822,6 @@ export function CalendarPage() {
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <Button
               type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="hidden md:inline-flex"
-              aria-label={t('toggleSidebar')}
-              aria-expanded={sidebarOpen}
-              onClick={() => setSidebarOpen((open) => !open)}
-              data-testid="calendar-sidebar-toggle"
-            >
-              <NavIcon name={sidebarOpen ? 'sidebarCollapse' : 'sidebarExpand'} />
-            </Button>
-            <Button
-              type="button"
               variant="outline"
               size="sm"
               className="min-h-11 md:hidden"
@@ -1055,16 +1051,24 @@ export function CalendarPage() {
         </div>
       )}
 
-      {/* Main split workspace: collapsible 240px desktop sidebar + responsive calendar grid */}
+      {/* Main split workspace: resizable desktop filter sidebar + responsive calendar grid */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {sidebarOpen && (
+        <div
+          style={filterSidebarResize.cssVarStyle}
+          className="relative hidden shrink-0 md:flex md:w-[var(--ludy-sidebar-w)]"
+        >
           <aside
             data-testid="calendar-desktop-sidebar"
-            className="hidden w-60 shrink-0 flex-col overflow-y-auto border-r border-border/60 bg-background md:flex group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20"
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto border-r border-border/60 bg-background group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20"
           >
             {sidebarNode}
           </aside>
-        )}
+          <SidebarResizeHandle
+            controller={filterSidebarResize}
+            label={tNav('sidebarResize.calendar')}
+            breakpoint="md"
+          />
+        </div>
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {enabledLayers.length > 0 && unifiedQuery.isError ? (

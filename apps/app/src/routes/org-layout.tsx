@@ -27,7 +27,6 @@ import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
 import { VyFloatingDock } from '../components/vy-floating-dock.tsx';
 import { normalizeOrgCurrency, OrgCurrencyProvider, useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
-import { useAnimatedPresence } from '../lib/animated-presence.ts';
 
 import { client, clientForOrg, orpc } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
@@ -89,7 +88,9 @@ import { documentNumber } from '../lib/search.ts';
 import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
-import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS, hasSecondaryNav, isSidebarToggleShortcut, isSocialInboxPath, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { SidebarResizeHandle } from '../components/sidebar-resize-handle.tsx';
+import { useResizableSidebar } from '../lib/resizable-sidebar.ts';
+import { DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH, hasSecondaryNav, isSocialInboxPath } from '../lib/sidebar-rail.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
 import { isSelfScrollingFullBleedPath, resolveShellWidthMode } from '../lib/project-nav-prefs.ts';
@@ -480,16 +481,18 @@ export function OrgLayout() {
   const [vyPrompt, setVyPrompt] = useState<string | null>(null);
   const [vyBgStatus, setVyBgStatus] = useState<VyBackgroundRunStatus>({ running: false, label: null });
   const vyDockSuppressed = useIsVyDockSuppressed();
-  const [userCollapsed, setUserCollapsed] = useSidebarCollapsed();
   const desktopSidebarRef = useRef<HTMLElement>(null);
-  const secondarySidebarRef = useRef<HTMLDivElement>(null);
-  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const secondaryResize = useResizableSidebar({
+    id: 'shell-secondary',
+    minWidth: 180,
+    defaultWidth: DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH,
+    maxWidth: 360,
+    reservedViewportWidth: 76 + 360,
+  });
   const isVyWorkspace = isVyWorkspacePath(pathname);
   const isVyWorkspaceRef = useRef(isVyWorkspace);
   isVyWorkspaceRef.current = isVyWorkspace;
   const hasSecondary = hasSecondaryNav(screenApp, apps, pathname);
-  const sidebarCollapsed = !hasSecondary || userCollapsed;
-  const sidebarPresence = useAnimatedPresence(!sidebarCollapsed, desktopSidebarRef);
   useEffect(() => {
     setVyDrawerOpen(false);
     setVyPrompt(null);
@@ -1092,38 +1095,13 @@ export function OrgLayout() {
         setQuickCaptureOpen(true);
         return;
       }
-      if (
-        isSidebarToggleShortcut(event, {
-          hasSecondary,
-          modalOpen:
-            paletteOpen ||
-            quickCaptureOpen ||
-            shortcutsOpen ||
-            menuOpen ||
-            vyMobileOpen ||
-            hasOpenModalDialog(doc),
-          isDesktop: typeof window === 'undefined' || !window.matchMedia ? true : window.matchMedia('(min-width: 768px)').matches,
-          activeElement,
-        })
-      ) {
-        clearPendingShortcut();
-        event.preventDefault();
-        // secondarySidebarRef.current is only mounted when the desktop sidebar is expanded.
-        const collapsingFromSecondary =
-          Boolean(activeElement) &&
-          Boolean(secondarySidebarRef.current?.contains(activeElement));
-        setUserCollapsed((prev) => !prev);
-        if (collapsingFromSecondary) {
-          requestAnimationFrame(() => sidebarToggleRef.current?.focus({ preventScroll: true }));
-        }
-      }
     };
     window.addEventListener('keydown', onKey);
     return () => {
       clearPendingShortcut();
       window.removeEventListener('keydown', onKey);
     };
-  }, [hasSecondary, notesOn, me.isSuccess, org, roleHere, paletteOpen, quickCaptureOpen, shortcutsOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
+  }, [notesOn, me.isSuccess, org, roleHere, paletteOpen, quickCaptureOpen, shortcutsOpen, menuOpen, vyDrawerOpen]);
 
   // Capture-phase `?` handler active only while GlobalShortcutsDialog is open so pressing `?` closes it
   // cleanly even on routes like Mail whose own document-level `?` handler would otherwise call preventDefault().
@@ -1601,11 +1579,9 @@ export function OrgLayout() {
   const shellNav = ({
     mode,
     onNavigate,
-    sidebarContentCollapsed = sidebarCollapsed,
   }: {
     mode: 'sidebar' | 'drawer';
     onNavigate?: () => void;
-    sidebarContentCollapsed?: boolean;
   }) => (
     <ShellNav
       slug={slug}
@@ -1629,7 +1605,7 @@ export function OrgLayout() {
       isGlobalPack={isGlobalOrg}
       pinnedPaths={pinnedPathSet}
       onTogglePin={pinScope ? handleTogglePin : undefined}
-      {...(mode === 'sidebar' ? { secondaryCollapsed: sidebarContentCollapsed, secondaryRef: secondarySidebarRef } : {})}
+      {...(mode === 'sidebar' ? { secondaryCollapsed: false } : {})}
       onOpenPalette={() => {
         onNavigate?.();
         setPaletteOpen(true);
@@ -1677,10 +1653,6 @@ export function OrgLayout() {
         <GlobalTopBar
           slug={slug}
           pathname={pathname}
-          hasSecondary={hasSecondary}
-          secondaryCollapsed={sidebarCollapsed}
-          onToggleSecondary={() => setUserCollapsed((prev) => !prev)}
-          toggleRef={sidebarToggleRef}
           onOpenPalette={() => setPaletteOpen(true)}
           paletteKeys={paletteKeys}
           quickCreateItems={quickCreateItems}
@@ -1750,18 +1722,18 @@ export function OrgLayout() {
             <aside
               ref={desktopSidebarRef}
               data-testid="desktop-sidebar"
-              data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-              inert={sidebarCollapsed ? true : undefined}
-              className={cn(
-                'app-shell-sidebar hidden h-[calc(100dvh-var(--shell-topbar-h))] shrink-0 flex-col overflow-hidden bg-background motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
-                sidebarCollapsed
-                  ? 'pointer-events-none w-0 border-r-0 opacity-0'
-                  : `${DESKTOP_SUB_SIDEBAR_WIDTH_CLASS} border-r border-border/60 opacity-100`,
-              )}
+              data-collapsed="false"
+              style={secondaryResize.cssVarStyle}
+              className="app-shell-sidebar relative hidden h-[calc(100dvh-var(--shell-topbar-h))] shrink-0 flex-col border-r border-border/60 bg-background md:flex md:w-[var(--ludy-sidebar-w)] print:hidden"
             >
-              <div className={cn('flex min-h-0 flex-1 flex-col', DESKTOP_SUB_SIDEBAR_WIDTH_CLASS)}>
-                {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
+              <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
+                {shellNav({ mode: 'sidebar' })}
               </div>
+              <SidebarResizeHandle
+                controller={secondaryResize}
+                label={t('sidebarResize.secondary')}
+                breakpoint="md"
+              />
             </aside>
           )}
           <div
@@ -1905,7 +1877,7 @@ export function OrgLayout() {
         onOpenChange={setShortcutsOpen}
         isMac={isMac}
         notesEnabled={canQuickCapture}
-        hasSecondary={hasSecondary}
+        hasSecondary={messengerOn}
         vyEnabled={!isVyWorkspace}
         gmName={gmName}
       />

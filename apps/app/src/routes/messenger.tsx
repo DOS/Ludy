@@ -37,7 +37,14 @@ import {
   type MessengerRightPanelState,
 } from '../components/messenger/chat-right-panel.tsx';
 import { MoreHorizontalIcon } from '../components/sign/sign-icons.tsx';
-import { DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS } from '../lib/sidebar-rail.ts';
+import { SidebarResizeHandle } from '../components/sidebar-resize-handle.tsx';
+import { hasOpenModalDialog } from '../lib/quick-add.ts';
+import { useResizableSidebar } from '../lib/resizable-sidebar.ts';
+import {
+  DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH,
+  isSidebarToggleShortcut,
+  useMessengerSidebarCollapsed,
+} from '../lib/sidebar-rail.ts';
 import { CreateChannelDialog } from '../components/messenger/create-channel-dialog.tsx';
 import { MessengerComposer } from '../components/messenger/message-composer.tsx';
 import { MessengerMessageItem } from '../components/messenger/message-item.tsx';
@@ -100,9 +107,67 @@ export function MessengerPage() {
   const search = useSearch({ strict: false }) as MessengerSearch;
   const navigate = useNavigate();
   const t = useTranslations('messenger');
+  const tNav = useTranslations('nav');
   const tc = useTranslations('common');
   const tRoles = useTranslations('roles');
   const f = useFormat();
+  const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useMessengerSidebarCollapsed();
+  const channelSidebarRef = useRef<HTMLDivElement>(null);
+  const collapseSidebarBtnRef = useRef<HTMLButtonElement>(null);
+  const expandSidebarBtnRef = useRef<HTMLButtonElement>(null);
+  const channelsResize = useResizableSidebar({
+    id: 'messenger-channels',
+    minWidth: 180,
+    defaultWidth: DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH,
+    maxWidth: 360,
+    reservedViewportWidth: 200 + 360,
+  });
+
+  const expandDesktopSidebar = useCallback(() => {
+    setDesktopSidebarCollapsed(false);
+    requestAnimationFrame(() => collapseSidebarBtnRef.current?.focus({ preventScroll: true }));
+  }, [setDesktopSidebarCollapsed]);
+
+  const collapseDesktopSidebar = useCallback(() => {
+    setDesktopSidebarCollapsed(true);
+    requestAnimationFrame(() => expandSidebarBtnRef.current?.focus({ preventScroll: true }));
+  }, [setDesktopSidebarCollapsed]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const doc = typeof document !== 'undefined' ? document : null;
+      const activeElement = doc?.activeElement ?? null;
+      const isDesktop =
+        typeof window === 'undefined' || !window.matchMedia
+          ? true
+          : window.matchMedia('(min-width: 1024px)').matches;
+      if (
+        !isSidebarToggleShortcut(event, {
+          hasSecondary: true,
+          modalOpen: hasOpenModalDialog(doc),
+          isDesktop,
+          activeElement,
+        })
+      ) {
+        return;
+      }
+      event.preventDefault();
+      const collapsingFromSidebar =
+        !desktopSidebarCollapsed &&
+        Boolean(activeElement) &&
+        Boolean(channelSidebarRef.current?.contains(activeElement));
+      const expandingFromExpandBtn =
+        desktopSidebarCollapsed && activeElement === expandSidebarBtnRef.current;
+      setDesktopSidebarCollapsed((prev) => !prev);
+      if (collapsingFromSidebar) {
+        requestAnimationFrame(() => expandSidebarBtnRef.current?.focus({ preventScroll: true }));
+      } else if (expandingFromExpandBtn) {
+        requestAnimationFrame(() => collapseSidebarBtnRef.current?.focus({ preventScroll: true }));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [desktopSidebarCollapsed, setDesktopSidebarCollapsed]);
 
   const live = useStreamLive();
   const meQuery = useQuery(orpc.me.get.queryOptions());
@@ -1470,9 +1535,12 @@ export function MessengerPage() {
       {/* Responsive 3-pane workspace: mobile toggles cleanly between channels, chat, and thread so nothing is hidden. */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
+          ref={channelSidebarRef}
+          data-collapsed={desktopSidebarCollapsed ? 'true' : 'false'}
+          style={channelsResize.cssVarStyle}
           className={cn(
-            'min-h-0 w-full shrink-0 lg:block',
-            DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS,
+            'relative min-h-0 w-full shrink-0 lg:w-[var(--ludy-sidebar-w)]',
+            desktopSidebarCollapsed ? 'lg:hidden' : 'lg:block',
             effectiveMobilePane === 'channels' ? 'block' : 'hidden',
           )}
         >
@@ -1485,7 +1553,16 @@ export function MessengerPage() {
             onOpenStartDm={() => setStartDmOpen(true)}
             canCreateChannel={canCreateChannel}
             isPending={channelsQuery.isPending}
+            onCollapseDesktop={collapseDesktopSidebar}
+            collapseButtonRef={collapseSidebarBtnRef}
           />
+          {!desktopSidebarCollapsed ? (
+            <SidebarResizeHandle
+              controller={channelsResize}
+              label={tNav('sidebarResize.messenger')}
+              breakpoint="lg"
+            />
+          ) : null}
         </div>
 
         <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -1504,6 +1581,21 @@ export function MessengerPage() {
             <>
               <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 lg:px-4">
                 <div className="flex min-w-0 items-center gap-2">
+                  {desktopSidebarCollapsed ? (
+                    <Button
+                      ref={expandSidebarBtnRef}
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={expandDesktopSidebar}
+                      aria-label={t('sidebar.expandSidebar')}
+                      aria-expanded="false"
+                      data-testid="messenger-sidebar-expand"
+                      className="hidden size-8 shrink-0 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground lg:inline-flex"
+                    >
+                      <NavIcon name="sidebarExpand" className="size-4" />
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
                     variant="ghost"
@@ -1922,7 +2014,24 @@ export function MessengerPage() {
               />
             </>
           ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+            <div className="relative flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+              {desktopSidebarCollapsed ? (
+                <div className="hidden lg:absolute lg:top-2 lg:left-3 lg:flex lg:items-center">
+                  <Button
+                    ref={expandSidebarBtnRef}
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={expandDesktopSidebar}
+                    aria-label={t('sidebar.expandSidebar')}
+                    aria-expanded="false"
+                    data-testid="messenger-sidebar-expand"
+                    className="size-8 shrink-0 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+                  >
+                    <NavIcon name="sidebarExpand" className="size-4" />
+                  </Button>
+                </div>
+              ) : null}
               <Button
                 type="button"
                 variant="outline"
