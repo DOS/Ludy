@@ -161,6 +161,8 @@ const REACHABLE = [
   // Customer loyalty tier & repeat-buyer LTV status read (`ludy_crm_loyalty_status`) and zero-PII loyalty tier upgrade / near-tier wake read (`crm.wake.loyalty`) for Dy (#12391; graduated from CRM_READS in Step 1, step 0 was #12405): owner/admin company grants holding `ludy.read` only; zero customer PII (never returns names, emails, phones, addresses, or manual override reasons), `tainted: true`. Pinned in test/invariant/crm-loyalty-tiers.db.test.ts.
   'crm.mcp.loyalty_status:ludy.read',
   'crm.wake.loyalty:ludy.read',
+  // Internal CRM read port backing loyalty-filtered Email audience counts in `email.mcp.audiences` / `computeAudienceCounts()` (#14389, from #12499 item 6; graduated from CRM_READS in Step 1, step 0 was #14390): returns only org-scoped non-erased party UUIDs (canonical + merged duplicates, bounded LIMIT, zero PII/amounts) and is never exposed as a public MCP tool. Keeps `access: ['owner', 'admin', 'member']` so human members can preview loyalty segments in the app while refusing member-bound MCP grants and non-owner/admin MCP actors with 403 in the handler; `email.mcp.audiences` masks loyalty segments below EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE. Pinned in test/invariant/crm-loyalty-tiers.db.test.ts.
+  'crm.segment.loyalty_parties:ludy.read',
   // Customer referral status read (`ludy_crm_referral_status`) and zero-PII referral reward-earned wake read (`crm.wake.referral_rewards`) for Dy (#12507; graduated from CRM_READS in Step 1, step 0 was #12529): owner/admin company grants holding `ludy.read` only; zero customer PII, `tainted: true`. Pinned in test/invariant/crm-referral-rewards.db.test.ts.
   'crm.mcp.referral_status:ludy.read',
   'crm.wake.referral_rewards:ludy.read',
@@ -379,6 +381,7 @@ const CRM_READS: readonly string[] = [
   // #12846 (Wave I2, graduated from Step 0 #12856): crm.mcp.lifecycle_due and crm.wake.lifecycle_due moved to REACHABLE.
   // #12849 (Wave I5, graduated from Step 0 #12884): crm.mcp.restock_waitlist and crm.wake.restock_waitlist moved to REACHABLE.
   // #13307 (Help Center Slice 2, graduated from Step 0 #13336): crm.mcp.help_articles moved to REACHABLE.
+  // #14389 (graduated from Step 0 #14390): crm.segment.loyalty_parties moved to REACHABLE.
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2), `kernel.wake.contact_shares:ludy.read` (#8183), and `kernel.wake.comment_leads:ludy.read` (#12845, Step 0 #12857) graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.

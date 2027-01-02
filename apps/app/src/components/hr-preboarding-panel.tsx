@@ -30,6 +30,7 @@ import {
   useMountedRef,
 } from './hr/hr-optimistic-queue.ts';
 import { HrKeyValuePanelSkeleton, QueueCardsSkeleton } from './hr/hr-skeletons.tsx';
+import { NativeShareButton } from './native-share-button.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 import { HrPreboardingAiPanel } from './hr-preboarding-ai-panel.tsx';
 import { Empty, ErrorText } from './ui.tsx';
@@ -294,7 +295,7 @@ export function HrPreboardingPanel({
           <AlertDescription className="mt-2 space-y-2">
             <p className="text-xs text-muted-foreground">{t('createdHint')}</p>
             <div className="flex flex-wrap items-center gap-2">
-              <Input readOnly value={inviteUrl} className="min-w-0 flex-1 font-mono text-xs" />
+              <Input readOnly value={inviteUrl} className="min-w-full flex-1 font-mono text-xs sm:min-w-48" />
               <Button
                 type="button"
                 variant="outline"
@@ -304,6 +305,21 @@ export function HrPreboardingPanel({
               >
                 {copiedId === createdInvite.inviteId ? t('copied') : t('copyLink')}
               </Button>
+              <NativeShareButton
+                url={inviteUrl}
+                title={t('shareTitle')}
+                label={t('shareLink')}
+                ariaLabel={t('shareAria')}
+                sharedToast={t('shared')}
+                copiedToast={t('copied')}
+                failedToast={t('shareFailed')}
+                testId="hr-preboarding-share-link"
+                size="sm"
+                createStaleCheck={() => {
+                  const startedOrg = getCurrentOrg();
+                  return () => getCurrentOrg() !== startedOrg;
+                }}
+              />
             </div>
           </AlertDescription>
         </Alert>

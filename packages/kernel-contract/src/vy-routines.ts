@@ -171,6 +171,7 @@ export const VY_ROUTINE_STARTER_TEMPLATE_KEYS = [
   'weekly_tax_calendar_readiness',
   'monthly_finance_close_check',
   'weekly_cash_risk_check',
+  'morning_ops_executive_digest',
 ] as const;
 export type VyRoutineStarterTemplateKey = (typeof VY_ROUTINE_STARTER_TEMPLATE_KEYS)[number];
 
@@ -319,6 +320,22 @@ export const VY_ROUTINE_STARTERS: readonly VyRoutineStarterDefinition[] = Object
     scheduleCron: '0 8 * * 2',
     coworkerPlan: [
       { stepKey: 'ly_cash_risk', coworkerKey: 'finance', domainRead: 'finance_cash_risk', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'morning_ops_executive_digest',
+    persistedStarterKind: 'custom',
+    name: 'Tổng hợp vận hành đầu ngày cho chủ doanh nghiệp',
+    description:
+      'Vy tổng hợp nhanh công việc tài chính, nhịp vận hành nhân sự (chỉ số đếm ẩn danh, riêng tư) và nhịp vận hành ký kết (không mật) mỗi sáng ngày làm việc.',
+    instruction:
+      'Tổng hợp ngắn gọn đầu ngày từ 3 phân hệ: tài chính (đề xuất chờ duyệt, tệp chứng từ lỗi), nhân sự (số đếm ẩn danh đề xuất chờ duyệt, thử việc/hợp đồng sắp hết hạn trong 30 ngày, hành trình chưa xong - không nêu tên hay thông tin cá nhân) và ký kết (gia hạn 30 ngày, sau niêm phong, đợt thanh toán quá hạn, hồ sơ xem quá 48 giờ - loại trừ hợp đồng nhân sự và biên bản họp). Chỉ đọc số liệu, không tạo công việc hay tự duyệt.',
+    scheduleKind: 'weekdays',
+    scheduleCron: '0 8 * * 1-5',
+    coworkerPlan: [
+      { stepKey: 'vy_finance_overview', coworkerKey: 'gm', domainRead: 'finance_overview', actionKind: 'none' },
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
     ],
   },
 ]);

@@ -137,7 +137,7 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   }
 
   // Runs and commits SQL as ludy_worker in the system context of an org, as a provider job would.
-  async function asWorkerSql(orgId: string, text: string, values: unknown[]): Promise<void> {
+  async function asWorkerSql<T extends pg.QueryResultRow = pg.QueryResultRow>(orgId: string, text: string, values: unknown[]): Promise<pg.QueryResult<T>> {
     const u = new URL(adminUrl);
     u.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
     u.password = 'test-worker-pw';
@@ -146,8 +146,9 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     try {
       await client.query('BEGIN');
       await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
-      await client.query(text, values);
+      const result = await client.query<T>(text, values);
       await client.query('COMMIT');
+      return result;
     } catch (error) {
       await client.query('ROLLBACK').catch(() => undefined);
       throw error;
@@ -374,6 +375,156 @@ suite('channel credentials on PostgreSQL (ADR-0025)', () => {
     });
     for (const who of [leaves, demoted, disabled]) {
       await expect(sealedOf(orgId, conns[who] as string)).rejects.toMatchObject({ code: 'CHANNEL_OWNER_LEFT' });
+    }
+  });
+
+  it('enforces oauth_hub_grantor_id liveness in credential_get and channel_connector_gone (#13729)', async () => {
+    const goneOf = async (orgId: string, connectionId: string): Promise<boolean> => {
+      const res = await asWorkerSql<{ gone: boolean }>(orgId, 'SELECT ludy_kernel.channel_connector_gone($1::uuid) AS gone', [connectionId]);
+      return res.rows[0]?.gone === true;
+    };
+    const fbInput = (orgId: string, secret: string, account: string, hubConnectionId: string, requireActiveHubGrant = false): ChannelConnectInput => {
+      const sealed = vault.seal(secret, { orgId, provider: 'facebook_page', externalAccountId: account });
+      return {
+        provider: 'facebook_page',
+        externalAccountId: account,
+        displayName: 'FB Hub Page',
+        scopes: ['pages_show_list', 'pages_manage_posts'],
+        expiresAt: null,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+        oauthHub: { slug: 'facebook-page', connectionId: hubConnectionId },
+        ...(requireActiveHubGrant ? { requireActiveHubGrant: true } : {}),
+      };
+    };
+
+    // 1. Disabling, demoting, or removing oauth_hub_grantor_id after adminB reconnects fails closed
+    //    in both credential_get and channel_connector_gone, while active grantor + active adminB succeeds.
+    for (const loss of ['disable', 'demote', 'remove'] as const) {
+      const { orgId, owner, others } = await orgWith(['admin']);
+      const [adminB] = others as [string];
+      // Keep a second active owner so demoting/removing `owner` satisfies the tenant_member_keeps_owner backstop.
+      const backupOwner = await person('owner-backup');
+      await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')", [orgId, backupOwner]));
+      const account = `fb-${loss}-${randomUUID().slice(0, 8)}`;
+      const hubConnectionId = randomUUID();
+      const { connectionId } = await connect(orgId, owner, fbInput(orgId, `tok-owner-${loss}`, account, hubConnectionId));
+      // adminB reconnects the existing Page through the active Hub grant: connected_by becomes adminB,
+      // while oauth_hub_grantor_id remains owner.
+      const reconnected = await connect(orgId, adminB, fbInput(orgId, `tok-admin-${loss}`, account, hubConnectionId, true));
+      expect(reconnected).toEqual({ connectionId, reconnected: true });
+      const row = await admin((c) =>
+        c.query<{ connected_by: string; oauth_hub_grantor_id: string | null }>(
+          'SELECT connected_by, oauth_hub_grantor_id FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+          [orgId, connectionId],
+        ),
+      );
+      expect(row.rows[0]).toEqual({ connected_by: adminB, oauth_hub_grantor_id: owner });
+
+      // Both active: credential_get opens and channel_connector_gone is false.
+      expect(openFor(orgId, await sealedOf(orgId, connectionId))).toBe(`tok-admin-${loss}`);
+      expect(await goneOf(orgId, connectionId)).toBe(false);
+
+      // Grantor loses standing while adminB stays active admin: both must fail closed.
+      await admin(async (c) => {
+        if (loss === 'disable') {
+          await c.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [owner]);
+        } else if (loss === 'demote') {
+          await c.query("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, owner]);
+        } else {
+          await c.query('DELETE FROM ludy_kernel.tenant_member WHERE org_id = $1 AND user_id = $2', [orgId, owner]);
+        }
+      });
+      await expect(sealedOf(orgId, connectionId)).rejects.toMatchObject({ code: 'CHANNEL_OWNER_LEFT' });
+      expect(await goneOf(orgId, connectionId)).toBe(true);
+    }
+
+    // 2. Active grantor does NOT override a lost connected_by (both must stay live).
+    {
+      const { orgId, owner, others } = await orgWith(['admin']);
+      const [adminB] = others as [string];
+      const account = `fb-conn-lost-${randomUUID().slice(0, 8)}`;
+      const hubConnectionId = randomUUID();
+      const { connectionId } = await connect(orgId, owner, fbInput(orgId, 'tok-owner', account, hubConnectionId));
+      await connect(orgId, adminB, fbInput(orgId, 'tok-admin', account, hubConnectionId, true));
+      await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [adminB]));
+      await expect(sealedOf(orgId, connectionId)).rejects.toMatchObject({ code: 'CHANNEL_OWNER_LEFT' });
+      expect(await goneOf(orgId, connectionId)).toBe(true);
+    }
+
+    // 3. Same user as connected_by and oauth_hub_grantor_id works while active and fails closed when disabled.
+    {
+      const { orgId, owner } = await orgWith([]);
+      const account = `fb-same-${randomUUID().slice(0, 8)}`;
+      const { connectionId } = await connect(orgId, owner, fbInput(orgId, 'tok-same', account, randomUUID()));
+      expect(openFor(orgId, await sealedOf(orgId, connectionId))).toBe('tok-same');
+      expect(await goneOf(orgId, connectionId)).toBe(false);
+      await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [owner]));
+      await expect(sealedOf(orgId, connectionId)).rejects.toMatchObject({ code: 'CHANNEL_OWNER_LEFT' });
+      expect(await goneOf(orgId, connectionId)).toBe(true);
+    }
+
+    // 4. Legacy rows (oauth_hub_grantor_id IS NULL) continue checking connected_by only.
+    {
+      const { orgId, others } = await orgWith(['admin']);
+      const [legacyAdmin] = others as [string];
+      const { connectionId } = await connect(orgId, legacyAdmin, connectInput(orgId, 'tok-legacy'));
+      const legacyRow = await admin((c) =>
+        c.query<{ oauth_hub_grantor_id: string | null }>(
+          'SELECT oauth_hub_grantor_id FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2',
+          [orgId, connectionId],
+        ),
+      );
+      expect(legacyRow.rows[0]?.oauth_hub_grantor_id).toBeNull();
+      expect(openFor(orgId, await sealedOf(orgId, connectionId))).toBe('tok-legacy');
+      expect(await goneOf(orgId, connectionId)).toBe(false);
+      await admin((c) => c.query("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, legacyAdmin]));
+      await expect(sealedOf(orgId, connectionId)).rejects.toMatchObject({ code: 'CHANNEL_OWNER_LEFT' });
+      expect(await goneOf(orgId, connectionId)).toBe(true);
+    }
+
+    // 5. Ads write providers enforce owner-only on oauth_hub_grantor_id as well (defense in depth),
+    //    even if an out-of-band row carries an active admin grantor next to an active owner connected_by.
+    {
+      const { orgId, owner, others } = await orgWith(['admin']);
+      const [adminGrantor] = others as [string];
+      const secondOwner = await person('owner-ads-grantor');
+      await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'owner')", [orgId, secondOwner]));
+      const adAccount = `sbx-ads-${randomUUID().slice(0, 8)}`;
+      const sealedAds = vault.seal('tok-ads-write', { orgId, provider: 'sandboxwrite_ads', externalAccountId: adAccount });
+      const { connectionId } = await api.execute<{ connectionId: string; reconnected: boolean }>(
+        'kernel.channel.connect',
+        {
+          provider: 'sandboxwrite_ads',
+          externalAccountId: adAccount,
+          displayName: 'Ads Write Grantor Check',
+          scopes: ['ads_management'],
+          expiresAt: null,
+          credential: { keyId: sealedAds.keyId, envelope: sealedAds.envelope.toString('base64') },
+        },
+        { actor: asUser(owner), orgId },
+      );
+      // Active second owner grantor is still accepted for Ads write.
+      await admin((c) =>
+        c.query('UPDATE ludy_kernel.channel_connection SET oauth_hub_grantor_id = $3 WHERE org_id = $1 AND id = $2', [
+          orgId,
+          connectionId,
+          secondOwner,
+        ]),
+      );
+      expect(openFor(orgId, await sealedOf(orgId, connectionId))).toBe('tok-ads-write');
+      expect(await goneOf(orgId, connectionId)).toBe(false);
+      // Active admin (non-owner) grantor fails closed in both credential_get and channel_connector_gone (active and expired).
+      await admin((c) =>
+        c.query('UPDATE ludy_kernel.channel_connection SET oauth_hub_grantor_id = $3 WHERE org_id = $1 AND id = $2', [
+          orgId,
+          connectionId,
+          adminGrantor,
+        ]),
+      );
+      await expect(sealedOf(orgId, connectionId)).rejects.toMatchObject({ code: 'CHANNEL_OWNER_LEFT' });
+      expect(await goneOf(orgId, connectionId)).toBe(true);
+      await admin((c) => c.query("UPDATE ludy_kernel.channel_connection SET status = 'expired' WHERE org_id = $1 AND id = $2", [orgId, connectionId]));
+      expect(await goneOf(orgId, connectionId)).toBe(true);
     }
   });
 

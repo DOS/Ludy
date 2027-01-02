@@ -33,6 +33,7 @@ import {
 import { sql } from 'kysely';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import {
+  NOT_DETACHED_TOMBSTONE,
   parseAddressList,
   recomputeThreadMetadata,
   refreshFolderUnreadCounts,
@@ -559,7 +560,7 @@ export const mailDraftSave = defineCommand({
         const visible = await ctx.trx
           .selectFrom('ludy_mail.message')
           .select(
-            sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' OR draft_visibility = 'shared')::int`.as(
+            sql<number>`pg_catalog.count(*) FILTER (WHERE ${NOT_DETACHED_TOMBSTONE} AND (status <> 'draft' OR draft_visibility = 'shared'))::int`.as(
               'for_everyone',
             ),
           )
@@ -625,6 +626,7 @@ export const mailDraftSave = defineCommand({
           unread_count: 0,
           is_flagged: false,
           is_important: false,
+          is_important_cleared_at: null,
           has_attachments: (input.attachments?.length ?? 0) > 0,
           has_invoice_candidate: false,
           labels: [],
@@ -1604,12 +1606,19 @@ export const mailDraftDiscard = defineCommand({
       .execute();
 
     // What the caller can still read. In a shared mailbox another member's private draft is not in these counts.
+    // Exclude detached PDPL erasure tombstones from live counts while tracking them so private discard
+    // scrubs instead of deleting the thread (ON DELETE CASCADE would otherwise drop the tombstone).
     const left = await ctx.trx
       .selectFrom('ludy_mail.message')
       .select([
-        sql<number>`pg_catalog.count(*)::int`.as('readable'),
-        sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' OR draft_visibility = 'shared')::int`.as('for_everyone'),
-        sql<number>`pg_catalog.count(*) FILTER (WHERE folder_id = ${draft.folder_id}::uuid)::int`.as('in_drafts'),
+        sql<number>`pg_catalog.count(*) FILTER (WHERE ${NOT_DETACHED_TOMBSTONE})::int`.as('readable'),
+        sql<number>`pg_catalog.count(*) FILTER (WHERE ${NOT_DETACHED_TOMBSTONE} AND (status <> 'draft' OR draft_visibility = 'shared'))::int`.as(
+          'for_everyone',
+        ),
+        sql<number>`pg_catalog.count(*) FILTER (WHERE ${NOT_DETACHED_TOMBSTONE} AND folder_id = ${draft.folder_id}::uuid)::int`.as(
+          'in_drafts',
+        ),
+        sql<number>`pg_catalog.count(*) FILTER (WHERE NOT (${NOT_DETACHED_TOMBSTONE}))::int`.as('tombstones'),
       ])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailbox.id)
@@ -1629,12 +1638,47 @@ export const mailDraftDiscard = defineCommand({
           .execute();
       }
       if (threadEmptied) {
-        await ctx.trx
-          .deleteFrom('ludy_mail.thread')
-          .where('org_id', '=', ctx.orgId)
-          .where('mailbox_id', '=', mailbox.id)
-          .where('id', '=', draft.thread_id)
-          .execute();
+        if (left.tombstones > 0) {
+          await ctx.trx
+            .deleteFrom('ludy_mail.thread_folder')
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', mailbox.id)
+            .where('thread_id', '=', draft.thread_id)
+            .execute();
+          await ctx.trx
+            .updateTable('ludy_mail.thread')
+            .set({
+              subject: '',
+              snippet: '',
+              participants: '[]',
+              message_count: 0,
+              unread_count: 0,
+              is_flagged: false,
+              is_important: false,
+              is_important_cleared_at: null,
+              has_attachments: false,
+              has_invoice_candidate: false,
+              labels: [],
+              ai_summary: null,
+              ai_category: null,
+              ai_action_items: null,
+              ai_tainted: false,
+              ai_updated_at: null,
+              private_draft_author_user_id: null,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', mailbox.id)
+            .where('id', '=', draft.thread_id)
+            .execute();
+        } else {
+          await ctx.trx
+            .deleteFrom('ludy_mail.thread')
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', mailbox.id)
+            .where('id', '=', draft.thread_id)
+            .execute();
+        }
       } else {
         await recomputeThreadMetadata(ctx, mailbox.id, draft.thread_id);
       }

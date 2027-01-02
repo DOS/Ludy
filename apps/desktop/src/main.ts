@@ -79,7 +79,8 @@ import { listMeetingWindows, resolveHelperExePath } from './capture/windows.ts';
 import { deviceNameFor } from './connect-url.ts';
 import { loadUpdateConfig, parseLudyUrl } from './config.ts';
 import { trayIconPng } from './icons.ts';
-import { buildPrepMeetingUrl, createNotificationPoller, resolveNotificationUrl } from './notifications.ts';
+import { createNotificationPoller, resolveNotificationUrl } from './notifications.ts';
+import { DESKTOP_OAUTH_SCHEME, extractDesktopOauthUrlFromArgv, parseDesktopOauthCallbackUrl } from './oauth-callback.ts';
 import {
   createDesktopPrefsController,
   createPrefsStore,
@@ -91,7 +92,7 @@ import {
   resolveRecordingHotkeysPrefs,
 } from './prefs.ts';
 import { submitQuickAdd, type QuickAddInput } from './quick-add.ts';
-import { fetchDesktopMeetingStatus, uploadDesktopMedia, type AgendaPrepItem } from './server-api.ts';
+import { fetchDesktopMeetingStatus, uploadDesktopMedia } from './server-api.ts';
 import { createLogger } from './redact.ts';
 import { createShell } from './shell.ts';
 import { createSmoke, smokeDirFor, type SmokeCommand } from './smoke.ts';
@@ -106,6 +107,7 @@ import {
   ensureWorkspaceWindow,
   getWorkspaceOrgSlug,
   getWorkspaceWindow,
+  loadWorkspaceOauthCallback,
   navigateWorkspaceRoute,
   pushWorkspaceNotetakerState,
   setupWorkspaceHandlers,
@@ -120,6 +122,22 @@ const log = createLogger((line) => console.log(`[ludy-desktop] ${line}`));
 protocol.registerSchemesAsPrivileged([
   { scheme: 'ludy-desktop', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
+
+let pendingOauthDeepLink: string | null = null;
+let activeHandleOauthDeepLink: ((rawUrl: string) => void) | null = null;
+
+// Buffer macOS open-url events that arrive before app.whenReady() and config load complete (#14141).
+app.on('open-url', (event, rawUrl) => {
+  event.preventDefault();
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl.length > 2048) return;
+  if (!rawUrl.toLowerCase().startsWith(`${DESKTOP_OAUTH_SCHEME}:`)) return;
+  if (activeHandleOauthDeepLink) {
+    activeHandleOauthDeepLink(rawUrl);
+  } else if (pendingOauthDeepLink === null && extractDesktopOauthUrlFromArgv([rawUrl]) !== null) {
+    // Only keep the first valid callback deep link so a malformed URL cannot overwrite it.
+    pendingOauthDeepLink = rawUrl;
+  }
+});
 
 // The user data folder is fixed (%APPDATA%\\ludy-desktop on Windows), not derived from the product name, so the docs can name it.
 // LUDY_DESKTOP_USER_DATA is a throwaway profile for the CI smoke run and for tests: it never reads or writes a member's real one.
@@ -1113,7 +1131,6 @@ async function main(): Promise<void> {
 
   let lastSpec = describeTray(desktop.model());
   let homeUpcomingEvents: HomeUpcomingEvent[] = [];
-  let homeAgendaPrep: AgendaPrepItem[] = [];
   let homeAgendaSessionKey: string | null = null;
   let homeAgendaRefreshSeq = 0;
   let refreshingHomeAgenda: { key: string; promise: Promise<HomeUpcomingEvent[]> } | null = null;
@@ -1178,7 +1195,6 @@ async function main(): Promise<void> {
     return buildHomeViewState(spec, {
       agendaEnabled,
       upcomingEvents: agendaEnabled ? homeUpcomingEvents : [],
-      agendaPrep: agendaEnabled ? homeAgendaPrep : [],
       recentMeetings,
       recentRefreshing,
       macPermissions,
@@ -1291,7 +1307,6 @@ async function main(): Promise<void> {
     if (!key) {
       homeAgendaRefreshSeq += 1;
       homeUpcomingEvents = [];
-      homeAgendaPrep = [];
       homeAgendaSessionKey = null;
       pushHomeState();
       return [];
@@ -1306,7 +1321,6 @@ async function main(): Promise<void> {
         return [];
       }
       homeUpcomingEvents = res.events.slice(0, MAX_HOME_UPCOMING_EVENTS);
-      homeAgendaPrep = homeAgendaPrep.filter((item) => homeUpcomingEvents.some((ev) => ev.id.toLowerCase() === item.agendaId));
       homeAgendaSessionKey = key;
       pushHomeState();
       return homeUpcomingEvents;
@@ -1581,12 +1595,10 @@ async function main(): Promise<void> {
     if (currentAgendaKey === null) {
       if (homeAgendaSessionKey !== null || homeUpcomingEvents.length > 0) homeAgendaRefreshSeq += 1;
       homeUpcomingEvents = [];
-      homeAgendaPrep = [];
       homeAgendaSessionKey = null;
     } else if (currentAgendaKey !== homeAgendaSessionKey) {
       homeAgendaRefreshSeq += 1;
       homeUpcomingEvents = [];
-      homeAgendaPrep = [];
       homeAgendaSessionKey = currentAgendaKey;
       
     }
@@ -1788,19 +1800,6 @@ async function main(): Promise<void> {
     void ensureConsentWindow({ preselectedEventId: eventId });
     return true;
   });
-  ipcMain.handle('desktop:home-open-prep-meeting', (ev, meetingId: unknown) => {
-    if (!isHomeSender(ev) || typeof meetingId !== 'string' || meetingId.length === 0) return false;
-    const sess = desktop.currentSession();
-    if (!sess || homeSessionKeyOf() === null) return false;
-    const normalizedId = meetingId.trim().toLowerCase();
-    if (!homeAgendaPrep.some((item) => item.previousMeetingId === normalizedId)) return false;
-    const url = buildPrepMeetingUrl(sess.ludyUrl, sess.orgSlug, normalizedId);
-    if (!url) return false;
-    void openExternalChecked(url).catch((error: unknown) =>
-      log(`open prep meeting failed: ${error instanceof Error ? error.message : String(error)}`),
-    );
-    return true;
-  });
   ipcMain.handle('desktop:home-open-recent-meeting', (ev, meetingId: unknown) => {
     if (!isHomeSender(ev) || typeof meetingId !== 'string' || meetingId.length === 0) return false;
     const sess = desktop.currentSession();
@@ -1908,13 +1907,38 @@ async function main(): Promise<void> {
 
   activeMeetingDetector.start();
 
+  const handleOauthDeepLink = (rawUrl: string): void => {
+    const callbackUrl = parseDesktopOauthCallbackUrl(rawUrl, config.ludyUrl);
+    if (!callbackUrl) return;
+    void loadWorkspaceOauthCallback(config, callbackUrl)
+      .then((delivered) => {
+        if (!delivered) log('oauth deep link callback not delivered');
+      })
+      .catch(() => {
+        // Log a fixed message so a future loadURL error can never print a callback URL or code.
+        log('oauth deep link callback failed');
+      });
+  };
+
+  if (interactiveLaunch) {
+    if (typeof app.setAsDefaultProtocolClient === 'function') {
+      app.setAsDefaultProtocolClient(DESKTOP_OAUTH_SCHEME);
+    }
+    activeHandleOauthDeepLink = handleOauthDeepLink;
+  }
+
   tray.on('click', () => tray.popUpContextMenu());
   app.on('activate', () => {
     if (interactiveLaunch) void showPrimaryWindow();
   });
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
     secondInstances += 1;
     smoke?.report();
+    const oauthUrl = Array.isArray(argv) ? extractDesktopOauthUrlFromArgv(argv) : null;
+    if (oauthUrl && interactiveLaunch) {
+      handleOauthDeepLink(oauthUrl);
+      return;
+    }
     if (interactiveLaunch) void showPrimaryWindow();
     else tray.popUpContextMenu();
   });
@@ -1969,8 +1993,15 @@ async function main(): Promise<void> {
   } else {
     void sweeper.run();
   }
-  // Show the Workspace control window on normal interactive startup
+  // Show the Workspace control window on normal interactive startup.
+  // A cold-launch OAuth callback has no prior sessionStorage (state/PKCE verifier), so discard it
+  // instead of forwarding an unredeemable code/state or clobbering a restarted sign-in flow (#14179).
   if (interactiveLaunch) {
+    const queuedDeepLink = pendingOauthDeepLink ?? extractDesktopOauthUrlFromArgv(process.argv);
+    pendingOauthDeepLink = null;
+    if (queuedDeepLink && parseDesktopOauthCallbackUrl(queuedDeepLink, config.ludyUrl)) {
+      log('oauth cold-launch callback discarded; opening workspace');
+    }
     void ensureWorkspaceWindow(config);
   }
 }

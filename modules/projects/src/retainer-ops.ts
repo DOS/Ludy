@@ -13,6 +13,7 @@ import {
   PROJECT_RETAINER_MONTH_END_BRIEF_CURRENCIES_MAX,
   PROJECT_RETAINER_MONTH_END_BRIEF_OVER_SERVICED_MAX,
   PROJECT_RETAINER_TEMPLATE_IDS_MAX,
+  isGlobalPack,
   tableWrite,
   todoDueInstant,
   vietnamToday,
@@ -21,6 +22,7 @@ import {
   zProjectRetainerBatchSpawnNextMonthTasksInput,
   zProjectRetainerMonthEndBriefInputsQueryInput,
   zProjectRetainerMonthEndConsoleInput,
+  type LocalizationPack,
   type ProjectBudgetCurrency,
   type ProjectMilestoneBillingStatus,
   type ProjectMilestoneVatRate,
@@ -59,8 +61,10 @@ import {
   computeNextSopPlaybookRunOn,
   computeRetainerCarryInHours,
   computeRetainerCycleBurnSummary,
+  defaultSalesVatRate,
   formatSopPlaybookPeriodKey,
   money,
+  reducedRateApplies,
   resolveBillingMonthWindow,
   resolveRetainerPeriodWindow,
   type DecimalValue,
@@ -1216,6 +1220,7 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
       today_vn: string;
       ai_stopped: boolean;
       budget_spent: boolean;
+      localization_pack: LocalizationPack | null;
     }>`
       SELECT
         pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS today_vn,
@@ -1228,12 +1233,19 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
                AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'projects'))
           )
         ) AS ai_stopped,
-        ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'projects', NULL::uuid) AS budget_spent`.execute(
+        ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'projects', NULL::uuid) AS budget_spent,
+        (
+          SELECT t.localization_pack
+            FROM ludy_kernel.tenant t
+           WHERE t.org_id = ${ctx.orgId}::uuid
+           LIMIT 1
+        ) AS localization_pack`.execute(
       ctx.trx,
     );
 
     const meta = metaRows[0];
     const asOfDate = meta?.today_vn ?? vietnamToday(new Date());
+    const isGlobalOrg = isGlobalPack(meta?.localization_pack);
     const billingMonth = input.billingMonth ?? asOfDate.slice(0, 7);
     const monthWindow = resolveBillingMonthWindow(billingMonth, asOfDate);
     const aiStopped = meta?.ai_stopped === true;
@@ -1324,9 +1336,9 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
     const defaultVatRateByProject = new Map<string, ProjectMilestoneVatRate>();
     for (const vr of vatRows) {
       const parsed = parseRetainerVatRate(vr.vat_rate);
-      if (parsed !== null) {
-        defaultVatRateByProject.set(vr.project_id, parsed);
-      }
+      if (parsed === null) continue;
+      if (!isGlobalOrg && parsed === '8%' && !reducedRateApplies(asOfDate)) continue;
+      defaultVatRateByProject.set(vr.project_id, parsed);
     }
 
     const managedRowById = new Map<string, ProjectRetainerMonthEndRow>();
@@ -2405,6 +2417,9 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
       throw new DomainError('MILESTONE_NOT_FOUND', 404, 'Không tìm thấy một hoặc nhiều cột mốc trong tổ chức');
     }
 
+    const resolvedVatRate: ProjectMilestoneVatRate =
+      input.vatRate ?? defaultSalesVatRate(vietnamToday(ctx.now));
+
     let createdCount = 0;
     let alreadyProposedCount = 0;
     let alreadyInvoicedCount = 0;
@@ -2484,7 +2499,7 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
           {
             projectId: milestone.project_id,
             milestoneId: milestone.id,
-            vatRate: input.vatRate ?? '8%',
+            vatRate: resolvedVatRate,
             createPaymentIntent:
               milestone.billing_currency === 'VND' ? Boolean(input.createPaymentIntent) : false,
           },
@@ -2572,7 +2587,7 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
       alreadyProposedCount,
       alreadyInvoicedCount,
       skippedCount,
-      vatRate: input.vatRate ?? '8%',
+      vatRate: resolvedVatRate,
       createPaymentIntent: Boolean(input.createPaymentIntent),
       batchOutcomes: auditOutcomes,
     });

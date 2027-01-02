@@ -9,9 +9,9 @@ import { i18nSplitPlugin } from './vite-i18n-split.ts';
 const appRootDir = path.dirname(fileURLToPath(import.meta.url));
 
 const api = process.env.LUDY_API_URL ?? 'http://localhost:8080';
-// The build this bundle ships with (#2261). On Vercel Production the release commit; the page compares it with the API's
-// /version and asks for a reload on a mismatch. Unset (the kernel's own image serves the matching bundle, and a Preview
-// is no release): no comparison.
+// The build this bundle ships with (#2261). Shown in Settings > About and verified against /version by deploy.yml
+// after release. Periodic /version polling and the reload banner were removed (#14198); HTML responses carry
+// Cache-Control: no-cache, no-store, must-revalidate and stale lazy chunks trigger bounded silent reloads on boot or route error.
 const build = process.env.VITE_BUILD ?? (process.env.VERCEL_ENV === 'production' ? process.env.VERCEL_GIT_COMMIT_SHA : undefined) ?? '';
 // Always-non-empty build tag for IndexedDB query cache busting across both Vercel and self-hosted kernel builds (#13280).
 // Kept separate from VITE_BUILD so kernel-served bundles leave VITE_BUILD === '' and /version behavior stays unchanged.

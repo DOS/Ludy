@@ -237,6 +237,7 @@ import { zId, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, conversationKey, defineCommand, defineQuery, newConversationBlobId, type CommandContext, type CommandDef, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
+import { releaseOrgStorageReservationById } from './billing-quotas.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { conversationDraftOutcomes } from './conversation-draft-outcomes.ts';
 import {
@@ -383,6 +384,12 @@ const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
   'hidden_at', 'hidden_by', 'auto_hidden_reason', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'is_auto_reply', 'auto_reply_kind', 'template_kind', 'attachments', 'send_error_code',
 ] as const;
+
+// Serializes removal notices in ingest with outbound reply_record ID registration per channel so an early
+// secondary-part removal tombstone and reply_record never commit without scrubbing the outbound message (#13889).
+async function lockRemovalSync(ctx: CommandContext, connectionId: string): Promise<void> {
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.conversation.removal:${ctx.orgId}:${connectionId}`}, 0))`.execute(ctx.trx);
+}
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
   const row = await ctx.trx
@@ -1064,6 +1071,9 @@ async function ingestEvents(
   const newMsgSet = new Set<number>();
   const missingIgnoredSet = new Set<number>();
   if (eligibleEvents.length > 0) {
+    if (eligibleEvents.some(({ event }) => event.removed)) {
+      await lockRemovalSync(ctx, connectionId);
+    }
     let commentAutoHideOn = false;
     let commentAutoDmOn = false;
     if (observedTs === null && (connection.provider === 'facebook_page' || connection.provider === 'instagram')) {
@@ -1187,10 +1197,23 @@ async function ingestEvents(
           pg_catalog.unnest(${qTombKey}::boolean[]),
           pg_catalog.unnest(${qCanReemitComment}::boolean[])
         ) AS r(idx, msg_id, is_removed, is_edited, txt, hidden_mode, has_attach, has_mail_images, is_hidden_only, is_tomb_key, can_reemit_comment)
-        LEFT JOIN ludy_kernel.conversation_message m
-          ON m.org_id = ${ctx.orgId}::uuid
-         AND m.channel_connection_id = ${connectionId}::uuid
-         AND m.external_message_id = r.msg_id
+        LEFT JOIN LATERAL (
+          SELECT cm.*
+          FROM ludy_kernel.conversation_message cm
+          WHERE cm.org_id = ${ctx.orgId}::uuid
+            AND cm.channel_connection_id = ${connectionId}::uuid
+            AND cm.external_message_id = r.msg_id
+          UNION ALL
+          SELECT cm.*
+          FROM ludy_kernel.conversation_message cm
+          WHERE r.is_removed
+            AND cm.org_id = ${ctx.orgId}::uuid
+            AND cm.channel_connection_id = ${connectionId}::uuid
+            AND pg_catalog.cardinality(cm.external_message_ids) > 0
+            AND cm.external_message_ids @> ARRAY[r.msg_id]::text[]
+            AND cm.external_message_id IS DISTINCT FROM r.msg_id
+          LIMIT 1
+        ) m ON true
         LEFT JOIN ludy_kernel.conversation_identity i
           ON i.org_id = m.org_id AND i.id = m.author_identity_id
         LEFT JOIN ludy_kernel.conversation c
@@ -3326,29 +3349,41 @@ async function ingestEvent(
       : { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   const normalizedAt = normalizeIsoUtc(original.at);
   const sentAtSql = sql<Date>`${normalizedAt}::timestamptz`;
-  const existing = await ctx.trx
+  const existingSelect = [
+    ...OBSERVED_HIDE_SELECT,
+    'conversation_id',
+    'kind',
+    'body',
+    'direction',
+    'sent_at',
+    'platform_removed_at',
+    'author_identity_id',
+    'sender_verified',
+    sql<string | null>`(SELECT i.external_user_id FROM ludy_kernel.conversation_identity i WHERE i.org_id = ludy_kernel.conversation_message.org_id AND i.id = ludy_kernel.conversation_message.author_identity_id)`.as('author_external_user_id'),
+    sql<string>`pg_catalog.to_char(sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US+00:00') || CASE WHEN sent_at < '0001-01-01 00:00:00+00'::timestamptz THEN ' BC' ELSE '' END`.as('sent_at_iso'),
+    sql<boolean>`COALESCE((SELECT i.erased_at IS NOT NULL AND (${normalizedAt}::timestamptz <= i.erased_at OR ludy_kernel.conversation_message.sent_at <= i.erased_at) FROM ludy_kernel.conversation_identity i WHERE i.org_id = ludy_kernel.conversation_message.org_id AND i.id = ludy_kernel.conversation_message.author_identity_id), false)`.as('author_erased_blocked'),
+  ] as const;
+  let existing = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
-    .select([
-      ...OBSERVED_HIDE_SELECT,
-      'conversation_id',
-      'kind',
-      'body',
-      'direction',
-      'sent_at',
-      'platform_removed_at',
-      'author_identity_id',
-      'sender_verified',
-      sql<string | null>`(SELECT i.external_user_id FROM ludy_kernel.conversation_identity i WHERE i.org_id = ludy_kernel.conversation_message.org_id AND i.id = ludy_kernel.conversation_message.author_identity_id)`.as('author_external_user_id'),
-      sql<string>`pg_catalog.to_char(sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US+00:00') || CASE WHEN sent_at < '0001-01-01 00:00:00+00'::timestamptz THEN ' BC' ELSE '' END`.as('sent_at_iso'),
-      sql<boolean>`COALESCE((SELECT i.erased_at IS NOT NULL AND (${normalizedAt}::timestamptz <= i.erased_at OR ludy_kernel.conversation_message.sent_at <= i.erased_at) FROM ludy_kernel.conversation_identity i WHERE i.org_id = ludy_kernel.conversation_message.org_id AND i.id = ludy_kernel.conversation_message.author_identity_id), false)`.as('author_erased_blocked'),
-    ])
+    .select(existingSelect)
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
     .where('external_message_id', '=', event.messageId)
     .forUpdate()
     .executeTakeFirst();
-  // Separate indexed fallback for secondary parts of multi-part outbound echoes (#13812).
-  if (!existing && event.direction === 'out') {
+  // Separate indexed fallback for secondary parts of multi-part outbound replies (#13812, #13889):
+  // removals load and lock the full row so body and attachments are scrubbed (including Telegram
+  // deleted_business_messages where direction is 'in'), while non-removed outbound echoes dedupe fast.
+  if (!existing && event.removed) {
+    existing = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select(existingSelect)
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where(sql<boolean>`pg_catalog.cardinality(external_message_ids) > 0 AND external_message_ids @> ARRAY[${event.messageId}]::text[]`)
+      .forUpdate()
+      .executeTakeFirst();
+  } else if (!existing && event.direction === 'out') {
     const secondary = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
       .select('id')
@@ -6328,6 +6363,7 @@ export const conversationReplyRecord = defineCommand({
       .executeTakeFirst();
     const ownChannel = own ? await youtubeQuotaRow(ctx, own.channel_connection_id, false) : undefined;
     if (own && ownChannel?.provider === 'youtube') await youtubeQuotaRow(ctx, own.channel_connection_id, true);
+    if (own && input.result.kind !== 'rejected') await lockRemovalSync(ctx, own.channel_connection_id);
     let psidIdentity: { id: string; party_id: string | null } | undefined;
     let privateConv: ConversationRow | undefined;
     if (
@@ -6388,6 +6424,27 @@ export const conversationReplyRecord = defineCommand({
     const message = await lockMessage(ctx, input.messageId);
     const current = replyCallKey(message.id, message.send_attempt);
     const { result } = input;
+    const hasEarlyRemovalForIds = async (externalIds: readonly string[]): Promise<boolean> => {
+      if (externalIds.length === 0 || message.platform_removed_at !== null) return false;
+      const tombstone = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_message')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_connection_id', '=', message.channel_connection_id)
+        .where('id', '!=', message.id)
+        .where('external_message_id', 'in', externalIds)
+        .where('platform_removed_at', 'is not', null)
+        .limit(1)
+        .executeTakeFirst();
+      return Boolean(tombstone);
+    };
+    const scrubEarlyRemovedMessage = async (): Promise<void> => {
+      await ctx.trx.deleteFrom('ludy_kernel.conversation_attachment').where('org_id', '=', ctx.orgId).where('message_id', '=', message.id).execute();
+      await staleDrafts(ctx, message.conversation_id);
+      await scrubFaqSuggestionsForConversations(ctx, [message.conversation_id]);
+      await scrubCommentSuggestionsForConversations(ctx, [message.conversation_id]);
+      await scrubRemovedInboundBundles(ctx, { messageIds: [message.id], conversationIds: [message.conversation_id] });
+    };
     const linkPrivateRecipient = async () => {
       if (!privateConv || !psidIdentity) return;
       const nextPartyId = privateConv.party_id ?? psidIdentity.party_id ?? null;
@@ -6408,12 +6465,19 @@ export const conversationReplyRecord = defineCommand({
       if (result.kind === 'unknown' && typeof result.code === 'string' && result.code.endsWith('_PARTIAL_MEDIA')) {
         const failure = code(result.code, 'UNKNOWN_PARTIAL_MEDIA');
         const partialIds = result.externalIds ? [...new Set(result.externalIds)].slice(0, 6) : [];
+        const earlyRemoved = await hasEarlyRemovalForIds(partialIds);
         await ctx.trx
           .updateTable('ludy_kernel.conversation_message')
-          .set({ send_state: 'failed', send_error_code: failure, ...(partialIds.length > 0 ? { external_message_ids: partialIds } : {}) })
+          .set({
+            send_state: 'failed',
+            send_error_code: failure,
+            ...(partialIds.length > 0 ? { external_message_ids: partialIds } : {}),
+            ...(earlyRemoved ? { body: '', attachments: sql`'{}'::uuid[]`, platform_removed_at: ctx.now } : {}),
+          })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', message.id)
           .execute();
+        if (earlyRemoved) await scrubEarlyRemovedMessage();
         await ctx.trx
           .updateTable('ludy_kernel.external_call')
           .set({ state: 'ambiguous', error_kind: 'unknown', error_code: failure, updated_at: ctx.now })
@@ -6425,12 +6489,17 @@ export const conversationReplyRecord = defineCommand({
       }
       if (result.kind === 'accepted' && result.externalIds && result.externalIds.length > 1) {
         const allIds = [...new Set([result.externalId, ...result.externalIds])].slice(0, 6);
+        const earlyRemoved = await hasEarlyRemovalForIds(allIds);
         await ctx.trx
           .updateTable('ludy_kernel.conversation_message')
-          .set({ external_message_ids: allIds })
+          .set({
+            external_message_ids: allIds,
+            ...(earlyRemoved ? { body: '', attachments: sql`'{}'::uuid[]`, platform_removed_at: ctx.now } : {}),
+          })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', message.id)
           .execute();
+        if (earlyRemoved) await scrubEarlyRemovedMessage();
       }
       await ctx.trx
         .updateTable('ludy_kernel.external_call')
@@ -6446,12 +6515,18 @@ export const conversationReplyRecord = defineCommand({
     if (message.send_state === 'unknown' && result.kind === 'unknown' && typeof result.code === 'string' && result.code.endsWith('_PARTIAL_MEDIA')) {
       const failure = code(result.code, 'UNKNOWN_PARTIAL_MEDIA');
       const partialIds = result.externalIds ? [...new Set(result.externalIds)].slice(0, 6) : [];
+      const earlyRemoved = await hasEarlyRemovalForIds(partialIds);
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ send_error_code: failure, ...(partialIds.length > 0 ? { external_message_ids: partialIds } : {}) })
+        .set({
+          send_error_code: failure,
+          ...(partialIds.length > 0 ? { external_message_ids: partialIds } : {}),
+          ...(earlyRemoved ? { body: '', attachments: sql`'{}'::uuid[]`, platform_removed_at: ctx.now } : {}),
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
+      if (earlyRemoved) await scrubEarlyRemovedMessage();
       return { state: 'unknown' };
     }
     // A worker slower than the stale limit may answer after its message was marked unclear: an accepted answer for the current call
@@ -6475,6 +6550,7 @@ export const conversationReplyRecord = defineCommand({
         .where('external_message_id', '=', result.externalId)
         .executeTakeFirst();
       const allExternalIds = [...new Set([result.externalId, ...(result.externalIds ?? [])])].slice(0, 6);
+      const earlyRemoved = await hasEarlyRemovalForIds(allExternalIds);
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
         .set({
@@ -6482,10 +6558,12 @@ export const conversationReplyRecord = defineCommand({
           send_error_code: null,
           external_message_ids: allExternalIds.length > 1 ? allExternalIds : [],
           ...(clash ? {} : { external_message_id: result.externalId }),
+          ...(earlyRemoved ? { body: '', attachments: sql`'{}'::uuid[]`, platform_removed_at: ctx.now } : {}),
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
+      if (earlyRemoved) await scrubEarlyRemovedMessage();
       await call({ state: 'succeeded', external_ref: callRefOf(ownChannel?.provider, result.externalId) });
       await countYoutubeReplyUnits(ctx, message.channel_connection_id);
       await recordReviewAskSentIfNeeded(ctx, message.id);
@@ -6548,16 +6626,19 @@ export const conversationReplyRecord = defineCommand({
       return { state: 'failed' };
     }
     const unknownIds = result.externalIds ? [...new Set(result.externalIds)].slice(0, 6) : [];
+    const earlyRemoved = await hasEarlyRemovalForIds(unknownIds);
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
       .set({
         send_state: 'unknown',
         send_error_code: code(result.code, 'UNKNOWN'),
         ...(unknownIds.length > 0 ? { external_message_ids: unknownIds } : {}),
+        ...(earlyRemoved ? { body: '', attachments: sql`'{}'::uuid[]`, platform_removed_at: ctx.now } : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
+    if (earlyRemoved) await scrubEarlyRemovedMessage();
     await call({ state: 'ambiguous', error_kind: 'unknown', error_code: code(result.code, 'unknown') });
     return { state: 'unknown' };
   },
@@ -11576,6 +11657,7 @@ const zOutboundStagingInsert = z.strictObject({
   sizeBytes: z.number().int().min(1).max(CONVERSATION_VIDEO_MAX_BYTES),
   width: z.number().int().min(1).max(100_000).nullable(),
   height: z.number().int().min(1).max(100_000).nullable(),
+  storageReservationId: zId.optional(),
 });
 
 // Records a verified staged outbound upload inside sealed user context via SECURITY DEFINER helper (raw INSERT stays revoked).
@@ -11616,7 +11698,22 @@ export const conversationOutboundStagingInsert = defineCommand({
       throw error;
     }
     if (!id) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện');
-    ctx.audit({ conversation_id: input.conversationId, attachment_id: id, media_kind: input.mediaKind, size_bytes: input.sizeBytes });
+    let reservationReleased: boolean | undefined;
+    if (input.storageReservationId !== undefined) {
+      reservationReleased = await releaseOrgStorageReservationById(
+        ctx.trx,
+        ctx.orgId,
+        input.storageReservationId.toLowerCase(),
+        input.sizeBytes,
+      );
+    }
+    ctx.audit({
+      conversation_id: input.conversationId,
+      attachment_id: id,
+      media_kind: input.mediaKind,
+      size_bytes: input.sizeBytes,
+      ...(reservationReleased === undefined ? {} : { reservation_released: reservationReleased }),
+    });
     return { id };
   },
 });

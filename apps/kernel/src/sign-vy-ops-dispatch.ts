@@ -91,7 +91,8 @@ export async function runSignVyOpsDispatchRpc(
   }
 
   let selectedKind = input.kind ?? null;
-  let selectedWindowDays: 30 | 90 = input.windowDays ?? 30;
+  let selectedWindowDays: 30 | 90 =
+    input.windowDays ?? (selectedKind === 'dossier_readiness_and_playbook_pack' ? 90 : 30);
   let selectedHorizonDays = input.horizonDays ?? 30;
   let rationale: string | null = null;
   let aiState: SignVyOpsDispatchResult['ai'] = 'off';

@@ -83,6 +83,7 @@ const zProjectTaskAttachmentCreateInput = z.strictObject({
   sizeBytes: z.number().int().min(1).max(PROJECT_TASK_ATTACHMENT_MAX_BYTES),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   storageKey: z.string().regex(/^projects\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/),
+  storageReservationId: zId.optional(),
 });
 
 export const projectTaskAttachmentCreate = defineCommand({
@@ -212,6 +213,13 @@ export const projectTaskAttachmentCreate = defineCommand({
         'created_at',
       ])
       .executeTakeFirstOrThrow();
+
+    if (input.storageReservationId !== undefined) {
+      await ctx.run('kernel.file.upload.release_reservation', {
+        reservationId: input.storageReservationId.toLowerCase(),
+        sizeBytes: Number(row.size_bytes),
+      });
+    }
 
     ctx.audit({
       projectId: project.id,

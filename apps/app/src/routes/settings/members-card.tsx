@@ -15,11 +15,14 @@ import { StepUpPrompt } from '../../components/two-factor.tsx';
 import { MemberRolesRow } from '../member-roles.tsx';
 import { MemberPrivateNotes, usePrivateNotes } from '../../components/notes-panel.tsx';
 import { MemberSessions } from '../../components/sessions.tsx';
+import { NativeShareButton } from '../../components/native-share-button.tsx';
 import { FormDialog, useLive } from '../../components/form-dialog.tsx';
+import { InfoTip } from '../../components/info-tip.tsx';
 import { DuplicateHint } from '../../components/form-panel.tsx';
 import { ErrorText, Field, focusFirstInvalid, isEmailAddress, LoadError, RowsSkeleton, useFieldErrors } from '../../components/ui.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../../lib/api.ts';
 import { getConfig } from '../../lib/auth.ts';
+import { getCurrentOrg } from '../../lib/http-fetch.ts';
 import { useFormat } from '../../i18n/provider.tsx';
 import { ROLES, roleChangeConfirmation, roleChangeKind, type Role, type RoleChangeKind } from '../../lib/members.ts';
 import { invitedEmailState } from '../../lib/duplicates.ts';
@@ -168,7 +171,22 @@ export function CreatedInvite({ invite, onDone }: { invite: { email: string; exp
       </p>
       <CopyField value={link} copyLabel={t('copyLink')} copiedLabel={t('copied')} />
       <span className="sr-only">{link}</span>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <NativeShareButton
+          url={link}
+          title={t('inviteShareTitle')}
+          label={t('shareLink')}
+          ariaLabel={t('inviteShareAria')}
+          sharedToast={t('inviteShared')}
+          copiedToast={t('copied')}
+          failedToast={t('inviteShareFailed')}
+          testId="org-invite-share-btn"
+          size="sm"
+          createStaleCheck={() => {
+            const startedOrg = getCurrentOrg();
+            return () => getCurrentOrg() !== startedOrg;
+          }}
+        />
         <Button variant="ghost" onClick={onDone}>
           {tc('close')}
         </Button>
@@ -466,9 +484,14 @@ export function MembersCard({ members, me, isOwner, canManage, inviteEmail }: { 
   const owners = members.filter((m) => m.role === 'owner').length;
   const controlsFor = (userId: string) => isOwner && me !== undefined && (userId !== me || owners > 1);
   return (
-    <Card id={MEMBERS_CARD_ID} tabIndex={-1} className="block scroll-mt-20 p-4 outline-none">
-      <p className="text-sm font-medium text-muted-foreground">{t('members')}</p>
-      <ul className="mt-3 divide-y">
+    <Card id={MEMBERS_CARD_ID} tabIndex={-1} className="block scroll-mt-20 p-5 outline-none">
+      <div className="flex items-center gap-1.5">
+        <h2 className="text-sm font-semibold text-foreground">{t('members')}</h2>
+        <InfoTip label={t('members')}>
+          <p>{t('adminOnlyTab')}</p>
+        </InfoTip>
+      </div>
+      <ul className="mt-3 divide-y divide-border/70">
         {members.map((m) => (
           <li key={m.userId} className="py-2 text-sm">
             <div className="flex items-center justify-between gap-3">

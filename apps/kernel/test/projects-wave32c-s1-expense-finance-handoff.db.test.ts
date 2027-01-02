@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -680,7 +680,7 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       {
         projectId: usdProjId,
         expenseIds: [usdExp.expense.id],
-        vatRate: '8%',
+        vatRate: '10%',
         exchangeRate: '25400',
       },
     );
@@ -779,7 +779,7 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       {
         projectId: projId,
         expenseIds: [billable1.expense.id, billable2.expense.id],
-        vatRate: '8%',
+        vatRate: '10%',
       },
     );
     expect(() => zProjectExpenseCreatePassthroughInvoiceDraftResult.parse(drafted)).not.toThrow();
@@ -789,8 +789,8 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
     expect(drafted.financeDraftState).toBe('draft');
     expect(drafted.expenseCount).toBe(2);
     expect(drafted.totalAmount).toBe('6500000.0000');
-    // 6,500,000 * 1.08 = 7,020,000 VND
-    expect(drafted.financeDraftTotal).toBe('7020000');
+    // 6,500,000 * 1.10 = 7,150,000 VND
+    expect(drafted.financeDraftTotal).toBe('7150000');
     expect(drafted.marginSummary.unbilledExpenseAmount).toBe('0.0000');
 
     // 4. Double-billing and post-billing edit/delete return 409 PROJECT_EXPENSE_ALREADY_BILLED
@@ -827,7 +827,7 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       expenseId: billable1.expense.id,
       financeInvoiceDraftId: drafted.financeInvoiceDraftId,
       financeDraftState: 'draft',
-      financeDraftTotal: '7020000',
+      financeDraftTotal: '7150000',
     });
 
     // 5a. While the Finance draft still exists (even in 'draft' state), unmark_billed is refused
@@ -911,7 +911,7 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       {
         projectId: projId,
         expenseIds: [billable1.expense.id, billable2.expense.id],
-        vatRate: '8%',
+        vatRate: '10%',
       },
     );
     expect(rebilled.financeInvoiceDraftId).toBeTruthy();
@@ -1157,5 +1157,79 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
         expenseIds: [expOrgVis.expense.id],
       }),
     ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+  });
+
+  it('defaults pass-through invoice draft VAT to 8% on 2026-12-31 VN and 10% on 2027-01-01 VN when omitted (#14177)', async () => {
+    const env = await seedOrgWithTeam('vat-2027');
+    const { projectId: projId } = await execFull<{ projectId: string }>(
+      env.orgId,
+      env.owner.userId,
+      'projects.project.create',
+      {
+        name: 'Dự án kiểm tra VAT 2027',
+        billingMode: 'fixed_fee',
+        budgetCurrency: 'VND',
+        budgetAmount: '10000000.00',
+        clientPartyId: env.clientId,
+        ownerUserId: env.projLead.userId,
+      },
+    );
+    const expDec = await execFull<ProjectExpenseMutateResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.create',
+      {
+        projectId: projId,
+        category: 'ads',
+        title: 'Chi hộ ngày 31/12/2026',
+        incurredOn: '2026-12-31',
+        amount: '1000000.0000',
+        billable: true,
+      },
+    );
+    const expJan = await execFull<ProjectExpenseMutateResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.create',
+      {
+        projectId: projId,
+        category: 'ads',
+        title: 'Chi hộ ngày 01/01/2027',
+        incurredOn: '2027-01-01',
+        amount: '1000000.0000',
+        billable: true,
+      },
+    );
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-31T16:59:59Z')); // 2026-12-31 23:59:59 VN
+      const decDraft = await execFull<ProjectExpenseCreatePassthroughInvoiceDraftResult>(
+        env.orgId,
+        env.owner.userId,
+        'projects.expense.create_passthrough_invoice_draft',
+        { projectId: projId, expenseIds: [expDec.expense.id] },
+      );
+      expect(decDraft.financeDraftTotal).toBe('1080000');
+
+      vi.setSystemTime(new Date('2026-12-31T17:00:00Z')); // 2027-01-01 00:00:00 VN
+      await expect(
+        execFull(env.orgId, env.owner.userId, 'projects.expense.create_passthrough_invoice_draft', {
+          projectId: projId,
+          expenseIds: [expJan.expense.id],
+          vatRate: '8%',
+        }),
+      ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_VAT_OUTSIDE_REDUCED_PERIOD', status: 422 });
+
+      const janDraft = await execFull<ProjectExpenseCreatePassthroughInvoiceDraftResult>(
+        env.orgId,
+        env.owner.userId,
+        'projects.expense.create_passthrough_invoice_draft',
+        { projectId: projId, expenseIds: [expJan.expense.id] },
+      );
+      expect(janDraft.financeDraftTotal).toBe('1100000');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

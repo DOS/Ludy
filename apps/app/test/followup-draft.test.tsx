@@ -51,7 +51,7 @@ describe('the follow-up draft button', () => {
   it('is labelled with the deal for a screen reader, in both languages', () => {
     expect(render('vi')).toContain('aria-label="Nhờ ');
     expect(render('vi')).toContain('Đơn bánh Tết');
-    expect(render('en')).toMatch(/aria-label="Ask [^"]+ to write a reminder: deal /);
+    expect(render('en')).toMatch(/aria-label="Draft reminder with [^"]+: deal /);
   });
 });
 

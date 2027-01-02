@@ -227,48 +227,58 @@ test('Wave 22 Slice 4 (#9219): caret popovers, smooth transitions, zero-skeleton
     await page.getByTestId('note-inspector-close-btn').click();
     await expect(inspector).toBeHidden();
 
-    // Standalone Notes has no secondary desktop sidebar (#13691); verify collapse transition on Work (/tasks).
+    // Standalone Notes has no secondary desktop sidebar (#13691); Work (/tasks) keeps desktop sidebar expanded with bounded resize handle and no collapse toggle (#14472).
     const desktopSidebar = page.getByTestId('desktop-sidebar');
     await expect(desktopSidebar).toHaveCount(0);
     await page.goto(`/${slug}/tasks`);
     await page.waitForLoadState('networkidle');
-    const sidebarToggle = page.getByTestId('sidebar-toggle-btn');
-    const sidebarTransition = await desktopSidebar.evaluate((el) => getComputedStyle(el).transitionProperty);
-    expect(sidebarTransition).toContain('width');
-    await sidebarToggle.click();
-    await expect(desktopSidebar).toHaveAttribute('data-collapsed', 'true');
-    await sidebarToggle.click();
+    await expect(page.getByTestId('sidebar-toggle-btn')).toHaveCount(0);
     await expect(desktopSidebar).toHaveAttribute('data-collapsed', 'false');
+    await expect(desktopSidebar.getByTestId('sidebar-resize-handle-shell-secondary')).toBeVisible();
   });
 
   await test.step('Step 4: Zero-skeleton note switching via summary placeholderData', async () => {
-    // Reload on Note Alpha so Note Beta detail cache is unpopulated, while list has Note Beta's summary.
-    await page.goto(`/${slug}/notes?list=mine&note=${noteAId}`);
-    await page.waitForLoadState('networkidle');
-
-    const betaGateState = createGate();
-    let interceptedBeta = false;
-    await page.route('**/api/rpc/notes/get**', async (route) => {
-      const postData = route.request().postData() ?? '';
-      if (!interceptedBeta && postData.includes(noteBId)) {
-        interceptedBeta = true;
-        await betaGateState.promise;
+    // Force Save-Data for this reload so idle warming (#14125) keeps Note Beta cold
+    // until clicked, allowing this step to verify the summary placeholderData loading state.
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('__w22_force_save_data') === '1') {
+        Object.defineProperty(navigator, 'connection', {
+          value: { saveData: true },
+          configurable: true,
+        });
       }
-      await route.continue();
     });
+    await page.evaluate(() => sessionStorage.setItem('__w22_force_save_data', '1'));
+    try {
+      await page.goto(`/${slug}/notes?list=mine&note=${noteAId}`);
+      await page.waitForLoadState('networkidle');
 
-    await page.getByTestId('note-row').filter({ hasText: noteBTitle }).click();
-    await expect.poll(() => interceptedBeta).toBe(true);
+      const betaGateState = createGate();
+      let interceptedBeta = false;
+      await page.route('**/api/rpc/notes/get**', async (route) => {
+        const postData = route.request().postData() ?? '';
+        if (!interceptedBeta && postData.includes(noteBId)) {
+          interceptedBeta = true;
+          await betaGateState.promise;
+        }
+        await route.continue();
+      });
 
-    const editorPane = page.getByTestId('notes-editor-pane');
-    await expect(editorPane.locator('[data-slot="skeleton"]')).toHaveCount(0);
-    await expect(editorPane.getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue(noteBTitle);
-    await expect(page.getByTestId('note-body-loading')).toBeVisible();
+      await page.getByTestId('note-row').filter({ hasText: noteBTitle }).click();
+      await expect.poll(() => interceptedBeta).toBe(true);
 
-    betaGateState.release();
-    await expect(page.getByTestId('note-body-loading')).toBeHidden({ timeout: 10_000 });
-    await expect(editorPane.getByRole('textbox', { name: 'Nội dung' })).toHaveValue('Nội dung chi tiết của Beta.');
-    await page.unroute('**/api/rpc/notes/get**');
+      const editorPane = page.getByTestId('notes-editor-pane');
+      await expect(editorPane.locator('[data-slot="skeleton"]')).toHaveCount(0);
+      await expect(editorPane.getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue(noteBTitle);
+      await expect(page.getByTestId('note-body-loading')).toBeVisible();
+
+      betaGateState.release();
+      await expect(page.getByTestId('note-body-loading')).toBeHidden({ timeout: 10_000 });
+      await expect(editorPane.getByRole('textbox', { name: 'Nội dung' })).toHaveValue('Nội dung chi tiết của Beta.');
+    } finally {
+      await page.unroute('**/api/rpc/notes/get**');
+      await page.evaluate(() => sessionStorage.removeItem('__w22_force_save_data'));
+    }
   });
 
   await test.step('Step 5: 0ms optimistic NoteTaskEmbedCard Popover status picker and rollback on failure', async () => {

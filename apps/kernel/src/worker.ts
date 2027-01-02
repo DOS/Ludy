@@ -50,6 +50,11 @@ import { DEAD_LETTER_WORK, pruneInboxItems, takeDeadLetter } from './dead-letter
 import { ChatAlertSender } from './chat-alerts.ts';
 import { archiveSource, expandArchive, recordArchiveFailure, type ArchiveSource } from './archive.ts';
 import { backfillImageSizes, IMAGE_SIZE_SWEEP_MS } from './image-size-backfill.ts';
+import {
+  MAIL_INLINE_RECLASSIFY_SWEEP_MS,
+  reclassifyUnusedMailInlineImages,
+  type MailInlineReclassifyState,
+} from './mail-inline-reclassify.ts';
 import { EVIDENCE_HOLD_SWEEP_MS, runEvidenceHolds } from './evidence-hold.ts';
 import { PROJECTS_RECURRING_SWEEP_MS, sweepProjectsRecurring } from './projects-recurring-worker.ts';
 import { PROJECTS_RETAINER_SWEEP_MS, sweepProjectsRetainerCycles } from './projects-retainer-worker.ts';
@@ -118,6 +123,7 @@ import { EMAIL_JOURNEY_SWEEP_MS, sweepEmailJourneys } from './email-journeys.ts'
 import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.ts';
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
 import {
+  createSentCopyScheduler,
   runMailAiTriageJob,
   runMailRevokeJob,
   runMailSendJob,
@@ -571,6 +577,8 @@ const CHANNEL_OPTION_RETRY_LIMIT = 2;
 const CHANNEL_OPTION_WORKERS = 4;
 // Jobs of the live booking check run at once in one worker process (#2172).
 const BOOKING_LIVE_CONCURRENCY = 4;
+// Outbound mail-send jobs run at once in one worker process (#13943).
+const MAIL_SEND_CONCURRENCY = 4;
 
 interface ExtractJob {
   orgId: string;
@@ -2132,6 +2140,94 @@ export async function recordLastAttemptFailure(
   }
 }
 
+export interface OrderShipmentCreateJobDeps {
+  runtime: WorkerDeps['runtime'];
+  broker: NonNullable<WorkerDeps['channels']>['broker'] | null | undefined;
+  shippingCarriers: NonNullable<WorkerDeps['channels']>['shippingCarriers'] | null | undefined;
+}
+
+/** Executes a single crm-order-shipment-create job (exported for focused worker tests, #12622). */
+export async function processOrderShipmentCreateJob(
+  deps: OrderShipmentCreateJobDeps,
+  jobData: { orgId: string; shipmentId: string },
+): Promise<void> {
+  const { orgId, shipmentId } = jobData;
+  const actor = { type: 'system' as const, component: 'crm.order.shipment' };
+  const payload = await deps.runtime.query<OrderShipmentWorkerPayload | null>(
+    'crm.order.shipment_send_read',
+    { shipmentId, expectedStatus: 'queued' },
+    { actor, orgId },
+  );
+  if (!payload) {
+    await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'SKIPPED_BEFORE_CREATE', onlyUnclaimed: true }, { actor, orgId });
+    return;
+  }
+  const broker = deps.broker;
+  const adapter = deps.shippingCarriers?.[payload.carrier];
+  if (!broker || !adapter) {
+    const notConfigured = payload.carrier === 'ghn' ? 'GHN_NOT_CONFIGURED' : 'CARRIER_NOT_CONFIGURED';
+    await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: notConfigured, onlyUnclaimed: true }, { actor, orgId });
+    return;
+  }
+  let token: string;
+  try {
+    const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+    token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
+  } catch (error) {
+    const code = error instanceof DomainError ? error.code : payload.carrier === 'ghn' ? 'GHN_CREDENTIAL_ERROR' : 'CARRIER_CREDENTIAL_ERROR';
+    await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
+    return;
+  }
+  const claim = await deps.runtime.execute<{ claimed: boolean; configChanged?: true; settled?: true }>('crm.order.shipment_claim', { shipmentId, expectedStatus: 'queued' }, { actor, orgId });
+  if (!claim.claimed) {
+    // The carrier config or channel connection changed after the fee was approved (#12424): never dispatch at a price nobody approved.
+    // Current kernels settle the shipment atomically inside crm.order.shipment_claim (#12622); settle here only for an older kernel during rolling deploy.
+    if (claim.configChanged && !claim.settled) {
+      await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'CARRIER_CONFIG_CHANGED', onlyUnclaimed: true }, { actor, orgId });
+    }
+    return;
+  }
+  const created = await adapter.createShipment({
+    token,
+    shopId: payload.shopId,
+    clientOrderCode: `${payload.orderNumber.slice(0, 41)}-${payload.shipmentId.slice(0, 8)}`,
+    fromName: payload.fromName,
+    fromPhone: payload.fromPhone,
+    fromAddress: payload.fromAddress,
+    fromProvince: payload.fromProvince,
+    fromDistrict: payload.fromDistrict,
+    fromProvinceId: payload.fromProvinceId,
+    fromDistrictId: payload.fromDistrictId,
+    fromWardCode: payload.fromWardCode,
+    toName: payload.recipientName,
+    toPhone: payload.recipientPhone,
+    toAddress: payload.recipientAddress,
+    toProvince: payload.toProvince,
+    toDistrict: payload.toDistrict,
+    toProvinceId: payload.toProvinceId,
+    toDistrictId: payload.toDistrictId,
+    toWardCode: payload.toWardCode,
+    weightGrams: payload.weightGrams,
+    serviceTypeId: payload.serviceTypeId,
+    codAmountVnd: payload.codAmountVnd,
+    insuranceValueVnd: payload.orderTotalVnd,
+    items: payload.items,
+  });
+  await deps.runtime.execute(
+    'crm.order.shipment_settle',
+    {
+      shipmentId,
+      status: created.kind,
+      trackingCode: created.kind === 'created' ? created.trackingCode : null,
+      carrierOrderId: created.kind === 'created' ? created.carrierOrderId : null,
+      actualFeeVnd: created.kind === 'created' ? created.actualFeeVnd : null,
+      expectedDeliveryAt: created.kind === 'created' ? created.expectedDeliveryAt : null,
+      errorCode: created.kind === 'created' ? null : created.code,
+    },
+    { actor, orgId },
+  );
+}
+
 export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>> {
   const boss = new PgBoss({ connectionString: deps.connectionString, schema: JOB_SCHEMA, migrate: false, createSchema: false });
   // Every job runs with its queue, its id and the org its payload names on its log lines (#2175).
@@ -3080,79 +3176,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     // Never retried blindly (retryLimit: 0): ambiguous provider responses settle as 'unknown'.
     await boss.work<{ orgId: string; shipmentId: string }>(QUEUES.crmOrderShipmentCreate, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
-      const { orgId, shipmentId } = job.data;
-      const actor = { type: 'system' as const, component: 'crm.order.shipment' };
-      const payload = await deps.runtime.query<OrderShipmentWorkerPayload | null>(
-        'crm.order.shipment_send_read',
-        { shipmentId, expectedStatus: 'queued' },
-        { actor, orgId },
-      );
-      if (!payload) {
-        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'SKIPPED_BEFORE_CREATE', onlyUnclaimed: true }, { actor, orgId });
-        return;
-      }
-      const broker = deps.channels?.broker;
-      const adapter = deps.channels?.shippingCarriers?.[payload.carrier];
-      if (!broker || !adapter) {
-        const notConfigured = payload.carrier === 'ghn' ? 'GHN_NOT_CONFIGURED' : 'CARRIER_NOT_CONFIGURED';
-        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: notConfigured, onlyUnclaimed: true }, { actor, orgId });
-        return;
-      }
-      let token: string;
-      try {
-        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
-        token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
-      } catch (error) {
-        const code = error instanceof DomainError ? error.code : payload.carrier === 'ghn' ? 'GHN_CREDENTIAL_ERROR' : 'CARRIER_CREDENTIAL_ERROR';
-        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
-        return;
-      }
-      const claim = await deps.runtime.execute<{ claimed: boolean; configChanged?: true }>('crm.order.shipment_claim', { shipmentId, expectedStatus: 'queued' }, { actor, orgId });
-      if (!claim.claimed) {
-        // The carrier config changed after the fee was approved (#12424): never dispatch at a price nobody approved; a person quotes again.
-        if (claim.configChanged) {
-          await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'CARRIER_CONFIG_CHANGED', onlyUnclaimed: true }, { actor, orgId });
-        }
-        return;
-      }
-      const created = await adapter.createShipment({
-        token,
-        shopId: payload.shopId,
-        clientOrderCode: `${payload.orderNumber.slice(0, 41)}-${payload.shipmentId.slice(0, 8)}`,
-        fromName: payload.fromName,
-        fromPhone: payload.fromPhone,
-        fromAddress: payload.fromAddress,
-        fromProvince: payload.fromProvince,
-        fromDistrict: payload.fromDistrict,
-        fromProvinceId: payload.fromProvinceId,
-        fromDistrictId: payload.fromDistrictId,
-        fromWardCode: payload.fromWardCode,
-        toName: payload.recipientName,
-        toPhone: payload.recipientPhone,
-        toAddress: payload.recipientAddress,
-        toProvince: payload.toProvince,
-        toDistrict: payload.toDistrict,
-        toProvinceId: payload.toProvinceId,
-        toDistrictId: payload.toDistrictId,
-        toWardCode: payload.toWardCode,
-        weightGrams: payload.weightGrams,
-        serviceTypeId: payload.serviceTypeId,
-        codAmountVnd: payload.codAmountVnd,
-        insuranceValueVnd: payload.orderTotalVnd,
-        items: payload.items,
-      });
-      await deps.runtime.execute(
-        'crm.order.shipment_settle',
+      await processOrderShipmentCreateJob(
         {
-          shipmentId,
-          status: created.kind,
-          trackingCode: created.kind === 'created' ? created.trackingCode : null,
-          carrierOrderId: created.kind === 'created' ? created.carrierOrderId : null,
-          actualFeeVnd: created.kind === 'created' ? created.actualFeeVnd : null,
-          expectedDeliveryAt: created.kind === 'created' ? created.expectedDeliveryAt : null,
-          errorCode: created.kind === 'created' ? null : created.code,
+          runtime: deps.runtime,
+          broker: deps.channels?.broker ?? null,
+          shippingCarriers: deps.channels?.shippingCarriers ?? null,
         },
-        { actor, orgId },
+        job.data,
       );
     });
     // Live carrier shipment cancellation (#12305): calls carrier cancel API using the org's sealed token.
@@ -5203,6 +5233,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
   // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): incremental mailbox sync, crash-safe outbound send, and member-removal credential revocation.
   const mailProviders = deps.channels?.mailProviders;
+  const sentCopyScheduler = ludyMail && mailProviders ? createSentCopyScheduler() : null;
   if (ludyMail && mailProviders) {
     await boss.work<MailSyncJob>(QUEUES.mailSync, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
@@ -5219,18 +5250,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       );
     });
     await boss.schedule(QUEUES.mailSync, '*/5 * * * *', { sweep: true }, { tz: RETENTION_TZ, missed: 'once' });
-    await boss.work<MailSendJob>(QUEUES.mailSend, { batchSize: 1, includeMetadata: true }, async ([job]) => {
-      if (!job) return;
-      await runMailSendJob(
-        {
-          runtime: deps.runtime,
-          store: deps.store,
-          broker: deps.channels?.broker ?? null,
-          mailProviders,
-        },
-        job.data,
-      );
-    });
+    await boss.work<MailSendJob>(
+      QUEUES.mailSend,
+      { batchSize: 1, localConcurrency: MAIL_SEND_CONCURRENCY, includeMetadata: true },
+      async ([job]) => {
+        if (!job) return;
+        await runMailSendJob(
+          {
+            runtime: deps.runtime,
+            store: deps.store,
+            broker: deps.channels?.broker ?? null,
+            mailProviders,
+            ...(sentCopyScheduler ? { scheduleSentCopy: sentCopyScheduler.schedule } : {}),
+          },
+          job.data,
+        );
+      },
+    );
   } else {
     await dropCron(QUEUES.mailSync);
   }
@@ -6915,6 +6951,37 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const sizeTimer = deps.runtime.installed('social') ? setInterval(() => void sizeSweep(), IMAGE_SIZE_SWEEP_MS) : null;
   if (sizeTimer) void sizeSweep();
 
+  // Reclassify pre-#13671 inline raster attachments whose Content-ID is unused in HTML (#14231): a batch every 10 minutes, a round a day.
+  const mailInlineReclassifyState: MailInlineReclassifyState = {
+    afterMessageId: null,
+    pausedUntil: 0,
+    failures: new Map(),
+  };
+  let mailInlineReclassifying = false;
+  const mailInlineReclassifySweep = async () => {
+    if (mailInlineReclassifying) return;
+    mailInlineReclassifying = true;
+    try {
+      const done = await reclassifyUnusedMailInlineImages(
+        { runtime: deps.runtime, workerDb: deps.workerDb, store: deps.store },
+        mailInlineReclassifyState,
+      );
+      if (done.reclassified > 0 || done.skipped > 0) {
+        console.log(
+          `[mail-inline-reclassify] reclassified ${done.reclassified} attachment(s) in ${done.messages} message(s), skipped ${done.skipped}`,
+        );
+      }
+    } catch (error) {
+      console.error('[mail-inline-reclassify] sweep', error instanceof Error ? error.name : 'unknown');
+    } finally {
+      mailInlineReclassifying = false;
+    }
+  };
+  const mailInlineReclassifyTimer = ludyMail
+    ? setInterval(() => void mailInlineReclassifySweep(), MAIL_INLINE_RECLASSIFY_SWEEP_MS)
+    : null;
+  if (mailInlineReclassifyTimer) void mailInlineReclassifySweep();
+
   // Backfill extracted PDF page text for Contract Vault FTS (#6023): a batch every 10 minutes.
   const vaultBackfillState: SignVaultBackfillState = {
     afterOrgId: null,
@@ -8413,15 +8480,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 ludyMail &&
                 (row.type === 'mail.mailbox.connected' ||
                   row.type === 'mail.mailbox.sync_requested' ||
+                  row.type === 'mail.mailbox.writeback_requested' ||
                   row.type === 'mail.mailbox.disconnect_requested')
               ) {
                 const mailboxId = typeof row.payload.mailboxId === 'string' ? row.payload.mailboxId : '';
                 if (!mailboxId) return null;
+                const writebackOnly = row.type === 'mail.mailbox.writeback_requested';
                 return boss.send(
                   QUEUES.mailSync,
-                  { orgId: row.org_id, mailboxId } satisfies MailSyncJob,
                   {
-                    singletonKey: jobKey(row.org_id, QUEUES.mailSync, mailboxId),
+                    orgId: row.org_id,
+                    mailboxId,
+                    ...(writebackOnly ? { writebackOnly: true as const } : {}),
+                  } satisfies MailSyncJob,
+                  {
+                    singletonKey: jobKey(
+                      row.org_id,
+                      QUEUES.mailSync,
+                      writebackOnly ? `${mailboxId}:writeback` : mailboxId,
+                    ),
                     retryLimit: 3,
                     retryDelay: 15,
                     retryBackoff: true,
@@ -9569,6 +9646,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (meetingsTimer) clearInterval(meetingsTimer);
     if (metricsTimer) clearInterval(metricsTimer);
     if (sizeTimer) clearInterval(sizeTimer);
+    if (mailInlineReclassifyTimer) clearInterval(mailInlineReclassifyTimer);
     if (vaultBackfillTimer) clearInterval(vaultBackfillTimer);
     if (holdTimer) clearInterval(holdTimer);
     if (accountTimer) clearInterval(accountTimer);
@@ -9576,6 +9654,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (lateIdTimer) clearInterval(lateIdTimer);
     await listener.end().catch(() => {});
     await boss.stop({ graceful: true, timeout: 10_000 }).catch(() => {});
+    if (sentCopyScheduler) await sentCopyScheduler.drain(5_000);
     // Waited for 5 s at most after the drain: a stop that cannot reach the database leaves the modules counted, as a
     // death does.
     await Promise.race([lastBeat, new Promise((resolve) => setTimeout(resolve, 5000).unref())]);

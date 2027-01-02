@@ -125,6 +125,7 @@ export async function suggestLoyaltyCampaignForOrg(
     tierLabels: source.tierLabels,
     minLtv: source.minLtv,
     repeatBuyer: source.repeatBuyer,
+    matchMode: source.matchMode,
     currency: source.currency,
     sellerName: source.sellerName,
   };

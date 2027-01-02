@@ -3,8 +3,8 @@
 // pilot layout runs api and worker apart, drops the worker's database login from the API, and keeps the all-in-one
 // service behind a profile. docker-compose.yml alone must stay what `docker compose up` runs on a laptop.
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -26,7 +26,7 @@ interface Service {
   networks?: Record<string, unknown>;
   environment?: Record<string, string | null>;
   volumes?: Array<{ target?: string; read_only?: boolean }>;
-  healthcheck?: { disable?: boolean };
+  healthcheck?: { disable?: boolean; start_period?: string };
   read_only?: boolean;
   cap_drop?: string[];
   security_opt?: string[];
@@ -57,6 +57,7 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
         'services:',
         "  ludy: { image: 'registry.example/ludy@sha256:aa', build: !reset null }",
         "  api: { image: 'registry.example/ludy@sha256:aa', build: !reset null }",
+        "  api-rolling: { image: 'registry.example/ludy@sha256:aa', build: !reset null }",
         "  worker: { image: 'registry.example/ludy@sha256:aa', build: !reset null }",
         "  ludy-media: { image: 'registry.example/ludy-media@sha256:bb', build: !reset null }",
         '',
@@ -424,5 +425,148 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     const pilotConfigured = config(['docker-compose.yml', 'compose.pilot.yml'], legalEnv);
     expect(pilotConfigured['api']?.environment?.['TERMS_URL']).toBe(legalEnv.TERMS_URL);
     expect(pilotConfigured['api']?.environment?.['PRIVACY_URL']).toBe(legalEnv.PRIVACY_URL);
+  });
+
+  it('defines opt-in api-rolling standby slot under rolling profile with identical security isolation as api (#14109)', () => {
+    const files = ['docker-compose.yml', 'compose.pilot.yml', 'docker-compose.override.yml'];
+    // Hidden by default so steady-state memory stays at 1 API container.
+    expect(config(files)['api-rolling']).toBeUndefined();
+
+    const rolling = config(files, {}, ['rolling']);
+    const api = rolling['api'];
+    const standby = rolling['api-rolling'];
+    expect(api).toBeDefined();
+    expect(standby).toBeDefined();
+    expect(standby?.profiles).toEqual(['rolling']);
+    expect(standby?.command).toEqual(['api']);
+    expect(standby?.stop_grace_period).toBe('20s');
+    expect(standby?.image).toBe('registry.example/ludy@sha256:aa');
+
+    // Exact same env & volume isolation as api (no WORKER_DATABASE_URL, no EXTRACT_URL, no archive volume).
+    const apiKeys = Object.keys(api?.environment ?? {}).sort();
+    const standbyKeys = Object.keys(standby?.environment ?? {}).sort();
+    expect(standbyKeys).toEqual(apiKeys);
+    expect(standby?.environment).not.toHaveProperty('WORKER_DATABASE_URL');
+    expect(standby?.environment).not.toHaveProperty('EXTRACT_URL');
+    const targets = (svc: Service | undefined) => (svc?.volumes ?? []).map((v) => v.target).sort();
+    expect(targets(standby)).toEqual(targets(api));
+    expect(targets(standby)).not.toContain('/data/archive');
+
+    // Separate loopback port and no `ludy` DNS alias (internal callers always hit primary api).
+    expect(['240s', '4m0s']).toContain(api?.healthcheck?.start_period);
+    expect(['240s', '4m0s']).toContain(standby?.healthcheck?.start_period);
+    const standbyPorts = standby?.ports as Array<{ host_ip?: string; published?: string | number; target?: number }> | undefined;
+    expect(standbyPorts).toHaveLength(1);
+    expect(standbyPorts?.[0]?.host_ip).toBe('127.0.0.1');
+    expect(String(standbyPorts?.[0]?.published)).toBe('8081');
+    expect(standbyPorts?.[0]?.target).toBe(8080);
+    expect(Object.keys(standby?.networks ?? {}).sort()).toEqual(['default', 'media']);
+    const standbyDefaultNet = standby?.networks?.['default'] as { aliases?: string[] } | null | undefined;
+    expect(standbyDefaultNet?.aliases).toBeUndefined();
+
+    const customPort = config(files, { API_ROLLING_PORT: '18081' }, ['rolling'])['api-rolling'];
+    const customPorts = customPort?.ports as Array<{ published?: string | number }> | undefined;
+    expect(String(customPorts?.[0]?.published)).toBe('18081');
+  });
+
+  it('keeps GITHUB_APP_* empty by default and forwards all seven variables to ludy, pilot api and pilot worker (#14105)', () => {
+    const envStrings = (svc: Service | undefined): Record<string, string> =>
+      Object.fromEntries(Object.entries(svc?.environment ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'));
+    const keys = [
+      'GITHUB_APP_ID',
+      'GITHUB_APP_SLUG',
+      'GITHUB_APP_CLIENT_ID',
+      'GITHUB_APP_CLIENT_SECRET',
+      'GITHUB_APP_PRIVATE_KEY',
+      'GITHUB_APP_WEBHOOK_SECRET',
+      'GITHUB_APP_WEBHOOK_SECRET_PREVIOUS',
+    ] as const;
+
+    const soloDefault = config(['docker-compose.yml'])['ludy'];
+    const pilotDefault = config(['docker-compose.yml', 'compose.pilot.yml']);
+    for (const k of keys) {
+      expect(soloDefault?.environment?.[k], `ludy ${k}`).toBe('');
+      expect(pilotDefault['api']?.environment?.[k], `api ${k}`).toBe('');
+      expect(pilotDefault['worker']?.environment?.[k], `worker ${k}`).toBe('');
+    }
+    const soloDefaultLoaded = loadConfig(envStrings(soloDefault));
+    for (const k of keys) expect(soloDefaultLoaded[k], `loaded default ${k}`).toBeUndefined();
+
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const githubEnv = {
+      GITHUB_APP_ID: '123456',
+      GITHUB_APP_SLUG: 'ludy-example-app',
+      GITHUB_APP_CLIENT_ID: 'Iv1.testclientid',
+      GITHUB_APP_CLIENT_SECRET: randomBytes(24).toString('hex'),
+      GITHUB_APP_PRIVATE_KEY: pem.replace(/\n/g, '\\n'),
+      GITHUB_APP_WEBHOOK_SECRET: randomBytes(24).toString('hex'),
+      GITHUB_APP_WEBHOOK_SECRET_PREVIOUS: randomBytes(24).toString('hex'),
+    };
+    const soloConfigured = config(['docker-compose.yml'], githubEnv)['ludy'];
+    const pilotConfigured = config(['docker-compose.yml', 'compose.pilot.yml'], githubEnv);
+    for (const k of keys) {
+      expect(soloConfigured?.environment?.[k], `configured ludy ${k}`).toBe(githubEnv[k]);
+      expect(pilotConfigured['api']?.environment?.[k], `configured api ${k}`).toBe(githubEnv[k]);
+      expect(pilotConfigured['worker']?.environment?.[k], `configured worker ${k}`).toBe(githubEnv[k]);
+    }
+    const random = () => randomBytes(32).toString('base64');
+    const apiLoaded = loadConfig({ ...envStrings(pilotConfigured['api']), AUTH_JWT_SECRET: random(), LUDY_CONTEXT_TOKEN_KEY: random() });
+    const workerLoaded = loadConfig({ ...envStrings(pilotConfigured['worker']), AUTH_JWT_SECRET: random(), LUDY_CONTEXT_TOKEN_KEY: random() });
+    for (const loaded of [apiLoaded, workerLoaded]) {
+      expect(loaded.GITHUB_APP_ID).toBe(githubEnv.GITHUB_APP_ID);
+      expect(loaded.GITHUB_APP_SLUG).toBe(githubEnv.GITHUB_APP_SLUG);
+      expect(loaded.GITHUB_APP_CLIENT_ID).toBe(githubEnv.GITHUB_APP_CLIENT_ID);
+      expect(loaded.GITHUB_APP_CLIENT_SECRET).toBe(githubEnv.GITHUB_APP_CLIENT_SECRET);
+      expect(loaded.GITHUB_APP_PRIVATE_KEY).toBe(pem);
+      expect(loaded.GITHUB_APP_WEBHOOK_SECRET).toBe(githubEnv.GITHUB_APP_WEBHOOK_SECRET);
+      expect(loaded.GITHUB_APP_WEBHOOK_SECRET_PREVIOUS).toBe(githubEnv.GITHUB_APP_WEBHOOK_SECRET_PREVIOUS);
+    }
+  });
+});
+
+describe('zero-downtime Caddyfile and deploy.sh static checks (#14109)', () => {
+  it('configures active /healthz health checks and failover in Caddyfile while keeping admin off, no compression, and no passive eviction', () => {
+    const caddyfile = readFileSync(join(repo, 'tools/deploy/caddy/Caddyfile'), 'utf8');
+    const activeLines = caddyfile.split('\n').filter((line) => !line.trimStart().startsWith('#')).join('\n');
+    expect(activeLines).toContain('admin off');
+    expect(activeLines).toContain('reverse_proxy {$LUDY_UPSTREAM:127.0.0.1:8080}');
+    expect(activeLines).toContain('lb_policy first');
+    expect(activeLines).toContain('health_uri /healthz');
+    expect(activeLines).not.toContain('health_uri /readyz');
+    expect(activeLines).toContain('health_interval 2s');
+    expect(activeLines).toContain('health_timeout 2s');
+    expect(activeLines).toContain('health_fails 3');
+    expect(activeLines).toContain('lb_try_duration 15s');
+    expect(activeLines).toContain('lb_try_interval 250ms');
+    // Passive health checks must stay off so an isolated error or 503 never drops the sole steady-state upstream.
+    expect(activeLines).not.toMatch(/^\s*fail_duration\b/m);
+    expect(activeLines).not.toMatch(/^\s*unhealthy_status\b/m);
+    // Unbuffered SSE: no encode directive outside comments.
+    expect(activeLines).not.toMatch(/^\s*encode\b/m);
+  });
+
+  it('keeps cutover-ludy.sh accepting the bundled Caddyfile template', () => {
+    const cutover = join(repo, 'tools/deploy/cutover-ludy.sh');
+    const caddyfile = join(repo, 'tools/deploy/caddy/Caddyfile');
+    const res = spawnSync(
+      'bash',
+      ['-c', 'eval "$(sed -n \'/^check_caddyfile_safe()/,/^}/p\' "$1")"; err() { printf "%s\\n" "$*" >&2; }; check_caddyfile_safe "$2"', '_', cutover, caddyfile],
+      { encoding: 'utf8' },
+    );
+    expect(res.status, res.stderr).toBe(0);
+  });
+
+  it('passes bash -n on deploy.sh and keeps api-rolling conditionally pinned, excluded from infra_services, and cleaned up', () => {
+    const deployPath = join(repo, 'tools/deploy/deploy.sh');
+    const syntax = spawnSync('bash', ['-n', deployPath], { encoding: 'utf8' });
+    expect(syntax.status, syntax.stderr).toBe(0);
+    const script = readFileSync(deployPath, 'utf8');
+    expect(script).toContain('reload-api) do_reload_api');
+    expect(script).toContain('compose_file_has_service "$pilot_file" api-rolling');
+    expect(script).toContain('(api|api-rolling|worker): \\{ image:');
+    expect(script).toContain('api | api-rolling | worker | prober');
+    expect(script).toContain('remove_orphan_service api-rolling');
+    expect(script).toContain('setting_value_nonempty LUDY_CADDY_HEALTH_SETTLE');
   });
 });

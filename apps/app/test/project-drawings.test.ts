@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  PROJECT_DRAWING_CODE_PATTERN as CONTRACT_DRAWING_CODE_PATTERN,
   PROJECT_DRAWING_REVISION_MAX_BYTES,
   PROJECT_DRAWING_REVISIONS_MAX_PER_DRAWING,
 } from '@ludy/kernel-contract';
@@ -13,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import {
+  PROJECT_DRAWING_CODE_PATTERN,
   canApproveIfcRevision,
   canDeleteDrawing,
   canDeleteDrawingRevision,
@@ -143,6 +145,7 @@ describe('project-drawings file validation and MIME helpers', () => {
   });
 
   it('validates ASCII no-whitespace drawing numbers and revision codes', () => {
+    expect(PROJECT_DRAWING_CODE_PATTERN).toBe(CONTRACT_DRAWING_CODE_PATTERN);
     expect(isValidProjectDrawingCode('A-101')).toBe(true);
     expect(isValidProjectDrawingCode('REV-A')).toBe(true);
     expect(isValidProjectDrawingCode('R01.2/IFC')).toBe(true);

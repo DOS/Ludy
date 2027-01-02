@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Channel, DM, and Object-linked Thread sidebar for Ludy Messenger (#9639, #13395, Refs #9274):
 // DingTalk/Lark-style `Chat v` filter header + single `+` quick-create menu (search unified in GlobalTopBar Cmd+K).
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MessengerChannelView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -25,6 +25,10 @@ import {
   partitionChannels,
   type MessengerSidebarFilter,
 } from '../../lib/messenger.ts';
+import {
+  createHoverPrefetchScheduler,
+  type HoverPrefetchScheduler,
+} from '../../lib/messenger-prefetch.ts';
 
 export interface MessengerChannelSidebarProps {
   channels: readonly MessengerChannelView[];
@@ -32,10 +36,14 @@ export interface MessengerChannelSidebarProps {
   activeFilter?: MessengerSidebarFilter | undefined;
   onFilterChange?: ((filter: MessengerSidebarFilter) => void) | undefined;
   onSelectChannel: (channelId: string) => void;
+  onPrefetchChannel?: ((channelId: string) => void) | undefined;
   onOpenCreateChannel: () => void;
   onOpenStartDm: () => void;
   canCreateChannel: boolean;
   isPending?: boolean | undefined;
+  /** Desktop-only collapse action (Chat/Messenger is the only app keeping a desktop collapse toggle, #14472). */
+  onCollapseDesktop?: (() => void) | undefined;
+  collapseButtonRef?: Ref<HTMLButtonElement> | undefined;
 }
 
 const FILTER_SET: ReadonlySet<string> = new Set(MESSENGER_SIDEBAR_FILTERS);
@@ -50,14 +58,42 @@ export function MessengerChannelSidebar({
   activeFilter: controlledFilter,
   onFilterChange,
   onSelectChannel,
+  onPrefetchChannel,
   onOpenCreateChannel,
   onOpenStartDm,
   canCreateChannel,
   isPending = false,
+  onCollapseDesktop,
+  collapseButtonRef,
 }: MessengerChannelSidebarProps) {
   const t = useTranslations('messenger.sidebar');
   const tc = useTranslations('common');
   const tObj = useTranslations('messenger.objectTypes');
+
+  const onPrefetchChannelRef = useRef(onPrefetchChannel);
+  onPrefetchChannelRef.current = onPrefetchChannel;
+  const selectedChannelIdRef = useRef(selectedChannelId);
+  selectedChannelIdRef.current = selectedChannelId;
+  const schedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((channelId) => {
+      if (channelId !== selectedChannelIdRef.current) {
+        onPrefetchChannelRef.current?.(channelId);
+      }
+    });
+    schedulerRef.current = scheduler;
+    return () => {
+      scheduler.dispose();
+      if (schedulerRef.current === scheduler) {
+        schedulerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    schedulerRef.current?.cancel();
+  }, [selectedChannelId]);
 
   const [internalFilter, setInternalFilter] = useState<MessengerSidebarFilter>('all');
   const currentFilter = controlledFilter ?? internalFilter;
@@ -134,11 +170,29 @@ export function MessengerChannelSidebar({
     const active = channel.id === selectedChannelId;
     const hasUnread = channel.unreadCount > 0;
     const mentionCount = channel.unreadMentionCount ?? 0;
+    const schedulePrefetch = () => {
+      if (!active && onPrefetchChannelRef.current) {
+        schedulerRef.current?.schedule(channel.id);
+      }
+    };
+    const cancelPrefetch = () => {
+      schedulerRef.current?.cancel(channel.id);
+    };
     return (
       <li key={channel.id}>
         <button
           type="button"
-          onClick={() => onSelectChannel(channel.id)}
+          onClick={() => {
+            schedulerRef.current?.cancel();
+            onSelectChannel(channel.id);
+          }}
+          onPointerEnter={(event) => {
+            if (event.pointerType === 'touch') return;
+            schedulePrefetch();
+          }}
+          onPointerLeave={cancelPrefetch}
+          onFocus={schedulePrefetch}
+          onBlur={cancelPrefetch}
           aria-current={active ? 'true' : undefined}
           className={cn(
             'flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-9 md:py-1.5',
@@ -242,41 +296,58 @@ export function MessengerChannelSidebar({
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {canCreateChannel ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger
+        <div className="flex shrink-0 items-center gap-0.5">
+          {canCreateChannel ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                type="button"
+                data-testid="messenger-new-chat-btn"
+                aria-label={t('newChatMenu')}
+                className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:min-w-8"
+              >
+                <NavIcon name="add" className="size-4" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                sideOffset={6}
+                className="w-52 rounded-xl p-1.5 shadow-md"
+                data-testid="messenger-new-chat-menu"
+              >
+                <DropdownMenuItem
+                  data-testid="messenger-create-channel-btn"
+                  onClick={onOpenCreateChannel}
+                  className="rounded-lg px-2.5"
+                >
+                  <ProjectIcon name="users" className="size-4 text-muted-foreground" />
+                  <span>{t('createGroupChannel')}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="messenger-start-dm-btn"
+                  onClick={onOpenStartDm}
+                  className="rounded-lg px-2.5"
+                >
+                  <ProjectIcon name="user" className="size-4 text-muted-foreground" />
+                  <span>{t('startDm')}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+          {onCollapseDesktop ? (
+            <Button
+              ref={collapseButtonRef}
               type="button"
-              data-testid="messenger-new-chat-btn"
-              aria-label={t('newChatMenu')}
-              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:min-w-8"
+              variant="ghost"
+              size="icon-sm"
+              onClick={onCollapseDesktop}
+              aria-label={t('collapseSidebar')}
+              aria-expanded="true"
+              data-testid="messenger-sidebar-collapse"
+              className="hidden size-8 shrink-0 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground lg:inline-flex"
             >
-              <NavIcon name="add" className="size-4" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              sideOffset={6}
-              className="w-52 rounded-xl p-1.5 shadow-md"
-              data-testid="messenger-new-chat-menu"
-            >
-              <DropdownMenuItem
-                data-testid="messenger-create-channel-btn"
-                onClick={onOpenCreateChannel}
-                className="rounded-lg px-2.5"
-              >
-                <ProjectIcon name="users" className="size-4 text-muted-foreground" />
-                <span>{t('createGroupChannel')}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                data-testid="messenger-start-dm-btn"
-                onClick={onOpenStartDm}
-                className="rounded-lg px-2.5"
-              >
-                <ProjectIcon name="user" className="size-4 text-muted-foreground" />
-                <span>{t('startDm')}</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
+              <NavIcon name="sidebarCollapse" className="size-4" />
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       <div className="app-shell-scroll min-h-0 flex-1 space-y-5 overflow-y-auto p-3">

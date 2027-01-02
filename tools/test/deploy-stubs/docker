@@ -189,6 +189,9 @@ if [ "${1:-}" = ps ]; then
   if ((has_status_filter == 1)); then
     if ((status_running == 1)); then
       for item in ${STUB_RUNNING_CONTAINERS:-}; do printf '%s\n' "$item"; done
+      if [ "$svc" = api-rolling ] && { [ -n "${STUB_ROLLING_RUNNING:-}" ] || [ -f "$STUB_LOG.rolling_up" ]; }; then
+        printf 'cid-rolling-live False\n'
+      fi
     fi
     if ((status_paused == 1)); then
       for item in ${STUB_PAUSED_CONTAINERS:-}; do printf '%s\n' "$item"; done
@@ -437,6 +440,7 @@ fi
 
 # Skip the global options deploy.sh passes before the subcommand.
 files=()
+profiles=()
 envfile=''
 proj_override=''
 proj_dir=''
@@ -444,6 +448,10 @@ while (($# > 0)); do
   case "$1" in
     -p | --project-name)
       proj_override="$2"
+      shift 2
+      ;;
+    --profile)
+      profiles+=("$2")
       shift 2
       ;;
     --env-file)
@@ -464,7 +472,11 @@ done
 sub="$1"
 shift
 args="$*"
-printf 'compose %s %s\n' "$sub" "$args" >>"$STUB_LOG"
+if ((${#profiles[@]} > 0)); then
+  printf 'compose --profile %s %s %s\n' "${profiles[*]}" "$sub" "$args" >>"$STUB_LOG"
+else
+  printf 'compose %s %s\n' "$sub" "$args" >>"$STUB_LOG"
+fi
 if [ "${STUB_LOG_PROJECT:-}" = 1 ]; then
   printf 'project %s %s\n' "${proj_override:-}" "$sub" >>"$STUB_LOG.project"
 fi
@@ -548,11 +560,31 @@ emit_stub_compose_config() {
       "$p" "$db_env_yaml" "$db_mounts_yaml" "$storage_yaml" "$api_files_yaml" "$api_archive_yaml" "$storage_yaml" "$worker_files_yaml" "$db_vol" "$p" "${STUB_NEW_API_FILES_VOL_NAME:-${p}_files}" "${STUB_NEW_WORKER_FILES_VOL_NAME:-${p}_files}" "${STUB_NEW_API_KEYS_VOL_NAME:-$keys_vol}" "${STUB_NEW_WORKER_KEYS_VOL_NAME:-$keys_vol}" "$archive_vol" "${STUB_NEW_API_ARCHIVE_VOL_NAME:-$archive_vol}"
     return 0
   fi
+  if [ "$p" != crove ] && [[ " ${profiles[*]:-} " == *" rolling "* ]] && [[ " ${STUB_ROLLING_SERVICES:-} " == *" api-rolling "* ]]; then
+    local api_img='' roll_img='' roll_files_vol="$files_vol" roll_env_yaml='' api_ports_yaml=''
+    if [ -n "${STUB_DEPLOY_DIR:-}" ] && [ -f "$STUB_DEPLOY_DIR/docker-compose.override.yml" ]; then
+      api_img="$(sed -n -E "s/^[[:space:]]*api:[[:space:]]*\{[[:space:]]*image:[[:space:]]*'([^']+)'.*/\1/p" "$STUB_DEPLOY_DIR/docker-compose.override.yml" | head -n 1)"
+      roll_img="$(sed -n -E "s/^[[:space:]]*api-rolling:[[:space:]]*\{[[:space:]]*image:[[:space:]]*'([^']+)'.*/\1/p" "$STUB_DEPLOY_DIR/docker-compose.override.yml" | head -n 1)"
+    fi
+    if [ -n "${STUB_ROLLING_IMAGE_OVERRIDE:-}" ]; then roll_img="$STUB_ROLLING_IMAGE_OVERRIDE"; fi
+    if [ -n "${STUB_ROLLING_FILES_VOL_OVERRIDE:-}" ]; then roll_files_vol="$STUB_ROLLING_FILES_VOL_OVERRIDE"; fi
+    if [ -n "${STUB_ROLLING_ENV_DIFF:-}" ]; then roll_env_yaml="    environment:\n      EXTRA_SECRET_KEY: ${STUB_ROLLING_ENV_DIFF}\n"; fi
+    if [ -n "${STUB_API_PUBLISHED_PORT:-}" ]; then
+      api_ports_yaml="    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 8080\n        published: \"${STUB_API_PUBLISHED_PORT}\"\n        protocol: tcp\n"
+    fi
+    printf 'name: %s\nservices:\n  db:\n%b%b\n  api:\n    image: %s\n%b    volumes:\n      - type: volume\n        source: files\n        target: /data/files\n      - type: volume\n        source: keys\n        target: /data/keys\n  api-rolling:\n    image: %s\n%b    volumes:\n      - type: volume\n        source: roll-files\n        target: /data/files\n      - type: volume\n        source: keys\n        target: /data/keys\n  worker:\n    volumes:\n      - type: volume\n        source: files\n        target: /data/files\n      - type: volume\n        source: keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\nvolumes:\n  db-data:\n    name: %s\n  files:\n    name: %s\n  roll-files:\n    name: %s\n  keys:\n    name: %s\n  archive:\n    name: %s\n' \
+      "$p" "$db_env_yaml" "$db_mounts_yaml" "${api_img:-ludy:local}" "$api_ports_yaml" "${roll_img:-ludy:local}" "$roll_env_yaml" "$db_vol" "$files_vol" "$roll_files_vol" "$keys_vol" "$archive_vol"
+    return 0
+  fi
   if [ "$p" = crove ] || [ -z "${STUB_OMIT_NEW_FILES_MOUNT:-}" ]; then
     files_mount_yaml="      - type: volume\n        source: files\n        target: /data/files\n"
   fi
-  printf 'name: %s\nservices:\n  db:\n%b%b\n  %s:\n    volumes:\n%b      - type: volume\n        source: keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\nvolumes:\n  db-data:\n    name: %s\n  files:\n    name: %s\n  keys:\n    name: %s\n  archive:\n    name: %s\n' \
-    "$p" "$db_env_yaml" "$db_mounts_yaml" "$app_svc" "$files_mount_yaml" "$db_vol" "$files_vol" "$keys_vol" "$archive_vol"
+  local api_ports_block=''
+  if [ "$p" != crove ] && [ -n "${STUB_API_PUBLISHED_PORT:-}" ] && [ "$app_svc" != api ]; then
+    api_ports_block="  api:\n    ports:\n      - mode: ingress\n        host_ip: 127.0.0.1\n        target: 8080\n        published: \"${STUB_API_PUBLISHED_PORT}\"\n        protocol: tcp\n    volumes:\n${files_mount_yaml}      - type: volume\n        source: keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\n"
+  fi
+  printf 'name: %s\nservices:\n  db:\n%b%b\n%b  %s:\n    volumes:\n%b      - type: volume\n        source: keys\n        target: /data/keys\n      - type: volume\n        source: archive\n        target: /data/archive\nvolumes:\n  db-data:\n    name: %s\n  files:\n    name: %s\n  keys:\n    name: %s\n  archive:\n    name: %s\n' \
+    "$p" "$db_env_yaml" "$db_mounts_yaml" "$api_ports_block" "$app_svc" "$files_mount_yaml" "$db_vol" "$files_vol" "$keys_vol" "$archive_vol"
 }
 
 stub_load_env_vars() {
@@ -668,6 +700,11 @@ case "$sub" in
     if [ "${1:-}" = --quiet ] && [ -n "${STUB_CONFIG_FAIL_IF_ENV_HAS:-}" ] && grep -q -F -- "$STUB_CONFIG_FAIL_IF_ENV_HAS" "$envfile"; then exit 1; fi
     if [ "${1:-}" = --services ]; then
       for s in ${STUB_SERVICES:-db migrate auth auth-grants ludy-extract mailpit ludy}; do echo "$s"; done
+      for _prof in "${profiles[@]+"${profiles[@]}"}"; do
+        if [ "$_prof" = rolling ]; then
+          for s in ${STUB_ROLLING_SERVICES:-}; do echo "$s"; done
+        fi
+      done
     elif [ -z "${1:-}" ]; then
       if [ -n "${STUB_PREV_CONFIG_FAIL:-}" ]; then exit 1; fi
       if [ -n "${STUB_PREV_CONFIG_REQUIRE_ENV:-}" ] && [ -f "$STUB_DEPLOY_DIR/docker-compose.override.yml" ] && grep -q "${STUB_PREV_IMAGE_MATCH:-__none__}" "$STUB_DEPLOY_DIR/docker-compose.override.yml"; then
@@ -710,15 +747,35 @@ case "$sub" in
     echo "${STUB_PLAIN_ROWS-0}"
     ;;
   ps)
+    [ -z "${STUB_COMPOSE_PS_FAIL:-}" ] || exit 1
     # The worker is down while the image in STUB_WORKER_DOWN_DIGEST is the active release.
     if [ -n "${STUB_WORKER_DOWN_DIGEST:-}" ] && grep -q "$STUB_WORKER_DOWN_DIGEST" "$STUB_DEPLOY_DIR/docker-compose.override.yml"; then
       echo api
     else
       for s in ${STUB_RUNNING:-worker}; do echo "$s"; done
     fi
+    if [[ " ${profiles[*]:-} " == *" rolling "* ]]; then
+      if [ -n "${STUB_ROLLING_RUNNING:-}" ] || [ -f "$STUB_LOG.rolling_up" ]; then
+        echo api-rolling
+      fi
+    fi
     ;;
   up)
     { [ -z "${LUDY_CONTEXT_TOKEN_KEY+x}" ] && [ -z "${CROVE_CONTEXT_TOKEN_KEY+x}" ]; } || echo seen >"$STUB_LOG.envvar"
+    if [ -n "${STUB_UP_API_FAIL:-}" ]; then
+      case " $args " in
+        *" api "*)
+          if [ "$STUB_UP_API_FAIL" = once ]; then
+            if [ ! -f "$STUB_LOG.api_failed" ]; then
+              touch "$STUB_LOG.api_failed"
+              exit 1
+            fi
+          else
+            exit 1
+          fi
+          ;;
+      esac
+    fi
     if [ -n "${STUB_UP_DB_FAIL_PROJ:-}" ]; then
       stub_load_env_vars
       if ((${#files[@]} == 0)); then stub_resolve_compose_files || true; fi
@@ -728,9 +785,18 @@ case "$sub" in
         esac
       fi
     fi
+    if [[ " ${profiles[*]:-} " == *" rolling "* ]] && [[ " $args " == *" api-rolling "* ]]; then
+      touch "$STUB_LOG.rolling_up"
+    fi
     ;;
   logs) [ -z "${STUB_WORKER_LOG:-}" ] || echo "$STUB_WORKER_LOG" ;;
-  rm) [ -z "${STUB_RM_FAIL:-}" ] || { echo 'rm: stub failure' >&2; exit 1; } ;;
+  stop) ;;
+  rm)
+    [ -z "${STUB_RM_FAIL:-}" ] || { echo 'rm: stub failure' >&2; exit 1; }
+    if [[ " ${profiles[*]:-} " == *" rolling "* ]] && [[ " $args " == *" api-rolling "* ]]; then
+      rm -f "$STUB_LOG.rolling_up"
+    fi
+    ;;
   *)
     echo "stub docker compose: unexpected $sub" >&2
     exit 99

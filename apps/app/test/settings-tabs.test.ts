@@ -40,15 +40,48 @@ describe('the sidebar menu of Settings (#4499)', () => {
     }
   });
 
-  it('has the eight sub-pages in order (lean nav F9, #4799), the first on the address Settings always had', () => {
+  it('has the ten sub-pages in Personal and Organization order (#14097), with Organization on settings', () => {
     expect(SETTINGS_ITEMS.map((item) => item.to.slice('/$slug/'.length))).toEqual(SETTINGS_TABS.map((tab) => SETTINGS_TAB_PATH[tab]));
-    expect(SETTINGS_ITEMS[0]?.to).toBe('/$slug/settings');
-    expect(SETTINGS_ITEMS.map((item) => item.label)).toEqual(['org', 'settingsMembers', 'settingsApps', 'settingsSales', 'settingsAccounting', 'settingsConnections', 'settingsSecurity', 'settingsData']);
+    expect(SETTINGS_ITEMS.find((item) => item.label === 'org')?.to).toBe('/$slug/settings');
+    expect(SETTINGS_ITEMS.map((item) => item.label)).toEqual([
+      'settingsGeneral',
+      'settingsNotifications',
+      'settingsSecurity',
+      'settingsAbout',
+      'org',
+      'settingsMembers',
+      'settingsSales',
+      'settingsAccounting',
+      'settingsConnections',
+      'settingsData',
+    ]);
   });
 
   it('names every sub-page in both languages, with the words of the issue', () => {
-    expect(SETTINGS_ITEMS.map((item) => viMessages.nav[item.label])).toEqual(['Tổ chức', 'Thành viên và quyền', 'Ứng dụng', 'Bán hàng', 'Kế toán và thuế', 'Kết nối', 'Tài khoản của tôi', 'Dữ liệu và xóa tổ chức']);
-    expect(SETTINGS_ITEMS.map((item) => en.nav[item.label])).toEqual(['Organization', 'Members and roles', 'Apps', 'Sales', 'Accounting and tax', 'Connections', 'My account', 'Data and deleting the organization']);
+    expect(SETTINGS_ITEMS.map((item) => viMessages.nav[item.label])).toEqual([
+      'Chung & Giao diện',
+      'Thông báo',
+      'Bảo mật & Thiết bị',
+      'Phím tắt & Giới thiệu',
+      'Tổ chức',
+      'Thành viên & quyền',
+      'Bán hàng',
+      'Kế toán & thuế',
+      'Kết nối',
+      'Dữ liệu & quyền riêng tư',
+    ]);
+    expect(SETTINGS_ITEMS.map((item) => en.nav[item.label])).toEqual([
+      'General & Appearance',
+      'Notifications',
+      'Security & Devices',
+      'Shortcuts & About',
+      'Organization',
+      'Members & roles',
+      'Sales',
+      'Accounting & tax',
+      'Connections',
+      'Data & privacy',
+    ]);
   });
 
   it('gives each sub-page its own address, marks Settings on the rail, and highlights only that sub-page in the menu', () => {
@@ -61,9 +94,19 @@ describe('the sidebar menu of Settings (#4499)', () => {
     }
   });
 
-  it('shows the accounting sub-page only where finance runs and connections where finance or sign runs; Bán hàng (with the booking and quote cards) and Tài khoản của tôi everywhere', () => {
+  it('shows the accounting sub-page only where finance runs and removes duplicate settings/apps from sidebar', () => {
     const itemsFor = (modules: string[]) => installedItems(modules, SETTINGS_ITEMS).map((item) => item.to.replace('/$slug/', ''));
-    expect(itemsFor(['kernel'])).toEqual(['settings', 'settings/members', 'settings/apps', 'settings/sales', 'settings/connections', 'settings/security', 'settings/data']);
+    expect(itemsFor(['kernel'])).toEqual([
+      'settings/general',
+      'settings/notifications',
+      'settings/security',
+      'settings/about',
+      'settings',
+      'settings/members',
+      'settings/sales',
+      'settings/connections',
+      'settings/data',
+    ]);
     expect(itemsFor(['kernel', 'crm'])).toContain('settings/sales');
     expect(itemsFor(['kernel', 'finance'])).toContain('settings/sales');
     expect(itemsFor(['kernel', 'finance'])).toContain('settings/accounting');
@@ -74,8 +117,20 @@ describe('the sidebar menu of Settings (#4499)', () => {
     expect(itemsFor(['kernel', 'meetings'])).not.toContain('settings/accounting');
     // ALL_NAV keeps all installed Settings routes discoverable in Ctrl K.
     const paletteFor = (modules: string[]) => installedItems(modules, ALL_NAV).filter((item) => item.to.startsWith('/$slug/settings')).map((item) => item.to.replace('/$slug/', ''));
-    // The three merged pages keep their addresses and their names in Ctrl K (they redirect to the page that holds their cards).
-    expect(paletteFor(['kernel'])).toEqual(['settings', 'settings/members', 'settings/apps', 'settings/bookings', 'settings/sales', 'settings/connections', 'settings/integrations', 'settings/notifications', 'settings/security', 'settings/data']);
+    expect(paletteFor(['kernel'])).toEqual([
+      'settings',
+      'settings/general',
+      'settings/members',
+      'settings/apps',
+      'settings/bookings',
+      'settings/sales',
+      'settings/connections',
+      'settings/integrations',
+      'settings/notifications',
+      'settings/security',
+      'settings/about',
+      'settings/data',
+    ]);
     expect(paletteFor(['kernel', 'crm'])).toContain('settings/quotes');
   });
 
@@ -99,8 +154,10 @@ describe('an old link to the single Settings page', () => {
     expect(legacySettingsTab('booking-settings', {})).toBe('sales');
     expect(legacySettingsTab('#booking-event-types', {})).toBe('sales');
     expect(legacySettingsTab('#quote-settings', {})).toBe('sales');
-    expect(legacySettingsTab('#notification-settings', {})).toBe('security');
-    expect(legacySettingsTab('#daily-brief-mail', {})).toBe('security');
+    expect(legacySettingsTab('#notification-settings', {})).toBe('notifications');
+    expect(legacySettingsTab('#daily-brief-mail', {})).toBe('notifications');
+    expect(legacySettingsTab('#profile-avatar', {})).toBe('general');
+    expect(legacySettingsTab('#conversation-retention', {})).toBe('data');
     expect(legacySettingsTab('#sales-process', {})).toBe('sales');
     expect(legacySettingsTab('#bank-account-numbers', {})).toBe('connections');
     expect(legacySettingsTab('#integrations', {})).toBe('connections');
@@ -132,16 +189,20 @@ describe('an old link to the single Settings page', () => {
     for (const tab of SETTINGS_TABS) expect(await lands(`/acme/${SETTINGS_TAB_PATH[tab]}`)).toBe(`/acme/${SETTINGS_TAB_PATH[tab]}`);
   });
 
-  // The preferences left the bell's screen for a card of the security tab (#3592); the daily brief mail's turn-off link, written by the kernel, still opens `notifications?todayMail=off`.
-  it('sends the daily brief mail link and the bell to where the preferences are', async () => {
+  // The preferences live on settings/notifications (#14097); the daily brief mail's turn-off link opens `notifications?todayMail=off`.
+  it('sends the daily brief mail link and legacy security anchors to their dedicated Personal tabs', async () => {
     session.modules = ['kernel'];
-    expect(await lands('/acme/notifications?todayMail=off')).toBe('/acme/settings/security?todayMail=off#daily-brief-mail');
+    expect(await lands('/acme/notifications?todayMail=off')).toBe('/acme/settings/notifications?todayMail=off#daily-brief-mail');
     expect(await lands('/acme/notifications')).toBe('/acme/notifications');
     // Only `off` is a link the mail writes: any other value stays on the bell's screen.
     expect(await lands('/acme/notifications?todayMail=on')).toBe('/acme/notifications?todayMail=on');
-    expect(await lands('/acme/settings#notification-settings')).toBe('/acme/settings/security#notification-settings');
-    expect(CARD_TAB[SETTINGS_CARD.notifications]).toBe('security');
-    expect(CARD_TAB[SETTINGS_CARD.todayMail]).toBe('security');
+    expect(await lands('/acme/settings#notification-settings')).toBe('/acme/settings/notifications#notification-settings');
+    expect(await lands('/acme/settings/security#notification-settings')).toBe('/acme/settings/notifications#notification-settings');
+    expect(await lands('/acme/settings/security?todayMail=off#daily-brief-mail')).toBe('/acme/settings/notifications?todayMail=off#daily-brief-mail');
+    expect(await lands('/acme/settings/security#profile-avatar')).toBe('/acme/settings/general#profile-avatar');
+    expect(CARD_TAB[SETTINGS_CARD.notifications]).toBe('notifications');
+    expect(CARD_TAB[SETTINGS_CARD.todayMail]).toBe('notifications');
+    expect(CARD_TAB[SETTINGS_CARD.profileAvatar]).toBe('general');
   });
 
   // The pages merged in lean nav F9 (#4799) keep their addresses: each lands on the page that holds its cards, with the fragment of the link or of the card it held, and the search, in any org.
@@ -154,18 +215,21 @@ describe('an old link to the single Settings page', () => {
       if (modules.includes('crm')) expect(await lands('/acme/settings/quotes'), modules.join()).toBe('/acme/settings/sales#quote-settings');
       expect(await lands('/acme/settings/bookings'), modules.join()).toBe('/acme/settings/sales#booking-settings');
       expect(await lands('/acme/settings/bookings#booking-event-types'), modules.join()).toBe('/acme/settings/sales#booking-event-types');
-      expect(await lands('/acme/settings/notifications'), modules.join()).toBe('/acme/settings/security#notification-settings');
-      expect(await lands('/acme/settings/notifications?todayMail=off#daily-brief-mail'), modules.join()).toBe('/acme/settings/security?todayMail=off#daily-brief-mail');
+      expect(await lands('/acme/settings/notifications'), modules.join()).toBe('/acme/settings/notifications');
+      expect(await lands('/acme/settings/notifications?todayMail=off#daily-brief-mail'), modules.join()).toBe('/acme/settings/notifications?todayMail=off#daily-brief-mail');
     }
   });
 
-  it('opens the accounting tab only where finance runs, and Connections / Bán hàng in every org', async () => {
+  it('opens the accounting tab only where finance runs, and redirects settings/apps to /apps?manage=1', async () => {
     session.modules = ['kernel', 'crm'];
     expect(await lands('/acme/settings/accounting')).toBe('/acme/vy');
     expect(await lands('/acme/settings/connections')).toBe('/acme/settings/connections');
     expect(await lands('/acme/settings/integrations')).toBe('/acme/settings/integrations');
     expect(await lands('/acme/settings/sales')).toBe('/acme/settings/sales');
-    expect(await lands('/acme/settings/apps')).toBe('/acme/settings/apps');
+    expect(await lands('/acme/settings/apps')).toBe('/acme/apps?manage=1');
+    expect(await lands('/acme/apps?manage=1')).toBe('/acme/apps?manage=1');
+    session.modules = ['kernel', 'meetings'];
+    expect(await lands('/acme/meetings?settings=1')).toBe('/acme/meetings?settings=1');
     session.modules = ['kernel', 'finance'];
     expect(await lands('/acme/settings/sales')).toBe('/acme/settings/sales');
     expect(await lands('/acme/settings/accounting')).toBe('/acme/settings/accounting');

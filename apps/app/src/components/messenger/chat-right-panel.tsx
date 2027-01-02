@@ -213,7 +213,7 @@ function ProfilePanelBody({
 
       {subject.isMe ? (
         <Link
-          to="/$slug/settings/security"
+          to="/$slug/settings/general"
           params={{ slug }}
           hash="profile-avatar"
           className={cn(

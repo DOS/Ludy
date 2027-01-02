@@ -498,6 +498,7 @@ export interface LudyKernelSchema {
 export interface LudyMailSchema {
   'ludy_mail.folder': MailFolderTable;
   'ludy_mail.hosted_domain': MailHostedDomainTable;
+  'ludy_mail.imap_duplicate_uid': MailImapDuplicateUidTable;
   'ludy_mail.mailbox_account': MailMailboxAccountTable;
   'ludy_mail.mailbox_member': MailMailboxMemberTable;
   'ludy_mail.message': MailMessageTable;
@@ -9888,6 +9889,19 @@ export interface MailHostedDomainTable {
   claim_release_deleting_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
+/** ludy_mail.imap_duplicate_uid */
+export interface MailImapDuplicateUidTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  mailbox_id: ColumnType<string, string, NotGranted>;
+  folder_id: ColumnType<string, string, NotGranted>;
+  duplicate_uid: ColumnType<string, string, NotGranted>;
+  kept_folder_id: string;
+  kept_uid: string;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_mail.mailbox_account */
 export interface MailMailboxAccountTable {
   org_id: string;
@@ -10035,6 +10049,23 @@ export interface MailThreadTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   private_draft_author_user_id: string | null;
+  is_important_cleared_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  writeback_gen: Generated<string>;
+  pending_move_folder_id: string | null;
+  pending_move_gen: string | null;
+  pending_move_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  pending_move_remove_labels: Generated<string[]>;
+  pending_read: boolean | null;
+  pending_read_gen: string | null;
+  pending_read_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  pending_flag: boolean | null;
+  pending_flag_gen: string | null;
+  writeback_cursor_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  writeback_cursor_id: string | null;
+  writeback_attempts: Generated<number>;
+  writeback_next_attempt_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  writeback_lease_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  writeback_last_error: string | null;
 }
 
 /** ludy_meetings.action_item */
@@ -11654,6 +11685,7 @@ export interface ProjectsProjectDrawingRevisionsTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  client_upload_token: string | null;
 }
 
 /** ludy_projects.project_drawings */
@@ -11691,6 +11723,7 @@ export interface ProjectsProjectEquipmentAssetsTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  maintenance_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_projects.project_equipment_checkouts */

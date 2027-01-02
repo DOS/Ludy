@@ -10,12 +10,14 @@ import { isVyWorkspacePath } from './vy.ts';
 export { isVyWorkspacePath };
 
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'ludy-sidebar-collapsed';
+export const MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY = 'ludy-messenger-sidebar-collapsed';
 
 /**
- * Unified desktop sub-sidebar width (224px / Tailwind `w-56`) shared by the shell secondary
+ * Unified default desktop sub-sidebar width (224px / Tailwind `w-56`) shared by the shell secondary
  * sidebar (Work, Settings, Finance, CRM, Marketing, HR, eSign) and Messenger's channel
- * sidebar so switching apps produces zero horizontal layout jump (#11740, #12674, #13691).
+ * sidebar so switching apps produces zero horizontal layout jump (#11740, #12674, #13691, #14472).
  */
+export const DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH = 224;
 export const DESKTOP_SUB_SIDEBAR_WIDTH_CLASS = 'w-56';
 export const DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS = 'lg:w-56';
 
@@ -120,6 +122,104 @@ export function subscribeSidebarCollapsed(listener: () => void): () => void {
 export function useSidebarCollapsed(): readonly [boolean, (next: boolean | ((prev: boolean) => boolean)) => void] {
   const collapsed = useSyncExternalStore(subscribeSidebarCollapsed, readSidebarCollapsed, () => false);
   return [collapsed, setSidebarCollapsed] as const;
+}
+
+const messengerListeners = new Set<() => void>();
+let memoryMessengerCollapsed = false;
+let messengerStorageWriteFailed = false;
+let stopMessengerStorageListener: (() => void) | null = null;
+
+export function readMessengerSidebarCollapsed(): boolean {
+  if (messengerStorageWriteFailed) return memoryMessengerCollapsed;
+  const store = localStorageOrNull();
+  if (!store) return memoryMessengerCollapsed;
+  try {
+    const parsed = parseStoredCollapsed(store.getItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY));
+    memoryMessengerCollapsed = parsed;
+    return parsed;
+  } catch {
+    return memoryMessengerCollapsed;
+  }
+}
+
+function notifyMessenger(): void {
+  for (const listener of messengerListeners) listener();
+}
+
+export function setMessengerSidebarCollapsed(next: boolean | ((prev: boolean) => boolean)): void {
+  const resolved = typeof next === 'function' ? next(readMessengerSidebarCollapsed()) : next;
+  memoryMessengerCollapsed = resolved;
+  const store = localStorageOrNull();
+  if (store) {
+    try {
+      if (resolved) store.setItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+      else store.removeItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY);
+      messengerStorageWriteFailed = false;
+    } catch {
+      messengerStorageWriteFailed = true;
+    }
+  }
+  notifyMessenger();
+}
+
+export function resetMessengerSidebarCollapsed(): void {
+  const prev = memoryMessengerCollapsed;
+  memoryMessengerCollapsed = false;
+  messengerStorageWriteFailed = false;
+  const store = localStorageOrNull();
+  if (store) {
+    try {
+      store.removeItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY);
+    } catch {
+      // Ignore blocked storage during logout/user-switch cleanup.
+    }
+  }
+  if (prev !== false) notifyMessenger();
+}
+
+function attachMessengerStorageSync(): void {
+  if (stopMessengerStorageListener || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  memoryMessengerCollapsed = readMessengerSidebarCollapsed();
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY && event.key !== null) return;
+    if (event.storageArea && event.storageArea !== localStorageOrNull()) return;
+    messengerStorageWriteFailed = false;
+    const prev = memoryMessengerCollapsed;
+    const next =
+      event.key === MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY
+        ? parseStoredCollapsed(event.newValue)
+        : readMessengerSidebarCollapsed();
+    if (next !== prev) {
+      memoryMessengerCollapsed = next;
+      notifyMessenger();
+    }
+  };
+  window.addEventListener('storage', onStorage);
+  stopMessengerStorageListener = () => {
+    window.removeEventListener('storage', onStorage);
+    stopMessengerStorageListener = null;
+  };
+}
+
+export function subscribeMessengerSidebarCollapsed(listener: () => void): () => void {
+  messengerListeners.add(listener);
+  attachMessengerStorageSync();
+  return () => {
+    messengerListeners.delete(listener);
+    if (messengerListeners.size === 0) stopMessengerStorageListener?.();
+  };
+}
+
+export function useMessengerSidebarCollapsed(): readonly [boolean, (next: boolean | ((prev: boolean) => boolean)) => void] {
+  const collapsed = useSyncExternalStore(subscribeMessengerSidebarCollapsed, readMessengerSidebarCollapsed, () => false);
+  return [collapsed, setMessengerSidebarCollapsed] as const;
+}
+
+/** Whether the current route is Ludy Messenger / Chat (`/$slug/messenger`). */
+export function isMessengerPath(pathname: string): boolean {
+  const parsed = parseOrgPathname(pathname);
+  if (!parsed) return false;
+  return parsed.screen === 'messenger' || parsed.screen.startsWith('messenger/');
 }
 
 const RAIL_ONLY_SCREENS = new Set(['messenger', 'vy', 'analytics', 'mail', 'calendar', 'meetings', 'notes']);

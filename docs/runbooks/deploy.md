@@ -238,6 +238,51 @@ The first deploy creates `releases/`, `.deploy/` and the active compose files. A
 
 A deployment without docker compose (Kubernetes, systemd) runs the same two roles from the one image (`api` and `worker` as the container command) and gives the worker, and only the worker, `WORKER_DATABASE_URL`, `EXTRACT_URL` and the archive settings. It names the roles in `LUDY_ROLES=api,worker` so `pilot:check` can tell.
 
+### Zero-downtime rolling reload of `api` (#14109)
+
+In the pilot layout, recreating `api` directly drops requests while the new container starts and warms up (~40s of `502`). With the opt-in standby slot (`api-rolling` under `profiles: ['rolling']` in `tools/deploy/compose.pilot.yml`) and active health checks in `tools/deploy/caddy/Caddyfile`, steady-state memory stays at one API container while deploys and `.env`-only reloads swap traffic onto the standby without the full startup outage window.
+
+1. **Host loopback port reservation first (#14147):** because `api-rolling` is stopped in steady state (and `api` briefly rebinds during recreate) while Caddy keeps both addresses in `LUDY_UPSTREAM`, reserve **both** `PORT` and `API_ROLLING_PORT` on Linux so unprivileged host-local processes cannot pre-claim either port and hijack failover traffic. Raise `net.ipv4.ip_unprivileged_port_start` above both `PORT` and `API_ROLLING_PORT` (for defaults `8080`/`8081`, set `8082`; Docker daemon runs with `CAP_NET_BIND_SERVICE` and still binds both published ports):
+
+   ```bash
+   # Check existing non-root listeners below 8082 first!
+   sudo ss -lntp | awk '$4 ~ /:([0-9]+)$/ {print}'
+   printf 'net.ipv4.ip_unprivileged_port_start=8082\n' | sudo tee /etc/sysctl.d/90-ludy-loopback.conf
+   sudo sysctl --system
+   sysctl net.ipv4.ip_unprivileged_port_start
+   ```
+
+   If you choose privileged ports below `1024`, **both** `PORT` and `API_ROLLING_PORT` must be below `net.ipv4.ip_unprivileged_port_start` (Linux allows lowering that threshold below `1024`, even to `0`). Do **not** rely on `net.ipv4.ip_local_reserved_ports` alone: it only prevents ephemeral allocation (`bind(0)`/`connect()`), not an explicit `bind(127.0.0.1:8081)` by an unprivileged user. On Linux, `deploy.sh` fails closed before starting `db`, running migrations, or recreating Caddy (and on `reload-api`) if either `PORT` or `API_ROLLING_PORT` is `>= net.ipv4.ip_unprivileged_port_start` or if the threshold cannot be read, and always verifies the `api-rolling` container itself is running (including by Docker Compose labels when recovering to a legacy release without `api-rolling`) before trusting any `/readyz` answer on the standby port.
+2. **Host `.env`:** set both **IPv4 loopback** upstreams and opt in to rolling reloads before recreating Caddy (`deploy.sh` rejects `[::1]` and `localhost` to match Compose bindings and direct loopback probes):
+
+   ```env
+   LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"
+   LUDY_ZERO_DOWNTIME=1
+   ```
+
+   Optional knobs: `API_ROLLING_PORT` (default `8081`, must differ from `PORT`) and `LUDY_CADDY_HEALTH_SETTLE` (default `7` seconds after `/readyz` answers `200`, allowing active health checks at `2s` interval to promote the upstream before the peer container is recreated or stopped). Setting `LUDY_ZERO_DOWNTIME=0` explicitly opts out for an emergency direct restart even when `LUDY_UPSTREAM` lists both ports.
+3. **Caddy upstream config:** update the host's `Caddyfile` to match `tools/deploy/caddy/Caddyfile` (active `/healthz` checks every `2s`, `health_fails 3` so one slow check never drops the sole steady-state upstream, `lb_policy first`, `lb_try_duration 15s`, `lb_try_interval 250ms`, keeping `admin off` and no compression for unbuffered SSE; in the standalone `api` role `/healthz` is startup-latched (#14147) so it returns `503` until initial `/readyz` checks pass once, preventing Caddy from promoting a cold container during DB/worker/auth init, then latches `200` in memory so steady-state probes stay lightweight and DB pool saturation or a `pg-boss` migration never evicts the sole steady-state upstream; `compose.pilot.yml` sets `healthcheck.start_period: 240s` on `api` (`240s` + `6x10s` retries matches `READY_TIMEOUT=300s`) to avoid premature unhealthy status on slow cold starts; passive checks `fail_duration` and `unhealthy_status` are intentionally omitted so an isolated per-request error or `503` never drops the sole steady-state upstream). Then **recreate** Caddy (`docker compose up -d --force-recreate caddy`, not `restart`, which does not reload `.env` changes) and verify Caddy's environment includes both upstreams (`docker compose exec caddy printenv LUDY_UPSTREAM`) before the first rolling reload.
+4. **Deploys and rollbacks:** when `LUDY_ZERO_DOWNTIME=1` (or `LUDY_UPSTREAM` lists strictly IPv4 loopback `PORT` and `API_ROLLING_PORT`), `deploy.sh` pins `api-rolling` only when the target `compose.pilot.yml` defines it (preserving clean rollback to older releases), verifies the standby port is reserved on Linux, verifies image, `/data/files` + `/data/keys` mount, and `environment` parity before starting standby, and rolls `api` via the standby sequence while keeping `worker`-first order for forward deploys (`api`-first for rollbacks):
+   1. If primary `/readyz` is unready while the `api-rolling` container is running and standby `/readyz` is already ready (for example retrying after an interrupted swap), keep the healthy standby running and jump directly to recreating primary `api`.
+   2. Start `api-rolling` (`--profile rolling up --detach --no-build --force-recreate --no-deps api-rolling`).
+   3. Wait for direct loopback `http://127.0.0.1:${API_ROLLING_PORT:-8081}/readyz` to return `200` (`"ready":true`), then wait `LUDY_CADDY_HEALTH_SETTLE` seconds.
+   4. Recreate primary `api` (`up --detach --no-build --force-recreate --no-deps api`) while `api-rolling` serves live traffic.
+   5. Wait for direct loopback `http://127.0.0.1:${PORT:-8080}/readyz` to return `200`, then wait `LUDY_CADDY_HEALTH_SETTLE` seconds.
+   6. Gracefully stop and remove `api-rolling` (`--profile rolling rm --stop --force api-rolling`, honoring `stop_grace_period: 20s`; or by Compose labels via `remove_orphan_service` when recovering to a release without `api-rolling`). Failures before primary recreate (or signals before primary is touched) clean up `api-rolling` automatically (and during automatic recovery `recover()`, regardless of build direction, fall back to a standard `up api` restart so recovery completes, while preserving an existing live standby if primary is unready); if primary recreate fails or does not pass `/readyz` while standby is ready, the unready primary is stopped so Caddy routes to the healthy standby.
+5. **`.env`-only reload without a new release:** after updating `.env` on the host, run:
+
+   ```bash
+   bash /opt/ludy/.deploy/deploy.sh reload-api --dir /opt/ludy
+   ```
+
+   This requires `LUDY_UPSTREAM` to list strictly IPv4 loopback `PORT` and `API_ROLLING_PORT`, verifies the standby port is reserved on Linux, verifies Compose project ownership, pinned image parity, `/data/files` + `/data/keys` mount parity, and `environment` parity between `api` and `api-rolling` (Compose resolves `extends` before merging `compose.host.yml`, so any `api` volume or environment override in `compose.host.yml` must also be applied to `api-rolling`), runs the standby sequence against the current pinned release image, and runs the loopback smoke check on `api` (it does not restart `worker`; recreate `worker` separately if worker settings changed).
+6. **Operational notes:**
+   - During the brief swap window, two API containers run at once (plan temporary headroom for ~2x API RAM).
+   - Because Caddy reaches `api` via Docker's loopback port proxy and passive checks are disabled, non-idempotent write requests (`POST`/`PUT`/`PATCH`/`DELETE`) accepted by the proxy while the stopping container closes its listener can still receive a `502` for roughly `4-6s` until three active `/healthz` checks (`health_interval 2s`, `health_fails 3`) mark primary down. Graceful `SIGTERM` pre-drain is a separate kernel follow-up required before calling writes zero-downtime.
+   - Because `api-rolling` inherits `restart: unless-stopped`, a host reboot or `SIGKILL` mid-reload leaves it running until cleaned up on the next deploy or via `docker compose --profile rolling rm --stop --force api-rolling`.
+   - In steady state with `LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"`, Caddy logs failed active health checks against the stopped `8081` standby every `2s`; this is expected.
+   - Releases that upgrade the `pg-boss` schema version are not zero-downtime because `/readyz` checks the exact `pg-boss` schema version.
+
 The nightly backup and a restore name `ludy` by default; on this layout set `BACKUP_FILES_SERVICE=worker`, `BACKUP_NODE_SERVICE=worker` and `RESTORE_FILES_SERVICE=worker` ([backup-and-restore.md](backup-and-restore.md), "Set up").
 
 CI boots this layout on every pull request (`ci.yml`, job "Split api and worker on S3", step "Boot the pilot layout"; `tools/e2e/pilot-stack.mjs`): `docker-compose.yml` and `compose.pilot.yml` laid out as on a host, `api` and `worker` apart, the API without the worker login or the sandbox, finance only, and an uploaded e-invoice read by the worker through the shared `files` volume. `tools/test/pilot-compose.test.ts` checks the resolved configuration; the boot checks that it runs.
@@ -470,4 +515,29 @@ In the identity provider (DOS ID) OAuth App configuration used by `AUTH_OAUTH_CL
   2. Remove `https://app.ludy.so` from `APP_URL_ALIASES` and `CORS_ALLOWED_ORIGINS`, and remove `https://api.ludy.so` from `PUBLIC_URL_ALIASES` on the kernel (and remove `https://app.ludy.so` from object storage bucket CORS if `S3_PRESIGNED_URLS=true`), then restart the kernel.
   3. Revoke `https://app.ludy.so/oauth-login/callback` (and `/hosted-login/callback` / `GOTRUE_URI_ALLOW_LIST` if added) from DOS ID / Auth.
   4. Remove or point away the Cloudflare DNS records for `app.ludy.so` and `api.ludy.so` before detaching the custom domains from Vercel and the API ingress. (Long-lived webhooks, feeds, embeds, and verification links stay anchored on canonical `https://api.ludy.vn`. Because Email API Playground on `https://app.ludy.so` hands out `https://api.ludy.so` in snippets and OpenAPI `servers` (#11196), announce a deprecation/migration notice window so external Email API integrators move to `https://api.ludy.vn` before removing the `api.ludy.so` DNS record.)
+
+## Optional release changelog broadcast (`release-notify`, #14208)
+
+After a pushed Production `v*` tag deploy succeeds (first attempt only, never on manual re-deploys), `release-branch` syncs, and `release-notes` publishes the GitHub Release, the optional non-blocking `release-broadcast` job in `.github/workflows/deploy.yml` runs `tools/ci/release-broadcast.mjs` to post a filtered, detailed Vietnamese changelog (grouped into features, improvements, and important fixes; when `apps/app/src/lib/whats-new.ts` exists on the release commit and contains a matching entry, its curated Vietnamese highlights are included at the top; for PRs lacking a `Release note (vi):` line, non-noise conventional commit subjects are intentionally included as a fallback so releases never broadcast empty placeholders) to Telegram and/or Zalo Bot.
+
+**Environment protection (do this BEFORE adding secrets):** In GitHub **Settings -> Environments -> `release-notify`**, set **Deployment branches and tags** to **Selected branches and tags** and add only the tag rule **`v*`** (matching the environment restriction rules under `Settings of each GitHub environment` above). Do not leave `release-notify` unrestricted, or workflows on arbitrary branches could read its bot tokens.
+
+Define these values in the **`release-notify`** Environment only (never at repository or organization level, and never in code or logs). When `RELEASE_BROADCAST_ENABLED` is not `'true'`, the job skips cleanly without reading inherited repository/org secrets. When enabled and a channel's secrets are absent, that channel is skipped cleanly with exit `0`:
+
+| Name | Kind | Purpose |
+|---|---|---|
+| `RELEASE_BROADCAST_ENABLED` | variable | Explicit opt-in: set to `true` in `release-notify` only after setting the `v*` tag restriction |
+| `TELEGRAM_BOT_TOKEN` | secret | Telegram Bot API token used to send release notes |
+| `TELEGRAM_CHAT_ID` | secret | Target Telegram channel or group chat ID |
+| `ZALO_BOT_TOKEN` | secret | Zalo Bot API token used to send release notes |
+| `ZALO_BOT_CHAT_ID` | secret | Target Zalo Bot user or group chat ID |
+| `ZALO_BOT_API_BASE` | variable (optional) | HTTPS origin override (`https://bot-api.zaloplatforms.com` default, or `https://bot-api.zapps.me`) |
+
+The job runs with `continue-on-error: true` and `permissions: { contents: read }`, fetches the GitHub Release notes in a separate step without bot tokens in its environment, and requires `ok: true` JSON responses before reporting delivery. Notification failures never fail or roll back a Production deploy. Bot tokens and request URLs containing tokens are redacted from stdout, stderr, and error messages.
+
+Dry-run preview without secrets:
+
+```bash
+node tools/ci/release-broadcast.mjs --tag v0.3.114 --previous-tag v0.3.113 --dry-run
+```
 

@@ -343,6 +343,7 @@ const PENDING_TABLES = new Set<string>([
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 9 ludy_mail.* tables (8 tenant tables + definer-only mailbox_credential MACHINERY) graduated to active RLS checks.
   // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495, ADR-0071): ludy_mail.hosted_domain and definer-only ludy_mail.hosted_dkim_key (MACHINERY) graduated to active RLS checks.
+  // #13943 (graduated from Step 0 #14259): ludy_mail.imap_duplicate_uid graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #13619 (Epic #13392 Slice 3, graduated from Step 0 #13629, ADR-0049): ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting graduated to active RLS checks.
@@ -604,6 +605,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.web_chat_widget', () => 'false'], // Website live chat widget settings (#12307); read in user and system contexts only, agent contexts read none.
   ['ludy_mail.folder', () => 'false'], // Ludy Mail folders (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system sync worker only.
   ['ludy_mail.hosted_domain', () => 'false'], // Ludy Mail Phase 2 hosted custom domains (#13355, Step 0b #13495): closed to member_vy by member_vy_sealed_closed; owner/admin in user context or system DNS check worker only.
+  ['ludy_mail.imap_duplicate_uid', () => 'false'], // Ludy Mail IMAP duplicate UID aliases (#13943, Step 0): closed to member_vy by member_vy_sealed_closed; mailbox reader SELECT, system sync worker writes only.
   ['ludy_mail.mailbox_account', () => 'false'], // Ludy Mail mailbox accounts (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system sync worker only.
   ['ludy_mail.mailbox_member', () => 'false'], // Ludy Mail shared mailbox memberships (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
   ['ludy_mail.message', () => 'false'], // Ludy Mail messages (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
@@ -11338,6 +11340,67 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         dkim_public_key: 'A'.repeat(120),
       },
     }),
+  },
+  // #13943 (Step 0): per-folder IMAP duplicate UID aliases (mailbox reader SELECT, system sync worker writes only). Lands in PENDING_TABLES before its migration.
+  'ludy_mail.imap_duplicate_uid': {
+    insertsBySystemOnly: 'only the system mail sync worker records IMAP duplicate UID aliases; a user context is refused',
+    updatesBySystemOnly: 'only the system mail sync worker updates IMAP duplicate UID aliases; a user context updates no row',
+    update: { set: 'kept_uid = kept_uid' },
+    make: (o) => {
+      const mailboxId = randomUUID();
+      const sentFolderId = randomUUID();
+      const keptFolderId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+          {
+            table: 'ludy_mail.folder',
+            values: {
+              org_id: o.id,
+              id: sentFolderId,
+              mailbox_id: mailboxId,
+              kind: 'sent',
+              name: 'Sent',
+              provider_folder_id: `sent-${tag()}`,
+              sort_order: 20,
+            },
+          },
+          {
+            table: 'ludy_mail.folder',
+            values: {
+              org_id: o.id,
+              id: keptFolderId,
+              mailbox_id: mailboxId,
+              kind: 'sent',
+              name: 'Sent Items',
+              provider_folder_id: `sent-items-${tag()}`,
+              sort_order: 21,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          folder_id: sentFolderId,
+          duplicate_uid: 4,
+          kept_folder_id: keptFolderId,
+          kept_uid: 3,
+        },
+      };
+    },
   },
   // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): connected private or shared mailbox account (PRIMARY KEY (org_id, id), RESTRICTIVE mailbox_visibility, mcp_sealed_closed, member_vy_sealed_closed). Lands in PENDING_TABLES before its Slice 1 migration.
   'ludy_mail.mailbox_account': {

@@ -38,6 +38,114 @@ function looksLikeCsv(bytes: Uint8Array): boolean {
 // A name that says CSV; with the type text/csv it is what an attachment or an archive entry needs to be filed.
 export const isCsvName = (name: string): boolean => /\.csv$/i.test(name.trim());
 
+const HTML_OR_SVG_ROOT = /^<!doctype\s+(?:html|svg)(?=[\s/>]|$)|^<(?:[a-z_][a-z0-9_.-]*:)?(?:html|svg|script)(?=[\s/>]|$)/i;
+const UTF8_LOSSY = new TextDecoder('utf-8', { fatal: false });
+
+// Skips leading whitespace, XML comments (including HTML5 abrupt <!--> / <!---> and --!> closers), processing
+// instructions and DOCTYPE declarations in a capped window (CSV_WINDOW), and reports whether the root markup token is
+// HTML, XHTML, SVG or a script tag (#14157). Fails closed when scanning hits the buffer cap without closing (#14282).
+// Bounded linear scan, no catastrophic backtracking.
+function isHtmlOrSvgMarkup(bytes: Uint8Array, start: number): boolean {
+  const end = Math.min(bytes.length, start + CSV_WINDOW);
+  const hitCap = end < bytes.length || end - start >= CSV_WINDOW;
+  const text = UTF8_LOSSY.decode(bytes.subarray(start, end));
+  let i = 0;
+  let nextNormal = -2;
+  let nextBang = -2;
+  while (i < text.length) {
+    while (i < text.length && ' \t\n\r\f\ufeff'.includes(text[i] ?? '')) i += 1;
+    if (i >= text.length) return hitCap;
+    if (text.startsWith('<!-->', i)) {
+      i += 5;
+      continue;
+    }
+    if (text.startsWith('<!--->', i)) {
+      i += 6;
+      continue;
+    }
+    if (text.startsWith('<!--', i)) {
+      const from = i + 4;
+      if (nextNormal !== -1 && nextNormal < from) nextNormal = text.indexOf('-->', from);
+      if (nextBang !== -1 && nextBang < from) nextBang = text.indexOf('--!>', from);
+      if (nextNormal < 0 && nextBang < 0) return hitCap;
+      if (nextBang >= 0 && (nextNormal < 0 || nextBang < nextNormal)) {
+        i = nextBang + 4;
+      } else {
+        i = nextNormal + 3;
+      }
+      continue;
+    }
+    if (text.startsWith('<?', i)) {
+      const close = text.indexOf('?>', i + 2);
+      if (close < 0) return hitCap;
+      i = close + 2;
+      continue;
+    }
+    const chAfterDoctype = text[i + 9] ?? '';
+    if (
+      text.slice(i, i + 9).toLowerCase() === '<!doctype' &&
+      (chAfterDoctype === '' || ' \t\n\r\f/[>'.includes(chAfterDoctype))
+    ) {
+      let j = i + 9;
+      while (j < text.length && ' \t\n\r\f'.includes(text[j] ?? '')) j += 1;
+      if (j >= text.length) return true;
+      if (/^(?:html|svg)(?=[\s/>]|$)/i.test(text.slice(j, j + 10))) return true;
+      let quote: '"' | "'" | null = null;
+      let bracketDepth = 0;
+      let closed = false;
+      while (j < text.length) {
+        const ch = text[j] ?? '';
+        if (quote !== null) {
+          if (ch === quote) quote = null;
+          j += 1;
+          continue;
+        }
+        if (bracketDepth > 0 && text.startsWith('<!--', j)) {
+          const from = j + 4;
+          if (nextNormal !== -1 && nextNormal < from) nextNormal = text.indexOf('-->', from);
+          if (nextNormal < 0) return true;
+          j = nextNormal + 3;
+          continue;
+        }
+        if (bracketDepth > 0 && text.startsWith('<?', j)) {
+          const close = text.indexOf('?>', j + 2);
+          if (close < 0) return true;
+          j = close + 2;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+          j += 1;
+          continue;
+        }
+        if (ch === '[') {
+          bracketDepth += 1;
+          j += 1;
+          continue;
+        }
+        if (ch === ']') {
+          if (bracketDepth > 0) bracketDepth -= 1;
+          j += 1;
+          continue;
+        }
+        if (ch === '>' && bracketDepth === 0) {
+          closed = true;
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) return true;
+      i = j;
+      continue;
+    }
+    break;
+  }
+  if (i >= text.length) return hitCap;
+  if (hitCap && text.length - i < 96) return true;
+  return HTML_OR_SVG_ROOT.test(text.slice(i, i + 96));
+}
+
 export function sniffType(bytes: Uint8Array): string | null {
   if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) return 'application/pdf';
   if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
@@ -46,10 +154,11 @@ export function sniffType(bytes: Uint8Array): string | null {
   // A ZIP archive (a local file header, or the end record of an empty one). Accepted only as a batch of documents
   // (#314); the sandbox opens it, and refuses an Office file, which is a ZIP too.
   if (startsWith(bytes, [0x50, 0x4b, 0x03, 0x04]) || startsWith(bytes, [0x50, 0x4b, 0x05, 0x06])) return 'application/zip';
-  // XML: optional UTF-8 BOM and whitespace, then "<".
+  // XML: optional UTF-8 BOM and whitespace, then "<". HTML, XHTML, SVG and script tags are refused right away so
+  // they are never filed as XML or misclassified as CSV (#14157).
   let i = startsWith(bytes, [0xef, 0xbb, 0xbf]) ? 3 : 0;
   while (i < bytes.length && i < 1024 && [0x20, 0x09, 0x0a, 0x0d].includes(bytes[i] ?? 0)) i += 1;
-  if (bytes[i] === 0x3c) return 'application/xml';
+  if (bytes[i] === 0x3c) return isHtmlOrSvgMarkup(bytes, i) ? null : 'application/xml';
   if (looksLikeCsv(bytes)) return 'text/csv';
   return null;
 }

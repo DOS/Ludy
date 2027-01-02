@@ -8,7 +8,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { BALANCE_CONFIRMATION_TOKEN_PATTERN } from '@ludy/kernel-contract';
+import {
+  BALANCE_CONFIRMATION_TOKEN_PATTERN,
+  VY_LY_DRAFT_ACK_COMMAND,
+  VY_LY_DRAFT_PROPOSAL_KIND,
+  VY_LY_DRAFT_REDACTED_TITLE,
+  type BalanceConfirmationRow,
+} from '@ludy/kernel-contract';
 import { Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries, summarizeBalanceDisputeWithAi } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
@@ -382,6 +388,34 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
     expect(triage.matches.some((m) => m.source === 'bank_line' && m.id === bankLineId && m.matchReason === 'exact_delta')).toBe(true);
     expect(triage.deterministicSummary).toContain('Không tự động hạch toán');
 
+    // Vy -> Ly draft proposals must never be scanned or surfaced in dispute triage (#14310).
+    const vyLyPropId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors, legal_entity_id)
+         VALUES ($1, $2, $3, $4, 'pending', 'Vy -> Ly: Nhap nhac no SECRET 2500000 VND', $5::jsonb, ARRAY[$6]::uuid[], '[]'::jsonb, $7)`,
+        [
+          orgId,
+          vyLyPropId,
+          VY_LY_DRAFT_PROPOSAL_KIND,
+          VY_LY_DRAFT_ACK_COMMAND,
+          JSON.stringify({ totalAmount: '2500000' }),
+          ownerId,
+          legalEntityId,
+        ],
+      ),
+    );
+    const triageWithDraft = await workerRt.execute<{
+      matches: Array<{ source: string; id: string; matchReason: string }>;
+      deterministicSummary: string;
+    }>(
+      'finance.balance_confirmation.triage_dispute',
+      { requestId: created.id },
+      { actor: { type: 'system', component: 'finance.balance_confirmation' }, orgId },
+    );
+    expect(triageWithDraft.matches.some((m) => m.id === vyLyPropId)).toBe(false);
+    expect(triageWithDraft.deterministicSummary).not.toContain('SECRET');
+
     // Verify zero auto-booking
     const jeAfter = await admin(async (c) => {
       const r = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1`, [orgId]);
@@ -618,5 +652,258 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
     expect(matchedIds).not.toContain(staleLineId);
     expect(matchedIds).not.toContain(counterLineId);
     expect(matchedIds).not.toContain(payoutLineId);
+  });
+
+  it('redacts pre-existing saved triage_result proposal labels, amounts, dates, and aiSummary for non-admins in list and get (#14384)', async () => {
+    const { orgId, ownerId, legalEntityId, partyId } = await setupOrg('redact-hist');
+
+    const { adminId, memberId, viewerId, entity2Id } = await admin(async (c) => {
+      const addMember = async (role: 'admin' | 'member' | 'viewer') => {
+        const uid = await upsertIdentity(db, {
+          issuer: ISSUER,
+          subject: randomUUID(),
+          email: `${role}-bc-${randomUUID().slice(0, 8)}@test.local`,
+          name: `User ${role}`,
+        });
+        await c.query(
+          `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+           VALUES ($1, $2, $3)`,
+          [orgId, uid, role],
+        );
+        return uid;
+      };
+      const le2 = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Entity 2 Redact', 'branch', $2)
+         RETURNING id`,
+        [orgId, ownerId],
+      );
+      return {
+        adminId: await addMember('admin'),
+        memberId: await addMember('member'),
+        viewerId: await addMember('viewer'),
+        entity2Id: le2.rows[0]!.id,
+      };
+    });
+
+    const bankLineId = randomUUID();
+    const draftPropId = randomUUID();
+    const normalPropId = randomUUID();
+    const otherEntityPropId = randomUUID();
+    const missingPropId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors, legal_entity_id)
+         VALUES
+           ($1, $2, $3, $4, 'pending', 'Vy -> Ly: DRAFT_SECRET 2500000', '{}'::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, $6),
+           ($1, $7, 'finance.purchase_document.record', 'finance.purchase_document.record', 'pending', 'Normal Invoice Proposal HD001', '{}'::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, $6),
+           ($1, $8, 'finance.purchase_document.record', 'finance.purchase_document.record', 'pending', 'Other Entity Secret Proposal', '{}'::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, $9)`,
+        [
+          orgId,
+          draftPropId,
+          VY_LY_DRAFT_PROPOSAL_KIND,
+          VY_LY_DRAFT_ACK_COMMAND,
+          ownerId,
+          legalEntityId,
+          normalPropId,
+          otherEntityPropId,
+          entity2Id,
+        ],
+      );
+    });
+
+    const mixedCreated = await rt.execute<{ id: string }>(
+      'finance.balance_confirmation.create',
+      {
+        legalEntityId,
+        partyId,
+        direction: '131',
+        fromDate: '2026-10-01',
+        asOfDate: '2026-10-31',
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+
+    const bankOnlyCreated = await rt.execute<{ id: string }>(
+      'finance.balance_confirmation.create',
+      {
+        legalEntityId,
+        partyId,
+        direction: '131',
+        fromDate: '2026-10-01',
+        asOfDate: '2026-10-31',
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+
+    const mixedTriage = {
+      bookClosingBalance: '10000000',
+      claimedAmount: '7500000',
+      delta: '-2500000',
+      matches: [
+        {
+          source: 'bank_line',
+          id: bankLineId,
+          matchReason: 'exact_delta',
+          date: '2026-10-28',
+          amount: '2500000',
+          label: 'CK thanh toan HD001',
+        },
+        {
+          source: 'proposal',
+          id: normalPropId,
+          matchReason: 'invoice_number',
+          date: '2026-10-27',
+          amount: '2500000',
+          label: 'Normal Invoice Proposal HD001',
+        },
+        {
+          source: 'proposal',
+          id: draftPropId,
+          matchReason: 'exact_delta',
+          date: '2026-10-29',
+          amount: '2500000',
+          label: 'Vy -> Ly: DRAFT_SECRET 2500000',
+        },
+        {
+          source: 'proposal',
+          id: missingPropId,
+          matchReason: 'party_name',
+          date: '2026-10-26',
+          amount: '1500000',
+          label: 'Deleted Proposal SECRET_MISSING',
+        },
+        {
+          source: 'proposal',
+          id: otherEntityPropId,
+          matchReason: 'party_name',
+          date: '2026-10-25',
+          amount: '900000',
+          label: 'Other Entity Secret Proposal',
+        },
+      ],
+      deterministicSummary: 'Ly tim thay 1 dong sao ke va 4 de xuat dang cho duyet.',
+      aiSummary: 'AI summary mentioning DRAFT_SECRET 2500000 and Other Entity Secret Proposal.',
+      aiUsed: true,
+      triagedAt: '2026-10-30T08:00:00.000Z',
+    };
+
+    const bankOnlyTriage = {
+      bookClosingBalance: '10000000',
+      claimedAmount: '7500000',
+      delta: '-2500000',
+      matches: [
+        {
+          source: 'bank_line',
+          id: bankLineId,
+          matchReason: 'exact_delta',
+          date: '2026-10-28',
+          amount: '2500000',
+          label: 'CK bank only HD002',
+        },
+      ],
+      deterministicSummary: 'Ly tim thay 1 dong sao ke chua hach toan.',
+      aiSummary: 'AI summary bank-only SECRET_AI_BANK_ONLY.',
+      aiUsed: true,
+      triagedAt: '2026-10-30T09:00:00.000Z',
+    };
+
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.balance_confirmation_request
+         SET status = 'disputed', triage_status = 'completed', triage_result = $3::jsonb, triaged_at = '2026-10-30T08:00:00.000Z'
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, mixedCreated.id, JSON.stringify(mixedTriage)],
+      );
+      await c.query(
+        `UPDATE ludy_finance.balance_confirmation_request
+         SET status = 'disputed', triage_status = 'completed', triage_result = $3::jsonb, triaged_at = '2026-10-30T09:00:00.000Z'
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, bankOnlyCreated.id, JSON.stringify(bankOnlyTriage)],
+      );
+    });
+
+    const assertPrivilegedRow = (row: BalanceConfirmationRow) => {
+      const tr = row.triageResult!;
+      expect(tr.aiSummary).toContain('DRAFT_SECRET');
+      expect(tr.aiUsed).toBe(true);
+      const draftMatch = tr.matches.find((m) => m.id === draftPropId);
+      expect(draftMatch?.label).toBe('Vy -> Ly: DRAFT_SECRET 2500000');
+      expect(draftMatch?.amount).toBe('2500000');
+      expect(draftMatch?.date).toBe('2026-10-29');
+      const missingMatch = tr.matches.find((m) => m.id === missingPropId);
+      expect(missingMatch?.label).toBe('Deleted Proposal SECRET_MISSING');
+      const otherEntityMatch = tr.matches.find((m) => m.id === otherEntityPropId);
+      expect(otherEntityMatch?.label).toBe('Other Entity Secret Proposal');
+    };
+
+    const assertRedactedMixedRow = (row: BalanceConfirmationRow) => {
+      const tr = row.triageResult!;
+      expect(tr.aiSummary).toBeNull();
+      expect(tr.aiUsed).toBe(false);
+      expect(tr.deterministicSummary).toBe(mixedTriage.deterministicSummary);
+
+      const bankMatch = tr.matches.find((m) => m.id === bankLineId);
+      expect(bankMatch?.label).toBe('CK thanh toan HD001');
+      expect(bankMatch?.amount).toBe('2500000');
+      expect(bankMatch?.date).toBe('2026-10-28');
+
+      const normalMatch = tr.matches.find((m) => m.id === normalPropId);
+      expect(normalMatch?.label).toBe('Normal Invoice Proposal HD001');
+      expect(normalMatch?.amount).toBe('2500000');
+      expect(normalMatch?.date).toBe('2026-10-27');
+
+      for (const hiddenId of [draftPropId, missingPropId, otherEntityPropId]) {
+        const redactedMatch = tr.matches.find((m) => m.id === hiddenId);
+        expect(redactedMatch?.label).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+        expect(redactedMatch?.amount).toBeNull();
+        expect(redactedMatch?.date).toBeNull();
+      }
+    };
+
+    for (const privUserId of [ownerId, adminId]) {
+      const listed = await rt.query<BalanceConfirmationRow[]>(
+        'finance.balance_confirmation.list',
+        { legalEntityId },
+        { actor: asUser(privUserId), orgId },
+      );
+      assertPrivilegedRow(listed.find((r) => r.id === mixedCreated.id)!);
+      expect(listed.find((r) => r.id === bankOnlyCreated.id)!.triageResult?.aiSummary).toContain('SECRET_AI_BANK_ONLY');
+
+      const fetched = await rt.query<BalanceConfirmationRow>(
+        'finance.balance_confirmation.get',
+        { requestId: mixedCreated.id },
+        { actor: asUser(privUserId), orgId },
+      );
+      assertPrivilegedRow(fetched);
+    }
+
+    for (const nonAdminUserId of [memberId, viewerId]) {
+      const listed = await rt.query<BalanceConfirmationRow[]>(
+        'finance.balance_confirmation.list',
+        { legalEntityId },
+        { actor: asUser(nonAdminUserId), orgId },
+      );
+      assertRedactedMixedRow(listed.find((r) => r.id === mixedCreated.id)!);
+      const listedBankOnly = listed.find((r) => r.id === bankOnlyCreated.id)!;
+      expect(listedBankOnly.triageResult?.aiSummary).toBeNull();
+      expect(listedBankOnly.triageResult?.aiUsed).toBe(false);
+
+      const fetchedMixed = await rt.query<BalanceConfirmationRow>(
+        'finance.balance_confirmation.get',
+        { requestId: mixedCreated.id },
+        { actor: asUser(nonAdminUserId), orgId },
+      );
+      assertRedactedMixedRow(fetchedMixed);
+
+      const fetchedBankOnly = await rt.query<BalanceConfirmationRow>(
+        'finance.balance_confirmation.get',
+        { requestId: bankOnlyCreated.id },
+        { actor: asUser(nonAdminUserId), orgId },
+      );
+      expect(fetchedBankOnly.triageResult?.aiSummary).toBeNull();
+      expect(fetchedBankOnly.triageResult?.aiUsed).toBe(false);
+    }
   });
 });

@@ -46,6 +46,9 @@ vi.mock('../src/lib/api.ts', async () => {
                 if (joined === 'org.get') {
                   return testState.orgPending ? new Promise(() => undefined) : testState.org;
                 }
+                if (joined === 'vouchers.printPayload') {
+                  return testState.printPayload(opts?.input as { id: string });
+                }
                 return null;
               },
             };

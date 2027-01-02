@@ -732,10 +732,16 @@ describe('VyTodayBriefCard SSR (#10889)', () => {
     expect(unified.find((i) => i.id === 'today:finance:zero')?.amountLabel).toBeUndefined();
     expect(unified.find((i) => i.id === 'today:finance:nonzero')?.amountLabel).toBe('500000 đ');
 
-    expect(formatCompactDateTime('2026-12-29T08:34:00.000Z', 'vi')).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
-    expect(formatCompactDateTime('2026-12-29T08:34:00.000Z', 'en')).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
-    expect(formatCompactDateTime('2025-12-29T08:34:00.000Z', 'vi')).toMatch(/^\d{2}\/\d{2}\/25 \d{2}:\d{2}$/);
-    expect(formatCompactDateTime(null, 'vi')).toBe('');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-30T10:00:00.000Z'));
+      expect(formatCompactDateTime('2026-12-29T08:34:00.000Z', 'vi')).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
+      expect(formatCompactDateTime('2026-12-29T08:34:00.000Z', 'en')).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
+      expect(formatCompactDateTime('2025-12-29T08:34:00.000Z', 'vi')).toMatch(/^\d{2}\/\d{2}\/25 \d{2}:\d{2}$/);
+      expect(formatCompactDateTime(null, 'vi')).toBe('');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders clean 2-line VyTasksRail rows without Dy chuẩn bị, status badges, or 0 đ clutter (#13663)', () => {

@@ -29,19 +29,19 @@ export function TaxLookupSwitchCard({ canManage }: { canManage: boolean }) {
   // While a change is saving the switch shows the asked value; on a refusal the saved one comes back.
   const checked = set.isPending && set.variables ? set.variables.enabled : (current.data?.enabled ?? false);
   return (
-    <Card className="block min-w-0 p-4" data-testid="tax-lookup-switch-card">
-      <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
-      <div className="mt-3 flex items-start justify-between gap-3 text-sm">
+    <Card className="block min-w-0 p-5" data-testid="tax-lookup-switch-card">
+      <div className="flex items-start justify-between gap-3 text-sm">
         <div className="min-w-0">
-          <div className="flex items-center gap-1">
-            <label htmlFor={id} className="font-medium text-foreground">
-              {t('label')}
-            </label>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-sm font-semibold text-foreground">
+              <label htmlFor={id} className="cursor-pointer">{t('label')}</label>
+            </h2>
             <InfoPopover label={t('infoLabel')} side="top" align="start">
-              <p>{t('disclosure')}</p>
+              <p className="font-medium text-foreground">{t('title')}</p>
+              <p className="mt-1">{t('disclosure')}</p>
             </InfoPopover>
           </div>
-          <p className="mt-1 break-words text-subtle-foreground" id={`${id}-disclosure`}>
+          <p className="mt-1 break-words text-xs text-subtle-foreground" id={`${id}-disclosure`}>
             {t('hint')}
           </p>
         </div>
@@ -59,9 +59,11 @@ export function TaxLookupSwitchCard({ canManage }: { canManage: boolean }) {
           data-testid="tax-lookup-switch"
         />
       </div>
-      <p className="mt-2 text-xs text-muted-foreground" role="status">
-        {set.isSuccess && !set.isPending ? t('saved') : ''}
-      </p>
+      {set.isSuccess && !set.isPending && (
+        <p className="mt-2 text-xs text-muted-foreground" role="status">
+          {t('saved')}
+        </p>
+      )}
       {current.error && current.data === undefined && <LoadError error={current.error} refetch={() => void current.refetch()} isFetching={current.isFetching} />}
       {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
     </Card>

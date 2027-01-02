@@ -8,17 +8,20 @@
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import { UPLOAD_USAGE_METRIC, USAGE_DEFERRAL_METRICS, USAGE_DEFERRAL_SUBJECTS, USAGE_METRICS, type Database, type UsageMetric } from '@ludy/db';
+import { zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 import {
   countActiveOrgStorageBytes,
   emitQuotaSoftWarning,
+  releaseOrgStorageReservationById,
   reserveOrgStorageBytes,
   resolveSoftHardQuota,
   storageQuotaExceededError,
   vietnamMonthBounds,
   type ResourceQuotaSnapshotReader,
 } from './billing-quotas.ts';
+import { STORAGE_RESERVATION_WRITES } from './inbox-items.ts';
 import { createMailMessage } from './mail.ts';
 
 export const USAGE_DEFERRED_TEMPLATE = 'kernel.usage.deferred';
@@ -343,7 +346,7 @@ export async function admitOrgUploadBytes(
   input: { sizeBytes: number; sha256?: string | undefined },
   limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY,
   options?: AdmitUploadOptions,
-): Promise<{ counted: boolean }> {
+): Promise<{ counted: boolean; storageReservationId?: string }> {
   if (!/^[1-9]\d{0,13}$/.test(limitBytes)) throw new Error('the upload limit must be a whole number of bytes of at most 14 digits');
   // Resolve commercial storage quota before acquiring any DB advisory lock (Section 3.5 / 4.4).
   const storageQuota = await resolveSoftHardQuota(options?.billingSnapshot, ctx.orgId, 'storageBytes');
@@ -396,8 +399,14 @@ export async function admitOrgUploadBytes(
     );
   }
   await ctx.trx.insertInto('ludy_kernel.org_usage').values({ org_id: ctx.orgId, metric: UPLOAD_USAGE_METRIC, amount: String(input.sizeBytes) }).execute();
+  let storageReservationId: string | undefined;
   if (storageQuota) {
-    await reserveOrgStorageBytes(ctx.trx, ctx.orgId, input.sizeBytes, input.sha256, ctx.now);
+    const reservationId = await reserveOrgStorageBytes(ctx.trx, ctx.orgId, input.sizeBytes, input.sha256, ctx.now);
+    // Only expose reservation ids for non-deduped (sha256 IS NULL) isolated attachment uploads (#13918).
+    // Content-addressed ludy_kernel.file and avatar uploads release by sha256 via releaseOrgStorageReservation.
+    if (input.sha256 === undefined && !(ctx.actor.type === 'user' && ctx.actor.extension)) {
+      storageReservationId = reservationId;
+    }
   }
   if (storageQuota && storageQuota.soft !== null && projectedStorageBytes !== null && currentStorageBytes !== null && projectedStorageBytes >= BigInt(storageQuota.soft)) {
     await emitQuotaSoftWarning(ctx, {
@@ -408,7 +417,7 @@ export async function admitOrgUploadBytes(
       before: Number(currentStorageBytes),
     });
   }
-  return { counted: true };
+  return storageReservationId === undefined ? { counted: true } : { counted: true, storageReservationId };
 }
 
 export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY, options?: AdmitUploadOptions) {
@@ -425,7 +434,7 @@ export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER
     access: UPLOAD_MEMBERS,
     // Extension and desktop tokens with the meetings scope count their meeting media and live-chunk uploads (#7256).
     extension: { scope: 'meetings' },
-    handler: async (ctx, input): Promise<{ counted: boolean }> => {
+    handler: async (ctx, input): Promise<{ counted: boolean; storageReservationId?: string }> => {
       // Defense-in-depth (#7256): extension and desktop meeting uploads are sealed per meeting and never deduplicated
       // against ludy_kernel.file, so refuse sha256 for extension actors before any file lookup.
       if (ctx.actor.type === 'user' && ctx.actor.extension && input.sha256 !== undefined) {
@@ -436,7 +445,76 @@ export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER
   });
 }
 
+// Exact allowlist of parent commands permitted to invoke kernel.file.upload.release_reservation in the same transaction
+// once their committed row is counted by ludy_kernel.org_active_storage_bytes() (#13918). Never use wildcards.
+const RESERVATION_RELEASE_PARENT_COMMANDS: ReadonlySet<string> = new Set([
+  'messenger.attachment.create',
+  'notes.attachment.create',
+  'kernel.coworker.attachment.create',
+  'projects.task.attachment.create',
+  'projects.comms.attachment.create',
+  'projects.proof.revision_add',
+  'projects.site_log.photo_attach',
+  'projects.punch_item.photo_attach',
+  'projects.equipment_photo.attach',
+  'projects.drawing_revision.create',
+]);
+
+// Internal sub-command invoked by allowlisted attachment commit commands inside the same transaction once the
+// attachment row is committed into org_active_storage_bytes() (#13918). Never callable directly via RPC.
+export const releaseUploadStorageReservation = defineCommand({
+  name: 'kernel.file.upload.release_reservation',
+  input: z.strictObject({
+    reservationId: zId,
+    sizeBytes: z.number().int().min(1).max(MAX_ORG_USAGE_INTEGER_BYTES),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: UPLOAD_MEMBERS,
+  writes: [...STORAGE_RESERVATION_WRITES],
+  handler: async (ctx, input): Promise<{ released: boolean }> => {
+    if (!ctx.parentCommand || !RESERVATION_RELEASE_PARENT_COMMANDS.has(ctx.parentCommand)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ được giải phóng hạn mức tạm khi hoàn tất lưu tệp đính kèm');
+    }
+    const reservationId = input.reservationId.toLowerCase();
+    const released = await releaseOrgStorageReservationById(ctx.trx, ctx.orgId, reservationId, input.sizeBytes);
+    ctx.audit({ reservationId, sizeBytes: input.sizeBytes, released });
+    return { released };
+  },
+});
+
+// Internal server-only cleanup invoked by HTTP upload handlers when a post-admit step fails (blob put error,
+// commit error, or losing a concurrent clientUploadToken replay race) so the uncommitted non-deduped reservation
+// is freed immediately instead of waiting for the 60 s TTL sweep (#14406). Never exposed via oRPC or MCP.
+export const releaseFailedUploadStorageReservation = defineCommand({
+  name: 'kernel.file.upload.release_failed_reservation',
+  input: z.strictObject({
+    reservationId: zId,
+    sizeBytes: z.number().int().min(1).max(MAX_ORG_USAGE_INTEGER_BYTES),
+    releaseCause: z.enum(['blob_put_failed', 'commit_failed', 'replay_race']),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: UPLOAD_MEMBERS,
+  writes: [...STORAGE_RESERVATION_WRITES],
+  handler: async (ctx, input): Promise<{ released: boolean }> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.extension || ctx.parentCommand) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ được giải phóng hạn mức tạm khi hoàn tất xử lý lỗi tải tệp');
+    }
+    const reservationId = input.reservationId.toLowerCase();
+    const released = await releaseOrgStorageReservationById(ctx.trx, ctx.orgId, reservationId, input.sizeBytes);
+    ctx.audit({ reservationId, sizeBytes: input.sizeBytes, releaseCause: input.releaseCause, released });
+    return { released };
+  },
+});
+
 export const admitUpload = admitUploadCommand();
 
-export const usageCommands = [usageRecord, usageReserve, usageDefer];
+export const usageCommands = [
+  usageRecord,
+  usageReserve,
+  usageDefer,
+  releaseUploadStorageReservation,
+  releaseFailedUploadStorageReservation,
+];
 export const usageQueries = [usageOver];

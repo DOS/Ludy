@@ -699,11 +699,16 @@ export async function resolveSubscribedAudienceCandidates(
     }));
 }
 
-export async function computeAudienceCounts(
+export interface AudienceStats {
+  memberCount: number;
+  distinctPartyCount: number;
+}
+
+export async function computeAudienceStats(
   ctx: AudienceQueryContext,
   audiences: readonly AudienceRow[],
-): Promise<Map<string, number>> {
-  const counts = new Map<string, number>();
+): Promise<Map<string, AudienceStats>> {
+  const stats = new Map<string, AudienceStats>();
   const externalCache = new Map<string, string[]>();
   const listIds = audiences.filter((a) => a.kind === 'list').map((a) => a.id);
   if (listIds.length > 0) {
@@ -719,7 +724,8 @@ export async function computeAudienceCounts(
       .groupBy('am.audience_id')
       .execute();
     for (const r of rows) {
-      counts.set(r.audience_id, Number(r.cnt));
+      const cnt = Number(r.cnt);
+      stats.set(r.audience_id, { memberCount: cnt, distinctPartyCount: cnt });
     }
   }
   const nowMs = Date.now();
@@ -728,11 +734,32 @@ export async function computeAudienceCounts(
       const filter = parseSegmentFilter(a.filter);
       const resolved = await resolveSegmentExternalPartySets(ctx, filter, externalCache);
       const { q } = buildAudienceBaseQuery(ctx, a, undefined, resolved, nowMs);
-      const row = await q.clearSelect().select(sql<string>`count(*)::text`.as('cnt')).executeTakeFirst();
-      counts.set(a.id, Number(row?.cnt ?? '0'));
-    } else if (!counts.has(a.id)) {
-      counts.set(a.id, 0);
+      const row = await q
+        .clearSelect()
+        .select([
+          sql<string>`count(*)::text`.as('cnt'),
+          sql<string>`count(DISTINCT COALESCE(p.duplicate_of, p.id))::text`.as('party_cnt'),
+        ])
+        .executeTakeFirst();
+      stats.set(a.id, {
+        memberCount: Number(row?.cnt ?? '0'),
+        distinctPartyCount: Number(row?.party_cnt ?? '0'),
+      });
+    } else if (!stats.has(a.id)) {
+      stats.set(a.id, { memberCount: 0, distinctPartyCount: 0 });
     }
+  }
+  return stats;
+}
+
+export async function computeAudienceCounts(
+  ctx: AudienceQueryContext,
+  audiences: readonly AudienceRow[],
+): Promise<Map<string, number>> {
+  const stats = await computeAudienceStats(ctx, audiences);
+  const counts = new Map<string, number>();
+  for (const [id, entry] of stats) {
+    counts.set(id, entry.memberCount);
   }
   return counts;
 }

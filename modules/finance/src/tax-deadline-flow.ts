@@ -7,8 +7,10 @@
 // (ADR-0036 O3), tax_filing_receipt remains upload-only (#8257), zero auto-filing.
 import { sql } from 'kysely';
 import { z } from 'zod';
+import type { MemberRole } from '@ludy/db';
 import {
   TAX_OBLIGATIONS,
+  addCalendarDays,
   taxDues,
   zId,
   type PitFilingPeriod,
@@ -23,7 +25,7 @@ import {
   taxDeadlineBucket,
   type TaxDeadlineBucketKey,
 } from '@ludy/kernel';
-import { defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
   buildTaxCalendarBriefFacts,
   buildTaxCalendarHub,
@@ -40,6 +42,9 @@ import {
 } from './tax-calendar-hub.ts';
 
 const DATE_ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ENTITY_PAGE_SIZE = 50;
+const MAX_ENTITY_SCAN = 1000;
+const ADMIN_ROLES: readonly MemberRole[] = ['owner', 'admin'];
 
 const COMPACT_OBLIGATION_CODE: Readonly<Record<TaxCalendarObligation, string>> = {
   vat_return: 'vat',
@@ -89,7 +94,7 @@ export function compactTaxDeadlineRunKey(
 }
 
 async function entityHasFinanceData(
-  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   legalEntityId: string,
   fctAssessments: readonly FctAssessmentCalendarInput[],
 ): Promise<boolean> {
@@ -133,110 +138,89 @@ async function entityHasFinanceData(
   return rows[0]?.has_data === true;
 }
 
-export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
-  name: 'finance.flow.tax_deadline_candidates',
-  input: z.strictObject({
-    legalEntityId: zId.nullable().optional(),
-    legalEntityIds: z.array(zId).max(500).optional(),
-    asOfDate: z.string().regex(DATE_ISO_RE).optional(),
-    horizonDays: z.number().int().min(1).max(14).default(14),
-    limit: z.number().int().min(1).max(50).default(25),
-    includeNoData: z.boolean().default(false),
-    includeReadiness: z.boolean().default(true),
-    excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
-    filterObligation: z.string().max(40).nullable().optional(),
-    filterPeriod: z.string().max(32).nullable().optional(),
-    filterDueDate: z.string().regex(DATE_ISO_RE).nullable().optional(),
-  }),
-  risk: 'R0',
-  sideEffect: 'none',
-  access: 'system',
-  handler: async (ctx, input): Promise<FlowTaxDeadlineCandidate[]> => {
-    const { rows: appRows } = await sql<{ enabled: boolean }>`
-      SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
-    if (appRows[0]?.enabled !== true) {
-      return [];
-    }
+const flowTaxDeadlineCandidatesInput = z.strictObject({
+  legalEntityId: zId.nullable().optional(),
+  legalEntityIds: z.array(zId).max(500).optional(),
+  asOfDate: z.string().regex(DATE_ISO_RE).optional(),
+  horizonDays: z.number().int().min(1).max(14).default(14),
+  limit: z.number().int().min(1).max(50).default(25),
+  includeNoData: z.boolean().default(false),
+  includeReadiness: z.boolean().default(true),
+  excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
+  filterObligation: z.string().max(40).nullable().optional(),
+  filterPeriod: z.string().max(32).nullable().optional(),
+  filterDueDate: z.string().regex(DATE_ISO_RE).nullable().optional(),
+});
 
-    const today = input.asOfDate ?? (await databaseToday(ctx.trx));
-    const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
+type TaxDeadlineCandidatesInput = z.infer<typeof flowTaxDeadlineCandidatesInput>;
 
-    const [tenantRow, profileRow] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_kernel.tenant')
-        .select(['vat_filing_period'])
-        .where('org_id', '=', ctx.orgId)
-        .executeTakeFirst(),
-      ctx.trx
-        .selectFrom('ludy_kernel.tax_profile')
-        .select(['obligations', 'pit_filing_period', 'fiscal_year_end_month', 'created_at'])
-        .where('org_id', '=', ctx.orgId)
-        .orderBy('created_at')
-        .orderBy('id')
-        .limit(1)
-        .executeTakeFirst(),
-    ]);
+async function findFlowTaxDeadlineCandidates(
+  ctx: QueryContext,
+  input: TaxDeadlineCandidatesInput,
+): Promise<FlowTaxDeadlineCandidate[]> {
+  if (ctx.actor.type !== 'system') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới được thực hiện việc này');
+  }
+  return loadTaxDeadlineCandidates(ctx, input);
+}
 
-    const vatFilingPeriod = (tenantRow?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
-    const pitFilingPeriod = (profileRow?.pit_filing_period as PitFilingPeriod | null | undefined) ?? null;
-    const fiscalYearEndMonth = profileRow?.fiscal_year_end_month ?? 12;
-    const profileObligations = (profileRow?.obligations ?? []).filter(
-      (o): o is TaxObligation => (TAX_OBLIGATIONS as readonly string[]).includes(o) && o !== 'vat_return',
-    );
-    const profileSince = profileRow ? vietnamDay(profileRow.created_at) : null;
-    const profileSettings: TaxProfileSettings & { since: string | null } = {
-      obligations: profileObligations,
-      vatFilingPeriod,
-      pitFilingPeriod,
-      fiscalYearEndMonth,
-      since: profileSince,
-    };
+async function loadTaxDeadlineCandidates(
+  ctx: QueryContext,
+  input: TaxDeadlineCandidatesInput,
+): Promise<FlowTaxDeadlineCandidate[]> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return [];
+  }
 
-    const entitiesToCheck: Array<{
-      id: string;
-      kind: string;
-      is_default: boolean;
-      created_at: Date | string;
-    }> = [];
+  const today = input.asOfDate ?? (await databaseToday(ctx.trx));
+  const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
 
-    if (input.legalEntityId) {
-      const entityId = await resolveLegalEntity(ctx, input.legalEntityId);
-      const row = await ctx.trx
-        .selectFrom('ludy_kernel.legal_entity')
-        .select(['id', 'kind', 'is_default', 'created_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', entityId)
-        .executeTakeFirst();
-      if (row) entitiesToCheck.push(row);
-    } else if (input.legalEntityIds) {
-      if (input.legalEntityIds.length === 0) return [];
-      const rows = await ctx.trx
-        .selectFrom('ludy_kernel.legal_entity')
-        .select(['id', 'kind', 'is_default', 'created_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', 'in', [...input.legalEntityIds])
-        .orderBy('is_default', 'desc')
-        .orderBy('id', 'asc')
-        .limit(50)
-        .execute();
-      entitiesToCheck.push(...rows);
-    } else {
-      const rows = await ctx.trx
-        .selectFrom('ludy_kernel.legal_entity')
-        .select(['id', 'kind', 'is_default', 'created_at'])
-        .where('org_id', '=', ctx.orgId)
-        .orderBy('is_default', 'desc')
-        .orderBy('id', 'asc')
-        .limit(50)
-        .execute();
-      entitiesToCheck.push(...rows);
-    }
+  const [tenantRow, profileRow] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['vat_filing_period'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_kernel.tax_profile')
+      .select(['obligations', 'pit_filing_period', 'fiscal_year_end_month', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(1)
+      .executeTakeFirst(),
+  ]);
 
-    const bounds = taxCalendarBounds(today, '90d', undefined, profileSince);
-    const hasFilter = Boolean(input.filterObligation || input.filterPeriod || input.filterDueDate);
-    const results: FlowTaxDeadlineCandidate[] = [];
+  const vatFilingPeriod = (tenantRow?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
+  const pitFilingPeriod = (profileRow?.pit_filing_period as PitFilingPeriod | null | undefined) ?? null;
+  const fiscalYearEndMonth = profileRow?.fiscal_year_end_month ?? 12;
+  const profileObligations = (profileRow?.obligations ?? []).filter(
+    (o): o is TaxObligation => (TAX_OBLIGATIONS as readonly string[]).includes(o) && o !== 'vat_return',
+  );
+  const profileSince = profileRow ? vietnamDay(profileRow.created_at) : null;
+  const profileSettings: TaxProfileSettings & { since: string | null } = {
+    obligations: profileObligations,
+    vatFilingPeriod,
+    pitFilingPeriod,
+    fiscalYearEndMonth,
+    since: profileSince,
+  };
 
-    for (const ent of entitiesToCheck) {
+  type EntityRow = {
+    id: string;
+    kind: string;
+    is_default: boolean;
+    created_at: Date | string;
+  };
+
+  const bounds = taxCalendarBounds(today, '90d', undefined, profileSince);
+  const hasFilter = Boolean(input.filterObligation || input.filterPeriod || input.filterDueDate);
+  const results: FlowTaxDeadlineCandidate[] = [];
+
+  const processEntities = async (entities: readonly EntityRow[]): Promise<void> => {
+    for (const ent of entities) {
       if (results.length >= input.limit) break;
 
       const entityCreatedVnDate = vietnamDay(ent.created_at);
@@ -290,6 +274,13 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
         doneKeys.add(obligationKey(row.obligation as TaxCalendarObligation, row.period));
       }
 
+      const windowMinDue = addCalendarDays(today, -TAX_DEADLINE_MAX_OVERDUE_DAYS);
+      const windowMaxDue = addCalendarDays(today, input.horizonDays);
+      const emittableVatPeriods = new Set(
+        statutoryDues
+          .filter((d) => d.obligation === 'vat_return' && d.dueDate >= windowMinDue && d.dueDate <= windowMaxDue)
+          .map((d) => d.period),
+      );
       const vatSupplements = input.includeReadiness
         ? await loadOpenVatReadinessSupplements(ctx, {
             legalEntityId: ent.id,
@@ -303,6 +294,11 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
               input.filterObligation === 'vat_return' && input.filterPeriod
                 ? input.filterPeriod
                 : null,
+            // Prioritize active [-89d, +horizonDays] VAT periods ahead of stale >89d backlog
+            // and raise the cap to 4 (the max monthly VAT returns in a 104-day window) so dry-run
+            // and live dispatch always report identical blockerCount, readiness, and blockedCount.
+            priorityPeriods: emittableVatPeriods,
+            maxEnrich: 4,
           })
         : null;
 
@@ -368,9 +364,92 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
         });
       }
     }
+  };
 
+  if (input.legalEntityId) {
+    const entityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['id', 'kind', 'is_default', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', entityId)
+      .executeTakeFirst();
+    if (row) {
+      await processEntities([row]);
+    }
     return results;
-  },
+  }
+
+  if (input.legalEntityIds && input.legalEntityIds.length === 0) {
+    return [];
+  }
+
+  // Keyset-paginate legal entities on (is_default DESC, id ASC) so orgs with >50 entities
+  // never silently skip entities past index 50.
+  let cursor: { is_default: boolean; id: string } | null = null;
+  let scanned = 0;
+  while (results.length < input.limit && scanned < MAX_ENTITY_SCAN) {
+    let q = ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['id', 'kind', 'is_default', 'created_at'])
+      .where('org_id', '=', ctx.orgId);
+    if (input.legalEntityIds) {
+      q = q.where('id', 'in', [...input.legalEntityIds]);
+    }
+    if (cursor !== null) {
+      const c = cursor;
+      q = q.where((eb) =>
+        c.is_default
+          ? eb.or([
+              eb.and([eb('is_default', '=', true), eb('id', '>', c.id)]),
+              eb('is_default', '=', false),
+            ])
+          : eb.and([eb('is_default', '=', false), eb('id', '>', c.id)]),
+      );
+    }
+    const pageLimit = Math.min(ENTITY_PAGE_SIZE, MAX_ENTITY_SCAN - scanned);
+    const rawPage = await q
+      .orderBy('is_default', 'desc')
+      .orderBy('id', 'asc')
+      .limit(pageLimit + 1)
+      .execute();
+    const hasMore = rawPage.length > pageLimit;
+    const page = hasMore ? rawPage.slice(0, pageLimit) : rawPage;
+    if (page.length === 0) break;
+    scanned += page.length;
+    await processEntities(page);
+    if (!hasMore) break;
+    const last = page[page.length - 1]!;
+    cursor = { is_default: last.is_default, id: last.id };
+  }
+
+  return results;
+}
+
+export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
+  name: 'finance.flow.tax_deadline_candidates',
+  input: flowTaxDeadlineCandidatesInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: findFlowTaxDeadlineCandidates,
+});
+
+// Read-only system query counterpart to finance.flow.tax_deadline_candidates so scheduled sweeps
+// and dispatch hydration never write nested R0 audit_event rows (#14101).
+export const financeFlowTaxDeadlineCandidatesQuery = defineQuery({
+  name: 'finance.flow.tax_deadline_candidates_eval',
+  input: flowTaxDeadlineCandidatesInput,
+  access: 'system',
+  handler: findFlowTaxDeadlineCandidates,
+});
+
+export const financeFlowTaxDeadlinePreviewQuery = defineQuery({
+  name: 'finance.flow.tax_deadline_preview',
+  input: flowTaxDeadlineCandidatesInput,
+  access: ADMIN_ROLES,
+  handler: (ctx, input): Promise<FlowTaxDeadlineCandidate[]> => loadTaxDeadlineCandidates(ctx, input),
 });
 
 export const taxDeadlineFlowCommands = [financeFlowTaxDeadlineCandidatesCommand];
+export const taxDeadlineFlowQueries = [financeFlowTaxDeadlineCandidatesQuery, financeFlowTaxDeadlinePreviewQuery];

@@ -23,6 +23,7 @@ interface NotetakerStateSnapshot {
 }
 
 interface WorkspaceBridgeApi {
+  readonly hasInsetTitleBar: boolean;
   readonly setBadgeCount: (count: unknown) => void;
   readonly showNotification: (title: unknown, options?: unknown) => void;
   readonly onNavigateRoute: (callback: unknown) => () => void;
@@ -52,7 +53,7 @@ interface LoadedPreload {
   readonly listenerCount: (channel: string) => number;
 }
 
-function loadWorkspacePreload(options?: { userActive?: boolean }): LoadedPreload {
+function loadWorkspacePreload(options?: { userActive?: boolean; platform?: string }): LoadedPreload {
   const emitter = new EventEmitter();
   const requiredModules: string[] = [];
   let exposedName = '';
@@ -91,6 +92,7 @@ function loadWorkspacePreload(options?: { userActive?: boolean }): LoadedPreload
       ...(options?.userActive !== undefined
         ? { navigator: { userActivation: { isActive: options.userActive } } }
         : {}),
+      ...(options?.platform !== undefined ? { process: { platform: options.platform } } : {}),
     },
     { filename: PRELOAD_PATH },
   );
@@ -133,6 +135,8 @@ describe('workspace-preload.cjs', () => {
     expect(loaded.exposedName).toBe('ludyWorkspace');
     expect(Object.keys(loaded.api).sort()).toEqual([
       'getNotetakerState',
+      'hasInsetTitleBar',
+      'oauthRedirectUri',
       'onNavigateRoute',
       'onNotetakerState',
       'openQuickAdd',
@@ -145,14 +149,34 @@ describe('workspace-preload.cjs', () => {
       'showNotification',
       'stopRecording',
     ]);
+    expect(loaded.api.hasInsetTitleBar).toBe(false);
+    expect((loaded.api as unknown as Record<string, unknown>).oauthRedirectUri).toBe(
+      'vn.ludy.desktop://oauth-login/callback',
+    );
     expect(Object.isFrozen(loaded.api)).toBe(true);
 
+    expect(() => {
+      (loaded.api as unknown as Record<string, unknown>).hasInsetTitleBar = true;
+    }).toThrow(TypeError);
     expect(() => {
       (loaded.api as unknown as Record<string, unknown>).setBadgeCount = () => undefined;
     }).toThrow(TypeError);
     expect(() => {
       (loaded.api as unknown as Record<string, unknown>).injected = true;
     }).toThrow(TypeError);
+  });
+
+  it('exposes frozen hasInsetTitleBar true only on macOS (#14199)', () => {
+    const mac = loadWorkspacePreload({ platform: 'darwin' });
+    expect(mac.api.hasInsetTitleBar).toBe(true);
+    expect(Object.isFrozen(mac.api)).toBe(true);
+    expect(() => {
+      (mac.api as unknown as Record<string, unknown>).hasInsetTitleBar = false;
+    }).toThrow(TypeError);
+
+    expect(loadWorkspacePreload({ platform: 'win32' }).api.hasInsetTitleBar).toBe(false);
+    expect(loadWorkspacePreload({ platform: 'linux' }).api.hasInsetTitleBar).toBe(false);
+    expect(loadWorkspacePreload().api.hasInsetTitleBar).toBe(false);
   });
 
   it('enforces setBadgeCount integer bounds and normalizes -0 to 0', () => {

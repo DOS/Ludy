@@ -11,28 +11,30 @@
 // the row policy of the caller's own transaction (org only) is the only filter, and a member who can open a deal in the CRM gets its row. There is no legal-entity
 // or owner scope on a deal to narrow it. The 500 most recently won deals are listed (the contract's cap); a cut leaves out only the oldest wins, so a longer list
 // can hide a flag, never raise a false one.
-import { zCrmWonDealSignals, type CrmWonDealSignal } from '@ludy/kernel-contract';
+import { canonicalIanaTimeZone, zCrmWonDealSignals, zCrmWonDealsSignalsInput, type CrmWonDealSignal } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { sql } from 'kysely';
-import { z } from 'zod';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { loadOrgBaseCurrency } from './org-currency.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const LIMIT = 500;
+const DEFAULT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
 export const crmWonDealsSignals = defineQuery({
   name: 'crm.signals.won_deals',
-  input: z.strictObject({}),
+  input: zCrmWonDealsSignalsInput,
   access: ALL,
   // An AI app the owner or an admin connected may run this read (ADR-0051, #2975, step S2): ids, dates and amounts only, run in the sealed context of the grant (no user, so nothing bound to a user answers).
   mcp: { scope: 'ludy.read' },
-  handler: async (ctx): Promise<CrmWonDealSignal[]> => {
+  handler: async (ctx, input): Promise<CrmWonDealSignal[]> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    const timeZone = canonicalIanaTimeZone(input.timeZone ?? DEFAULT_TIME_ZONE);
+    if (!timeZone) throw new DomainError('VALIDATION', 422, 'Múi giờ không hợp lệ');
     // Scope to the org's base_currency so downstream signal sums never mix different currencies (#11193).
     const baseCurrency = await loadOrgBaseCurrency(ctx);
     const { rows } = await sql<{ deal_id: string; party_id: string; won_on: string; amount: string }>`
-      SELECT d.id AS deal_id, d.party_id, to_char((d.closed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS won_on, d.amount::text AS amount
+      SELECT d.id AS deal_id, d.party_id, to_char((d.closed_at AT TIME ZONE ${timeZone}::text)::date, 'YYYY-MM-DD') AS won_on, d.amount::text AS amount
       FROM ludy_crm.deal d
       JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
       WHERE d.org_id = ${ctx.orgId}::uuid

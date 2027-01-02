@@ -21,6 +21,7 @@ import {
   serializeTaskChecklist,
   tableWrite,
   vietnamToday,
+  vyLyDraftTitleForRole,
   zCheck,
   zFilterAstShape,
   zId,
@@ -2448,13 +2449,13 @@ export const taskGet = defineQuery({
     if (ref.success) {
       const row = await ctx.trx
         .selectFrom('ludy_kernel.proposal')
-        .select(['id', 'title', 'status', 'payload'])
+        .select(['id', 'kind', 'title', 'status', 'payload'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', ref.data.id)
         .executeTakeFirst();
       if (row) {
         const payload = zChecksPayload.safeParse(row.payload);
-        proposal = { id: row.id, title: row.title, status: row.status, checks: payload.success ? payload.data.checks : null };
+        proposal = { id: row.id, title: vyLyDraftTitleForRole(row.kind, row.title, ctx.role), status: row.status, checks: payload.success ? payload.data.checks : null };
       }
     }
     return {

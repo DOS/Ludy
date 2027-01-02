@@ -581,6 +581,31 @@ describe('Vy Routines helpers (#13543)', () => {
     });
     expect(isRoutineStarterActive(cashRiskStarter!, [unrelatedCustom, closeCustomActive])).toBe(false);
     expect(isRoutineStarterActive(cashRiskStarter!, [cashRiskCustomActive])).toBe(true);
+
+    // Wave 50-4 (#14387): cross-module read-only morning_ops_executive_digest persists as 'custom' (0 migrations).
+    const digestStarter = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'morning_ops_executive_digest');
+    expect(digestStarter).toBeDefined();
+    expect(isPrivateHrPulseStarter(digestStarter!)).toBe(true);
+    expect(resolveStarterPersistedKind(digestStarter!)).toBe('custom');
+    expect(digestStarter!.scheduleKind).toBe('weekdays');
+    expect(digestStarter!.scheduleCron).toBe('0 8 * * 1-5');
+    expect(digestStarter!.coworkerPlan).toEqual([
+      { stepKey: 'vy_finance_overview', coworkerKey: 'gm', domainRead: 'finance_overview', actionKind: 'none' },
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ]);
+    const digestCustomActive = makeRoutine({
+      id: 'r-custom-morning-ops',
+      ownerUserId: 'user-owner-1',
+      starterKind: 'custom',
+      status: 'active',
+      scheduleKind: 'weekdays',
+      scheduleCron: '0 8 * * 1-5',
+      coworkerPlan: [...digestStarter!.coworkerPlan],
+    });
+    expect(isRoutineStarterActive(digestStarter!, [hrCustomActive, signCustomActive], 'user-owner-1')).toBe(false);
+    expect(isRoutineStarterActive(digestStarter!, [digestCustomActive], 'user-other-2')).toBe(false);
+    expect(isRoutineStarterActive(digestStarter!, [digestCustomActive], 'user-owner-1')).toBe(true);
   });
 });
 
@@ -725,7 +750,7 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     expect(mockState.archiveHandler).toHaveBeenCalledWith({ routineId: 'r-paused' });
   });
 
-  it('renders all 6 starters, activates in 1 click, gates /$slug/agents and private HR starter strictly to owner/admin', async () => {
+  it('renders all starters with dynamic heading count, activates in 1 click, gates /$slug/agents and private HR starter strictly to owner/admin', async () => {
     // 1. Owner/admin sees /$slug/agents link for starters with unhired Dy/Uy.
     const ownerContainer = await mountNode(
       <VyRoutinesPanel
@@ -739,6 +764,11 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
         onInspectRoutineRun={vi.fn()}
       />,
     );
+
+    const startersHeading = ownerContainer.querySelector('#vy-routines-starters-heading')?.textContent ?? '';
+    expect(startersHeading).toBe(`${String(VY_ROUTINE_STARTERS.length)} mẫu lịch chạy gợi ý (bật nhanh trong 30 giây)`);
+    expect(startersHeading).toContain('11');
+    expect(startersHeading).not.toMatch(/^6\b/);
 
     for (const starter of VY_ROUTINE_STARTERS) {
       expect(ownerContainer.querySelector(`[data-testid="vy-starter-card-${starter.starterKind}"]`)).not.toBeNull();
@@ -850,6 +880,32 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
       }),
     );
 
+    // Wave 50-4 (#14387): cross-module morning_ops_executive_digest persists as 'custom' under Vy ('gm') only.
+    const digestCard = ownerContainer.querySelector('[data-testid="vy-starter-card-morning_ops_executive_digest"]');
+    expect(digestCard).not.toBeNull();
+    expect(digestCard?.textContent).not.toContain('Hỏi Ly');
+    expect(digestCard?.textContent).not.toContain('Hỏi Uy');
+    expect(digestCard?.textContent).not.toContain('Hỏi Dy');
+    mockState.createHandler.mockClear();
+    await act(async () => {
+      clickNode(ownerContainer.querySelector('[data-testid="vy-starter-activate-morning_ops_executive_digest"]')!);
+    });
+    await flush();
+    expect(mockState.createHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        starterKind: 'custom',
+        scheduleKind: 'weekdays',
+        scheduleCron: '0 8 * * 1-5',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [
+          { stepKey: 'vy_finance_overview', coworkerKey: 'gm', domainRead: 'finance_overview', actionKind: 'none' },
+          { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+          { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+        ],
+      }),
+    );
+    expect(ownerContainer.querySelector('[data-testid="vy-starter-admin-only-morning_ops_executive_digest"]')).toBeNull();
+
     await domHarness.teardownScopedDom();
 
     // 2. Non-admin member sees unhired fallback note, ZERO /$slug/agents links, and cannot activate HR pulse starter.
@@ -870,6 +926,8 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     expect(memberContainer.querySelector('[data-testid="vy-starter-activate-agents-weekly_pipeline_stale_deals"]')).toBeNull();
     expect(memberContainer.querySelector('[data-testid="vy-starter-admin-only-weekly_hr_operations_pulse"]')).not.toBeNull();
     expect(memberContainer.querySelector('[data-testid="vy-starter-activate-weekly_hr_operations_pulse"]')?.disabled).toBe(true);
+    expect(memberContainer.querySelector('[data-testid="vy-starter-admin-only-morning_ops_executive_digest"]')).not.toBeNull();
+    expect(memberContainer.querySelector('[data-testid="vy-starter-activate-morning_ops_executive_digest"]')?.disabled).toBe(true);
   });
 
   it('expands recent routine run detail with summary, cost, and proposal deep links, and opens editor dialog', async () => {
@@ -933,6 +991,67 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
       expect.objectContaining({
         name: 'Lịch rà soát cuối tuần',
         instruction: 'Tổng hợp công nợ và hợp đồng.',
+      }),
+    );
+  });
+
+  it('renders unmatched gm/finance_overview step in edit dialog and removes it when unchecked (#14387)', async () => {
+    const digestRoutine = makeRoutine({
+      id: 'r-digest-edit',
+      name: 'Tổng hợp vận hành đầu ngày',
+      starterKind: 'custom',
+      scheduleKind: 'weekdays',
+      scheduleCron: '0 8 * * 1-5',
+      coworkerPlan: [
+        { stepKey: 'vy_finance_overview', coworkerKey: 'gm', domainRead: 'finance_overview', actionKind: 'none' },
+        { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+        { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+      ],
+    });
+    mockState.routines = [digestRoutine];
+
+    const container = await mountNode(
+      <VyRoutinesPanel
+        orgId="org-1"
+        slug="test-org"
+        currentUserId="user-owner-1"
+        canUseVy={true}
+        canMutateRoutines={true}
+        canManageCoworkers={true}
+        coworkerNames={COWORKER_ROSTER}
+        onBackToChat={vi.fn()}
+        onInspectRoutineRun={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-routine-edit-r-digest-edit"]')!);
+    });
+    await flush();
+
+    const customRow = container.querySelector('[data-testid="vy-routine-editor-custom-step-vy_finance_overview"]');
+    expect(customRow).not.toBeNull();
+    const checkbox = customRow!.querySelector('button[role="checkbox"]') ?? customRow!.querySelector('input');
+    expect(checkbox).not.toBeNull();
+
+    await act(async () => {
+      clickNode(checkbox!);
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="vy-routine-editor-custom-step-vy_finance_overview"]')).toBeNull();
+
+    const form = container.querySelector('[data-testid="vy-routine-editor-form"]')!;
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(mockState.updateHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        routineId: 'r-digest-edit',
+        coworkerPlan: [
+          { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+          { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+        ],
       }),
     );
   });

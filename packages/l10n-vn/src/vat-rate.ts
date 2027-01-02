@@ -74,6 +74,14 @@ export function salesVatRatesOn(date: string): string[] {
   return ['0%', '5%', ...(reducedRateApplies(date) ? ['8%'] : []), '10%', 'KCT', 'KKKNT'];
 }
 
+/**
+ * The default plain VAT rate on a Vietnamese sales invoice date: `'8%'` while the reduced rate applies
+ * (REDUCED_RATE_PERIODS), `'10%'` outside it (including invalid calendar dates).
+ */
+export function defaultSalesVatRate(date: string): '8%' | '10%' {
+  return reducedRateApplies(date) ? '8%' : '10%';
+}
+
 /** A rate as written on the invoice ("10%", "KCT") from text such as "10", "10 %", "kct", or null when it is not a plain rate or an exemption (KHAC and unreadable text give null). */
 export function writtenVatRate(rate: string | null | undefined): string | null {
   const parsed = parseVatRate(rate);

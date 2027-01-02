@@ -679,6 +679,115 @@ export function MailCreateTaskDialog({
   );
 }
 
+interface MailLinkCrmMatchesListProps {
+  matches: MailCrossAppCrmMatchesResult['matches'];
+  existingLinkKeys: ReadonlySet<string>;
+  linkPending: boolean;
+  pendingTargetKey: string | null;
+  onLink: (targetKind: 'crm_party' | 'crm_deal', targetId: string) => void;
+}
+
+export function MailLinkCrmMatchesList({
+  matches,
+  existingLinkKeys,
+  linkPending,
+  pendingTargetKey,
+  onLink,
+}: MailLinkCrmMatchesListProps) {
+  const t = useTranslations('ludyMail');
+  return (
+    <ul className="space-y-2" data-testid="mail-link-crm-matches-list">
+      {matches.map((match) => {
+        const partyKey = `crm_party:${match.partyId}`;
+        const partyLinked = existingLinkKeys.has(partyKey);
+        const viaNames = match.matchedViaContactNames?.filter((name) => name.trim().length > 0) ?? [];
+        const hasEmail = typeof match.email === 'string' && match.email.trim().length > 0;
+        return (
+          <li
+            key={match.partyId}
+            className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="truncate font-semibold text-foreground">{match.name}</div>
+                {viaNames.length > 0 && (
+                  <div
+                    className="truncate text-muted-foreground"
+                    data-testid={`mail-link-crm-party-via-${match.partyId}`}
+                  >
+                    {t('linkCrmMatchedViaCompany', { names: viaNames.join(', ') })}
+                  </div>
+                )}
+                {hasEmail && (
+                  <div className="truncate text-muted-foreground">{match.email}</div>
+                )}
+              </div>
+              {partyLinked ? (
+                <Badge variant="success" data-testid={`mail-link-crm-party-linked-${match.partyId}`}>
+                  {t('linkCrmLinkedBadge')}
+                </Badge>
+              ) : (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  loading={pendingTargetKey === partyKey}
+                  disabled={linkPending}
+                  onClick={() => onLink('crm_party', match.partyId)}
+                  data-testid={`mail-link-crm-party-${match.partyId}`}
+                  className="max-md:min-h-11"
+                >
+                  {t('linkCrmLinkContactBtn')}
+                </Button>
+              )}
+            </div>
+
+            {match.openDeals.length > 0 && (
+              <ul className="space-y-1.5 border-t border-border/70 pt-2">
+                {match.openDeals.map((deal) => {
+                  const dealKey = `crm_deal:${deal.id}`;
+                  const dealLinked = existingLinkKeys.has(dealKey);
+                  return (
+                    <li
+                      key={deal.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-medium text-foreground">{deal.title}</span>
+                        {deal.stageName && (
+                          <span className="ml-1.5 text-muted-foreground">({deal.stageName})</span>
+                        )}
+                      </div>
+                      {dealLinked ? (
+                        <Badge variant="success" data-testid={`mail-link-crm-deal-linked-${deal.id}`}>
+                          {t('linkCrmLinkedBadge')}
+                        </Badge>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          loading={pendingTargetKey === dealKey}
+                          disabled={linkPending}
+                          onClick={() => onLink('crm_deal', deal.id)}
+                          data-testid={`mail-link-crm-deal-${deal.id}`}
+                          className="max-md:min-h-11"
+                        >
+                          {t('linkCrmLinkDealBtn')}
+                        </Button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 interface MailLinkCrmDialogProps {
   open: boolean;
   threadId: string | null;
@@ -821,99 +930,21 @@ export function MailLinkCrmDialog({
               {t('linkCrmMatchesEmpty')}
             </p>
           ) : (
-            <ul className="space-y-2" data-testid="mail-link-crm-matches-list">
-              {matches.map((match) => {
-                const partyKey = `crm_party:${match.partyId}`;
-                const partyLinked = existingLinkKeys.has(partyKey);
-                return (
-                  <li
-                    key={match.partyId}
-                    className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="truncate font-semibold text-foreground">{match.name}</div>
-                        <div className="truncate text-muted-foreground">{match.email}</div>
-                      </div>
-                      {partyLinked ? (
-                        <Badge variant="success" data-testid={`mail-link-crm-party-linked-${match.partyId}`}>
-                          {t('linkCrmLinkedBadge')}
-                        </Badge>
-                      ) : (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="secondary"
-                          loading={pendingTargetKey === partyKey}
-                          disabled={linkMutation.isPending}
-                          onClick={() =>
-                            threadId &&
-                            linkMutation.mutate({
-                              targetThreadId: threadId,
-                              targetKind: 'crm_party',
-                              targetId: match.partyId,
-                              shouldLogActivity: logActivity,
-                            })
-                          }
-                          data-testid={`mail-link-crm-party-${match.partyId}`}
-                          className="max-md:min-h-11"
-                        >
-                          {t('linkCrmLinkContactBtn')}
-                        </Button>
-                      )}
-                    </div>
-
-                    {match.openDeals.length > 0 && (
-                      <ul className="space-y-1.5 border-t border-border/70 pt-2">
-                        {match.openDeals.map((deal) => {
-                          const dealKey = `crm_deal:${deal.id}`;
-                          const dealLinked = existingLinkKeys.has(dealKey);
-                          return (
-                            <li
-                              key={deal.id}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-1.5"
-                            >
-                              <div className="min-w-0">
-                                <span className="font-medium text-foreground">{deal.title}</span>
-                                {deal.stageName && (
-                                  <span className="ml-1.5 text-muted-foreground">({deal.stageName})</span>
-                                )}
-                              </div>
-                              {dealLinked ? (
-                                <Badge variant="success" data-testid={`mail-link-crm-deal-linked-${deal.id}`}>
-                                  {t('linkCrmLinkedBadge')}
-                                </Badge>
-                              ) : (
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  variant="outline"
-                                  loading={pendingTargetKey === dealKey}
-                                  disabled={linkMutation.isPending}
-                                  onClick={() =>
-                                    threadId &&
-                                    linkMutation.mutate({
-                                      targetThreadId: threadId,
-                                      targetKind: 'crm_deal',
-                                      targetId: deal.id,
-                                      shouldLogActivity: logActivity,
-                                    })
-                                  }
-                                  data-testid={`mail-link-crm-deal-${deal.id}`}
-                                  className="max-md:min-h-11"
-                                >
-                                  {t('linkCrmLinkDealBtn')}
-                                </Button>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+            <MailLinkCrmMatchesList
+              matches={matches}
+              existingLinkKeys={existingLinkKeys}
+              linkPending={linkMutation.isPending}
+              pendingTargetKey={pendingTargetKey}
+              onLink={(targetKind, targetId) =>
+                threadId &&
+                linkMutation.mutate({
+                  targetThreadId: threadId,
+                  targetKind,
+                  targetId,
+                  shouldLogActivity: logActivity,
+                })
+              }
+            />
           )}
         </div>
 

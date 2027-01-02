@@ -33,7 +33,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "8735e4d7ed5e184599f2fae03b794721b16c3046c5f4842ce9d40e96a7564b02",
-      "outputSchemaSha256": "5cb17e9d60965714ae930a291e725797dcc1e941570c3e2fed2754fc81f5411b"
+      "outputSchemaSha256": "0d01593dcb56f15d6511c5e18a7f8c4cdcf1006316967daec10288dc0d542e76"
     },
     {
       "name": "ludy_ads_conversions_health",
@@ -1547,7 +1547,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "8735e4d7ed5e184599f2fae03b794721b16c3046c5f4842ce9d40e96a7564b02",
-      "outputSchemaSha256": "5cb17e9d60965714ae930a291e725797dcc1e941570c3e2fed2754fc81f5411b"
+      "outputSchemaSha256": "0d01593dcb56f15d6511c5e18a7f8c4cdcf1006316967daec10288dc0d542e76"
     },
     {
       "name": "ludy_ads_budget_lower",

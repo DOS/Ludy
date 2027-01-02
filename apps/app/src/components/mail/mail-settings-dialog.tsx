@@ -443,7 +443,7 @@ export function MailSettingsDialog({
   const effectiveScope: MailMailboxScope = canManageShared ? scope : 'private';
 
   const startOAuthMutation = useMutation({
-    mutationFn: (input: { provider: MailOAuthProvider; scope: MailMailboxScope }) =>
+    mutationFn: (input: { provider: MailOAuthProvider; scope: MailMailboxScope; mailboxId?: string }) =>
       client.mail.mailboxStartOAuth(input),
     onSuccess: (res, { scope: startedScope }) => {
       try {
@@ -1068,7 +1068,11 @@ export function MailSettingsDialog({
                           oauthPending={startOAuthMutation.isPending}
                           onStartOAuth={() => {
                             if (mailbox.provider !== 'gmail' && mailbox.provider !== 'outlook') return;
-                            startOAuthMutation.mutate({ provider: mailbox.provider, scope: mailbox.scope });
+                            startOAuthMutation.mutate({
+                              provider: mailbox.provider,
+                              scope: mailbox.scope,
+                              mailboxId: mailbox.id,
+                            });
                           }}
                           onReconnected={() => {
                             onStatusAnnouncement?.(t('reconnectSaved'));

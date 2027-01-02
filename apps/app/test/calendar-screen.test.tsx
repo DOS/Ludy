@@ -2434,6 +2434,8 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     expect(scrollContainer).not.toBeNull();
     expect(timeGridWrapper?.parentElement).toBe(scrollContainer);
     expect(scrollContainer!.getAttribute('class') ?? '').toContain('overflow-y-auto');
+    expect(scrollContainer!.getAttribute('class') ?? '').toContain('group-data-[vy-dock-floating=true]/main:pb-20');
+    expect(scrollContainer!.getAttribute('class') ?? '').toContain('group-data-[vy-dock-floating=true]/main:scroll-pb-20');
 
     // Timed grid isolates its z-index layer at z-0 below the z-20 sticky header
     const timeGridClasses = timeGridWrapper!.getAttribute('class') ?? '';
@@ -2494,5 +2496,124 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     expect(secHeader?.parentElement?.getAttribute('class') ?? '').toContain('grid-cols-[72px_64px]');
     expect(secGutter?.parentElement?.getAttribute('class') ?? '').toContain('grid-cols-[72px_64px]');
     expect(secSticky?.parentElement?.scrollTop).toBe(0);
+  });
+
+  it('keeps mobile 375px range heading full-width, avoids orphan pin row, and unmounts desktop grid on Day/Month toggle (#14193)', async () => {
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin: undefined, unpinItem: undefined }}>
+                <CalendarPage />
+              </AppRailPinProvider>
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    const calendarPage = container.querySelector('[data-testid="calendar-page"]') as FakeDomNode | null;
+    const calendarPageClasses = calendarPage?.getAttribute('class') ?? '';
+    expect(calendarPageClasses).toContain('md:h-auto');
+    expect(calendarPageClasses).toContain('md:min-h-0');
+    expect(calendarPageClasses).toContain('md:flex-1');
+    expect(calendarPageClasses).not.toContain('md:h-[calc(100dvh-var(--shell-topbar-h))]');
+
+    const calendarDesktopSidebar = container.querySelector('[data-testid="calendar-desktop-sidebar"]') as FakeDomNode | null;
+    expect(calendarDesktopSidebar?.getAttribute('class') ?? '').toContain('group-data-[vy-dock-floating=true]/main:pb-20');
+    expect(calendarDesktopSidebar?.getAttribute('class') ?? '').toContain('group-data-[vy-dock-floating=true]/main:scroll-pb-20');
+
+    const heading = container.querySelector('[data-testid="calendar-range-heading"]') as FakeDomNode | null;
+    const headingClasses = heading?.getAttribute('class') ?? '';
+    expect(headingClasses).toContain('w-full');
+    expect(headingClasses).toContain('sm:w-auto');
+    expect(headingClasses).toContain('sm:truncate');
+    expect(headingClasses.split(/\s+/)).not.toContain('truncate');
+
+    const pinBtn = container.querySelector('[data-testid="calendar-pin-toggle"]') as FakeDomNode | null;
+    const newEventBtn = container.querySelector('[data-testid="calendar-new-event-btn"]') as FakeDomNode | null;
+    expect(pinBtn?.parentElement).toBe(newEventBtn?.parentElement);
+    expect(pinBtn?.getAttribute('class') ?? '').toContain('max-sm:min-w-11');
+    expect(pinBtn?.getAttribute('class') ?? '').toContain('max-sm:ml-auto');
+
+    const tzSelectEl = container.querySelector('[data-testid="calendar-secondary-tz-select"]') as FakeDomNode | null;
+    const tzSelectWrapper = tzSelectEl?.parentElement ?? null;
+    const viewSwitcher = container.querySelector('[data-testid="calendar-view-switcher"]') as FakeDomNode | null;
+    expect(tzSelectWrapper?.getAttribute('data-slot')).toBe('native-select-wrapper');
+    expect(tzSelectWrapper?.parentElement).toBe(viewSwitcher?.parentElement);
+    expect(tzSelectWrapper?.getAttribute('class') ?? '').toContain('flex-1');
+    expect(viewSwitcher?.getAttribute('class') ?? '').toContain('shrink-0');
+
+    // Simulate mobile (<768px) matchMedia and verify desktop grids never mount on Day or Month switch.
+    const originalMatchMediaDesc = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+    const listeners = new Set<() => void>();
+    let mobileMatches = true;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        media: query,
+        get matches() {
+          return query.includes('min-width') ? !mobileMatches : mobileMatches;
+        },
+        addEventListener: (_event: string, cb: () => void) => {
+          listeners.add(cb);
+        },
+        removeEventListener: (_event: string, cb: () => void) => {
+          listeners.delete(cb);
+        },
+      }),
+    });
+
+    try {
+      const renderGridView = async (view: 'week' | 'day' | 'month') => {
+        await act(async () => {
+          root!.render(
+            <I18nProvider>
+              <CalendarGrid
+                view={view}
+                anchorYmd="2027-01-01"
+                todayYmd="2027-01-01"
+                days={view === 'day' ? ['2027-01-01'] : ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03']}
+                timeZone="Asia/Ho_Chi_Minh"
+                workingHours={DEFAULT_WORKING_HOURS}
+                holidays={[]}
+                items={[]}
+                onSelectItem={() => undefined}
+                onSelectDay={() => undefined}
+              />
+            </I18nProvider>,
+          );
+        });
+      };
+
+      await renderGridView('week');
+      expect(container.querySelector('[data-testid="calendar-mobile-agenda"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="calendar-week-grid"]')).toBeNull();
+
+      await renderGridView('day');
+      expect(container.querySelector('[data-testid="calendar-mobile-agenda"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="calendar-day-grid"]')).toBeNull();
+
+      await renderGridView('month');
+      expect(container.querySelector('[data-testid="calendar-mobile-month-grid"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="calendar-month-grid"]')).toBeNull();
+
+      // Resizing to desktop mounts the desktop grid cleanly.
+      mobileMatches = false;
+      await act(async () => {
+        for (const cb of listeners) cb();
+      });
+      await renderGridView('day');
+      expect(container.querySelector('[data-testid="calendar-day-grid"]')).not.toBeNull();
+    } finally {
+      if (originalMatchMediaDesc) {
+        Object.defineProperty(window, 'matchMedia', originalMatchMediaDesc);
+      } else {
+        delete (window as unknown as { matchMedia?: unknown }).matchMedia;
+      }
+    }
   });
 });

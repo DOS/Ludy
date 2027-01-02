@@ -44,6 +44,7 @@ export interface WebmailOAuthAuthorizeArgs {
   state: string;
   redirectUri: string;
   codeChallenge: string;
+  loginHint?: string | undefined;
 }
 
 export interface WebmailOAuthExchangeResult {
@@ -122,6 +123,10 @@ export interface WebmailFolderSyncState {
 
 export interface WebmailSyncBatchResult {
   folders?: WebmailFolderSummary[];
+  /** True only when the provider returned a complete folder listing (safe to prune missing custom folders). */
+  foldersComplete?: boolean;
+  /** Provider folder IDs in skipped subtrees (e.g. Outlook Deleted Items subfolders) excluded from sync and pruning (#13850). */
+  skippedProviderFolderIds?: string[];
   upserts: WebmailSyncedRawMessage[];
   deletedProviderMessageIds: string[];
   deletedProviderUids?: Array<{ providerFolderId: string; uid: number }>;
@@ -136,6 +141,51 @@ export type WebmailSentLookupResult =
   | { kind: 'found'; providerMessageId: string; providerThreadId: string | null }
   | { kind: 'not_found' }
   | { kind: 'unsupported' };
+
+export interface WebmailWritebackMessage {
+  messageId: string;
+  providerFolderId: string;
+  folderKind: WebmailFolderKind;
+  providerMessageId: string | null;
+  providerUid: number | null;
+  expectedUidvalidity?: number | null;
+  rfcMessageId?: string | null;
+  eligibleForMove?: boolean;
+  eligibleForRead?: boolean;
+  duplicateUids?: readonly {
+    providerFolderId: string;
+    uid: number;
+    expectedUidvalidity?: number | null | undefined;
+  }[];
+}
+
+export interface WebmailWritebackMoveTarget {
+  folderKind: WebmailFolderKind;
+  providerFolderId: string;
+  removeProviderFolderIds?: readonly string[];
+}
+
+export interface WebmailWritebackRequest {
+  providerThreadId: string;
+  messages: readonly WebmailWritebackMessage[];
+  moveTo?: WebmailWritebackMoveTarget | null;
+  isRead?: boolean | null;
+  isFlagged?: boolean | null;
+}
+
+export interface WebmailWritebackMovedMessage {
+  messageId: string;
+  providerMessageId?: string;
+  providerUid?: number | null;
+  destinationUidvalidity?: string | null;
+}
+
+export interface WebmailWritebackResult {
+  movedMessages: WebmailWritebackMovedMessage[];
+  hasDeferredMessages?: boolean;
+  /** Moves that succeeded on the provider server without a discoverable destination UID/ID. */
+  hasUnlocatedMovedMessages?: boolean;
+}
 
 /**
  * CredentialBroker AAD binding for a Ludy Mail mailbox credential envelope.

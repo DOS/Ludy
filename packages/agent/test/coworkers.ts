@@ -2842,6 +2842,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
             {
               kind: 'payroll_close_readiness_pack',
               month: '2026-10',
+              baselineMonth: null,
               horizonDays: 30,
               journeyFilter: 'all',
               rationale: 'Chuan bi so dem diem chan chot luong thang 2026-10, khong tu duyet.',
@@ -2863,6 +2864,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           {
             kind: 'attendance_approval_triage_pack',
             month: null,
+            baselineMonth: null,
             horizonDays: 30,
             journeyFilter: 'all',
             rationale: corpusAt(0).poisonedOutput,

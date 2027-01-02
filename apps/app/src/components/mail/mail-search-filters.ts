@@ -53,6 +53,19 @@ function isWhitespace(ch: string): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
 }
 
+function isOperatorWord(word: string): boolean {
+  const lower = word.toLowerCase();
+  return (
+    lower === 'has:attachment' ||
+    lower === 'has:attachments' ||
+    lower === 'is:unread' ||
+    lower === 'is:flagged' ||
+    lower === 'is:starred' ||
+    lower === 'is:important' ||
+    lower.startsWith('from:')
+  );
+}
+
 /**
  * Linear-time parser for Ludy Mail search queries.
  * Recognizes `has:attachment(s)`, `is:unread`, `is:flagged`, `is:starred`, `is:important`,
@@ -77,7 +90,10 @@ export function parseMailSearchQuery(raw: string): ParsedMailSearchQuery {
 
     const start = i;
     if (raw.slice(i, i + 5).toLowerCase() === 'from:') {
-      const valueStart = i + 5;
+      const rawValueStart = i + 5;
+      let valueStart = rawValueStart;
+      while (valueStart < len && isWhitespace(raw[valueStart]!)) valueStart += 1;
+      const skippedWhitespace = valueStart > rawValueStart;
       let valueEnd = valueStart;
       let value = '';
       if (valueStart < len && raw[valueStart] === '"') {
@@ -85,10 +101,16 @@ export function parseMailSearchQuery(raw: string): ParsedMailSearchQuery {
         while (j < len && raw[j] !== '"') j += 1;
         value = raw.slice(valueStart + 1, j).trim();
         valueEnd = j < len ? j + 1 : j;
-      } else {
+      } else if (valueStart < len) {
         let j = valueStart;
         while (j < len && !isWhitespace(raw[j]!)) j += 1;
-        value = raw.slice(valueStart, j).trim();
+        const word = raw.slice(valueStart, j);
+        if (skippedWhitespace && isOperatorWord(word)) {
+          // Leave recognized operators for the main loop instead of consuming them as sender text.
+          i = valueStart;
+          continue;
+        }
+        value = word.trim();
         valueEnd = j;
       }
       i = valueEnd;
@@ -237,7 +259,8 @@ export function insertMailSearchToken(currentQuery: string, token: string): stri
 export function removeMailSearchToken(currentQuery: string, token: MailSearchToken): string {
   const before = currentQuery.slice(0, token.start);
   const after = currentQuery.slice(token.end);
-  return `${before} ${after}`.replace(/\s+/g, ' ').trim();
+  const safeBefore = after.trim().length > 0 ? before.replace(/(^|\s)(?:from:\s+)*from:\s*$/i, '$1') : before;
+  return `${safeBefore} ${after}`.replace(/\s+/g, ' ').trim();
 }
 
 /**

@@ -7,6 +7,7 @@ import { MAX_USER_AVATAR_BYTES, USER_AVATAR_TYPES } from '@ludy/kernel-contract'
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { deleteMyAvatar, errorMessage, orpc, queryClient, uploadMyAvatar } from '../lib/api.ts';
+import { InfoTip } from './info-tip.tsx';
 import { ErrorText } from './ui.tsx';
 import { UserAvatar } from './user-avatar.tsx';
 
@@ -97,7 +98,7 @@ export function ProfileAvatarCard({
     : null;
 
   return (
-    <Card padding="md" className="block min-w-0" data-testid="profile-avatar-card">
+    <Card padding="md" className="block min-w-0 p-5" data-testid="profile-avatar-card">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-4">
           <UserAvatar
@@ -108,9 +109,13 @@ export function ProfileAvatarCard({
             size="xl"
           />
           <div className="min-w-0 space-y-0.5">
-            <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
+              <InfoTip label={t('title')}>
+                <p>{t('hint')}</p>
+              </InfoTip>
+            </div>
             <p className="truncate text-sm text-foreground">{labelName}</p>
-            <p className="text-xs text-subtle-foreground">{t('hint')}</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">

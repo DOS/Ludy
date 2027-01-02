@@ -58,4 +58,28 @@ describe('Vy Routines cron parsing and schedule expansion', () => {
       { stepKey: 'ly_overview', coworkerKey: 'finance', domainRead: 'finance_overview', actionKind: 'none' },
     ]);
   });
+
+  it('wires morning_ops_executive_digest as custom read-only cross-module starter under gm (#14387)', () => {
+    const digest = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'morning_ops_executive_digest');
+    expect(digest).toBeDefined();
+    expect(digest!.persistedStarterKind).toBe('custom');
+    expect(digest!.scheduleKind).toBe('weekdays');
+    expect(digest!.scheduleCron).toBe('0 8 * * 1-5');
+    expect(digest!.coworkerPlan).toEqual([
+      { stepKey: 'vy_finance_overview', coworkerKey: 'gm', domainRead: 'finance_overview', actionKind: 'none' },
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ]);
+    expect(digest!.coworkerPlan.every((step) => step.coworkerKey === 'gm' && step.actionKind === 'none')).toBe(true);
+    expect(validateRoutineSchedule(digest!.scheduleKind, digest!.scheduleCron, 'Asia/Ho_Chi_Minh').ok).toBe(true);
+
+    // 2026-12-27T17:00:00Z is Monday 2026-12-28T00:00:00+07:00 -> next run is Monday 08:00+07:00 (01:00Z).
+    const nextRun = computeNextRoutineRunAt(
+      digest!.scheduleKind,
+      digest!.scheduleCron,
+      'Asia/Ho_Chi_Minh',
+      new Date('2026-12-27T17:00:00.000Z'),
+    );
+    expect(nextRun?.toISOString()).toBe('2026-12-28T01:00:00.000Z');
+  });
 });

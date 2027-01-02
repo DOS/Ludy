@@ -597,51 +597,56 @@ describe('QuarterlyPackPreviewCard SSR/DOM & MonthlyContractRegisterDrawer wirin
   });
 
   it('renders cleanly inside MonthlyContractRegisterDrawer and disables actions when quarter is empty or orgTaxCodeLoading', () => {
-    const emptyHtml = renderWithIntl(
-      <MonthlyContractRegisterDrawer
-        open
-        onOpenChange={() => {}}
-        envelopes={[]}
-        slug="demo"
-        orgName="Demo Co"
-        orgTaxCode={VALID_MST_10}
-      />,
-      'vi',
-    );
+    vitest.useFakeTimers({ now: new Date('2026-12-15T03:00:00.000Z'), toFake: ['Date'] });
+    try {
+      const emptyHtml = renderWithIntl(
+        <MonthlyContractRegisterDrawer
+          open
+          onOpenChange={() => {}}
+          envelopes={[]}
+          slug="demo"
+          orgName="Demo Co"
+          orgTaxCode={VALID_MST_10}
+        />,
+        'vi',
+      );
 
-    expect(emptyHtml).toContain('data-testid="sign-monthly-register-drawer"');
-    expect(emptyHtml).toContain('data-testid="sign-quarterly-pack-preview"');
-    expect(emptyHtml).toMatch(/data-testid="sign-quarterly-pack-print-btn"[^>]*disabled/);
-    expect(emptyHtml).toMatch(/data-testid="sign-quarterly-pack-download-btn"[^>]*disabled/);
+      expect(emptyHtml).toContain('data-testid="sign-monthly-register-drawer"');
+      expect(emptyHtml).toContain('data-testid="sign-quarterly-pack-preview"');
+      expect(emptyHtml).toMatch(/data-testid="sign-quarterly-pack-print-btn"[^>]*disabled/);
+      expect(emptyHtml).toMatch(/data-testid="sign-quarterly-pack-download-btn"[^>]*disabled/);
 
-    const loadingOrgHtml = renderWithIntl(
-      <MonthlyContractRegisterDrawer
-        open
-        onOpenChange={() => {}}
-        envelopes={[makeEnvelope({ id: 'org-load-1' })]}
-        slug="demo"
-        orgName="Demo Co"
-        orgTaxCodeLoading
-      />,
-      'vi',
-    );
-    expect(loadingOrgHtml).toMatch(/data-testid="sign-quarterly-pack-print-btn"[^>]*disabled/);
-    expect(loadingOrgHtml).toMatch(/data-testid="sign-quarterly-pack-download-btn"[^>]*disabled/);
+      const loadingOrgHtml = renderWithIntl(
+        <MonthlyContractRegisterDrawer
+          open
+          onOpenChange={() => {}}
+          envelopes={[makeEnvelope({ id: 'org-load-1' })]}
+          slug="demo"
+          orgName="Demo Co"
+          orgTaxCodeLoading
+        />,
+        'vi',
+      );
+      expect(loadingOrgHtml).toMatch(/data-testid="sign-quarterly-pack-print-btn"[^>]*disabled/);
+      expect(loadingOrgHtml).toMatch(/data-testid="sign-quarterly-pack-download-btn"[^>]*disabled/);
 
-    const unknownOrgHtml = renderWithIntl(
-      <MonthlyContractRegisterDrawer
-        open
-        onOpenChange={() => {}}
-        envelopes={[makeEnvelope({ id: 'org-unknown-1' })]}
-        slug="demo"
-        orgName="Demo Co"
-        orgTaxCode={null}
-        orgTaxCodeUnknown
-      />,
-      'en',
-    );
-    expect(unknownOrgHtml).toContain('data-testid="sign-quarterly-pack-unchecked-mst-alert"');
-    expect(unknownOrgHtml).toContain('Set your organization MST in Settings or reload');
+      const unknownOrgHtml = renderWithIntl(
+        <MonthlyContractRegisterDrawer
+          open
+          onOpenChange={() => {}}
+          envelopes={[makeEnvelope({ id: 'org-unknown-1' })]}
+          slug="demo"
+          orgName="Demo Co"
+          orgTaxCode={null}
+          orgTaxCodeUnknown
+        />,
+        'en',
+      );
+      expect(unknownOrgHtml).toContain('data-testid="sign-quarterly-pack-unchecked-mst-alert"');
+      expect(unknownOrgHtml).toContain('Set your organization MST in Settings or reload');
+    } finally {
+      vitest.useRealTimers();
+    }
   });
 
   it('maintains exact EN/VI i18n key parity, <= 140 chars per key, and zero em/en dashes', () => {

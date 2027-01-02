@@ -7,10 +7,10 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   MailAiDraftReplyResult,
   MailAttachmentFinderItem,
@@ -18,9 +18,240 @@ import type {
   MailMailboxView,
   MailMessageView,
   MailThreadDetailView,
+  MailThreadListResult,
   MailThreadSummaryView,
 } from '@ludy/kernel-contract';
+import type { MailWorkspaceProps } from '../src/components/mail/mail-workspace.tsx';
 import { MailAttachmentsPanel } from '../src/components/mail/mail-attachments-panel.tsx';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const routeMockState = vi.hoisted(() => ({
+  slug: 'acme',
+  search: {} as Record<string, unknown>,
+  navigate: vi.fn<(opts: { search?: Record<string, unknown>; replace?: boolean }) => void>(),
+  back: vi.fn(),
+}));
+
+const apiMockState = vi.hoisted(() => ({
+  threadListCalls: [] as Array<Record<string, unknown>>,
+  threadMoveCalls: [] as Array<Record<string, unknown>>,
+  draftDiscardCalls: [] as Array<Record<string, unknown>>,
+  mailboxes: [] as MailMailboxView[],
+  folders: [] as MailFolderView[],
+  threadListHandler: (_input: Record<string, unknown>): MailThreadListResult => ({ items: [], nextCursor: null }),
+  threadGetHandler: (_threadId: string): MailThreadDetailView | null => null,
+  threadMoveHandler: (_input: Record<string, unknown>): MailThreadSummaryView | Promise<MailThreadSummaryView> => {
+    throw new Error('threadMoveHandler not configured');
+  },
+  draftDiscardHandler: (_input: Record<string, unknown>): {
+    messageId: string;
+    threadId: string;
+    threadEmptied: boolean;
+    stillInDrafts: boolean;
+  } => {
+    throw new Error('draftDiscardHandler not configured');
+  },
+}));
+
+const workspaceCapture = vi.hoisted(() => ({
+  latest: null as MailWorkspaceProps | null,
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  useParams: () => ({ slug: routeMockState.slug }),
+  useSearch: () => routeMockState.search,
+  useNavigate: () => (opts: { search?: Record<string, unknown>; replace?: boolean }) => {
+    routeMockState.navigate(opts);
+    if (opts.search) {
+      routeMockState.search = { ...opts.search };
+    }
+  },
+  useRouter: () => ({ history: { back: routeMockState.back } }),
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: MockQueryClient } = await import('@tanstack/react-query');
+  const qc = new MockQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const makeQuery = <TInput, TResult>(name: string, fn: (input: TInput) => Promise<TResult>) => ({
+    key: () => ['mail', name] as const,
+    queryOptions: (opts: { input: TInput }) => ({
+      queryKey: ['mail', name, opts.input] as const,
+      queryFn: () => fn(opts.input),
+    }),
+  });
+  return {
+    queryClient: qc,
+    getCurrentOrg: () => routeMockState.slug,
+    errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    isTrustedMailPreviewUrl: () => true,
+    clientForOrg: () => ({}),
+    client: {
+      mail: {
+        threadList: (input: Record<string, unknown>) => {
+          apiMockState.threadListCalls.push(input);
+          return Promise.resolve(apiMockState.threadListHandler(input));
+        },
+        threadGet: ({ threadId }: { threadId: string }) => {
+          const detail = apiMockState.threadGetHandler(threadId);
+          return detail ? Promise.resolve(detail) : Promise.reject(new Error('MAIL_THREAD_NOT_FOUND'));
+        },
+        threadMove: (input: Record<string, unknown>) => {
+          apiMockState.threadMoveCalls.push(input);
+          return Promise.resolve(apiMockState.threadMoveHandler(input));
+        },
+        draftDiscard: (input: Record<string, unknown>) => {
+          apiMockState.draftDiscardCalls.push(input);
+          return Promise.resolve(apiMockState.draftDiscardHandler(input));
+        },
+        threadMarkRead: () => Promise.resolve(null),
+        threadSetFlagged: () => Promise.resolve(null),
+        threadSetImportant: () => Promise.resolve(null),
+        mailboxSyncNow: () => Promise.resolve({ mailboxId: '', queued: true }),
+        mailboxConnectSandbox: () => Promise.reject(new Error('unused')),
+        messagePreviewTicket: () => Promise.reject(new Error('unused')),
+        draftSave: () => Promise.reject(new Error('unused')),
+        messageSend: () => Promise.reject(new Error('unused')),
+        messageResendAmbiguous: () => Promise.reject(new Error('unused')),
+        aiSummarizeThread: () => Promise.reject(new Error('unused')),
+        aiDraftReply: () => Promise.reject(new Error('unused')),
+        attachmentDownload: () => Promise.reject(new Error('unused')),
+        crossAppSendAttachmentToFinance: () => Promise.reject(new Error('unused')),
+        crossAppListThreadLinks: () => Promise.resolve([]),
+      },
+    },
+    orpc: {
+      me: {
+        get: {
+          queryOptions: () => ({
+            queryKey: ['me', 'get'] as const,
+            queryFn: () =>
+              Promise.resolve({
+                userId: 'user-1',
+                email: 'owner@acme.test',
+                displayName: 'Owner',
+                orgs: [{ slug: 'acme', role: 'owner' }],
+              }),
+          }),
+        },
+      },
+      org: {
+        get: {
+          queryOptions: () => ({
+            queryKey: ['org', 'get'] as const,
+            queryFn: () => Promise.resolve({ role: 'owner', members: [] }),
+          }),
+        },
+      },
+      crm: {
+        contacts: {
+          list: {
+            queryOptions: (opts: { input: unknown }) => ({
+              queryKey: ['crm', 'contacts', 'list', opts.input] as const,
+              queryFn: () => Promise.resolve({ items: [] }),
+            }),
+          },
+        },
+      },
+      mail: {
+        providerStatus: makeQuery('providerStatus', async () => ({ sandboxAvailable: true })),
+        mailboxList: makeQuery('mailboxList', async () => apiMockState.mailboxes),
+        folderList: makeQuery('folderList', async () => apiMockState.folders),
+        threadList: makeQuery<Record<string, unknown>, MailThreadListResult>('threadList', async (input) => {
+          apiMockState.threadListCalls.push(input);
+          return apiMockState.threadListHandler(input);
+        }),
+        threadGet: makeQuery<{ threadId: string }, MailThreadDetailView>('threadGet', async ({ threadId }) => {
+          const detail = apiMockState.threadGetHandler(threadId);
+          if (!detail) throw new Error('MAIL_THREAD_NOT_FOUND');
+          return detail;
+        }),
+        threadLinks: makeQuery('threadLinks', async () => []),
+        attachmentList: {
+          key: () => ['mail', 'attachmentList'] as const,
+          infiniteOptions: (opts: {
+            initialPageParam: unknown;
+            getNextPageParam: (page: MailAttachmentFinderItem[]) => unknown;
+          }) => ({
+            queryKey: ['mail', 'attachmentList'] as const,
+            queryFn: () => Promise.resolve([] as MailAttachmentFinderItem[]),
+            initialPageParam: opts.initialPageParam,
+            getNextPageParam: opts.getNextPageParam,
+          }),
+        },
+      },
+    },
+  };
+});
+
+vi.mock('../src/lib/ai-availability.ts', () => ({ useAiAvailability: () => ({ status: 'off' }) }));
+vi.mock('../src/lib/app-rail-prefs.ts', () => ({
+  useAppRailHidden: () => ({ hiddenSet: new Set<string>(), toggle: vi.fn() }),
+}));
+vi.mock('../src/lib/app-rail-pins-context.tsx', () => ({
+  useAppRailPinControl: () => ({ unpinItem: vi.fn() }),
+}));
+vi.mock('../src/lib/auth.ts', () => ({ getConfig: () => ({ aiEnabled: false }) }));
+vi.mock('../src/lib/toast.ts', () => ({ toast: vi.fn() }));
+vi.mock('../src/lib/attachments.ts', () => ({ uploadMailDraftAttachment: vi.fn() }));
+vi.mock('../src/lib/cross-app-modules.ts', () => ({
+  useCrmAppEnabled: () => false,
+  useFinanceAppEnabled: () => false,
+  useMessengerAppEnabled: () => false,
+  useProjectsAppEnabled: () => false,
+}));
+vi.mock('../src/components/mail/mail-workspace.tsx', () => ({
+  MailWorkspace: (props: MailWorkspaceProps) => {
+    workspaceCapture.latest = props;
+    return null;
+  },
+}));
+vi.mock('../src/components/mail/mail-settings-dialog.tsx', () => ({ MailSettingsDialog: () => null }));
+vi.mock('../src/components/mail-hosted-domains.tsx', () => ({ MailHostedDomainsCard: () => null }));
+vi.mock('../src/components/mail/mail-cross-app-dialogs.tsx', () => ({
+  MailCreateTaskDialog: () => null,
+  MailForwardToChatDialog: () => null,
+  MailLinkCrmDialog: () => null,
+  MailThreadLinksStrip: () => null,
+}));
+vi.mock('../src/components/mail/mail-attachment-preview.tsx', () => ({
+  MailAttachmentPreviewDialog: () => null,
+  base64ToBytes: () => new Uint8Array(),
+  classifyAttachmentPreview: () => 'download_only',
+  verifyAttachmentMagicBytes: () => true,
+}));
+vi.mock('../src/components/mail/mail-recipient-search.tsx', () => ({
+  MailRecipientSearchProvider: ({ children }: { children?: ReactNode }) => children ?? null,
+}));
+vi.mock('../src/components/ui.tsx', () => ({
+  PageSkeleton: () => null,
+  ScreenTitle: () => null,
+}));
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement: h } = await import('react');
+  type Props = Record<string, unknown> & { children?: ReactNode };
+  const pass =
+    (tag: string) =>
+    ({ children, closeLabel: _closeLabel, ...rest }: Props) =>
+      h(tag, rest, children);
+  return {
+    Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? h('div', null, children) : null),
+    DialogContent: pass('div'),
+    DialogHeader: pass('div'),
+    DialogTitle: pass('h2'),
+    DialogDescription: pass('p'),
+    DialogFooter: pass('div'),
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { MailPage } = await import('../src/routes/mail.tsx');
+const { queryClient: mockQueryClient } = await import('../src/lib/api.ts');
 import {
   appendSignatureToBody,
   buildAutoMarkReadKey,
@@ -45,6 +276,9 @@ import {
   nextAttachmentCursor,
   planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
+  reconcileDiscardedDraftHeldThreads,
+  reconcileMovedHeldThreads,
+  reconcileMovedThreadFolderIds,
   recordDraftEdit,
   recordDraftSaved,
   resolveActiveThreadId,
@@ -1478,5 +1712,433 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
       expect(source, filePath).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)\b/i);
       expect(source, filePath).not.toMatch(/[\u2014\u2013]/);
     }
+  });
+
+  it('reconciles client-held rows on move and draft discard without dropping whole-mailbox search results (#13972)', () => {
+    const folders: Pick<MailFolderView, 'id' | 'kind'>[] = [
+      { id: 'f-inbox', kind: 'inbox' },
+      { id: 'f-sent', kind: 'sent' },
+      { id: 'f-drafts', kind: 'drafts' },
+      { id: 'f-archive', kind: 'archive' },
+      { id: 'f-spam', kind: 'spam' },
+      { id: 'f-trash', kind: 'trash' },
+    ];
+    expect(reconcileMovedThreadFolderIds(['f-inbox', 'f-sent'], folders, 'archive')).toEqual(['f-sent', 'f-archive']);
+    expect(reconcileMovedThreadFolderIds(['f-inbox', 'f-trash'], folders, 'inbox')).toEqual(['f-inbox']);
+    expect(reconcileMovedThreadFolderIds(undefined, folders, 'archive')).toBeUndefined();
+
+    const row: MailThreadSummaryView = {
+      ...SAMPLE_CONTRACT_THREAD,
+      id: 't-paged',
+      folderIds: ['f-inbox', 'f-sent'],
+    };
+    const { folderIds: _ignoredFolderIds, ...movedBase } = row;
+    const moved: MailThreadSummaryView = { ...movedBase, subject: 'Báo giá Q1 (đã lưu trữ)' };
+    const keptInAllMail = reconcileMovedHeldThreads({
+      threads: [row],
+      movedById: new Map([[row.id, moved]]),
+      folders,
+      targetFolderKind: 'archive',
+      staysInView: true,
+    });
+    expect(keptInAllMail).toHaveLength(1);
+    expect(keptInAllMail[0]?.subject).toBe('Báo giá Q1 (đã lưu trữ)');
+    expect(keptInAllMail[0]?.folderIds).toEqual(['f-sent', 'f-archive']);
+
+    expect(
+      reconcileMovedHeldThreads({
+        threads: [row],
+        movedById: new Map([[row.id, moved]]),
+        folders,
+        targetFolderKind: 'trash',
+        staysInView: false,
+      }),
+    ).toEqual([]);
+
+    const withDraft: MailThreadSummaryView = { ...row, id: 't-draft', folderIds: ['f-inbox', 'f-drafts'] };
+    const keptAfterDiscardInSearch = reconcileDiscardedDraftHeldThreads({
+      threads: [withDraft],
+      result: { threadId: 't-draft', threadEmptied: false, stillInDrafts: false },
+      folders,
+      searchesMailbox: true,
+      activeFolderKind: 'drafts',
+    });
+    expect(keptAfterDiscardInSearch).toHaveLength(1);
+    expect(keptAfterDiscardInSearch[0]?.folderIds).toEqual(['f-inbox']);
+
+    expect(
+      reconcileDiscardedDraftHeldThreads({
+        threads: [withDraft],
+        result: { threadId: 't-draft', threadEmptied: false, stillInDrafts: false },
+        folders,
+        searchesMailbox: false,
+        activeFolderKind: 'drafts',
+      }),
+    ).toEqual([]);
+
+    expect(
+      reconcileDiscardedDraftHeldThreads({
+        threads: [withDraft],
+        result: { threadId: 't-draft', threadEmptied: true, stillInDrafts: false },
+        folders,
+        searchesMailbox: true,
+        activeFolderKind: 'drafts',
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe('MailPage whole-mailbox search route behavior (#13972)', () => {
+  const FOLDERS: MailFolderView[] = [
+    { ...SAMPLE_CONTRACT_FOLDER, id: 'f-inbox', kind: 'inbox', name: 'Inbox', providerFolderId: 'INBOX', sortOrder: 10 },
+    { ...SAMPLE_CONTRACT_FOLDER, id: 'f-sent', kind: 'sent', name: 'Sent', providerFolderId: 'SENT', sortOrder: 20 },
+    { ...SAMPLE_CONTRACT_FOLDER, id: 'f-drafts', kind: 'drafts', name: 'Drafts', providerFolderId: 'DRAFTS', sortOrder: 30 },
+    { ...SAMPLE_CONTRACT_FOLDER, id: 'f-archive', kind: 'archive', name: 'Archive', providerFolderId: 'ARCHIVE', sortOrder: 40 },
+    { ...SAMPLE_CONTRACT_FOLDER, id: 'f-spam', kind: 'spam', name: 'Spam', providerFolderId: 'SPAM', sortOrder: 50 },
+    { ...SAMPLE_CONTRACT_FOLDER, id: 'f-trash', kind: 'trash', name: 'Trash', providerFolderId: 'TRASH', sortOrder: 60 },
+  ];
+
+  const makeThread = (id: string, subject: string, folderIds: string[], hour: string): MailThreadSummaryView => ({
+    ...SAMPLE_CONTRACT_THREAD,
+    id,
+    subject,
+    folderIds,
+    lastMessageAt: `2026-12-28T${hour}:00:00.000Z`,
+  });
+
+  const T1 = makeThread('t-1', 'Báo giá 1', ['f-inbox'], '12');
+  const T2 = makeThread('t-2', 'Báo giá 2', ['f-inbox', 'f-drafts'], '11');
+
+  let activeHarness: ReturnType<typeof createScopedDomHarness> | null = null;
+  let originalMatchMedia: unknown;
+
+  const flush = async (ms = 20) => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    });
+  };
+
+  beforeEach(() => {
+    routeMockState.slug = 'acme';
+    routeMockState.search = {};
+    routeMockState.navigate.mockReset();
+    routeMockState.back.mockReset();
+    apiMockState.threadListCalls = [];
+    apiMockState.threadMoveCalls = [];
+    apiMockState.draftDiscardCalls = [];
+    apiMockState.threadListHandler = () => ({ items: [], nextCursor: null });
+    apiMockState.threadGetHandler = () => null;
+    apiMockState.threadMoveHandler = () => {
+      throw new Error('threadMoveHandler not configured');
+    };
+    apiMockState.draftDiscardHandler = () => {
+      throw new Error('draftDiscardHandler not configured');
+    };
+    apiMockState.mailboxes = [SAMPLE_CONTRACT_MAILBOX];
+    apiMockState.folders = FOLDERS;
+    workspaceCapture.latest = null;
+    mockQueryClient.clear();
+  });
+
+  const mountRoute = async (initialSearch: Record<string, unknown> = {}) => {
+    routeMockState.search = { ...initialSearch };
+
+    originalMatchMedia = (globalThis as Record<string, unknown>).matchMedia;
+    (globalThis as Record<string, unknown>).matchMedia = () => ({
+      matches: true,
+      media: '(min-width: 1024px)',
+      onchange: null,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => false,
+    });
+
+    activeHarness = createScopedDomHarness();
+    const body = activeHarness.installScopedDom();
+    const mountEl = new FakeDomNode(1, 'div');
+    body.appendChild(mountEl);
+    const root = createRoot(mountEl as unknown as Element);
+    activeHarness.setMountedRoot(root);
+
+    const rerender = async () => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={mockQueryClient}>
+            <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+              <MailPage />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flush(30);
+    };
+
+    await rerender();
+    return { body, rerender };
+  };
+
+  afterEach(async () => {
+    if (activeHarness) {
+      await activeHarness.teardownScopedDom();
+      activeHarness = null;
+    }
+    if (originalMatchMedia === undefined) {
+      delete (globalThis as Record<string, unknown>).matchMedia;
+    } else {
+      (globalThis as Record<string, unknown>).matchMedia = originalMatchMedia;
+    }
+    mockQueryClient.clear();
+  });
+
+  it('never opens a result by itself when searching', async () => {
+    apiMockState.threadListHandler = () => ({ items: [T1], nextCursor: null });
+    await mountRoute();
+    expect(workspaceCapture.latest?.selectedThreadId).toBe('t-1');
+
+    await act(async () => {
+      workspaceCapture.latest!.onSearchChange!('bao gia');
+    });
+    await flush(320);
+
+    expect(workspaceCapture.latest?.searchScope).toBe('mailbox');
+    expect(workspaceCapture.latest?.selectedThreadId).toBeNull();
+    expect(apiMockState.threadListCalls.at(-1)).toMatchObject({ folder: 'all_mail', search: 'bao gia' });
+
+    await act(async () => {
+      workspaceCapture.latest!.onSearchScopeChange?.('folder');
+    });
+    await flush(40);
+
+    expect(workspaceCapture.latest?.searchScope).toBe('folder');
+    expect(workspaceCapture.latest?.selectedThreadId).toBeNull();
+    expect(apiMockState.threadListCalls.at(-1)).toMatchObject({ folderId: 'f-inbox', search: 'bao gia' });
+  });
+
+  it('narrows an active whole-mailbox search to the folder clicked by the user', async () => {
+    apiMockState.threadListHandler = () => ({ items: [T1], nextCursor: null });
+    const { rerender } = await mountRoute();
+
+    await act(async () => {
+      workspaceCapture.latest!.onSearchChange!('bao gia');
+    });
+    await flush(320);
+    expect(workspaceCapture.latest?.searchScope).toBe('mailbox');
+
+    await act(async () => {
+      workspaceCapture.latest!.onSelectFolder!('f-archive');
+    });
+    await rerender();
+
+    expect(routeMockState.search.folder).toBe('f-archive');
+    expect(workspaceCapture.latest?.searchScope).toBe('folder');
+    expect(apiMockState.threadListCalls.at(-1)).toMatchObject({ folderId: 'f-archive', search: 'bao gia' });
+  });
+
+  it('keeps the open conversation when starting a search or changing scope during a reply', async () => {
+    apiMockState.threadListHandler = () => ({ items: [T1], nextCursor: null });
+    apiMockState.threadGetHandler = (threadId) => ({
+      thread: T1,
+      messages: [{ ...SAMPLE_CONTRACT_MESSAGE, threadId }],
+      folderIds: ['f-inbox'],
+    });
+    const { rerender } = await mountRoute();
+    expect(workspaceCapture.latest?.selectedThreadId).toBe('t-1');
+
+    await act(async () => {
+      workspaceCapture.latest!.onComposerDraftChange!({
+        draftId: null,
+        threadId: 't-1',
+        mode: 'reply',
+        replyToMessageId: SAMPLE_CONTRACT_MESSAGE.id,
+        to: ['partner@sandbox.example'],
+        cc: [],
+        bcc: [],
+        subject: 'Re: Báo giá 1',
+        bodyText: 'Đang trả lời',
+        attachments: [],
+        signatureId: null,
+        draftVersion: 1,
+        draftContentHash: '',
+        visibility: 'author_only',
+      });
+    });
+    await flush(20);
+
+    await act(async () => {
+      workspaceCapture.latest!.onSearchChange!('bao gia');
+    });
+    await rerender();
+    await flush(320);
+
+    expect(routeMockState.search.thread).toBe('t-1');
+    expect(workspaceCapture.latest?.selectedThreadId).toBe('t-1');
+
+    await act(async () => {
+      workspaceCapture.latest!.onSearchScopeChange?.('folder');
+    });
+    await rerender();
+
+    expect(routeMockState.search.thread).toBe('t-1');
+    expect(workspaceCapture.latest?.selectedThreadId).toBe('t-1');
+  });
+
+  it('keeps a paged whole-mailbox result visible after archiving and removes it after trashing', async () => {
+    const cursor = { lastMessageAt: T1.lastMessageAt, id: T1.id };
+    apiMockState.threadListHandler = (input) =>
+      input.cursor ? { items: [T2], nextCursor: null } : { items: [T1], nextCursor: cursor };
+    apiMockState.threadMoveHandler = (input) => {
+      const id = String(input.threadId);
+      const { folderIds: _ignoredFolderIds, ...movedBase } = id === 't-2' ? T2 : T1;
+      return movedBase;
+    };
+
+    await mountRoute();
+    await act(async () => {
+      workspaceCapture.latest!.onSearchChange!('bao gia');
+    });
+    await flush(320);
+
+    await act(async () => {
+      workspaceCapture.latest!.onLoadMoreThreads?.();
+    });
+    await flush(40);
+    expect(workspaceCapture.latest?.threads.map((item) => item.id)).toEqual(['t-1', 't-2']);
+
+    await act(async () => {
+      workspaceCapture.latest!.onArchiveThreads?.(['t-2']);
+    });
+    await flush(40);
+
+    const afterArchive = workspaceCapture.latest?.threads.find((item) => item.id === 't-2');
+    expect(afterArchive).toBeDefined();
+    expect(afterArchive?.folderIds).toEqual(['f-drafts', 'f-archive']);
+
+    await act(async () => {
+      workspaceCapture.latest!.onTrashThreads?.(['t-2']);
+    });
+    await flush(40);
+
+    expect(workspaceCapture.latest?.threads.find((item) => item.id === 't-2')).toBeUndefined();
+  });
+
+  it('keeps a paged non-empty whole-mailbox result visible after discarding a draft with Drafts open', async () => {
+    const draftMsg: MailMessageView = {
+      ...SAMPLE_CONTRACT_MESSAGE,
+      id: 'd-2',
+      threadId: 't-2',
+      folderId: 'f-drafts',
+      status: 'draft',
+      draftVersion: 2,
+      draftContentHash: 'e'.repeat(64),
+    };
+    const cursor = { lastMessageAt: T1.lastMessageAt, id: T1.id };
+    apiMockState.threadListHandler = (input) =>
+      input.cursor ? { items: [T2], nextCursor: null } : { items: [T1], nextCursor: cursor };
+    apiMockState.threadGetHandler = () => ({
+      thread: T2,
+      messages: [SAMPLE_CONTRACT_MESSAGE, draftMsg],
+      folderIds: ['f-inbox', 'f-drafts'],
+    });
+    apiMockState.draftDiscardHandler = () => ({
+      messageId: 'd-2',
+      threadId: 't-2',
+      threadEmptied: false,
+      stillInDrafts: false,
+    });
+
+    const { body } = await mountRoute({ folder: 'f-drafts', thread: 't-2' });
+    await act(async () => {
+      workspaceCapture.latest!.onSearchChange!('bao gia');
+    });
+    await flush(320);
+
+    await act(async () => {
+      workspaceCapture.latest!.onLoadMoreThreads?.();
+    });
+    await flush(40);
+    expect(workspaceCapture.latest?.threads.map((item) => item.id)).toEqual(['t-1', 't-2']);
+
+    await act(async () => {
+      workspaceCapture.latest!.onDiscardDraft?.('d-2');
+    });
+    await flush(20);
+
+    const confirmBtn = body.querySelector('[data-testid="mail-discard-confirm-btn"]');
+    expect(confirmBtn).not.toBeNull();
+    await act(async () => {
+      confirmBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush(40);
+
+    const afterDiscard = workspaceCapture.latest?.threads.find((item) => item.id === 't-2');
+    expect(afterDiscard).toBeDefined();
+    expect(afterDiscard?.folderIds).toEqual(['f-inbox']);
+  });
+
+  it('closes and drops a trashed thread even when the quick filter changes while the move is in flight', async () => {
+    let resolveMove: ((row: MailThreadSummaryView) => void) | undefined;
+    let trashed = false;
+    apiMockState.threadListHandler = () => ({ items: trashed ? [] : [T1], nextCursor: null });
+    apiMockState.threadMoveHandler = () =>
+      new Promise<MailThreadSummaryView>((resolve) => {
+        resolveMove = resolve;
+      });
+
+    const { rerender } = await mountRoute({ thread: 't-1' });
+    expect(workspaceCapture.latest?.selectedThreadId).toBe('t-1');
+
+    await act(async () => {
+      workspaceCapture.latest!.onTrashThreads?.(['t-1']);
+      workspaceCapture.latest!.onQuickFilterChange?.('unread');
+    });
+    await rerender();
+    expect(routeMockState.search.filter).toBe('unread');
+    expect(routeMockState.search.thread).toBe('t-1');
+
+    const { folderIds: _ignoredFolderIds, ...movedBase } = T1;
+    await act(async () => {
+      trashed = true;
+      resolveMove!(movedBase);
+    });
+    await flush(40);
+    await rerender();
+
+    expect(routeMockState.search.thread).toBeUndefined();
+    expect(workspaceCapture.latest?.threads.find((item) => item.id === 't-1')).toBeUndefined();
+  });
+
+  it('fetches folders when archiving a paged whole-mailbox row to a lazily created Archive folder', async () => {
+    const cursor = { lastMessageAt: T1.lastMessageAt, id: T1.id };
+    apiMockState.folders = FOLDERS.filter((f) => f.kind !== 'archive');
+    apiMockState.threadListHandler = (input) =>
+      input.cursor ? { items: [T2], nextCursor: null } : { items: [T1], nextCursor: cursor };
+    apiMockState.threadMoveHandler = () => {
+      // Simulate server creating the missing Archive folder during mail.thread.move.
+      apiMockState.folders = FOLDERS;
+      const { folderIds: _ignoredFolderIds, ...movedBase } = T2;
+      return movedBase;
+    };
+
+    await mountRoute();
+    await act(async () => {
+      workspaceCapture.latest!.onSearchChange!('bao gia');
+    });
+    await flush(320);
+
+    await act(async () => {
+      workspaceCapture.latest!.onLoadMoreThreads?.();
+    });
+    await flush(40);
+
+    await act(async () => {
+      workspaceCapture.latest!.onArchiveThreads?.(['t-2']);
+    });
+    await flush(60);
+
+    const afterArchive = workspaceCapture.latest?.threads.find((item) => item.id === 't-2');
+    expect(afterArchive).toBeDefined();
+    expect(afterArchive?.folderIds).toEqual(['f-drafts', 'f-archive']);
   });
 });

@@ -21,6 +21,9 @@ import {
   type WebmailSentLookupResult,
   type WebmailSyncBatchResult,
   type WebmailSyncedRawMessage,
+  type WebmailWritebackMovedMessage,
+  type WebmailWritebackRequest,
+  type WebmailWritebackResult,
 } from './webmail-types.ts';
 
 export const LUDY_MAIL_OUTLOOK_SCOPES = [
@@ -205,6 +208,8 @@ export class LudyMailOutlookConnector {
       code_challenge: args.codeChallenge,
       code_challenge_method: 'S256',
     });
+    const loginHint = args.loginHint?.trim();
+    if (loginHint) params.set('login_hint', loginHint);
     return `https://login.microsoftonline.com/${encodeURIComponent(this.tenant)}/oauth2/v2.0/authorize?${params.toString()}`;
   }
 
@@ -310,6 +315,7 @@ export class LudyMailOutlookConnector {
       expires_in?: number;
       scope?: string;
       error?: string;
+      error_codes?: number[];
     }>(
       'outlook',
       `https://login.microsoftonline.com/${encodeURIComponent(this.tenant)}/oauth2/v2.0/token`,
@@ -323,7 +329,15 @@ export class LudyMailOutlookConnector {
       'Ludy-Mail/1',
     );
     if (res.status < 200 || res.status >= 300 || !res.data?.access_token) {
-      const revoked = res.data?.error === 'invalid_grant';
+      // unauthorized_client occurs when switching OAuth clients (e.g. CRM_* -> MAIL_*): prompt reconnect.
+      // Keep invalid_client and Entra AADSTS700016 (app not found in tenant / operator misconfig) at 503
+      // so a secret rotation or wrong client/tenant setting never expires healthy mailboxes.
+      const isAppNotFound =
+        res.data?.error === 'unauthorized_client' &&
+        Array.isArray(res.data?.error_codes) &&
+        res.data.error_codes.includes(700016);
+      const revoked =
+        res.data?.error === 'invalid_grant' || (res.data?.error === 'unauthorized_client' && !isAppNotFound);
       throw new DomainError('OAUTH_REFRESH_FAILED', revoked ? 401 : 503, 'Microsoft Outlook token refresh failed');
     }
     const expiresAt = res.data.expires_in
@@ -388,7 +402,12 @@ export class LudyMailOutlookConnector {
 
   private async discoverFolders(
     accessToken: string,
-  ): Promise<{ folders: WebmailFolderSummary[]; skippedFolderIds: ReadonlySet<string>; systemFoldersKnown: boolean }> {
+  ): Promise<{
+    folders: WebmailFolderSummary[];
+    skippedFolderIds: ReadonlySet<string>;
+    systemFoldersKnown: boolean;
+    foldersComplete: boolean;
+  }> {
     const MAX_GRAPH_PAGES = 20;
     const MAX_FOLDERS = 500;
     const { wellKnownById, complete } = await this.resolveWellKnownFolderIds(accessToken);
@@ -404,6 +423,7 @@ export class LudyMailOutlookConnector {
     ];
     let pagesFetched = 0;
     let customSort = 100;
+    let listingComplete = true;
 
     while (queue.length > 0 && pagesFetched < MAX_GRAPH_PAGES && folders.length < MAX_FOLDERS) {
       const next = queue.shift()!;
@@ -432,7 +452,10 @@ export class LudyMailOutlookConnector {
       }
 
       for (const item of res.data?.value ?? []) {
-        if (folders.length >= MAX_FOLDERS) break;
+        if (folders.length >= MAX_FOLDERS) {
+          listingComplete = false;
+          break;
+        }
         if (!item.id || !item.displayName || seenIds.has(item.id)) continue;
         seenIds.add(item.id);
         const fullName = next.prefix ? `${next.prefix}/${item.displayName}` : item.displayName;
@@ -448,22 +471,41 @@ export class LudyMailOutlookConnector {
           kind: cls.kind,
           sortOrder: cls.kind === 'custom' ? customSort++ : cls.sortOrder,
         });
-        if ((item.childFolderCount ?? 0) > 0 && pagesFetched + queue.length < MAX_GRAPH_PAGES) {
-          queue.push({
-            url: `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(item.id)}/childFolders?$top=100&$select=id,displayName,childFolderCount`,
-            prefix: fullName,
-            skipped: skipped || OUTLOOK_SKIPPED_SUBTREE_KINDS.has(cls.kind),
-          });
+        if ((item.childFolderCount ?? 0) > 0) {
+          if (pagesFetched + queue.length < MAX_GRAPH_PAGES) {
+            queue.push({
+              url: `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(item.id)}/childFolders?$top=100&$select=id,displayName,childFolderCount`,
+              prefix: fullName,
+              skipped: skipped || OUTLOOK_SKIPPED_SUBTREE_KINDS.has(cls.kind),
+            });
+          } else {
+            listingComplete = false;
+          }
         }
       }
 
       const nextLink = res.data?.['@odata.nextLink'];
-      if (typeof nextLink === 'string' && nextLink.length > 0 && pagesFetched + queue.length < MAX_GRAPH_PAGES) {
-        queue.unshift({ url: nextLink, prefix: next.prefix, skipped: next.skipped });
+      if (typeof nextLink === 'string' && nextLink.length > 0) {
+        if (pagesFetched + queue.length < MAX_GRAPH_PAGES) {
+          queue.unshift({ url: nextLink, prefix: next.prefix, skipped: next.skipped });
+        } else {
+          listingComplete = false;
+        }
       }
     }
+    if (queue.length > 0) listingComplete = false;
 
-    return { folders: folders.sort((a, b) => a.sortOrder - b.sortOrder), skippedFolderIds, systemFoldersKnown: complete };
+    const foldersComplete =
+      complete &&
+      listingComplete &&
+      folders.some((f) => f.kind === 'inbox');
+
+    return {
+      folders: folders.sort((a, b) => a.sortOrder - b.sortOrder),
+      skippedFolderIds,
+      systemFoldersKnown: complete,
+      foldersComplete,
+    };
   }
 
   async sendMime(args: { accessToken: string; rawRfc822: string }): Promise<void> {
@@ -619,7 +661,7 @@ export class LudyMailOutlookConnector {
   private graphRequest<T>(
     accessToken: string,
     path: string,
-    req: { method: 'POST' | 'DELETE'; headers?: Record<string, string>; body?: Buffer },
+    req: { method: 'POST' | 'PATCH' | 'DELETE'; headers?: Record<string, string>; body?: Buffer },
     timeoutMs: number,
   ): Promise<{ status: number; data: T | null }> {
     return providerOAuthJsonRequest<T>(
@@ -629,7 +671,7 @@ export class LudyMailOutlookConnector {
       {
         method: req.method,
         headers: { ...req.headers, authorization: `Bearer ${accessToken}` },
-        ...(req.method === 'POST' ? { body: req.body ?? Buffer.alloc(0) } : {}),
+        ...(req.method === 'POST' || req.method === 'PATCH' ? { body: req.body ?? Buffer.alloc(0) } : {}),
       },
       this.requestFn,
       { timeoutMs, maxBytes: MAX_LARGE_SEND_ANSWER_BYTES, ...this.egressOverrides },
@@ -708,7 +750,7 @@ export class LudyMailOutlookConnector {
         ? Math.floor(opts.maxRawBytes)
         : null;
     const perFolderMode = opts?.folderDeltaLinks !== undefined;
-    const { folders, skippedFolderIds, systemFoldersKnown } = await this.discoverFolders(accessToken);
+    const { folders, skippedFolderIds, systemFoldersKnown, foldersComplete } = await this.discoverFolders(accessToken);
     const listedIds = new Set(folders.map((f) => f.providerFolderId));
 
     interface OutlookPendingItem {
@@ -840,7 +882,7 @@ export class LudyMailOutlookConnector {
         }
       }
       for (const id of Object.keys(externalDeltaByFolder)) {
-        if (!listedIds.has(id) || skippedFolderIds.has(id)) updates[id] = null;
+        if ((foldersComplete && !listedIds.has(id)) || skippedFolderIds.has(id)) updates[id] = null;
       }
       return updates;
     };
@@ -901,6 +943,7 @@ export class LudyMailOutlookConnector {
       }
       return {
         folders,
+        ...(skippedFolderIds.size > 0 ? { skippedProviderFolderIds: [...skippedFolderIds] } : {}),
         upserts,
         deletedProviderMessageIds,
         flagUpdates,
@@ -1140,9 +1183,9 @@ export class LudyMailOutlookConnector {
       await syncOneFolder(folder);
     }
 
-    // Links of folders that are gone would fill the cursor.
+    // Only clear links of folders missing from a complete listing; an incomplete listing must not drop live state.
     for (const id of Object.keys(nextDeltaByFolder)) {
-      if (!listedIds.has(id) || skippedFolderIds.has(id)) clearFolderLink(id);
+      if ((foldersComplete && !listedIds.has(id)) || skippedFolderIds.has(id)) clearFolderLink(id);
     }
 
     // Then the user's own folders, where Outlook rules file mail, each pass starting after the last one read.
@@ -1191,6 +1234,8 @@ export class LudyMailOutlookConnector {
     const serializedCursor = serializeCursor(nextPendingItems);
     return {
       folders,
+      foldersComplete,
+      ...(skippedFolderIds.size > 0 ? { skippedProviderFolderIds: [...skippedFolderIds] } : {}),
       upserts,
       deletedProviderMessageIds,
       flagUpdates,
@@ -1228,6 +1273,189 @@ export class LudyMailOutlookConnector {
       kind: 'found',
       providerMessageId: hit.id,
       providerThreadId: hit.conversationId ?? null,
+    };
+  }
+
+  /**
+   * Pushes read/unread, star/flag, and folder move changes to Microsoft Graph (#13642).
+   * Applies PATCH (isRead/flag) before POST /move so the message ID is always valid during the
+   * metadata update, and returns any new message ID assigned by Graph after moving.
+   */
+  async applyThreadChanges(
+    accessToken: string,
+    request: WebmailWritebackRequest,
+  ): Promise<WebmailWritebackResult> {
+    const moveTo = request.moveTo ?? null;
+    const wellKnownDest: Readonly<Record<string, string>> = {
+      INBOX: 'inbox',
+      ARCHIVE: 'archive',
+      SPAM: 'junkemail',
+      TRASH: 'deleteditems',
+    };
+    const destinationId = moveTo
+      ? (wellKnownDest[moveTo.providerFolderId] ?? moveTo.providerFolderId)
+      : null;
+    const movedMessages: WebmailWritebackMovedMessage[] = [];
+    const notFoundIds = new Set<string>();
+    let hasDeferredMessages = false;
+    const eligibleMessages: WebmailWritebackRequest['messages'][number][] = [];
+    for (const msg of request.messages) {
+      if (!msg.providerMessageId) {
+        hasDeferredMessages = true;
+        continue;
+      }
+      // Skip unreconciled outbound RFC 5322 Message-ID placeholders until Sent sync stores the Graph ID.
+      if (/^<[^>\s]+>$/.test(msg.providerMessageId.trim())) {
+        hasDeferredMessages = true;
+        continue;
+      }
+      eligibleMessages.push(msg);
+    }
+
+    const wrapOutlookError = (error: unknown, inMovePass: boolean, flagsApplied: boolean): never => {
+      if (error instanceof DomainError && Array.isArray(error.details?.movedMessages)) {
+        throw error;
+      }
+      if (movedMessages.length > 0 || inMovePass) {
+        if (error instanceof DomainError) {
+          throw new DomainError(error.code, error.status, error.message, {
+            ...error.details,
+            ...(inMovePass ? { failedMoveOnly: true, flagsApplied } : {}),
+            movedMessages,
+          });
+        }
+        throw new DomainError(
+          'MAILBOX_WRITEBACK_FAILED',
+          503,
+          error instanceof Error ? error.message : 'Microsoft Graph writeback failed',
+          {
+            permanent: false,
+            ...(inMovePass ? { failedMoveOnly: true, flagsApplied } : {}),
+            movedMessages,
+          },
+        );
+      }
+      throw error;
+    };
+
+    // Pass 1: apply ALL PATCH (isRead/flag) updates before any POST /move so a move failure on one
+    // message never discards unapplied read/flag updates on later messages (#13642).
+    if (request.isRead != null || request.isFlagged != null) {
+      try {
+        for (const msg of eligibleMessages) {
+          const currentId = msg.providerMessageId!;
+          const shouldApplyRead = request.isRead != null && msg.eligibleForRead !== false;
+          if (!shouldApplyRead && request.isFlagged == null) continue;
+          const patchBody: Record<string, unknown> = {};
+          if (shouldApplyRead) patchBody.isRead = request.isRead;
+          if (request.isFlagged != null) {
+            patchBody.flag = { flagStatus: request.isFlagged ? 'flagged' : 'notFlagged' };
+          }
+          const patchRes = await this.graphRequest<{ id?: string }>(
+            accessToken,
+            `/me/messages/${encodeURIComponent(currentId)}`,
+            {
+              method: 'PATCH',
+              headers: { 'content-type': 'application/json' },
+              body: Buffer.from(JSON.stringify(patchBody), 'utf8'),
+            },
+            20_000,
+          );
+          if (patchRes.status === 401) {
+            throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired', {
+              movedMessages,
+            });
+          }
+          if (patchRes.status === 404) {
+            notFoundIds.add(msg.messageId);
+            continue;
+          }
+          if (patchRes.status < 200 || patchRes.status >= 300) {
+            const permanent =
+              patchRes.status >= 400 &&
+              patchRes.status < 500 &&
+              patchRes.status !== 408 &&
+              patchRes.status !== 429;
+            throw new DomainError(
+              'MAILBOX_WRITEBACK_FAILED',
+              503,
+              `Microsoft Graph message patch failed (HTTP ${patchRes.status})`,
+              { permanent, httpStatus: patchRes.status, movedMessages },
+            );
+          }
+        }
+      } catch (error) {
+        wrapOutlookError(error, false, false);
+      }
+    }
+
+    // Pass 2: execute ALL POST /move calls after metadata patches succeeded.
+    if (moveTo && destinationId) {
+      const flagsApplied = !hasDeferredMessages && (request.isRead != null || request.isFlagged != null);
+      try {
+        for (const msg of eligibleMessages) {
+          if (notFoundIds.has(msg.messageId)) continue;
+          if (msg.eligibleForMove === false) continue;
+          if (
+            msg.folderKind === 'sent' &&
+            moveTo.folderKind !== 'trash' &&
+            moveTo.folderKind !== 'spam'
+          ) {
+            continue;
+          }
+          let currentId = msg.providerMessageId!;
+          if (msg.providerFolderId === moveTo.providerFolderId || msg.providerFolderId === destinationId) {
+            movedMessages.push({ messageId: msg.messageId, providerMessageId: currentId });
+            continue;
+          }
+          const moveRes = await this.graphRequest<{ id?: string }>(
+            accessToken,
+            `/me/messages/${encodeURIComponent(currentId)}/move`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: Buffer.from(JSON.stringify({ destinationId }), 'utf8'),
+            },
+            20_000,
+          );
+          if (moveRes.status === 401) {
+            throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired', {
+              movedMessages,
+            });
+          }
+          if (moveRes.status === 404) {
+            continue;
+          }
+          if (moveRes.status < 200 || moveRes.status >= 300) {
+            const permanent =
+              moveRes.status >= 400 &&
+              moveRes.status < 500 &&
+              moveRes.status !== 408 &&
+              moveRes.status !== 429;
+            throw new DomainError(
+              'MAILBOX_WRITEBACK_FAILED',
+              503,
+              `Microsoft Graph message move failed (HTTP ${moveRes.status})`,
+              {
+                permanent,
+                httpStatus: moveRes.status,
+                failedMoveOnly: true,
+                flagsApplied,
+                movedMessages,
+              },
+            );
+          }
+          if (moveRes.data?.id) currentId = moveRes.data.id;
+          movedMessages.push({ messageId: msg.messageId, providerMessageId: currentId });
+        }
+      } catch (error) {
+        wrapOutlookError(error, true, flagsApplied);
+      }
+    }
+
+    return {
+      movedMessages,
+      ...(hasDeferredMessages ? { hasDeferredMessages: true } : {}),
     };
   }
 }

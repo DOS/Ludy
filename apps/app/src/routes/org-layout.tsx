@@ -27,9 +27,8 @@ import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
 import { VyFloatingDock } from '../components/vy-floating-dock.tsx';
 import { normalizeOrgCurrency, OrgCurrencyProvider, useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
-import { useAnimatedPresence } from '../lib/animated-presence.ts';
 
-import { clientForOrg, orpc } from '../lib/api.ts';
+import { client, clientForOrg, orpc } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import {
@@ -89,10 +88,12 @@ import { documentNumber } from '../lib/search.ts';
 import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
-import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS, hasSecondaryNav, isSidebarToggleShortcut, isSocialInboxPath, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { SidebarResizeHandle } from '../components/sidebar-resize-handle.tsx';
+import { useResizableSidebar } from '../lib/resizable-sidebar.ts';
+import { DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH, hasSecondaryNav, isSocialInboxPath } from '../lib/sidebar-rail.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
-import { resolveShellWidthMode } from '../lib/project-nav-prefs.ts';
+import { isSelfScrollingFullBleedPath, resolveShellWidthMode } from '../lib/project-nav-prefs.ts';
 import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from '../lib/stream-hook.ts';
@@ -108,11 +109,23 @@ import {
 } from '../lib/vy-floating-dock.ts';
 import { OPEN_VY_DRAWER_EVENT, type OpenVyDrawerDetail } from '../lib/home-vy.ts';
 import {
+  hasDesktopInsetTitleBar,
   isLudyDesktop,
   isSafeWorkspaceRoute,
   onDesktopNavigateRoute,
   setDesktopBadgeCount,
 } from '../lib/desktop-bridge.ts';
+import {
+  createAppBadgeCoordinator,
+  createBackgroundBrowserNotifier,
+  createTabTitleBadgeController,
+  createTabVisibilityTracker,
+  isBrowserNotificationsEnabled,
+  type AppBadgeCoordinator,
+  type BackgroundBrowserNotifier,
+  type TabTitleBadgeController,
+} from '../lib/browser-notifications.ts';
+import { currentEndpoint } from '../lib/push.ts';
 import { useNotifications } from './social-notifications.tsx';
 import { useWorkNotifications } from './notifications.tsx';
 
@@ -298,6 +311,168 @@ export function OrgLayout() {
   const tmw = useTranslations('myWork');
   const f = useFormat();
   const { locale, setLocale } = useLocaleSetting();
+  const workUnreadCount = orgMatchesSlug ? (desktopBadgeCount ?? 0) : 0;
+  const socialUnreadCount = orgMatchesSlug && socialOn ? (notifications.data?.unread ?? 0) : 0;
+  const combinedUnread = workUnreadCount + socialUnreadCount;
+  const activeUserId = me.data?.userId ?? '';
+  const unreadScopeKey = slug && activeUserId ? `${slug}|${activeUserId}|${socialOn ? 'social' : 'core'}` : '';
+  const workHasLiveData = work.isSuccess && !work.isStale && !work.isFetching;
+  const socialHasLiveData =
+    !socialOn || (notifications.isSuccess && !notifications.isStale && !notifications.isFetching);
+  const initialLiveSettled =
+    orgMatchesSlug && Boolean(activeUserId) && workHasLiveData && socialHasLiveData;
+  const tabTitleBadgeRef = useRef<TabTitleBadgeController | null>(null);
+  const browserNotifierRef = useRef<BackgroundBrowserNotifier | null>(null);
+  const liveBaselineScopeRef = useRef<string | null>(null);
+  const pushSubscribedRef = useRef<{ slug: string; subscribed: boolean }>({ slug: '', subscribed: false });
+  const workRefetchRef = useRef(work.refetch);
+  const notificationsRefetchRef = useRef(notifications.refetch);
+  workRefetchRef.current = work.refetch;
+  notificationsRefetchRef.current = notifications.refetch;
+  const settledForUpdate =
+    liveBaselineScopeRef.current === unreadScopeKey && unreadScopeKey !== ''
+      ? orgMatchesSlug &&
+        Boolean(activeUserId) &&
+        work.isSuccess &&
+        !work.isFetching &&
+        (!socialOn || (notifications.isSuccess && !notifications.isFetching))
+      : initialLiveSettled;
+  useEffect(() => {
+    let active = true;
+    let queryId = 0;
+    pushSubscribedRef.current = { slug, subscribed: false };
+    const refreshPushState = () => {
+      const currentQueryId = ++queryId;
+      if (!orgMatchesSlug || !activeUserId) {
+        if (active) pushSubscribedRef.current = { slug, subscribed: false };
+        return;
+      }
+      void currentEndpoint()
+        .then(async (endpoint) => {
+          if (!active || currentQueryId !== queryId) return;
+          if (!endpoint) {
+            pushSubscribedRef.current = { slug, subscribed: false };
+            return;
+          }
+          const status = await client.notifications.push.status({ endpoint });
+          if (active && currentQueryId === queryId) {
+            pushSubscribedRef.current = { slug, subscribed: Boolean(status?.subscribed) };
+          }
+        })
+        .catch(() => {
+          if (active && currentQueryId === queryId) {
+            pushSubscribedRef.current = { slug, subscribed: false };
+          }
+        });
+    };
+    refreshPushState();
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        refreshPushState();
+      }
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      active = false;
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [slug, activeUserId, orgMatchesSlug]);
+  useEffect(() => {
+    if (live) return;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return;
+      void workRefetchRef.current();
+      if (socialOn) void notificationsRefetchRef.current();
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [live, socialOn]);
+  useEffect(() => {
+    const controller = createTabTitleBadgeController();
+    tabTitleBadgeRef.current = controller;
+    return () => {
+      controller.dispose();
+      tabTitleBadgeRef.current = null;
+    };
+  }, [slug]);
+  useEffect(() => {
+    tabTitleBadgeRef.current?.update(combinedUnread);
+  }, [combinedUnread, slug]);
+  const appBadgeRef = useRef<AppBadgeCoordinator | null>(null);
+  useEffect(() => {
+    const coordinator = createAppBadgeCoordinator({ isDesktop: isLudyDesktop });
+    appBadgeRef.current = coordinator;
+    return () => {
+      coordinator.dispose();
+      appBadgeRef.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    appBadgeRef.current?.update(combinedUnread, activeUserId);
+  }, [combinedUnread, slug, activeUserId]);
+  const tabVisibilityRef = useRef<ReturnType<typeof createTabVisibilityTracker> | null>(null);
+  useEffect(() => {
+    const tracker = createTabVisibilityTracker();
+    tabVisibilityRef.current = tracker;
+    return () => {
+      tracker.dispose();
+      tabVisibilityRef.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    const notifier = createBackgroundBrowserNotifier({
+      isDesktop: isLudyDesktop,
+      isEnabled: isBrowserNotificationsEnabled,
+      isPushSubscribed: () =>
+        pushSubscribedRef.current.slug === slug && pushSubscribedRef.current.subscribed,
+      hasOtherVisibleTab: () => tabVisibilityRef.current?.hasOtherVisibleTab() ?? false,
+      onNavigate: (route) => {
+        if (!isSafeWorkspaceRoute(route)) return;
+        try {
+          void navigate({ href: route });
+        } catch {
+          // Ignore invalid SPA navigation targets from browser notifications.
+        }
+      },
+    });
+    browserNotifierRef.current = notifier;
+    return () => {
+      liveBaselineScopeRef.current = null;
+      notifier.dispose();
+      browserNotifierRef.current = null;
+    };
+  }, [navigate, slug]);
+  useEffect(() => {
+    if (!unreadScopeKey) {
+      liveBaselineScopeRef.current = null;
+      browserNotifierRef.current?.reset();
+      return;
+    }
+    if (liveBaselineScopeRef.current !== unreadScopeKey && initialLiveSettled) {
+      liveBaselineScopeRef.current = unreadScopeKey;
+    }
+    browserNotifierRef.current?.update({
+      scopeKey: unreadScopeKey,
+      orgSlug: slug,
+      count: combinedUnread,
+      workCount: workUnreadCount,
+      socialCount: socialUnreadCount,
+      locale,
+      settled: settledForUpdate,
+    });
+  }, [
+    unreadScopeKey,
+    slug,
+    combinedUnread,
+    workUnreadCount,
+    socialUnreadCount,
+    locale,
+    settledForUpdate,
+    initialLiveSettled,
+  ]);
   const [theme, setTheme] = useThemeSetting();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
@@ -306,16 +481,18 @@ export function OrgLayout() {
   const [vyPrompt, setVyPrompt] = useState<string | null>(null);
   const [vyBgStatus, setVyBgStatus] = useState<VyBackgroundRunStatus>({ running: false, label: null });
   const vyDockSuppressed = useIsVyDockSuppressed();
-  const [userCollapsed, setUserCollapsed] = useSidebarCollapsed();
   const desktopSidebarRef = useRef<HTMLElement>(null);
-  const secondarySidebarRef = useRef<HTMLDivElement>(null);
-  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const secondaryResize = useResizableSidebar({
+    id: 'shell-secondary',
+    minWidth: 180,
+    defaultWidth: DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH,
+    maxWidth: 360,
+    reservedViewportWidth: 76 + 360,
+  });
   const isVyWorkspace = isVyWorkspacePath(pathname);
   const isVyWorkspaceRef = useRef(isVyWorkspace);
   isVyWorkspaceRef.current = isVyWorkspace;
   const hasSecondary = hasSecondaryNav(screenApp, apps, pathname);
-  const sidebarCollapsed = !hasSecondary || userCollapsed;
-  const sidebarPresence = useAnimatedPresence(!sidebarCollapsed, desktopSidebarRef);
   useEffect(() => {
     setVyDrawerOpen(false);
     setVyPrompt(null);
@@ -471,6 +648,7 @@ export function OrgLayout() {
   }, [signOn, roleHere, sidebarSignEnvelopesQuery.data?.items, sidebarSignFoldersQuery.data?.items, signSidebarNowMs]);
   const shellWidthMode = resolveShellWidthMode(contentPathname);
   const fullBleed = shellWidthMode === 'full-bleed';
+  const selfScrollingFullBleed = isSelfScrollingFullBleedPath(contentPathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;
   const aiMeter = useQuery({
@@ -491,8 +669,8 @@ export function OrgLayout() {
     shortcutsOpen ||
     menuOpen ||
     vyDockSuppressed ||
-    isVyDockHiddenPath(pathname);
-  const vyDockCompact = isVyDockCompactPath(pathname);
+    isVyDockHiddenPath(contentPathname);
+  const vyDockCompact = isVyDockCompactPath(contentPathname);
   const vyDockAiAvailable =
     orgDetail.isSuccess &&
     canUseVy &&
@@ -502,6 +680,9 @@ export function OrgLayout() {
   const showVyDock = !vyDockHiddenByChrome && (vyBgStatus.running || vyDockAiAvailable);
   // Keep the compact bottom gutter stable while transient overlays (Cmd+K, QuickCapture, VyDrawer, bulk bar) open/close.
   const vyDockCompactGutter = vyDockCompact && (vyBgStatus.running || vyDockAiAvailable);
+  // Overlay the centered floating Vy dock on self-scrolling full-bleed routes so it never pushes
+  // <main> taller than [data-app-shell-scroller] and triggers a second vertical scrollbar (#14471).
+  const vyDockFloatingOverlay = selfScrollingFullBleed && showVyDock && !vyDockCompact;
   const vyDockSuggestions = useMemo(
     () =>
       getVyDockSuggestions({
@@ -914,38 +1095,13 @@ export function OrgLayout() {
         setQuickCaptureOpen(true);
         return;
       }
-      if (
-        isSidebarToggleShortcut(event, {
-          hasSecondary,
-          modalOpen:
-            paletteOpen ||
-            quickCaptureOpen ||
-            shortcutsOpen ||
-            menuOpen ||
-            vyMobileOpen ||
-            hasOpenModalDialog(doc),
-          isDesktop: typeof window === 'undefined' || !window.matchMedia ? true : window.matchMedia('(min-width: 768px)').matches,
-          activeElement,
-        })
-      ) {
-        clearPendingShortcut();
-        event.preventDefault();
-        // secondarySidebarRef.current is only mounted when the desktop sidebar is expanded.
-        const collapsingFromSecondary =
-          Boolean(activeElement) &&
-          Boolean(secondarySidebarRef.current?.contains(activeElement));
-        setUserCollapsed((prev) => !prev);
-        if (collapsingFromSecondary) {
-          requestAnimationFrame(() => sidebarToggleRef.current?.focus({ preventScroll: true }));
-        }
-      }
     };
     window.addEventListener('keydown', onKey);
     return () => {
       clearPendingShortcut();
       window.removeEventListener('keydown', onKey);
     };
-  }, [hasSecondary, notesOn, me.isSuccess, org, roleHere, paletteOpen, quickCaptureOpen, shortcutsOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
+  }, [notesOn, me.isSuccess, org, roleHere, paletteOpen, quickCaptureOpen, shortcutsOpen, menuOpen, vyDrawerOpen]);
 
   // Capture-phase `?` handler active only while GlobalShortcutsDialog is open so pressing `?` closes it
   // cleanly even on routes like Mail whose own document-level `?` handler would otherwise call preventDefault().
@@ -1423,11 +1579,9 @@ export function OrgLayout() {
   const shellNav = ({
     mode,
     onNavigate,
-    sidebarContentCollapsed = sidebarCollapsed,
   }: {
     mode: 'sidebar' | 'drawer';
     onNavigate?: () => void;
-    sidebarContentCollapsed?: boolean;
   }) => (
     <ShellNav
       slug={slug}
@@ -1451,7 +1605,7 @@ export function OrgLayout() {
       isGlobalPack={isGlobalOrg}
       pinnedPaths={pinnedPathSet}
       onTogglePin={pinScope ? handleTogglePin : undefined}
-      {...(mode === 'sidebar' ? { secondaryCollapsed: sidebarContentCollapsed, secondaryRef: secondarySidebarRef } : {})}
+      {...(mode === 'sidebar' ? { secondaryCollapsed: false } : {})}
       onOpenPalette={() => {
         onNavigate?.();
         setPaletteOpen(true);
@@ -1481,7 +1635,12 @@ export function OrgLayout() {
           e.preventDefault();
           main.current?.focus();
         }}
-        className="sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:left-2 focus-visible:z-50 focus-visible:rounded-lg focus-visible:border focus-visible:border-ring focus-visible:bg-background focus-visible:px-4 focus-visible:py-3 focus-visible:text-sm focus-visible:font-medium focus-visible:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        className={cn(
+          'sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:z-50 focus-visible:rounded-lg focus-visible:border focus-visible:border-ring focus-visible:bg-background focus-visible:px-4 focus-visible:py-3 focus-visible:text-sm focus-visible:font-medium focus-visible:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+          hasDesktopInsetTitleBar()
+            ? 'focus-visible:left-[76px] [-webkit-app-region:no-drag]'
+            : 'focus-visible:left-2',
+        )}
       >
         {t('skipToContent')}
       </a>
@@ -1494,10 +1653,6 @@ export function OrgLayout() {
         <GlobalTopBar
           slug={slug}
           pathname={pathname}
-          hasSecondary={hasSecondary}
-          secondaryCollapsed={sidebarCollapsed}
-          onToggleSecondary={() => setUserCollapsed((prev) => !prev)}
-          toggleRef={sidebarToggleRef}
           onOpenPalette={() => setPaletteOpen(true)}
           paletteKeys={paletteKeys}
           quickCreateItems={quickCreateItems}
@@ -1514,6 +1669,7 @@ export function OrgLayout() {
           unreadNotices={workUnread}
           aiMeter={aiMeter.data}
           identityPending={me.isPending && !me.data}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
         />
         <PhoneHeader
           slug={slug}
@@ -1566,24 +1722,27 @@ export function OrgLayout() {
             <aside
               ref={desktopSidebarRef}
               data-testid="desktop-sidebar"
-              data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-              inert={sidebarCollapsed ? true : undefined}
-              className={cn(
-                'app-shell-sidebar hidden h-[calc(100dvh-var(--shell-topbar-h))] shrink-0 flex-col overflow-hidden bg-background motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
-                sidebarCollapsed
-                  ? 'pointer-events-none w-0 border-r-0 opacity-0'
-                  : `${DESKTOP_SUB_SIDEBAR_WIDTH_CLASS} border-r border-border/60 opacity-100`,
-              )}
+              data-collapsed="false"
+              style={secondaryResize.cssVarStyle}
+              className="app-shell-sidebar relative hidden h-[calc(100dvh-var(--shell-topbar-h))] shrink-0 flex-col border-r border-border/60 bg-background md:flex md:w-[var(--ludy-sidebar-w)] print:hidden"
             >
-              <div className={cn('flex min-h-0 flex-1 flex-col', DESKTOP_SUB_SIDEBAR_WIDTH_CLASS)}>
-                {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
+              <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
+                {shellNav({ mode: 'sidebar' })}
               </div>
+              <SidebarResizeHandle
+                controller={secondaryResize}
+                label={t('sidebarResize.secondary')}
+                breakpoint="md"
+              />
             </aside>
           )}
           <div
             ref={mainScrollRef}
             data-app-shell-scroller=""
-            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-clip md:overflow-y-auto print:overflow-visible"
+            className={cn(
+              'relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-clip print:overflow-visible',
+              selfScrollingFullBleed ? 'md:overflow-hidden' : 'md:overflow-y-auto',
+            )}
           >
             {/* Focusable from code only: where the focus goes when the toast that held it leaves (#2026). */}
             <main
@@ -1591,17 +1750,20 @@ export function OrgLayout() {
               id="main-content"
               tabIndex={-1}
               data-full-bleed={fullBleed ? 'true' : undefined}
+              data-self-scrolling={selfScrollingFullBleed ? 'true' : undefined}
               data-width-mode={shellWidthMode}
               data-vy-dock-compact={vyDockCompactGutter ? 'true' : undefined}
+              data-vy-dock-floating={vyDockFloatingOverlay ? 'true' : undefined}
               className={cn(
                 'group/main relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
+                selfScrollingFullBleed && 'md:flex md:min-h-0 md:flex-col',
                 shellWidthMode === 'full-bleed'
                   ? 'max-w-none px-0 py-0'
                   : shellWidthMode === 'readable'
                     ? 'max-w-5xl px-4 py-4 md:px-6 md:py-4'
                     : 'max-w-none px-4 py-4 md:px-6 md:py-4',
                 showVyDock && !fullBleed && 'md:pb-20',
-                vyDockCompactGutter && 'md:pb-16 xl:pb-0',
+                vyDockCompactGutter && !selfScrollingFullBleed && 'md:pb-16 xl:pb-0',
               )}
             >
               {isRoutePending && (
@@ -1640,6 +1802,7 @@ export function OrgLayout() {
               key={org?.orgId ?? slug}
               hidden={!showVyDock}
               compact={vyDockCompact}
+              overlay={selfScrollingFullBleed}
               gmName={gmName}
               suggestions={vyDockSuggestions}
               running={vyBgStatus.running}
@@ -1714,7 +1877,7 @@ export function OrgLayout() {
         onOpenChange={setShortcutsOpen}
         isMac={isMac}
         notesEnabled={canQuickCapture}
-        hasSecondary={hasSecondary}
+        hasSecondary={messengerOn}
         vyEnabled={!isVyWorkspace}
         gmName={gmName}
       />

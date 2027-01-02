@@ -7,14 +7,16 @@ name: ${DRILL_PROJECT:-ludy-wal-drill}
 services:
   db:
     image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+    # Run tini as PID 1 so orphaned or timed-out pg_isready healthchecks are reaped without crashing postmaster (#14458).
+    init: true
     environment:
       POSTGRES_PASSWORD: drill-postgres-password
     volumes:
       - db-data:/var/lib/postgresql/data
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U postgres']
+      test: ['CMD-SHELL', 'pg_isready -U postgres -t 2']
       interval: 2s
-      timeout: 3s
+      timeout: 10s
       retries: 30
 
   # The certificate MinIO serves, made once into the certs volume.

@@ -196,5 +196,17 @@ describe('crm-loyalty wording guards and deterministic parity (#12391)', () => {
     const enLtvOnly = buildFallbackLoyaltyCampaign({ ...SAMPLE_CAMPAIGN_EN, tierLabels: [], repeatBuyer: null });
     expect(enLtvOnly.body).toContain('Selected customers');
     expect(enLtvOnly.body).not.toContain('VIP members');
+
+    // matchMode: 'any' with multiple predicates uses OR copy instead of AND copy (#12499).
+    const viOr = buildFallbackLoyaltyCampaign({ ...SAMPLE_CAMPAIGN_VI, matchMode: 'any' });
+    expect(viOr.body).toContain('một trong các điều kiện');
+    expect(viOr.body).toContain('hạng Vàng, VIP hoặc chi tiêu từ');
+    expect(viOr.body).toContain('hoặc khách hàng mua lại');
+    expect(viOr.body).not.toContain('Mức chi tiêu từ:');
+    const enOr = buildFallbackLoyaltyCampaign({ ...SAMPLE_CAMPAIGN_EN, matchMode: 'any' });
+    expect(enOr.body).toContain('matching any of');
+    expect(enOr.body).toContain('Gold, VIP tier or minimum spend');
+    expect(enOr.body).toContain('or repeat buyers');
+    expect(enOr.body).not.toContain('Minimum spend threshold:');
   });
 });

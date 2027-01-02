@@ -3,7 +3,7 @@
 // (an email, a run that read one) is marked, so nobody acts on it unchecked.
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   PROJECT_TASK_MAP_LIMIT,
@@ -60,11 +60,22 @@ import {
   taskStatusVariant,
 } from '../lib/projects.ts';
 import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
 import { withSearch } from '../lib/search.ts';
 import { EMPTY_TASK_FILTER, astToTaskFilter, taskFilterToAst, type TaskFilterState } from '../lib/task-filter.ts';
 import { taskTitleText } from '../lib/task-title.ts';
+import {
+  createHoverPrefetchScheduler,
+  defaultTaskGetInput,
+  normalizeTaskId,
+  prefetchTask,
+  scheduleIdleTaskWarm,
+  selectIdleWarmTaskIds,
+  type HoverPrefetchScheduler,
+} from '../lib/tasks-prefetch.ts';
 import { toast } from '../lib/toast.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 
 type Chart = Awaited<ReturnType<typeof orpc.chart.get.call>>;
 type TaskRow = Awaited<ReturnType<typeof orpc.tasks.list.call>>[number];
@@ -401,6 +412,169 @@ export function TasksPage() {
     () => (projectsActive ? filterTasksByProject(tasks.data ?? [], projectByTask, projectFilter) : (tasks.data ?? [])),
     [projectsActive, tasks.data, projectByTask, projectFilter],
   );
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(activeQueryClient);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
+  const orgMatchesSlugRef = useRef(orgMatchesSlug);
+  orgMatchesSlugRef.current = orgMatchesSlug;
+  const visibleTaskIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of visibleTasks) {
+      const normalized = normalizeTaskId(item.id);
+      if (normalized) ids.add(normalized);
+    }
+    return ids;
+  }, [visibleTasks]);
+  const visibleTaskIdsRef = useRef<ReadonlySet<string>>(visibleTaskIds);
+  visibleTaskIdsRef.current = visibleTaskIds;
+  const pendingPrefetchRef = useRef<{ id: string; org: string; epoch: number } | null>(null);
+  const prefetchSchedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+
+  const triggerTaskPrefetch = useCallback(
+    (
+      taskId: string,
+      expectedOrg: string,
+      expectedEpoch: number,
+      opts?: { ignoreInvalidatedWithinStaleTime?: boolean | undefined },
+    ) => {
+      const normalizedId = normalizeTaskId(taskId);
+      if (!normalizedId) return Promise.resolve();
+      if (!expectedOrg || activeSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (!orgMatchesSlugRef.current) return Promise.resolve();
+      if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return Promise.resolve();
+      return prefetchTask(
+        {
+          queryClient: activeQueryClient,
+          orgSlug: expectedOrg,
+          getCurrentOrg: () => {
+            if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return null;
+            return captureCurrentOrg();
+          },
+          getQueryOptions: (id) =>
+            orpc.tasks.get.queryOptions({ input: defaultTaskGetInput(id) }),
+          getEpoch: () => getCacheEpoch(activeQueryClient),
+          ignoreInvalidatedWithinStaleTime: opts?.ignoreInvalidatedWithinStaleTime,
+        },
+        normalizedId,
+      );
+    },
+    [activeQueryClient],
+  );
+
+  const warmFilterKey = JSON.stringify({
+    slug,
+    filter,
+    projectFilter,
+    applied,
+    sort,
+  });
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((taskId) => {
+      const pending = pendingPrefetchRef.current;
+      pendingPrefetchRef.current = null;
+      if (!pending || pending.id !== taskId) return;
+      if (!visibleTaskIdsRef.current.has(taskId)) return;
+      void triggerTaskPrefetch(taskId, pending.org, pending.epoch);
+    });
+    prefetchSchedulerRef.current = scheduler;
+    return () => {
+      pendingPrefetchRef.current = null;
+      scheduler.dispose();
+      if (prefetchSchedulerRef.current === scheduler) {
+        prefetchSchedulerRef.current = null;
+      }
+    };
+  }, [triggerTaskPrefetch]);
+
+  useEffect(() => {
+    return () => {
+      pendingPrefetchRef.current = null;
+      prefetchSchedulerRef.current?.cancel();
+    };
+  }, [slug, cacheEpoch, warmFilterKey]);
+
+  const scheduleTaskPrefetch = useCallback(
+    (taskId: string) => {
+      if (!orgMatchesSlugRef.current) return;
+      const normalizedId = normalizeTaskId(taskId);
+      if (!normalizedId || !visibleTaskIdsRef.current.has(normalizedId)) return;
+      const originOrg = activeSlugRef.current;
+      if (!originOrg || captureCurrentOrg() !== originOrg) return;
+      pendingPrefetchRef.current = {
+        id: normalizedId,
+        org: originOrg,
+        epoch: getCacheEpoch(activeQueryClient),
+      };
+      prefetchSchedulerRef.current?.schedule(normalizedId);
+    },
+    [activeQueryClient],
+  );
+
+  const cancelTaskPrefetch = useCallback((taskId?: string) => {
+    const normalizedId = taskId !== undefined ? normalizeTaskId(taskId) : undefined;
+    if (taskId !== undefined && !normalizedId) return;
+    if (normalizedId === undefined || pendingPrefetchRef.current?.id === normalizedId) {
+      pendingPrefetchRef.current = null;
+    }
+    prefetchSchedulerRef.current?.cancel(normalizedId ?? undefined);
+  }, []);
+
+  const listReadyForWarm =
+    orgMatchesSlug &&
+    !waitingProjectFilter &&
+    !projectFilterError &&
+    !tasks.isPending &&
+    !tasks.isFetching &&
+    !tasks.isPlaceholderData &&
+    !tasks.error &&
+    Array.isArray(tasks.data);
+  const idleWarmIds = useMemo(
+    () => selectIdleWarmTaskIds(visibleTasks),
+    [visibleTasks],
+  );
+  const idleWarmKey = idleWarmIds.join(',');
+  const idleWarmIdsRef = useRef(idleWarmIds);
+  idleWarmIdsRef.current = idleWarmIds;
+
+  // Idle-warm `tasks.get` for up to 2 visible tasks using the exact query options
+  // read by `TaskDetailPage` / `TaskDetailWorkspace`, skipping hidden tabs, Save-Data, and empty lists.
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (!originSlug || captureCurrentOrg() !== originSlug) return;
+
+    const handle = scheduleIdleTaskWarm({
+      ids: targets,
+      isCancelled: () => {
+        if (activeSlugRef.current !== originSlug) return true;
+        if (!orgMatchesSlugRef.current) return true;
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return true;
+        return captureCurrentOrg() !== originSlug;
+      },
+      onWarm: (targetId) =>
+        triggerTaskPrefetch(targetId, originSlug, originEpoch, {
+          ignoreInvalidatedWithinStaleTime: true,
+        }),
+    });
+    return () => handle.cancel();
+  }, [
+    activeQueryClient,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    cacheEpoch,
+    warmFilterKey,
+    idleWarmKey,
+    triggerTaskPrefetch,
+  ]);
 
   // Load bounded project board metadata only when Projects is active so we can show and inline-edit real task priority.
   const priorityBoardIds = useMemo(
@@ -859,9 +1033,44 @@ export function TasksPage() {
                   data-selected={selected === task.id ? 'true' : undefined}
                   className={cn(selected === task.id ? 'bg-muted/60' : overdue && 'bg-destructive/5')}
                   data-vt-task-id={task.id}
+                  onPointerEnter={(e) => {
+                    if (e.pointerType === 'touch') return;
+                    scheduleTaskPrefetch(task.id);
+                  }}
+                  onPointerLeave={() => cancelTaskPrefetch(task.id)}
+                  onFocus={(e) => {
+                    if (
+                      typeof Node !== 'undefined' &&
+                      e.relatedTarget instanceof Node &&
+                      typeof e.currentTarget.contains === 'function' &&
+                      e.currentTarget.contains(e.relatedTarget)
+                    ) {
+                      return;
+                    }
+                    const targetEl =
+                      typeof Element !== 'undefined' && e.target instanceof Element ? e.target : null;
+                    if (targetEl?.closest?.('[data-slot="popover-content"]')) return;
+                    scheduleTaskPrefetch(task.id);
+                  }}
+                  onBlur={(e) => {
+                    if (
+                      typeof Node !== 'undefined' &&
+                      e.relatedTarget instanceof Node &&
+                      typeof e.currentTarget.contains === 'function' &&
+                      e.currentTarget.contains(e.relatedTarget)
+                    ) {
+                      return;
+                    }
+                    cancelTaskPrefetch(task.id);
+                  }}
                 >
                   <TableCell>
-                    <Link to="/$slug/tasks/$id" params={{ slug, id: task.id }} className="font-medium text-link hover:underline">
+                    <Link
+                      to="/$slug/tasks/$id"
+                      params={{ slug, id: task.id }}
+                      onClickCapture={() => cancelTaskPrefetch(task.id)}
+                      className="font-medium text-link hover:underline"
+                    >
                       {title}
                     </Link>
                     {(task.checklist?.length ?? 0) > 0 && (
@@ -1055,7 +1264,16 @@ export function TasksPage() {
                   <TableCell data-label={t('colCreated')} className="text-xs text-muted-foreground tabular-nums">{f.dateTime(task.createdAt)}</TableCell>
                   {perms.tasks && (
                     <TableCell>
-                      <Button type="button" variant="ghost" size="sm" aria-label={t('editRow', { title })} onClick={() => setPanel({ kind: 'edit', id: task.id })}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-label={t('editRow', { title })}
+                        onClick={() => {
+                          cancelTaskPrefetch(task.id);
+                          setPanel({ kind: 'edit', id: task.id });
+                        }}
+                      >
                         {t('edit')}
                       </Button>
                     </TableCell>

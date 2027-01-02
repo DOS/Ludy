@@ -231,7 +231,7 @@ export interface HrCertificateOrgContext {
   asOfDate: string;
 }
 
-async function loadCertificateOrgContext(
+export async function loadCertificateOrgContext(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   now: Date,
 ): Promise<HrCertificateOrgContext> {

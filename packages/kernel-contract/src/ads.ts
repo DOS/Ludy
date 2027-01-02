@@ -172,9 +172,23 @@ export type AdsSyncFailure = z.infer<typeof zAdsSyncFailure>;
 export const ADS_CAP_SCOPES = ['org', 'account'] as const;
 export const ADS_CAP_PERIODS = ['daily', 'monthly'] as const;
 const zCapAmount = z.string().regex(/^(?!0+(\.0+)?$)\d{1,15}(\.\d{1,2})?$/, 'a decimal above zero');
-// A currency code of ISO 4217, from the platform's own list (a typo such as VDN is refused before it is a cap).
-const ISO_CURRENCIES: ReadonlySet<string> = new Set(Intl.supportedValuesOf('currency'));
-const zCapCurrency = zCurrency.refine((code) => ISO_CURRENCIES.has(code), 'an ISO 4217 currency code');
+// A currency code of ISO 4217, from the platform's own list when available (a typo such as VDN is refused before it is a cap).
+// React Native Hermes on Android does not expose `Intl.supportedValuesOf`, so guard it to avoid crashing at module load.
+export function resolveSupportedIsoCurrencies(
+  intlObj: { supportedValuesOf?: ((key: 'currency') => string[]) | undefined } | null | undefined,
+): ReadonlySet<string> | null {
+  if (!intlObj) return null;
+  try {
+    if (typeof intlObj.supportedValuesOf !== 'function') return null;
+    const values = intlObj.supportedValuesOf('currency');
+    return Array.isArray(values) && values.length > 0 ? new Set(values) : null;
+  } catch {
+    return null;
+  }
+}
+
+const ISO_CURRENCIES: ReadonlySet<string> | null = resolveSupportedIsoCurrencies(typeof Intl !== 'undefined' ? Intl : undefined);
+const zCapCurrency = zCurrency.refine((code) => (ISO_CURRENCIES ? ISO_CURRENCIES.has(code) : true), 'an ISO 4217 currency code');
 // An org cap names no account, an account cap names one.
 const capNamesAccount = (c: { scope: 'org' | 'account'; adAccountId?: string | undefined }) => (c.scope === 'org') === (c.adAccountId === undefined);
 const capNamesAccountIssue = { message: 'an org cap names no account, an account cap names one', path: ['adAccountId'] };
@@ -722,6 +736,7 @@ export interface AdsAttributionReport {
   from: string;
   to: string;
   crmAvailable: boolean;
+  wonAmountCurrency: string;
   campaigns: AdsAttributionCampaign[];
   truncated: boolean;
   unlinkedAds: AdsAttributionUnlinkedAd[];

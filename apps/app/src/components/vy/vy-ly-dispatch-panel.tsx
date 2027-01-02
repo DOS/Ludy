@@ -42,6 +42,8 @@ type DispatchMode = 'auto' | 'pack';
 
 const MONTH_RE = /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/;
 const VAT_PERIOD_RE = /^(?:20\d{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4])$/;
+const CIT_EXPENSE_PERIOD_RE = /^20\d{2}-(?:0[1-9]|1[0-2]|Q[1-4])$/;
+const WC_INVENTORY_PERIOD_RE = /^(20\d{2})(?:-(0[1-9]|1[0-2]|Q[1-4]))?$/;
 const ISO_DATE_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
 const AR_STAGES: readonly ReminderStage[] = ['overdue', 'due', 'pre_due_3d'];
 
@@ -49,15 +51,27 @@ function packNeedsMonth(kind: VyLyDispatchKind): boolean {
   return (
     kind === 'month_end_close_pack' ||
     kind === 'tax_risk_audit_brief' ||
-    kind === 'recurring_expense_draft_pack'
+    kind === 'recurring_expense_draft_pack' ||
+    kind === 'books_health_and_unusual_entries_pack' ||
+    kind === 'close_intelligence_and_cap_guard_pack'
   );
+}
+
+function previousMonthOf(month: string): string {
+  const match = month.match(/^(\d{4})-(0[1-9]|1[0-2])$/);
+  if (!match) return month;
+  const year = Number(match[1]);
+  const m = Number(match[2]);
+  if (m === 1) return `${year - 1}-12`;
+  return `${year}-${String(m - 1).padStart(2, '0')}`;
 }
 
 function packNeedsDate(kind: VyLyDispatchKind): boolean {
   return (
     kind === 'ar_reminder_drafts' ||
     kind === 'ap_payout_batch_draft' ||
-    kind === 'bank_unmatched_triage_pack'
+    kind === 'bank_unmatched_triage_pack' ||
+    kind === 'bad_debt_and_cash_forecast_pack'
   );
 }
 
@@ -84,7 +98,10 @@ export function VyLyDispatchPanel({
   const [taskText, setTaskText] = useState('');
   const [selectedKind, setSelectedKind] = useState<VyLyDispatchKind>('month_end_close_pack');
   const [month, setMonth] = useState(initialMonth);
+  const [monthTouched, setMonthTouched] = useState(false);
   const [vatPeriod, setVatPeriod] = useState(initialMonth);
+  const [citExpensePeriod, setCitExpensePeriod] = useState(() => previousMonthOf(initialMonth));
+  const [wcInventoryPeriod, setWcInventoryPeriod] = useState(initialMonth);
   const [asOfDate, setAsOfDate] = useState(initialToday);
   const [stage, setStage] = useState<ReminderStage>('overdue');
   const [bankAccount, setBankAccount] = useState('');
@@ -127,9 +144,10 @@ export function VyLyDispatchPanel({
       onSuccess: (res) => {
         setOutcome(res);
         setValidationError(null);
-        if (res.status === 'empty') {
+        if (res.status === 'empty' || (res.dispatched && res.result.failedCount > 0)) {
           setIntentKey(createIdempotencyKey());
-        } else if (res.status === 'prepared') {
+        }
+        if (res.status === 'prepared') {
           void qc.invalidateQueries({ queryKey: orpc.vy.outputs.list.key() });
           void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
           void qc.invalidateQueries({ queryKey: orpc.inbox.list.key() });
@@ -232,6 +250,89 @@ export function VyLyDispatchPanel({
         kind: 'ap_payout_batch_draft',
         asOfDate,
         maxItems: 20,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'books_health_and_unusual_entries_pack') {
+      if (!MONTH_RE.test(month)) {
+        setValidationError(t('errors.invalidMonth'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'books_health_and_unusual_entries_pack',
+        month,
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'bad_debt_and_cash_forecast_pack') {
+      if (!ISO_DATE_RE.test(asOfDate)) {
+        setValidationError(t('errors.invalidDate'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'bad_debt_and_cash_forecast_pack',
+        asOfDate,
+        includeTaxEstimates: true,
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'cit_evidence_and_expense_variance_pack') {
+      const normalizedPeriod = citExpensePeriod.trim().toUpperCase();
+      if (!CIT_EXPENSE_PERIOD_RE.test(normalizedPeriod)) {
+        setValidationError(t('errors.invalidCitExpensePeriod'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: normalizedPeriod,
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'working_capital_and_inventory_health_pack') {
+      const normalizedPeriod = wcInventoryPeriod.trim().toUpperCase();
+      if (normalizedPeriod.length > 0 && !WC_INVENTORY_PERIOD_RE.test(normalizedPeriod)) {
+        setValidationError(t('errors.invalidWcInventoryPeriod'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'working_capital_and_inventory_health_pack',
+        ...(normalizedPeriod.length > 0 ? { period: normalizedPeriod } : {}),
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'tax_filing_and_purchase_reconcile_pack') {
+      const normalizedPeriod = vatPeriod.trim().toUpperCase();
+      if (!VAT_PERIOD_RE.test(normalizedPeriod)) {
+        setValidationError(t('errors.invalidTaxFilingPeriod'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'tax_filing_and_purchase_reconcile_pack',
+        period: normalizedPeriod,
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'close_intelligence_and_cap_guard_pack') {
+      if (!MONTH_RE.test(month)) {
+        setValidationError(t('errors.invalidMonth'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month,
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'reconciliation_requests_and_sync_health_pack') {
+      explicitRequest = {
+        kind: 'reconciliation_requests_and_sync_health_pack',
+        lang,
         idempotencyKey: intentKey,
         ...entityField,
       };
@@ -446,7 +547,15 @@ export function VyLyDispatchPanel({
                       id={`${idBase}-kind`}
                       value={selectedKind}
                       onChange={(event) => {
-                        setSelectedKind(event.target.value as VyLyDispatchKind);
+                        const nextKind = event.target.value as VyLyDispatchKind;
+                        setSelectedKind(nextKind);
+                        if (!monthTouched) {
+                          setMonth(
+                            nextKind === 'books_health_and_unusual_entries_pack'
+                              ? previousMonthOf(initialMonth)
+                              : initialMonth,
+                          );
+                        }
                         resetIntent();
                       }}
                       disabled={dispatchMutation.isPending}
@@ -472,6 +581,7 @@ export function VyLyDispatchPanel({
                         value={month}
                         onChange={(event) => {
                           setMonth(event.target.value);
+                          setMonthTouched(true);
                           resetIntent();
                         }}
                         disabled={dispatchMutation.isPending}
@@ -481,10 +591,13 @@ export function VyLyDispatchPanel({
                     </div>
                   ) : null}
 
-                  {selectedKind === 'vat_tie_audit_brief' ? (
+                  {selectedKind === 'vat_tie_audit_brief' ||
+                  selectedKind === 'tax_filing_and_purchase_reconcile_pack' ? (
                     <div className="min-w-0 space-y-1">
                       <label htmlFor={`${idBase}-vat-period`} className="block text-xs font-medium text-foreground">
-                        {t('fields.vatPeriod')}
+                        {selectedKind === 'tax_filing_and_purchase_reconcile_pack'
+                          ? t('fields.taxFilingPeriod')
+                          : t('fields.vatPeriod')}
                       </label>
                       <Input
                         id={`${idBase}-vat-period`}
@@ -496,6 +609,46 @@ export function VyLyDispatchPanel({
                         placeholder="2026-12 / 2026-Q4"
                         disabled={dispatchMutation.isPending}
                         data-testid="vy-ly-dispatch-vat-period"
+                        className={cn('w-full min-w-0 text-xs tabular-nums max-md:text-base', PHONE_TARGET)}
+                      />
+                    </div>
+                  ) : null}
+
+                  {selectedKind === 'cit_evidence_and_expense_variance_pack' ? (
+                    <div className="min-w-0 space-y-1">
+                      <label htmlFor={`${idBase}-cit-expense-period`} className="block text-xs font-medium text-foreground">
+                        {t('fields.citExpensePeriod')}
+                      </label>
+                      <Input
+                        id={`${idBase}-cit-expense-period`}
+                        value={citExpensePeriod}
+                        onChange={(event) => {
+                          setCitExpensePeriod(event.target.value);
+                          resetIntent();
+                        }}
+                        placeholder="2026-11 / 2026-Q4"
+                        disabled={dispatchMutation.isPending}
+                        data-testid="vy-ly-dispatch-cit-expense-period"
+                        className={cn('w-full min-w-0 text-xs tabular-nums max-md:text-base', PHONE_TARGET)}
+                      />
+                    </div>
+                  ) : null}
+
+                  {selectedKind === 'working_capital_and_inventory_health_pack' ? (
+                    <div className="min-w-0 space-y-1">
+                      <label htmlFor={`${idBase}-wc-inventory-period`} className="block text-xs font-medium text-foreground">
+                        {t('fields.wcInventoryPeriod')}
+                      </label>
+                      <Input
+                        id={`${idBase}-wc-inventory-period`}
+                        value={wcInventoryPeriod}
+                        onChange={(event) => {
+                          setWcInventoryPeriod(event.target.value);
+                          resetIntent();
+                        }}
+                        placeholder="2026-12 / 2026-Q4 / 2026"
+                        disabled={dispatchMutation.isPending}
+                        data-testid="vy-ly-dispatch-wc-inventory-period"
                         className={cn('w-full min-w-0 text-xs tabular-nums max-md:text-base', PHONE_TARGET)}
                       />
                     </div>
@@ -630,7 +783,7 @@ export function VyLyDispatchPanel({
 
           {outcome ? (
             <div
-              role="status"
+              role={outcome.dispatched && outcome.result.failedCount > 0 ? 'alert' : 'status'}
               data-testid="vy-ly-dispatch-outcome"
               className="min-w-0 space-y-2 rounded-md border border-border/70 bg-background p-2.5 text-xs"
             >
@@ -674,67 +827,103 @@ export function VyLyDispatchPanel({
                     {t('choosePack')}
                   </Button>
                 </>
-              ) : (
-                <>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge
-                      variant={
-                        outcome.status === 'empty'
-                          ? 'outline'
-                          : outcome.status === 'prepared'
-                            ? 'proposal'
-                            : 'secondary'
-                      }
-                    >
-                      {outcome.status === 'empty'
-                        ? t('status.empty')
-                        : outcome.status === 'prepared'
-                          ? t('status.prepared')
-                          : t('status.reused')}
-                    </Badge>
-                    <Badge variant="outline">{t(`ai.${outcome.ai}`)}</Badge>
-                    {outcome.tainted ? (
-                      <Badge variant="outline">{t('taintedBadge')}</Badge>
-                    ) : null}
-                  </div>
-                  <p className="font-medium text-foreground">{t(`packs.${outcome.result.kind}`)}</p>
-                  <p className="break-words text-muted-foreground">{outcome.rationale}</p>
-                  {outcome.status === 'empty' ? (
-                    <p data-testid="vy-ly-dispatch-empty-note" className="break-words text-muted-foreground">
-                      {t('emptyNote')}
-                    </p>
-                  ) : (
-                    <div className="space-y-1">
-                      <p className="font-medium text-foreground tabular-nums">
-                        {t('summaryLine', {
-                          count: String(outcome.result.itemCount),
-                          amount: f.money(outcome.result.totalAmount, outcome.result.currency),
-                        })}
-                      </p>
-                      <p className="break-words text-subtle-foreground">{t('noSideEffects')}</p>
+              ) : (() => {
+                const failedCount = outcome.result.failedCount;
+                const failedOnly = outcome.status === 'empty' && failedCount > 0;
+                const hasAiReviewInput =
+                  outcome.ai === 'used' ||
+                  Boolean(outcome.cashRiskNote) ||
+                  Boolean(outcome.taxRiskExplanationNote);
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={
+                          failedOnly
+                            ? 'destructive'
+                            : outcome.status === 'empty'
+                              ? 'outline'
+                              : outcome.status === 'prepared'
+                                ? 'proposal'
+                                : 'secondary'
+                        }
+                      >
+                        {failedOnly
+                          ? t('status.failed')
+                          : outcome.status === 'empty'
+                            ? t('status.empty')
+                            : outcome.status === 'prepared'
+                              ? t('status.prepared')
+                              : t('status.reused')}
+                      </Badge>
+                      <Badge variant="outline">{t(`ai.${outcome.ai}`)}</Badge>
+                      {outcome.tainted ? (
+                        <Badge
+                          variant="outline"
+                          data-testid={
+                            hasAiReviewInput
+                              ? 'vy-ly-dispatch-ai-review-badge'
+                              : 'vy-ly-dispatch-deterministic-review-badge'
+                          }
+                        >
+                          {hasAiReviewInput ? t('taintedBadge') : t('deterministicReviewBadge')}
+                        </Badge>
+                      ) : null}
                     </div>
-                  )}
-                  {outcomeIds.length > 0 ? (
-                    <ul className="space-y-1 pt-1" data-testid="vy-ly-dispatch-proposal-links">
-                      {outcomeIds.map((proposalId) => (
-                        <li key={proposalId} className="min-w-0">
-                          <Link
-                            to="/$slug/inbox/$id"
-                            params={{ slug, id: proposalId }}
-                            className={cn(
-                              'inline-flex max-w-full items-center gap-1 rounded-sm text-xs font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                              PHONE_TARGET,
-                            )}
+                    <p className="font-medium text-foreground">{t(`packs.${outcome.result.kind}`)}</p>
+                    <p className="break-words text-muted-foreground">{outcome.rationale}</p>
+                    {failedOnly ? (
+                      <p
+                        data-testid="vy-ly-dispatch-failed-note"
+                        className="break-words text-destructive"
+                      >
+                        {t('failedNote', { count: failedCount })}
+                      </p>
+                    ) : outcome.status === 'empty' ? (
+                      <p data-testid="vy-ly-dispatch-empty-note" className="break-words text-muted-foreground">
+                        {t('emptyNote')}
+                      </p>
+                    ) : (
+                      <div className="space-y-1">
+                        <p className="font-medium text-foreground tabular-nums">
+                          {t('summaryLine', {
+                            count: String(outcome.result.itemCount),
+                            amount: f.money(outcome.result.totalAmount, outcome.result.currency),
+                          })}
+                        </p>
+                        {failedCount > 0 ? (
+                          <p
+                            data-testid="vy-ly-dispatch-failed-note"
+                            className="break-words text-destructive"
                           >
-                            <NavIcon name="inbox" className="size-3.5 shrink-0" />
-                            <span className="truncate">{t('openProposalInInbox')}</span>
-                          </Link>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </>
-              )}
+                            {t('partialFailedNote', { count: failedCount })}
+                          </p>
+                        ) : null}
+                        <p className="break-words text-subtle-foreground">{t('noSideEffects')}</p>
+                      </div>
+                    )}
+                    {outcomeIds.length > 0 ? (
+                      <ul className="space-y-1 pt-1" data-testid="vy-ly-dispatch-proposal-links">
+                        {outcomeIds.map((proposalId) => (
+                          <li key={proposalId} className="min-w-0">
+                            <Link
+                              to="/$slug/inbox/$id"
+                              params={{ slug, id: proposalId }}
+                              className={cn(
+                                'inline-flex max-w-full items-center gap-1 rounded-sm text-xs font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                                PHONE_TARGET,
+                              )}
+                            >
+                              <NavIcon name="inbox" className="size-3.5 shrink-0" />
+                              <span className="truncate">{t('openProposalInInbox')}</span>
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </>
+                );
+              })()}
             </div>
           ) : null}
         </div>

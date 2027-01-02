@@ -36,6 +36,8 @@ const QUOTE_3_ID = '00000000-0000-4000-8000-000000000130';
 const ORDER_1_ID = '00000000-0000-4000-8000-000000000210';
 const ORDER_2_ID = '00000000-0000-4000-8000-000000000220';
 const ORDER_3_ID = '00000000-0000-4000-8000-000000000230';
+const ORDER_4_ID = '00000000-0000-4000-8000-000000000240';
+const ORDER_5_ID = '00000000-0000-4000-8000-000000000250';
 
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
@@ -55,8 +57,13 @@ const testState = vi.hoisted(() => ({
   quotePages: [] as Array<{ items: QuoteSummary[]; next: { createdAt: string; id: string } | null }>,
   quoteReportShouldFail: false,
   quoteListCalls: [] as Array<Record<string, unknown>>,
+  quoteGetCalls: [] as Array<Record<string, unknown>>,
+  dealGetCalls: [] as Array<Record<string, unknown>>,
+  contactGetCalls: [] as Array<Record<string, unknown>>,
   orderPages: [] as Array<{ items: SalesOrderSummary[]; next: { createdAt: string; id: string } | null }>,
   orderListCalls: [] as Array<Record<string, unknown>>,
+  orderGetCalls: [] as Array<Record<string, unknown>>,
+  orderVersionsById: {} as Record<string, number>,
   settlementItems: [] as SalesOrderSettlementItem[],
   settlementCalls: [] as Array<Record<string, unknown>>,
   settlementShouldFail: false,
@@ -162,7 +169,24 @@ vi.mock('../src/lib/api.ts', async () => {
             return {
               queryKey: input === undefined ? path : [...path, input],
               queryFn: async () => {
-                if (route === 'org.get') return { role: testState.role, members: [] };
+                if (route === 'org.get') return { slug: 'acme', role: testState.role, members: [] };
+                if (route === 'crm.salesOrders.get') {
+                  testState.orderGetCalls.push(input ?? {});
+                  const orderId = String(input?.orderId ?? '');
+                  return { id: orderId, version: testState.orderVersionsById[orderId] ?? 1 };
+                }
+                if (route === 'crm.quotes.get') {
+                  testState.quoteGetCalls.push(input ?? {});
+                  return { id: String(input?.quoteId ?? ''), version: 1 };
+                }
+                if (route === 'crm.deals.get') {
+                  testState.dealGetCalls.push(input ?? {});
+                  return { id: String(input?.dealId ?? '') };
+                }
+                if (route === 'crm.contacts.get') {
+                  testState.contactGetCalls.push(input ?? {});
+                  return { id: String(input?.partyId ?? '') };
+                }
                 if (route === 'crm.quotes.report') {
                   if (testState.quoteReportShouldFail) throw new Error('REPORT_UNAVAILABLE');
                   return testState.quoteReport;
@@ -230,6 +254,7 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     client: node([]),
     queryClient: testState.queryClient,
+    getCurrentOrg: () => 'acme',
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
     apiFetch: async (url: string) => {
       testState.pdfFetchUrls.push(url);
@@ -378,8 +403,13 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     testState.quotePages = [];
     testState.quoteReportShouldFail = false;
     testState.quoteListCalls = [];
+    testState.quoteGetCalls = [];
+    testState.dealGetCalls = [];
+    testState.contactGetCalls = [];
     testState.orderPages = [];
     testState.orderListCalls = [];
+    testState.orderGetCalls = [];
+    testState.orderVersionsById = {};
     testState.settlementItems = [];
     testState.settlementCalls = [];
     testState.settlementShouldFail = false;
@@ -1093,5 +1123,208 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     expect(ordersHtml).toContain('$1,250.50 · €800.00');
     expect(ordersHtml).not.toContain('2,050.50');
     expect(ordersHtml).not.toContain('₫');
+  });
+
+  it('prefetches only direct sales orders on idle warm and hover intent (#14186)', async () => {
+    const reactProps = (node: FakeDomNode): Record<string, unknown> => {
+      const key = Object.keys(node).find((k) => k.startsWith('__reactProps$'));
+      return key ? ((node as unknown as Record<string, Record<string, unknown>>)[key] ?? {}) : {};
+    };
+    const dealLinked = makeOrder(ORDER_1_ID, { dealId: DEAL_1_ID, dealTitle: 'Deal A' });
+    const chatLinked = makeOrder(ORDER_2_ID, {
+      dealId: null,
+      dealTitle: null,
+      quoteId: null,
+      quoteNumber: null,
+      conversationId: '00000000-0000-4000-8000-000000000900',
+    });
+    const direct1 = makeOrder(ORDER_3_ID, { dealId: null, dealTitle: null, quoteId: null, quoteNumber: null, number: 'DH-2026-0003' });
+    const direct2 = makeOrder(ORDER_4_ID, { dealId: null, dealTitle: null, quoteId: null, quoteNumber: null, number: 'DH-2026-0004' });
+    const direct3 = makeOrder(ORDER_5_ID, { dealId: null, dealTitle: null, quoteId: null, quoteNumber: null, number: 'DH-2026-0005' });
+
+    testState.orderPages = [{ items: [dealLinked, chatLinked, direct1, direct2, direct3], next: null }];
+    const mounted = mountIntoScopedDom(domHarness);
+    (globalThis.document as unknown as { visibilityState: string; hidden: boolean }).visibilityState = 'visible';
+    (globalThis.document as unknown as { visibilityState: string; hidden: boolean }).hidden = false;
+
+    await act(async () => {
+      mounted.root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SalesOrdersPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(
+      () => mounted.container.querySelectorAll('[data-testid="order-workspace-row"]').length === 5,
+      '5 mixed sales order rows rendered',
+    );
+
+    // Wait for setTimeout(300) idle warming fallback (tolerant of busy CI event loops).
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 380));
+    });
+    await waitUntil(() => testState.orderGetCalls.length >= 2, 'idle warm top 2 direct orders');
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    });
+    expect(testState.orderGetCalls).toEqual([
+      { orderId: ORDER_3_ID },
+      { orderId: ORDER_4_ID },
+    ]);
+
+    const rows = mounted.container.querySelectorAll('[data-testid="order-workspace-row"]');
+    expect(reactProps(rows[0]!).onPointerEnter).toBeUndefined();
+    expect(reactProps(rows[1]!).onPointerEnter).toBeUndefined();
+
+    // Pointer leave before 120ms cancels hover prefetch for direct3.
+    const onEnter3 = reactProps(rows[4]!).onPointerEnter as ((e: { pointerType: string }) => void) | undefined;
+    const onLeave3 = reactProps(rows[4]!).onPointerLeave as (() => void) | undefined;
+    expect(typeof onEnter3).toBe('function');
+    expect(typeof onLeave3).toBe('function');
+
+    await act(async () => {
+      onEnter3?.({ pointerType: 'mouse' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 40));
+      onLeave3?.();
+      await new Promise<void>((resolve) => setTimeout(resolve, 160));
+    });
+    expect(testState.orderGetCalls).toEqual([
+      { orderId: ORDER_3_ID },
+      { orderId: ORDER_4_ID },
+    ]);
+
+    // Holding hover past 120ms prefetches direct3.
+    await act(async () => {
+      onEnter3?.({ pointerType: 'mouse' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 160));
+    });
+    expect(testState.orderGetCalls).toEqual([
+      { orderId: ORDER_3_ID },
+      { orderId: ORDER_4_ID },
+      { orderId: ORDER_5_ID },
+    ]);
+  });
+
+  it('prefetches top-2 quotes (and unique deals) on idle warm and warms quotes, deals, and contacts on hover/focus intent (#14217)', async () => {
+    const reactProps = (node: FakeDomNode): Record<string, unknown> => {
+      const key = Object.keys(node).find((k) => k.startsWith('__reactProps$'));
+      return key ? ((node as unknown as Record<string, Record<string, unknown>>)[key] ?? {}) : {};
+    };
+    const q1 = makeQuote(QUOTE_1_ID, { dealId: DEAL_1_ID, partyId: PARTY_1_ID, number: 'BG-2026-0001' });
+    const q2 = makeQuote(QUOTE_2_ID, { dealId: DEAL_1_ID, partyId: PARTY_2_ID, number: 'BG-2026-0002' });
+    const q3 = makeQuote(QUOTE_3_ID.toUpperCase(), { dealId: DEAL_2_ID.toUpperCase(), partyId: PARTY_2_ID.toUpperCase(), number: 'BG-2026-0003' });
+
+    testState.quotePages = [{ items: [q1, q2, q3], next: null }];
+    const mounted = mountIntoScopedDom(domHarness);
+    (globalThis.document as unknown as { visibilityState: string; hidden: boolean }).visibilityState = 'visible';
+    (globalThis.document as unknown as { visibilityState: string; hidden: boolean }).hidden = false;
+
+    await act(async () => {
+      mounted.root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <QuotesPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(
+      () => mounted.container.querySelectorAll('[data-testid="quote-workspace-row"]').length === 3,
+      '3 quote rows rendered',
+    );
+
+    // Uppercase UUIDs are normalized on links so Router loaders and Detail pages hit the prefetched cache keys.
+    const openLinks = mounted.container.querySelectorAll('[data-testid="quote-workspace-open-link"]');
+    expect(openLinks[2]?.getAttribute('href')).toBe(`/acme/deals/${DEAL_2_ID}?tab=quotes&quote=${QUOTE_3_ID}`);
+    const partyLinks = mounted.container.querySelectorAll('[data-testid="quote-workspace-party-link"]');
+    expect(partyLinks[2]?.getAttribute('href')).toBe(`/acme/contacts/${PARTY_2_ID}`);
+
+    // Wait for setTimeout(300) idle warming fallback (tolerant of busy CI event loops).
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 380));
+    });
+    await waitUntil(() => testState.quoteGetCalls.length >= 2, 'idle warm top 2 quotes');
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    });
+    expect(testState.quoteGetCalls).toEqual([
+      { quoteId: QUOTE_1_ID },
+      { quoteId: QUOTE_2_ID },
+    ]);
+    expect(testState.dealGetCalls).toEqual([{ dealId: DEAL_1_ID }]);
+    expect(testState.contactGetCalls).toEqual([]);
+
+    // Touch pointerEnter is ignored and pointer leave before 120ms cancels hover prefetch for q3.
+    const onEnter3 = reactProps(openLinks[2]!).onPointerEnter as ((e: { pointerType: string }) => void) | undefined;
+    const onLeave3 = reactProps(openLinks[2]!).onPointerLeave as (() => void) | undefined;
+    expect(typeof onEnter3).toBe('function');
+    expect(typeof onLeave3).toBe('function');
+
+    await act(async () => {
+      onEnter3?.({ pointerType: 'touch' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 160));
+    });
+    expect(testState.quoteGetCalls).toEqual([
+      { quoteId: QUOTE_1_ID },
+      { quoteId: QUOTE_2_ID },
+    ]);
+
+    await act(async () => {
+      onEnter3?.({ pointerType: 'mouse' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 40));
+      onLeave3?.();
+      await new Promise<void>((resolve) => setTimeout(resolve, 160));
+    });
+    expect(testState.quoteGetCalls).toEqual([
+      { quoteId: QUOTE_1_ID },
+      { quoteId: QUOTE_2_ID },
+    ]);
+
+    // Holding hover past 120ms on q3 open link warms normalized quote3 and deal2.
+    await act(async () => {
+      onEnter3?.({ pointerType: 'mouse' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 160));
+    });
+    expect(testState.quoteGetCalls).toEqual([
+      { quoteId: QUOTE_1_ID },
+      { quoteId: QUOTE_2_ID },
+      { quoteId: QUOTE_3_ID },
+    ]);
+    expect(testState.dealGetCalls).toEqual([
+      { dealId: DEAL_1_ID },
+      { dealId: DEAL_2_ID },
+    ]);
+
+    // Hovering already-warmed q1 deal link makes zero duplicate requests.
+    const dealLinks = mounted.container.querySelectorAll('[data-testid="quote-workspace-deal-link"]');
+    const onEnterDeal1 = reactProps(dealLinks[0]!).onPointerEnter as ((e: { pointerType: string }) => void) | undefined;
+    await act(async () => {
+      onEnterDeal1?.({ pointerType: 'mouse' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 160));
+    });
+    expect(testState.quoteGetCalls).toHaveLength(3);
+    expect(testState.dealGetCalls).toHaveLength(2);
+
+    // Focus/blur intent on customer link cancels on early blur and warms normalized contact on sustained focus.
+    const onFocusParty3 = reactProps(partyLinks[2]!).onFocus as ((e: { currentTarget: FakeDomNode; relatedTarget: null }) => void) | undefined;
+    const onBlurParty3 = reactProps(partyLinks[2]!).onBlur as ((e: { currentTarget: FakeDomNode; relatedTarget: null }) => void) | undefined;
+    expect(typeof onFocusParty3).toBe('function');
+    expect(typeof onBlurParty3).toBe('function');
+
+    await act(async () => {
+      onFocusParty3?.({ currentTarget: partyLinks[2]!, relatedTarget: null });
+      await new Promise<void>((resolve) => setTimeout(resolve, 40));
+      onBlurParty3?.({ currentTarget: partyLinks[2]!, relatedTarget: null });
+      await new Promise<void>((resolve) => setTimeout(resolve, 160));
+    });
+    expect(testState.contactGetCalls).toEqual([]);
+
+    await act(async () => {
+      onFocusParty3?.({ currentTarget: partyLinks[2]!, relatedTarget: null });
+      await new Promise<void>((resolve) => setTimeout(resolve, 160));
+    });
+    expect(testState.contactGetCalls).toEqual([{ partyId: PARTY_2_ID }]);
   });
 });

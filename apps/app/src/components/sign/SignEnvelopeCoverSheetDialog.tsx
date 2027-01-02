@@ -2,7 +2,7 @@
 // Printable 1-page A4 Envelope Filing Cover Sheet dialog for Vietnam OPC/SME accounting binders
 // (Wave 42B, Slice 128). Uses pure offline SVG QR via safeQrSvgPath, @ludy/ui primitives,
 // usePrintInLight() for crisp paper output, and zero LLM calls (100% AI-off parity).
-import { useEffect, useMemo, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -41,6 +41,28 @@ import { usePrintInLight } from '../../lib/print.ts';
 import { safeQrSvgPath } from '../../lib/qr-svg.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
 import { toast } from '../../lib/toast.ts';
+import { canNativeShare, shareOrCopy } from '../../lib/web-share.ts';
+
+function ShareIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="size-4 shrink-0"
+    >
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="m8.59 13.51 6.83 3.98" />
+      <path d="m15.41 6.51-6.82 3.98" />
+    </svg>
+  );
+}
 
 const COVER_SHEET_QR_QUIET_ZONE = 4;
 
@@ -129,6 +151,10 @@ function SignEnvelopeCoverSheetDialogBody({
   usePrintInLight();
 
   const [copiedVerifyLink, setCopiedVerifyLink] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const mountedRef = useRef(true);
+  const sharingRef = useRef(false);
+  const shareSeqRef = useRef(0);
 
   const model = useMemo(
     () =>
@@ -147,9 +173,23 @@ function SignEnvelopeCoverSheetDialogBody({
     [envelope, signers, documents, fields, deposit, contractValue, orgName, origin, locale, generatedAtIso],
   );
 
+  const targetUrl = model.verifyQrUrl ?? model.verifyPath;
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      shareSeqRef.current += 1;
+      sharingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    shareSeqRef.current += 1;
+    sharingRef.current = false;
     setCopiedVerifyLink(false);
-  }, [envelope.id, model.documentSha256]);
+    setSharing(false);
+  }, [envelope.id, model.documentSha256, targetUrl]);
 
   const qr = useMemo(() => {
     if (!model.verifyQrUrl) return null;
@@ -177,12 +217,42 @@ function SignEnvelopeCoverSheetDialogBody({
     }
   };
 
+  const sharePayload = targetUrl ? { title: model.title, url: targetUrl } : undefined;
+  const showNativeShare = sharePayload !== undefined && canNativeShare(sharePayload);
+
   const handleCopyVerifyLink = async () => {
-    const targetUrl = model.verifyQrUrl ?? model.verifyPath;
     if (!targetUrl) return;
     if (await copyTextToClipboard(targetUrl)) {
+      if (!mountedRef.current) return;
       setCopiedVerifyLink(true);
       toast(t('verifyLinkCopiedToast'), 'success');
+    }
+  };
+
+  const handleShareVerifyLink = async () => {
+    if (!sharePayload || sharingRef.current) return;
+    sharingRef.current = true;
+    setSharing(true);
+    const seq = ++shareSeqRef.current;
+    try {
+      const result = await shareOrCopy(sharePayload).catch(() => ({ ok: false as const, outcome: 'failed' as const }));
+      if (!mountedRef.current || shareSeqRef.current !== seq) return;
+      if (result.outcome === 'shared') {
+        setCopiedVerifyLink(false);
+        toast(t('verifyLinkSharedToast'), 'success');
+      } else if (result.outcome === 'copied') {
+        setCopiedVerifyLink(true);
+        toast(t('verifyLinkCopiedToast'), 'success');
+      } else if (result.outcome === 'failed' || result.outcome === 'invalid') {
+        toast(t('verifyLinkShareFailedToast'), 'error');
+      }
+    } finally {
+      if (shareSeqRef.current === seq) {
+        sharingRef.current = false;
+        if (mountedRef.current) {
+          setSharing(false);
+        }
+      }
     }
   };
 
@@ -682,8 +752,8 @@ function SignEnvelopeCoverSheetDialogBody({
           </footer>
         </article>
 
-        <DialogFooter className="print:hidden">
-          {model.verifyQrUrl || model.verifyPath ? (
+        <DialogFooter className="print:hidden sm:flex-wrap">
+          {targetUrl ? (
             <Button
               type="button"
               variant="outline"
@@ -692,6 +762,20 @@ function SignEnvelopeCoverSheetDialogBody({
               data-testid="sign-cover-sheet-copy-verify-btn"
             >
               {copiedVerifyLink ? t('verifyLinkCopiedButton') : t('copyVerifyLinkButton')}
+            </Button>
+          ) : null}
+          {showNativeShare ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              aria-busy={sharing}
+              aria-label={t('shareVerifyLinkAriaLabel', { title: model.title })}
+              onClick={() => void handleShareVerifyLink()}
+              data-testid="sign-cover-sheet-share-verify-btn"
+            >
+              <ShareIcon />
+              {t('shareVerifyLinkButton')}
             </Button>
           ) : null}
           <Button

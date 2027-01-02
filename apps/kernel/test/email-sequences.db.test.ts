@@ -1253,4 +1253,373 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     await orgResumed.exec('email.sequence.pause', { id: seqId });
     await orgStillPaused.exec('email.sequence.pause', { id: pausedGuardSeqId });
   });
+
+  it('preserves concurrent manual stop and skips disabled-app or non-active-tenant enrollments on email.guard.resume (#13350)', async () => {
+    const waitForLock = async (blockerPid: number, label: string) => {
+      const observer = new pg.Client({ connectionString: adminUrl });
+      await observer.connect();
+      try {
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline) {
+          const res = await observer.query<{ waiting: boolean }>(
+            `SELECT EXISTS (
+               SELECT 1
+                 FROM pg_stat_activity
+                WHERE datname = current_database()
+                  AND pid <> pg_backend_pid()
+                  AND $1::int = ANY(pg_catalog.pg_blocking_pids(pid))
+             ) AS waiting`,
+            [blockerPid],
+          );
+          if (res.rows[0]?.waiting) return;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        throw new Error(`Timed out waiting for backend blocked by ${label} (pid ${blockerPid})`);
+      } finally {
+        await observer.end();
+      }
+    };
+
+    const seedPausedOrg = async (suffix: string, contactEmails: string[]) => {
+      const org = await makeOrg(suffix);
+      const created = await org.exec<EmailSequenceDetail>('email.sequence.create', {
+        name: `Chuỗi kiểm tra #13350 ${suffix}`,
+        topicId: org.topic.id,
+        steps: [
+          { stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'Bước 1', blocks: [{ type: 'text', text: 'Nội dung 1' }] },
+          { stepOrder: 2, delayHours: 24, locale: 'vi', subject: 'Bước 2', blocks: [{ type: 'text', text: 'Nội dung 2' }] },
+        ],
+      });
+      const sub = await org.exec<EmailSequenceDetail>('email.sequence.submit', { id: created.id });
+      await org.exec<EmailSequenceDetail>('email.sequence.decide', {
+        id: created.id,
+        decision: 'approve',
+        expectedContentHash: sub.currentContentHash,
+      });
+      const enrollmentIds: string[] = [];
+      await admin(async (c) => {
+        await c.query(
+          `INSERT INTO ludy_email.marketing_setting (org_id, guard_paused_at, guard_pause_reason)
+           VALUES ($1, now(), 'complaint_rate')
+           ON CONFLICT (org_id) DO UPDATE SET guard_paused_at = now(), guard_pause_reason = 'complaint_rate'`,
+          [org.orgId],
+        );
+      });
+      for (const email of contactEmails) {
+        const contact = await org.exec<{ id: string }>('email.contact.create', {
+          email,
+          name: email,
+          topicIds: [org.topic.id],
+          consentBasis: 'in_person',
+          consentSource: 'front_desk',
+        });
+        const enrId = randomUUID();
+        enrollmentIds.push(enrId);
+        await admin(async (c) => {
+          await c.query(
+            `DELETE FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND contact_point_id = $2`,
+            [org.orgId, contact.id],
+          );
+          await c.query(
+            `INSERT INTO ludy_email.sequence_enrollment
+               (org_id, id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, stopped_at, updated_at)
+             VALUES ($1, $2, $3, $4, 'paused', 0, NULL, now() - interval '2 hours', now() - interval '10 minutes', now() - interval '10 minutes')`,
+            [org.orgId, enrId, created.id, contact.id],
+          );
+        });
+      }
+      return { org, seqId: created.id, enrollmentIds };
+    };
+
+    // 1. Concurrent manual stop wins over email.guard.resume recovery UPDATE (AND e.status = 'paused' re-check).
+    const race = await seedPausedOrg('race-13350', ['race-stop@example.test', 'race-keep@example.test']);
+    const [stoppedId, keepId] = race.enrollmentIds as [string, string];
+    const cStop = new pg.Client({ connectionString: adminUrl });
+    await cStop.connect();
+    let stopCommitted = false;
+    try {
+      const { rows: pidRows } = await cStop.query<{ pid: number }>('SELECT pg_backend_pid()::int AS pid');
+      const stopPid = pidRows[0]!.pid;
+      await cStop.query('BEGIN');
+      await cStop.query(
+        `UPDATE ludy_email.sequence_enrollment
+            SET status = 'stopped_manual',
+                next_send_at = NULL,
+                stopped_at = now(),
+                updated_at = now()
+          WHERE org_id = $1 AND id = $2`,
+        [race.org.orgId, stoppedId],
+      );
+
+      const resumePromise = race.org.exec('email.guard.resume', { reason: 'Concurrent manual stop race check' });
+      await waitForLock(stopPid, 'concurrent stop_enrollment');
+      await cStop.query('COMMIT');
+      stopCommitted = true;
+      await resumePromise;
+    } finally {
+      if (!stopCommitted) {
+        await cStop.query('ROLLBACK').catch(() => {});
+      }
+      await cStop.end();
+    }
+
+    const raceRows = await admin(async (c) => {
+      const enrs = await c.query<{ id: string; status: string; next_send_at: Date | null; stopped_at: Date | null }>(
+        `SELECT id, status, next_send_at, stopped_at
+           FROM ludy_email.sequence_enrollment
+          WHERE id = ANY($1::uuid[])`,
+        [[stoppedId, keepId]],
+      );
+      const audit = await c.query<{ recovered: string | null }>(
+        `SELECT detail->>'recoveredPausedSequenceEnrollments' AS recovered
+           FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'email.guard.resume'
+          ORDER BY occurred_at DESC
+          LIMIT 1`,
+        [race.org.orgId],
+      );
+      return { enrs: enrs.rows, recovered: audit.rows[0]?.recovered ?? null };
+    });
+    const raceById = new Map(raceRows.enrs.map((r) => [r.id, r]));
+    expect(raceById.get(stoppedId)!.status).toBe('stopped_manual');
+    expect(raceById.get(stoppedId)!.next_send_at).toBeNull();
+    expect(raceById.get(stoppedId)!.stopped_at).not.toBeNull();
+    expect(raceById.get(keepId)!.status).toBe('active');
+    expect(raceById.get(keepId)!.stopped_at).toBeNull();
+    expect(raceRows.recovered).toBe('1');
+    await race.org.exec('email.sequence.pause', { id: race.seqId });
+
+    // 2. Non-active (offboarding) tenant enrollments are not reactivated on email.guard.resume.
+    const offboard = await seedPausedOrg('offboard-13350', ['offboard-paused@example.test']);
+    const [offboardEnrId] = offboard.enrollmentIds as [string];
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [offboard.org.orgId]);
+      await c.query('COMMIT');
+    });
+    await offboard.org.exec('email.guard.resume', { reason: 'Offboarding tenant guard resume check' });
+    const offboardState = await admin((c) =>
+      c.query<{ status: string; next_send_at: Date | null }>(
+        `SELECT status, next_send_at FROM ludy_email.sequence_enrollment WHERE id = $1`,
+        [offboardEnrId],
+      ),
+    );
+    expect(offboardState.rows[0]).toEqual({ status: 'paused', next_send_at: null });
+
+    // 3. Disabled email app (apps_off flipped before recovery CTE executes) prevents reactivation via org_app_on.
+    const appOff = await seedPausedOrg('appoff-13350', ['appoff-paused@example.test']);
+    const [appOffEnrId] = appOff.enrollmentIds as [string];
+    const cDisable = new pg.Client({ connectionString: adminUrl });
+    await cDisable.connect();
+    let disableCommitted = false;
+    try {
+      const { rows: pidRows } = await cDisable.query<{ pid: number }>('SELECT pg_backend_pid()::int AS pid');
+      const disablePid = pidRows[0]!.pid;
+      await cDisable.query('BEGIN');
+      await cDisable.query(`UPDATE ludy_email.marketing_setting SET updated_at = now() WHERE org_id = $1`, [
+        appOff.org.orgId,
+      ]);
+      await cDisable.query(
+        `UPDATE ludy_kernel.tenant
+            SET apps_off = ARRAY['email']::text[],
+                apps_version = apps_version + 1
+          WHERE org_id = $1`,
+        [appOff.org.orgId],
+      );
+      const resumePromise = appOff.org.exec('email.guard.resume', { reason: 'App-off guard resume check' });
+      await waitForLock(disablePid, 'email app disable');
+      await cDisable.query('COMMIT');
+      disableCommitted = true;
+      await resumePromise;
+    } finally {
+      if (!disableCommitted) {
+        await cDisable.query('ROLLBACK').catch(() => {});
+      }
+      await cDisable.end();
+    }
+
+    const appOffState = await admin(async (c) => {
+      const enr = await c.query<{ status: string; next_send_at: Date | null }>(
+        `SELECT status, next_send_at FROM ludy_email.sequence_enrollment WHERE id = $1`,
+        [appOffEnrId],
+      );
+      const audit = await c.query<{ recovered: string | null }>(
+        `SELECT detail->>'recoveredPausedSequenceEnrollments' AS recovered
+           FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'email.guard.resume'
+          ORDER BY occurred_at DESC
+          LIMIT 1`,
+        [appOff.org.orgId],
+      );
+      return { enr: enr.rows[0]!, recovered: audit.rows[0]?.recovered ?? null };
+    });
+    expect(appOffState.enr).toEqual({ status: 'paused', next_send_at: null });
+    expect(appOffState.recovered).toBe('0');
+  });
+
+  it('rejects untrusted or arbitrary fast-path defer params and verifies live guard/cap state (#13350)', async () => {
+    const org = await makeOrg('defer-val-13350');
+    const created = await org.exec<EmailSequenceDetail>('email.sequence.create', {
+      name: 'Chuỗi kiểm tra fast-path defer',
+      topicId: org.topic.id,
+      steps: [
+        { stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'Bước 1', blocks: [{ type: 'text', text: 'Nội dung 1' }] },
+        { stepOrder: 2, delayHours: 24, locale: 'vi', subject: 'Bước 2', blocks: [{ type: 'text', text: 'Nội dung 2' }] },
+      ],
+    });
+    const sub = await org.exec<EmailSequenceDetail>('email.sequence.submit', { id: created.id });
+    await org.exec<EmailSequenceDetail>('email.sequence.decide', {
+      id: created.id,
+      decision: 'approve',
+      expectedContentHash: sub.currentContentHash,
+    });
+
+    const contact = await org.exec<{ id: string }>('email.contact.create', {
+      email: 'defer-val@example.test',
+      name: 'Defer Validation Contact',
+      topicIds: [org.topic.id],
+      consentBasis: 'in_person',
+      consentSource: 'front_desk',
+    });
+    const enrRes = await admin((c) =>
+      c.query<{ id: string }>(
+        `SELECT id FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND sequence_id = $2 AND contact_point_id = $3`,
+        [org.orgId, created.id, contact.id],
+      ),
+    );
+    const enrollmentId = enrRes.rows[0]!.id;
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.sequence_enrollment SET next_send_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`,
+        [org.orgId, enrollmentId],
+      ),
+    );
+
+    const sweepActor = { type: 'system', component: 'email.sequence' } as const;
+
+    // 1. Unpaired reason/until parameters are rejected.
+    await expect(
+      worker.execute(
+        'email.sequence.dispatch_enrollment',
+        { enrollmentId, orgEmailDeferReason: 'guard_paused' },
+        { actor: sweepActor, orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    await expect(
+      worker.execute(
+        'email.sequence.dispatch_enrollment',
+        { enrollmentId, orgEmailDeferUntil: new Date(Date.now() + 60 * 60_000).toISOString() },
+        { actor: sweepActor, orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+    // 2. Far-future orgEmailDeferUntil exceeding allowed window is rejected.
+    await expect(
+      worker.execute(
+        'email.sequence.dispatch_enrollment',
+        {
+          enrollmentId,
+          orgEmailDeferReason: 'guard_paused',
+          orgEmailDeferUntil: new Date(Date.now() + 7 * 60 * 60_000).toISOString(),
+        },
+        { actor: sweepActor, orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    await expect(
+      worker.execute(
+        'email.sequence.dispatch_enrollment',
+        {
+          enrollmentId,
+          orgEmailDeferReason: 'daily_cap',
+          orgEmailDeferUntil: new Date(vietnamDayBounds(vietnamToday(new Date())).end.getTime() + 60 * 60_000).toISOString(),
+        },
+        { actor: sweepActor, orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+    // 3. Valid-window hint when guard is NOT actually paused does not falsely defer; dispatch proceeds normally.
+    const sentWhenUnpaused = await worker.execute<{ action: string; stepOrder?: number }>(
+      'email.sequence.dispatch_enrollment',
+      {
+        enrollmentId,
+        orgEmailDeferReason: 'guard_paused',
+        orgEmailDeferUntil: new Date(Date.now() + 60 * 60_000).toISOString(),
+      },
+      { actor: sweepActor, orgId: org.orgId },
+    );
+    expect(sentWhenUnpaused.action).toBe('sent');
+    expect(sentWhenUnpaused.stepOrder).toBe(1);
+
+    // 4. Valid-window daily_cap hint when daily cap is NOT reached also falls through and sends Step 2.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_email.sequence_enrollment SET next_send_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`,
+        [org.orgId, enrollmentId],
+      ),
+    );
+    const sentWhenUnderCap = await worker.execute<{ action: string; stepOrder?: number }>(
+      'email.sequence.dispatch_enrollment',
+      {
+        enrollmentId,
+        orgEmailDeferReason: 'daily_cap',
+        orgEmailDeferUntil: vietnamDayBounds(vietnamToday(new Date())).end.toISOString(),
+      },
+      { actor: sweepActor, orgId: org.orgId },
+    );
+    expect(sentWhenUnderCap.action).toBe('sent');
+    expect(sentWhenUnderCap.stepOrder).toBe(2);
+
+    // 5. Valid-window hint from trusted sweep actor when guard IS paused uses fast-path deferral.
+    const contact2 = await org.exec<{ id: string }>('email.contact.create', {
+      email: 'defer-fastpath@example.test',
+      name: 'Fast Path Paused',
+      topicIds: [org.topic.id],
+      consentBasis: 'in_person',
+      consentSource: 'front_desk',
+    });
+    const enr2Res = await admin((c) =>
+      c.query<{ id: string }>(
+        `SELECT id FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND sequence_id = $2 AND contact_point_id = $3`,
+        [org.orgId, created.id, contact2.id],
+      ),
+    );
+    const enr2Id = enr2Res.rows[0]!.id;
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_email.marketing_setting (org_id, guard_paused_at, guard_pause_reason)
+         VALUES ($1, now(), 'complaint_rate')
+         ON CONFLICT (org_id) DO UPDATE SET guard_paused_at = now(), guard_pause_reason = 'complaint_rate'`,
+        [org.orgId],
+      );
+      await c.query(
+        `UPDATE ludy_email.sequence_enrollment SET next_send_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`,
+        [org.orgId, enr2Id],
+      );
+    });
+    const fastDeferred = await worker.execute<{ action: string; deferReason?: string }>(
+      'email.sequence.dispatch_enrollment',
+      {
+        enrollmentId: enr2Id,
+        orgEmailDeferReason: 'guard_paused',
+        orgEmailDeferUntil: new Date(Date.now() + 60 * 60_000).toISOString(),
+      },
+      { actor: sweepActor, orgId: org.orgId },
+    );
+    expect(fastDeferred.action).toBe('deferred');
+    expect(fastDeferred.deferReason).toBe('guard_paused');
+    const fastAudit = await admin((c) =>
+      c.query<{ fast_path: string | null }>(
+        `SELECT detail->>'fastPath' AS fast_path
+           FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'email.sequence.dispatch_enrollment'
+          ORDER BY occurred_at DESC
+          LIMIT 1`,
+        [org.orgId],
+      ),
+    );
+    expect(fastAudit.rows[0]?.fast_path).toBe('true');
+
+    await org.exec('email.sequence.pause', { id: created.id });
+  });
 });

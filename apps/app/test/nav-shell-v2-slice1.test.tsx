@@ -261,7 +261,10 @@ describe('Navigation & Shell v2 Slice 1 (#13300)', () => {
     expect(orgLayoutSrc).toContain('data-testid="desktop-workspace-sheet"');
     expect(orgLayoutSrc).toContain('app-shell-workspace-sheet flex min-h-0 min-w-0 flex-1 md:overflow-hidden md:rounded-tl-2xl md:border-t md:border-l md:border-border/70 md:bg-background');
     expect(orgLayoutSrc).toContain('data-app-shell-scroller=""');
-    expect(orgLayoutSrc).toContain('md:overflow-y-auto');
+    expect(orgLayoutSrc).toContain("selfScrollingFullBleed ? 'md:overflow-hidden' : 'md:overflow-y-auto'");
+    expect(orgLayoutSrc).toContain("selfScrollingFullBleed && 'md:flex md:min-h-0 md:flex-col'");
+    expect(orgLayoutSrc).toContain("vyDockCompactGutter && !selfScrollingFullBleed && 'md:pb-16 xl:pb-0'");
+    expect(orgLayoutSrc).toContain('overlay={selfScrollingFullBleed}');
 
     const scrollRoomSrc = readFileSync(new URL('../src/lib/scroll-room.ts', import.meta.url), 'utf8');
     expect(scrollRoomSrc).toContain("APP_SHELL_SCROLLER_SELECTOR = '[data-app-shell-scroller]'");
@@ -279,8 +282,8 @@ describe('Navigation & Shell v2 Slice 1 (#13300)', () => {
     const uiGlobalsCss = readFileSync(new URL('../../../packages/ui/src/styles/globals.css', import.meta.url), 'utf8');
     expect(uiGlobalsCss).toContain('--background: oklch(1 0 0);');
     expect(uiGlobalsCss).toContain('--sidebar: oklch(0.955 0.004 290);');
-    expect(uiGlobalsCss).toContain('--sidebar: oklch(0.135 0.007 285);');
-    expect(uiGlobalsCss).toContain('--background: oklch(0.175 0.009 285);');
+    expect(uiGlobalsCss).toContain('--sidebar: oklch(0.205 0.002 260);');
+    expect(uiGlobalsCss).toContain('--background: oklch(0.238 0.003 260);');
 
     const vySidebarSrc = readFileSync(new URL('../src/components/vy/vy-left-sidebar.tsx', import.meta.url), 'utf8');
     expect(vySidebarSrc).toContain('lg:border-r lg:border-border/60 lg:bg-background');

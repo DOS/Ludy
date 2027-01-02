@@ -92,6 +92,8 @@ export interface MailThreadListProps {
   onSearchChange: (query: string) => void;
   onQuickFilterChange: (filter: MailQuickFilter) => void;
   onSelectThread: (threadId: string) => void;
+  onThreadPrefetchStart?: ((threadId: string) => void) | undefined;
+  onThreadPrefetchCancel?: ((threadId?: string) => void) | undefined;
   onToggleStar?: ((threadId: string, nextFlagged: boolean) => void) | undefined;
   onToggleImportant?: ((threadId: string, nextImportant: boolean) => void) | undefined;
   onToggleBulkSelect?: ((threadId: string, checked: boolean) => void) | undefined;
@@ -233,6 +235,8 @@ export function MailThreadList({
   onSearchChange,
   onQuickFilterChange,
   onSelectThread,
+  onThreadPrefetchStart,
+  onThreadPrefetchCancel,
   onToggleStar,
   onToggleImportant,
   onToggleBulkSelect,
@@ -615,7 +619,7 @@ export function MailThreadList({
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20">
         {loading && threads.length === 0 ? (
           <div role="status" data-testid="mail-thread-list-loading" className="flex flex-col gap-3 p-3">
             <span className="sr-only">Đang tải hội thoại...</span>
@@ -673,6 +677,23 @@ export function MailThreadList({
                     <button
                       type="button"
                       onClick={() => onSelectThread(thread.id)}
+                      onPointerEnter={(event) => {
+                        if (event.pointerType === 'touch') return;
+                        onThreadPrefetchStart?.(thread.id);
+                      }}
+                      onPointerLeave={() => {
+                        onThreadPrefetchCancel?.(thread.id);
+                      }}
+                      onFocus={(event) => {
+                        const related = event.relatedTarget as Node | null;
+                        if (related && event.currentTarget.contains(related)) return;
+                        onThreadPrefetchStart?.(thread.id);
+                      }}
+                      onBlur={(event) => {
+                        const related = event.relatedTarget as Node | null;
+                        if (related && event.currentTarget.contains(related)) return;
+                        onThreadPrefetchCancel?.(thread.id);
+                      }}
                       data-testid={`mail-thread-select-${thread.id}`}
                       className="flex w-full min-w-0 flex-col gap-1 text-left max-md:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                     >
@@ -805,6 +826,23 @@ export function MailThreadList({
                   aria-selected={isSelected}
                   data-testid={`mail-thread-item-${thread.id}`}
                   onClick={() => onSelectThread(thread.id)}
+                  onPointerEnter={(event) => {
+                    if (event.pointerType === 'touch') return;
+                    onThreadPrefetchStart?.(thread.id);
+                  }}
+                  onPointerLeave={() => {
+                    onThreadPrefetchCancel?.(thread.id);
+                  }}
+                  onFocus={(event) => {
+                    const related = event.relatedTarget as Node | null;
+                    if (related && event.currentTarget.contains(related)) return;
+                    onThreadPrefetchStart?.(thread.id);
+                  }}
+                  onBlur={(event) => {
+                    const related = event.relatedTarget as Node | null;
+                    if (related && event.currentTarget.contains(related)) return;
+                    onThreadPrefetchCancel?.(thread.id);
+                  }}
                   className={cn(
                     'flex w-full min-w-0 flex-col gap-1 px-3 py-2.5 text-left transition-colors max-md:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
                     isSelected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50',

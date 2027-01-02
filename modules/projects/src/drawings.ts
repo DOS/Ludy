@@ -20,6 +20,7 @@ import {
   zProjectDrawingRevisionCreateInput,
   zProjectDrawingRevisionDeleteInput,
   zProjectDrawingRevisionDownloadMetaInput,
+  zProjectDrawingRevisionFindByUploadTokenInput,
   zProjectDrawingRevisionListInput,
   zProjectDrawingRevisionSupersedeInput,
   zProjectDrawingUpdateInput,
@@ -446,6 +447,35 @@ export const projectDrawingList = defineQuery({
     if (input.portalVisible !== undefined) {
       q = q.where('portal_visible', '=', input.portalVisible);
     }
+    if (input.ifcFilter === 'has_ifc') {
+      q = q.where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_projects.project_drawing_revisions as r')
+            .select(sql<number>`1`.as('one'))
+            .whereRef('r.org_id', '=', 'ludy_projects.project_drawings.org_id')
+            .whereRef('r.project_id', '=', 'ludy_projects.project_drawings.project_id')
+            .whereRef('r.drawing_id', '=', 'ludy_projects.project_drawings.id')
+            .where('r.status', '=', 'approved_ifc')
+            .where('r.is_current', '=', true),
+        ),
+      );
+    } else if (input.ifcFilter === 'missing_ifc') {
+      q = q.where('status', '=', 'active').where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('ludy_projects.project_drawing_revisions as r')
+              .select(sql<number>`1`.as('one'))
+              .whereRef('r.org_id', '=', 'ludy_projects.project_drawings.org_id')
+              .whereRef('r.project_id', '=', 'ludy_projects.project_drawings.project_id')
+              .whereRef('r.drawing_id', '=', 'ludy_projects.project_drawings.id')
+              .where('r.status', '=', 'approved_ifc')
+              .where('r.is_current', '=', true),
+          ),
+        ),
+      );
+    }
     if (input.search && input.search.length > 0) {
       const pattern = `%${escapeIlike(input.search)}%`;
       q = q.where((eb) =>
@@ -453,6 +483,28 @@ export const projectDrawingList = defineQuery({
           eb('drawing_number', 'ilike', pattern),
           eb('title', 'ilike', pattern),
           eb('description', 'ilike', pattern),
+          // Parity with mobile client-side filterDrawings(): match current approved_ifc revision
+          // code and latest revision code (ordered identically to hydrateDrawingsBatch).
+          eb.exists(
+            eb
+              .selectFrom('ludy_projects.project_drawing_revisions as r')
+              .select(sql<number>`1`.as('one'))
+              .whereRef('r.org_id', '=', 'ludy_projects.project_drawings.org_id')
+              .whereRef('r.project_id', '=', 'ludy_projects.project_drawings.project_id')
+              .whereRef('r.drawing_id', '=', 'ludy_projects.project_drawings.id')
+              .where('r.status', '=', 'approved_ifc')
+              .where('r.is_current', '=', true)
+              .where('r.revision_code', 'ilike', pattern),
+          ),
+          sql<boolean>`COALESCE((
+            SELECT lr.revision_code
+            FROM ludy_projects.project_drawing_revisions lr
+            WHERE lr.org_id = ludy_projects.project_drawings.org_id
+              AND lr.project_id = ludy_projects.project_drawings.project_id
+              AND lr.drawing_id = ludy_projects.project_drawings.id
+            ORDER BY lr.created_at DESC, lr.id DESC
+            LIMIT 1
+          ) ILIKE ${pattern}, false)`,
         ]),
       );
     }
@@ -630,6 +682,64 @@ export const projectDrawingRevisionDownloadMeta = defineQuery({
       mimeType: row.mime_type,
       byteSize: row.byte_size,
       sha256: row.sha256,
+    };
+  },
+});
+
+export type ProjectDrawingRevisionUploadTokenLookupResult =
+  | { status: 'not_found' }
+  | { status: 'foreign_owner' }
+  | { status: 'ok'; result: ProjectDrawingRevisionMutateResult };
+
+export const projectDrawingRevisionFindByUploadToken = defineQuery({
+  name: 'projects.drawing_revision.find_by_upload_token',
+  input: zProjectDrawingRevisionFindByUploadTokenInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectDrawingRevisionUploadTokenLookupResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadDrawingProject(ctx.trx, ctx.orgId, input.projectId, false);
+    if (!canManageProject(ctx.role, userId, project.owner_user_id)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ quản lý dự án, quản trị viên hoặc chủ sở hữu mới có thể tải phiên bản bản vẽ',
+      );
+    }
+    const drawingRow = (await ctx.trx
+      .selectFrom('ludy_projects.project_drawings')
+      .select(DRAWING_SELECT_COLS)
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.drawingId)
+      .executeTakeFirst()) as RawDrawingRow | undefined;
+    if (!drawingRow) throw drawingNotFound();
+
+    const revRow = (await ctx.trx
+      .selectFrom('ludy_projects.project_drawing_revisions')
+      .select(REVISION_SELECT_COLS)
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('drawing_id', '=', drawingRow.id)
+      .where('client_upload_token', '=', input.clientUploadToken.toLowerCase())
+      .executeTakeFirst()) as RawRevisionRow | undefined;
+    if (!revRow) return { status: 'not_found' };
+    if (revRow.created_by !== userId) return { status: 'foreign_owner' };
+
+    const userIds = new Set<string>([revRow.created_by]);
+    if (revRow.approved_by) userIds.add(revRow.approved_by);
+    const [[drawing], profiles, summary] = await Promise.all([
+      hydrateDrawingsBatch(ctx.trx, ctx.orgId, project.id, [drawingRow]),
+      memberProfilesMap(ctx.trx, [...userIds]),
+      loadProjectDrawingSummary(ctx.trx, ctx.orgId, project.id),
+    ]);
+
+    return {
+      status: 'ok',
+      result: {
+        drawing: drawing!,
+        revision: hydrateRevision(revRow, profiles),
+        summary,
+      },
     };
   },
 });
@@ -1026,6 +1136,7 @@ export const projectDrawingRevisionCreate = defineCommand({
       'created_by',
       'created_at',
       'updated_at',
+      'client_upload_token',
     ]),
     tableWrite(TABLES, 'ludy_projects', 'project_drawings', ['updated_at']),
   ],
@@ -1095,12 +1206,20 @@ export const projectDrawingRevisionCreate = defineCommand({
           created_by: userId,
           created_at: ctx.now,
           updated_at: ctx.now,
+          client_upload_token: input.clientUploadToken?.toLowerCase() ?? null,
         })
         .returning(REVISION_SELECT_COLS)
         .executeTakeFirstOrThrow()) as RawRevisionRow;
     } catch (error) {
       if (isPgErrorCode(error, '23505')) {
         const constraint = pgConstraintName(error);
+        if (constraint === 'project_drawing_revisions_upload_token_uq') {
+          throw new DomainError(
+            'PROJECT_DRAWING_REVISION_UPLOAD_TOKEN_TAKEN',
+            409,
+            'Khóa tải lên phiên bản bản vẽ này đã được sử dụng',
+          );
+        }
         if (constraint === 'project_drawing_revisions_code_uq') {
           throw new DomainError(
             'PROJECT_DRAWING_REVISION_CODE_TAKEN',
@@ -1111,6 +1230,13 @@ export const projectDrawingRevisionCreate = defineCommand({
         throw new DomainError('CONFLICT', 409, 'Phiên bản bản vẽ đã tồn tại');
       }
       throw error;
+    }
+
+    if (input.storageReservationId !== undefined) {
+      await ctx.run('kernel.file.upload.release_reservation', {
+        reservationId: input.storageReservationId.toLowerCase(),
+        sizeBytes: Number(revRow.byte_size),
+      });
     }
 
     const updatedDrawing = (await ctx.trx
@@ -1537,4 +1663,5 @@ export const projectDrawingQueries = [
   projectDrawingGet,
   projectDrawingRevisionList,
   projectDrawingRevisionDownloadMeta,
+  projectDrawingRevisionFindByUploadToken,
 ] as const;

@@ -127,7 +127,7 @@ async function lockOvertimeEmployeeYear(
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
 }
 
-interface TenantLocaleInfo {
+export interface TenantLocaleInfo {
   localizationPack: LocalizationPack;
   isGlobal: boolean;
   orgTimezone: string;
@@ -160,7 +160,7 @@ function isEntityInScope(scope: string[] | null, legalEntityId: string): boolean
   return scope.includes('*') || scope.includes(legalEntityId);
 }
 
-interface WorkbenchCallerScope {
+export interface WorkbenchCallerScope {
   callerUserId: string;
   isAdmin: boolean;
   leScope: string[] | null;
@@ -459,7 +459,7 @@ function normalizeTimesheetStatus(raw: string | undefined): HrAttendanceWorkbenc
   return 'not_published';
 }
 
-interface ComputedWorkbenchData {
+export interface ComputedWorkbenchData {
   result: HrAttendanceExceptionWorkbenchReadResult;
   allItems: HrAttendanceExceptionWorkbenchItem[];
   scope: WorkbenchCallerScope;
@@ -467,7 +467,9 @@ interface ComputedWorkbenchData {
   todayInOrgTz: string;
 }
 
-async function computeAttendanceExceptionWorkbenchData(
+export const ATTENDANCE_WORKBENCH_MAX_BUCKET_ROWS = MAX_BUCKET_ROWS;
+
+export async function computeAttendanceExceptionWorkbenchData(
   ctx: QueryContext,
   parsed: HrAttendanceExceptionWorkbenchReadInput,
   now: Date,

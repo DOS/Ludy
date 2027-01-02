@@ -5,9 +5,9 @@
 // - Embedded FilterBar with accent-insensitive search and status pills, stacked mobile-friendly DataTable linking to
 //   /$slug/deals/$dealId?tab=quotes&quote=<id> and /$slug/contacts/$contactId, quick PDF download, QuotePresetsDialog,
 //   and cursor pagination. Works fully with Finance off and AI off; zero coworker chat buttons.
-import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent, type PointerEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   QUOTE_STATUSES,
@@ -34,10 +34,28 @@ import { quoteLabel } from '../components/quote-send.tsx';
 import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, orpc } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import type { Locale } from '../i18n/locale.ts';
+import { captureCurrentOrg } from '../lib/project-optimistic.ts';
+import {
+  contactHoverKey,
+  createHoverPrefetchScheduler,
+  defaultContactGetInput,
+  defaultDealGetInput,
+  defaultQuoteGetInput,
+  normalizeQuoteUuid,
+  prefetchQuoteEntity,
+  quoteHoverKey,
+  scheduleIdleQuoteWarm,
+  selectIdleWarmQuoteTargets,
+  type HoverPrefetchScheduler,
+  type QuoteWarmTarget,
+} from '../lib/quotes-prefetch.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
 import { foldWord } from '../lib/search-fold.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 
 type QuoteCursor = { createdAt: string; id: string };
 type QuoteStatKey = 'sent' | 'accepted' | 'draft' | 'declined';
@@ -52,6 +70,15 @@ export interface QuoteReportSummary {
   accepted: QuoteReportBucket;
   draft: QuoteReportBucket;
   declined: QuoteReportBucket;
+}
+
+function isFocusMovingWithin(e: FocusEvent<HTMLAnchorElement>): boolean {
+  return (
+    typeof Node !== 'undefined' &&
+    e.relatedTarget instanceof Node &&
+    typeof e.currentTarget.contains === 'function' &&
+    e.currentTarget.contains(e.relatedTarget)
+  );
 }
 
 const ZERO_BUCKET: QuoteReportBucket = { count: 0, total: '0' };
@@ -257,6 +284,273 @@ export function QuotesPage() {
 
   const loadedRows = useMemo(() => quotesQuery.data?.pages.flatMap((page) => page.items) ?? [], [quotesQuery.data]);
   const rows = useMemo(() => filterQuotes(loadedRows, search, statusFilter), [loadedRows, search, statusFilter]);
+
+  const activeQueryClient = useQueryClient();
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(activeQueryClient);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
+  const orgMatchesSlugRef = useRef(orgMatchesSlug);
+  orgMatchesSlugRef.current = orgMatchesSlug;
+
+  const visibleQuotesById = useMemo(() => {
+    const map = new Map<string, QuoteSummary>();
+    for (const item of rows) {
+      const normalized = normalizeQuoteUuid(item.id);
+      if (normalized && !map.has(normalized)) map.set(normalized, item);
+    }
+    return map;
+  }, [rows]);
+  const visibleQuotesByIdRef = useRef<ReadonlyMap<string, QuoteSummary>>(visibleQuotesById);
+  visibleQuotesByIdRef.current = visibleQuotesById;
+
+  const visiblePartyIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of rows) {
+      const normalized = normalizeQuoteUuid(item.partyId);
+      if (normalized) set.add(normalized);
+    }
+    return set;
+  }, [rows]);
+  const visiblePartyIdsRef = useRef<ReadonlySet<string>>(visiblePartyIds);
+  visiblePartyIdsRef.current = visiblePartyIds;
+
+  type PendingHoverPrefetch =
+    | { key: string; kind: 'quote'; id: string; org: string; epoch: number }
+    | { key: string; kind: 'contact'; id: string; org: string; epoch: number };
+  const pendingPrefetchRef = useRef<PendingHoverPrefetch | null>(null);
+  const prefetchSchedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+
+  const buildGuardDeps = useCallback(
+    (expectedOrg: string, expectedEpoch: number) => ({
+      queryClient: activeQueryClient,
+      orgSlug: expectedOrg,
+      getCurrentOrg: () => {
+        if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return null;
+        return captureCurrentOrg();
+      },
+      isCancelled: () => {
+        if (activeSlugRef.current !== expectedOrg) return true;
+        if (!orgMatchesSlugRef.current) return true;
+        if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return true;
+        return captureCurrentOrg() !== expectedOrg;
+      },
+      getEpoch: () => getCacheEpoch(activeQueryClient),
+    }),
+    [activeQueryClient],
+  );
+
+  const triggerQuoteTargetPrefetch = useCallback(
+    (
+      target: QuoteWarmTarget,
+      expectedOrg: string,
+      expectedEpoch: number,
+      opts?: { ignoreInvalidatedWithinStaleTime?: boolean | undefined },
+    ) => {
+      if (!expectedOrg || activeSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (!orgMatchesSlugRef.current) return Promise.resolve();
+      if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return Promise.resolve();
+      const baseDeps = buildGuardDeps(expectedOrg, expectedEpoch);
+      const quotePromise = prefetchQuoteEntity(
+        {
+          ...baseDeps,
+          getQueryOptions: (id) =>
+            orpc.crm.quotes.get.queryOptions({ input: defaultQuoteGetInput(id) }),
+          expectedVersion: target.version,
+          ignoreInvalidatedWithinStaleTime: opts?.ignoreInvalidatedWithinStaleTime,
+        },
+        target.quoteId,
+      );
+      const dealPromise = target.dealId
+        ? prefetchQuoteEntity(
+            {
+              ...baseDeps,
+              getQueryOptions: (id) =>
+                orpc.crm.deals.get.queryOptions({ input: defaultDealGetInput(id) }),
+              ignoreInvalidatedWithinStaleTime: opts?.ignoreInvalidatedWithinStaleTime,
+            },
+            target.dealId,
+          )
+        : Promise.resolve();
+      return Promise.all([quotePromise, dealPromise]).then(() => undefined);
+    },
+    [activeQueryClient, buildGuardDeps],
+  );
+
+  const triggerContactPrefetch = useCallback(
+    (partyId: string, expectedOrg: string, expectedEpoch: number) => {
+      const normalizedId = normalizeQuoteUuid(partyId);
+      if (!normalizedId || !visiblePartyIdsRef.current.has(normalizedId)) return Promise.resolve();
+      if (!expectedOrg || activeSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (!orgMatchesSlugRef.current) return Promise.resolve();
+      if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return Promise.resolve();
+      const baseDeps = buildGuardDeps(expectedOrg, expectedEpoch);
+      return prefetchQuoteEntity(
+        {
+          ...baseDeps,
+          getQueryOptions: (id) =>
+            orpc.crm.contacts.get.queryOptions({ input: defaultContactGetInput(id) }),
+        },
+        normalizedId,
+      );
+    },
+    [activeQueryClient, buildGuardDeps],
+  );
+
+  const warmFilterKey = JSON.stringify({
+    slug,
+    statusFilter,
+    search: search.trim(),
+  });
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((key) => {
+      const pending = pendingPrefetchRef.current;
+      pendingPrefetchRef.current = null;
+      if (!pending || pending.key !== key) return;
+      if (pending.kind === 'quote') {
+        const quote = visibleQuotesByIdRef.current.get(pending.id);
+        if (!quote) return;
+        void triggerQuoteTargetPrefetch(
+          {
+            quoteId: pending.id,
+            dealId: normalizeQuoteUuid(quote.dealId),
+            partyId: normalizeQuoteUuid(quote.partyId),
+            version: quote.version,
+          },
+          pending.org,
+          pending.epoch,
+        );
+      } else {
+        void triggerContactPrefetch(pending.id, pending.org, pending.epoch);
+      }
+    });
+    prefetchSchedulerRef.current = scheduler;
+    return () => {
+      pendingPrefetchRef.current = null;
+      scheduler.dispose();
+      if (prefetchSchedulerRef.current === scheduler) {
+        prefetchSchedulerRef.current = null;
+      }
+    };
+  }, [triggerQuoteTargetPrefetch, triggerContactPrefetch]);
+
+  useEffect(() => {
+    return () => {
+      pendingPrefetchRef.current = null;
+      prefetchSchedulerRef.current?.cancel();
+    };
+  }, [slug, cacheEpoch, warmFilterKey]);
+
+  const scheduleQuotePrefetch = useCallback(
+    (quoteId: string) => {
+      if (!orgMatchesSlugRef.current) return;
+      const key = quoteHoverKey(quoteId);
+      const normalizedId = normalizeQuoteUuid(quoteId);
+      if (!key || !normalizedId || !visibleQuotesByIdRef.current.has(normalizedId)) return;
+      const originOrg = activeSlugRef.current;
+      if (!originOrg || captureCurrentOrg() !== originOrg) return;
+      pendingPrefetchRef.current = {
+        key,
+        kind: 'quote',
+        id: normalizedId,
+        org: originOrg,
+        epoch: getCacheEpoch(activeQueryClient),
+      };
+      prefetchSchedulerRef.current?.schedule(key);
+    },
+    [activeQueryClient],
+  );
+
+  const cancelQuotePrefetch = useCallback((quoteId?: string) => {
+    const key = quoteId !== undefined ? quoteHoverKey(quoteId) : undefined;
+    if (quoteId !== undefined && !key) return;
+    if (key === undefined || pendingPrefetchRef.current?.key === key) {
+      pendingPrefetchRef.current = null;
+    }
+    prefetchSchedulerRef.current?.cancel(key ?? undefined);
+  }, []);
+
+  const scheduleContactPrefetch = useCallback(
+    (partyId: string) => {
+      if (!orgMatchesSlugRef.current) return;
+      const key = contactHoverKey(partyId);
+      const normalizedId = normalizeQuoteUuid(partyId);
+      if (!key || !normalizedId || !visiblePartyIdsRef.current.has(normalizedId)) return;
+      const originOrg = activeSlugRef.current;
+      if (!originOrg || captureCurrentOrg() !== originOrg) return;
+      pendingPrefetchRef.current = {
+        key,
+        kind: 'contact',
+        id: normalizedId,
+        org: originOrg,
+        epoch: getCacheEpoch(activeQueryClient),
+      };
+      prefetchSchedulerRef.current?.schedule(key);
+    },
+    [activeQueryClient],
+  );
+
+  const cancelContactPrefetch = useCallback((partyId?: string) => {
+    const key = partyId !== undefined ? contactHoverKey(partyId) : undefined;
+    if (partyId !== undefined && !key) return;
+    if (key === undefined || pendingPrefetchRef.current?.key === key) {
+      pendingPrefetchRef.current = null;
+    }
+    prefetchSchedulerRef.current?.cancel(key ?? undefined);
+  }, []);
+
+  const listReadyForWarm =
+    orgMatchesSlug &&
+    !quotesQuery.isPending &&
+    !quotesQuery.isFetching &&
+    !quotesQuery.isPlaceholderData &&
+    !quotesQuery.error &&
+    rows.length > 0;
+  const idleWarmTargets = useMemo(() => selectIdleWarmQuoteTargets(rows), [rows]);
+  const idleWarmKey = idleWarmTargets
+    .map((target) => `${target.quoteId}@${target.version ?? ''}:${target.dealId ?? ''}`)
+    .join(',');
+  const idleWarmTargetsRef = useRef(idleWarmTargets);
+  idleWarmTargetsRef.current = idleWarmTargets;
+
+  // Idle-warm `crm.quotes.get` (and `crm.deals.get` when missing/stale) for up to 2 visible quotes
+  // using the exact query options read by DealQuotes and DealDetailPage, skipping hidden tabs and Save-Data.
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmTargetsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (!originSlug || captureCurrentOrg() !== originSlug) return;
+
+    const handle = scheduleIdleQuoteWarm({
+      targets,
+      isCancelled: () => {
+        if (activeSlugRef.current !== originSlug) return true;
+        if (!orgMatchesSlugRef.current) return true;
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return true;
+        return captureCurrentOrg() !== originSlug;
+      },
+      onWarm: (target) =>
+        triggerQuoteTargetPrefetch(target, originSlug, originEpoch, {
+          ignoreInvalidatedWithinStaleTime: true,
+        }),
+    });
+    return () => handle.cancel();
+  }, [
+    activeQueryClient,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    cacheEpoch,
+    warmFilterKey,
+    idleWarmKey,
+    triggerQuoteTargetPrefetch,
+  ]);
 
   const hasActiveFilters = statusFilter !== '' || search.trim() !== '';
   const clearFilters = () => {
@@ -486,16 +780,50 @@ export function QuotesPage() {
             {rows.map((quote) => {
               const label = quote.number ? quoteLabel(quote) : t('draftLabel');
               const isDownloading = downloadingId === quote.id && pdfMutation.isPending;
+              const linkQuoteId = normalizeQuoteUuid(quote.id) ?? quote.id;
+              const linkDealId = normalizeQuoteUuid(quote.dealId) ?? quote.dealId;
+              const linkPartyId = normalizeQuoteUuid(quote.partyId) ?? quote.partyId;
+              const quoteLinkHandlers = {
+                onPointerEnter: (e: PointerEvent<HTMLAnchorElement>) => {
+                  if (e.pointerType === 'touch') return;
+                  scheduleQuotePrefetch(quote.id);
+                },
+                onPointerLeave: () => cancelQuotePrefetch(quote.id),
+                onFocus: (e: FocusEvent<HTMLAnchorElement>) => {
+                  if (isFocusMovingWithin(e)) return;
+                  scheduleQuotePrefetch(quote.id);
+                },
+                onBlur: (e: FocusEvent<HTMLAnchorElement>) => {
+                  if (isFocusMovingWithin(e)) return;
+                  cancelQuotePrefetch(quote.id);
+                },
+              };
+              const partyLinkHandlers = {
+                onPointerEnter: (e: PointerEvent<HTMLAnchorElement>) => {
+                  if (e.pointerType === 'touch') return;
+                  scheduleContactPrefetch(quote.partyId);
+                },
+                onPointerLeave: () => cancelContactPrefetch(quote.partyId),
+                onFocus: (e: FocusEvent<HTMLAnchorElement>) => {
+                  if (isFocusMovingWithin(e)) return;
+                  scheduleContactPrefetch(quote.partyId);
+                },
+                onBlur: (e: FocusEvent<HTMLAnchorElement>) => {
+                  if (isFocusMovingWithin(e)) return;
+                  cancelContactPrefetch(quote.partyId);
+                },
+              };
               return (
                 <TableRow key={quote.id} data-testid="quote-workspace-row">
                   <TableCell className="text-sm">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Link
                         to="/$slug/deals/$dealId"
-                        params={{ slug, dealId: quote.dealId }}
-                        search={{ tab: 'quotes', quote: quote.id }}
+                        params={{ slug, dealId: linkDealId }}
+                        search={{ tab: 'quotes', quote: linkQuoteId }}
                         className={`inline-flex items-center rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
                         data-testid="quote-workspace-open-link"
+                        {...quoteLinkHandlers}
                       >
                         {quote.number ? <CodeText>{label}</CodeText> : label}
                       </Link>
@@ -505,10 +833,11 @@ export function QuotesPage() {
                   <TableCell data-label={t('workspace.columns.deal')} className="text-sm">
                     <Link
                       to="/$slug/deals/$dealId"
-                      params={{ slug, dealId: quote.dealId }}
-                      search={{ tab: 'quotes', quote: quote.id }}
+                      params={{ slug, dealId: linkDealId }}
+                      search={{ tab: 'quotes', quote: linkQuoteId }}
                       className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
                       data-testid="quote-workspace-deal-link"
+                      {...quoteLinkHandlers}
                     >
                       {quote.dealTitle}
                     </Link>
@@ -516,9 +845,10 @@ export function QuotesPage() {
                   <TableCell data-label={t('workspace.columns.customer')} className="text-sm">
                     <Link
                       to="/$slug/contacts/$contactId"
-                      params={{ slug, contactId: quote.partyId }}
+                      params={{ slug, contactId: linkPartyId }}
                       className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
                       data-testid="quote-workspace-party-link"
+                      {...partyLinkHandlers}
                     >
                       {quote.partyName}
                     </Link>

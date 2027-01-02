@@ -11,6 +11,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import type { ExtractClient } from '@ludy/extract-contract';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type ExportBatch } from '@ludy/kernel';
 import type {
   MailAttachmentFinderItem,
@@ -19,11 +20,27 @@ import type {
   MailFolderView,
   MailMailboxMemberView,
   MailMailboxView,
+  MailSyncImapStateView,
   MailThreadDetailView,
   MailThreadListResult,
 } from '@ludy/kernel-contract';
-import { LocalDiskStore, Runtime, mailKey, sha256Hex } from '@ludy/kernel-runtime';
+import {
+  CredentialVault,
+  LocalDiskStore,
+  Runtime,
+  generateVaultKey,
+  mailKey,
+  parseVaultKey,
+  sha256Hex,
+} from '@ludy/kernel-runtime';
+import {
+  LudyMailSandboxConnector,
+  mailCredentialBinding,
+  type LudyMailImapSmtpConnector,
+  type WebmailSyncedRawMessage,
+} from '@ludy/mail';
 import { mailCommands, mailQueries } from '@ludy/mod-mail';
+import { runMailSyncJob } from '../src/mail-worker.ts';
 import { orgPurgeCommand } from '../src/org-purge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 import { contextToken } from './invariant/fixtures/context-token.ts';
@@ -579,14 +596,28 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(await rows('message', hidden.message.id)).toBe(1);
     expect(await draftsOf(owner.id, shared.id)).toEqual([]);
     expect(await draftsOf(sender.id, shared.id)).toContain(open.threadId);
+    // Underlying thread row is scrubbed in DB so discarded shared text never leaks (#13741, #13744).
+    const rawScrubbed = await withAdmin(async (c) => {
+      const r = await c.query(
+        `SELECT subject, snippet, message_count, private_draft_author_user_id FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+        [orgId, open.threadId],
+      );
+      return r.rows[0] as { subject: string; snippet: string; message_count: number; private_draft_author_user_id: string | null };
+    });
+    expect(rawScrubbed).toEqual({ subject: '', snippet: '', message_count: 0, private_draft_author_user_id: null });
+    // Caller with zero visible drafts sees a blank row; colleague with a surviving private draft sees their own metadata.
+    const ownerBlank = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: open.threadId }, { actor: asUser(owner.id), orgId });
+    expect(ownerBlank.thread).toMatchObject({ subject: '', snippet: '', messageCount: 0, participants: [] });
     const scrubbed = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: open.threadId }, { actor: asUser(sender.id), orgId });
-    expect(scrubbed.thread).toMatchObject({ subject: '', snippet: '' });
+    expect(scrubbed.thread).toMatchObject({ subject: 'Ý kiến riêng', snippet: 'Nội dung nháp', messageCount: 1 });
     // Neither a colleague's action on the blank thread nor a sync removes it while the hidden draft is there.
     const sync = () =>
       worker.execute('mail.sync.apply', { mailboxId: shared.id }, { actor: { type: 'system', component: 'mail.sync' }, orgId });
     await api.execute('mail.thread.mark_read', { threadId: open.threadId, read: true }, { actor: asUser(owner.id), orgId });
     await sync();
     expect(await rows('message', hidden.message.id)).toBe(1);
+    // Sole surviving private draft is reconciled by sync so owner can no longer see the thread row (#13744).
+    await expect(api.query<MailThreadDetailView>('mail.thread.get', { threadId: open.threadId }, { actor: asUser(owner.id), orgId })).rejects.toMatchObject({ status: 404 });
     expect((await discard(sender.id, hidden.message.id)).threadEmptied).toBe(true);
     expect(await draftsOf(sender.id, shared.id)).toEqual([seed.threadId]);
     await sync();
@@ -594,15 +625,60 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
 
     // Taking a shared draft back in a draft-only thread keeps it visible to a colleague with their own private draft,
     // without leaking the taken-back draft's text (#13989).
-    const narrowed = await save(owner.id, shared.id, { subject: 'Nháp chung', draftVisibility: 'shared' });
-    const inside = await save(sender.id, shared.id, { threadId: narrowed.threadId, subject: 'Góp ý' });
-    const madePrivate = await save(owner.id, shared.id, { messageId: narrowed.message.id, subject: 'Nháp chung bí mật', draftVisibility: 'author_only' });
+    const narrowed = await save(owner.id, shared.id, { subject: 'Nháp chung', bodyText: 'Nội dung chung ban đầu', draftVisibility: 'shared' });
+    const inside = await save(sender.id, shared.id, { threadId: narrowed.threadId, subject: 'Góp ý', bodyText: 'Góp ý của đồng nghiệp' });
+    const madePrivate = await save(owner.id, shared.id, {
+      messageId: narrowed.message.id,
+      subject: 'Nháp chung bí mật',
+      bodyText: 'Nội dung bí mật riêng',
+      draftVisibility: 'author_only',
+    });
+    const privateSha = sha256Hex(Buffer.from('private-draft-file'));
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_mail.message_attachment (org_id, mailbox_id, message_id, filename, content_type, size_bytes, sha256, storage_key, is_inline)
+         VALUES ($1, $2, $3, 'mat.pdf', 'application/pdf', 128, $4, $5, false)`,
+        [orgId, shared.id, madePrivate.message.id, privateSha, mailKey(orgId, privateSha)],
+      ),
+    );
     expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
     expect(await draftsOf(owner.id, shared.id)).toContain(narrowed.threadId);
     expect(await draftsOf(reader.id, shared.id)).not.toContain(narrowed.threadId);
+    // mail.thread.list rebuilds subject/snippet/hasAttachments strictly from each viewer's visible drafts (#14074).
+    const draftsFolderId = (await api.query<MailFolderView[]>('mail.folder.list', { mailboxId: shared.id }, { actor: asUser(owner.id), orgId })).find(
+      (f) => f.kind === 'drafts',
+    )!.id;
+    const ownerDraftRow = (
+      await api.query<MailThreadListResult>('mail.thread.list', { mailboxId: shared.id, folderId: draftsFolderId }, { actor: asUser(owner.id), orgId })
+    ).items.find((item) => item.id === narrowed.threadId)!;
+    expect(ownerDraftRow).toMatchObject({ subject: 'Nháp chung bí mật', snippet: 'Nội dung bí mật riêng', hasAttachments: true });
+    const ownerAttDrafts = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: shared.id, folderId: draftsFolderId, attachmentsOnly: true },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(ownerAttDrafts.items.map((item) => item.id)).toContain(narrowed.threadId);
+    const senderDraftRow = (
+      await api.query<MailThreadListResult>('mail.thread.list', { mailboxId: shared.id, folderId: draftsFolderId }, { actor: asUser(sender.id), orgId })
+    ).items.find((item) => item.id === narrowed.threadId)!;
+    expect(senderDraftRow).toMatchObject({ subject: 'Góp ý', snippet: 'Góp ý của đồng nghiệp', hasAttachments: false });
+    const senderAttDrafts = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: shared.id, folderId: draftsFolderId, attachmentsOnly: true },
+      { actor: asUser(sender.id), orgId },
+    );
+    expect(senderAttDrafts.items.map((item) => item.id)).not.toContain(narrowed.threadId);
+    const readerAttDrafts = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: shared.id, folderId: draftsFolderId, attachmentsOnly: true },
+      { actor: asUser(reader.id), orgId },
+    );
+    expect(readerAttDrafts.items.map((item) => item.id)).not.toContain(narrowed.threadId);
     const hiddenView = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: narrowed.threadId }, { actor: asUser(sender.id), orgId });
-    expect(hiddenView.thread).toMatchObject({ subject: '', snippet: '' });
+    expect(hiddenView.thread).toMatchObject({ subject: 'Góp ý', snippet: 'Góp ý của đồng nghiệp', messageCount: 1 });
     expect(hiddenView.messages.map((m) => m.id)).toEqual([inside.message.id]);
+    const readerHiddenView = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: narrowed.threadId }, { actor: asUser(reader.id), orgId });
+    expect(readerHiddenView.thread).toMatchObject({ subject: '', snippet: '', messageCount: 0, participants: [] });
     // A follow-up autosave or mark_read by either member must keep the thread reachable and preserve a star set after take-back.
     await api.execute('mail.thread.set_flagged', { threadId: narrowed.threadId, flagged: true }, { actor: asUser(owner.id), orgId });
     const resaved = await save(owner.id, shared.id, {
@@ -666,6 +742,191 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     );
     await expect(discard(owner.id, queued.message.id)).rejects.toMatchObject({ code: 'DRAFT_CONFLICT' });
     expect(await rows('message', queued.message.id)).toBe(1);
+  });
+
+  it('preserves colleague private draft metadata and alternate Drafts folders on discard (#13744)', async () => {
+    const owner = await newUser('owner-alt-drafts');
+    const sender = await newUser('sender-alt-drafts');
+    const colleague = await newUser('colleague-alt-drafts');
+    const reader = await newUser('reader-alt-drafts');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Alt Drafts Org');
+    await addMember(orgId, owner.id, sender, 'member');
+    await addMember(orgId, owner.id, colleague, 'member');
+    await addMember(orgId, owner.id, reader, 'member');
+    const shared = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'alt@example.com', displayName: 'Alt Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    for (const [user, role] of [[sender, 'sender'], [colleague, 'sender'], [reader, 'viewer']] as const) {
+      await api.execute('mail.mailbox.member_set', { mailboxId: shared.id, userId: user.id, role }, { actor: asUser(owner.id), orgId });
+    }
+    const foldersBefore = await api.query<MailFolderView[]>('mail.folder.list', { mailboxId: shared.id }, { actor: asUser(owner.id), orgId });
+    const draftsA = foldersBefore.find((f) => f.kind === 'drafts')!.id;
+
+    // Seed a second provider Drafts folder and a custom label folder.
+    const { draftsB, labelC } = await withAdmin(async (c) => {
+      const bRes = await c.query<{ id: string }>(
+        `INSERT INTO ludy_mail.folder (org_id, mailbox_id, kind, name, provider_folder_id, sort_order)
+         VALUES ($1, $2, 'drafts', 'Provider Drafts', '[Gmail]/Drafts', 35)
+         RETURNING id`,
+        [orgId, shared.id],
+      );
+      const lRes = await c.query<{ id: string }>(
+        `INSERT INTO ludy_mail.folder (org_id, mailbox_id, kind, name, provider_folder_id, sort_order)
+         VALUES ($1, $2, 'custom', 'VIP', 'Label_VIP', 50)
+         RETURNING id`,
+        [orgId, shared.id],
+      );
+      return { draftsB: bRes.rows[0]!.id, labelC: lRes.rows[0]!.id };
+    });
+
+    const save = (userId: string, input: Record<string, unknown>) =>
+      api.execute<MailDraftSaveResult>(
+        'mail.draft.save',
+        { mailboxId: shared.id, toAddresses: [{ email: 'khach@partner.example' }], ...input },
+        { actor: asUser(userId), orgId },
+      );
+    const discard = (userId: string, messageId: string, expectedDraftVersion = 1) =>
+      api.execute<MailDraftDiscardResult>('mail.draft.discard', { messageId, expectedDraftVersion }, { actor: asUser(userId), orgId });
+    const sync = () =>
+      worker.execute('mail.sync.apply', { mailboxId: shared.id }, { actor: { type: 'system', component: 'mail.sync' }, orgId });
+    const listFolder = (userId: string, folderId: string) =>
+      api.query<MailThreadListResult>('mail.thread.list', { mailboxId: shared.id, folderId }, { actor: asUser(userId), orgId });
+    const threadFolders = (threadId: string) =>
+      withAdmin(async (c) =>
+        (
+          await c.query<{ folder_id: string }>(
+            `SELECT folder_id FROM ludy_mail.thread_folder WHERE org_id = $1 AND mailbox_id = $2 AND thread_id = $3`,
+            [orgId, shared.id, threadId],
+          )
+        ).rows.map((r) => r.folder_id),
+      );
+
+    // Owner creates a shared draft in draftsA (also tagged with custom labelC).
+    // Two colleagues create author_only drafts in the same thread, housed in alternate draftsB.
+    const sharedDraft = await save(owner.id, {
+      subject: 'Báo giá A',
+      bodyText: 'Nội dung chung A',
+      draftVisibility: 'shared',
+    });
+    expect(sharedDraft.message.folderId).toBe(draftsA);
+    const senderDraft = await save(sender.id, {
+      threadId: sharedDraft.threadId,
+      subject: 'Ghi chú B',
+      bodyText: 'Riêng tư B',
+      draftVisibility: 'author_only',
+    });
+    const colleagueDraft = await save(colleague.id, {
+      threadId: sharedDraft.threadId,
+      subject: 'Ghi chú C',
+      bodyText: 'Riêng tư C',
+      draftVisibility: 'author_only',
+    });
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_mail.message SET folder_id = $1 WHERE org_id = $2 AND id = ANY($3::uuid[])`,
+        [draftsB, orgId, [senderDraft.message.id, colleagueDraft.message.id]],
+      );
+      await c.query(
+        `INSERT INTO ludy_mail.thread_folder (org_id, mailbox_id, folder_id, thread_id, last_message_at)
+         VALUES ($1, $2, $3, $4, now()), ($1, $2, $5, $4, now())
+         ON CONFLICT DO NOTHING`,
+        [orgId, shared.id, draftsB, sharedDraft.threadId, labelC],
+      );
+    });
+
+    // Discarding owner's shared draft in draftsA drops custom labelC but preserves both draftsA and draftsB.
+    expect((await discard(owner.id, sharedDraft.message.id)).threadEmptied).toBe(true);
+    const keptFolders = await threadFolders(sharedDraft.threadId);
+    expect(keptFolders).toContain(draftsA);
+    expect(keptFolders).toContain(draftsB);
+    expect(keptFolders).not.toContain(labelC);
+
+    // Underlying thread row is scrubbed (zero leaked text from shared draft A).
+    const rawAfterDiscard = await withAdmin(async (c) => {
+      const r = await c.query(
+        `SELECT subject, snippet, message_count, private_draft_author_user_id FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+        [orgId, sharedDraft.threadId],
+      );
+      return r.rows[0] as { subject: string; snippet: string; message_count: number; private_draft_author_user_id: string | null };
+    });
+    expect(rawAfterDiscard).toEqual({ subject: '', snippet: '', message_count: 0, private_draft_author_user_id: null });
+
+    // Both colleagues still see their thread in alternate draftsB with their own metadata only.
+    const senderList = await listFolder(sender.id, draftsB);
+    expect(senderList.items.find((i) => i.id === sharedDraft.threadId)).toMatchObject({
+      subject: 'Ghi chú B',
+      snippet: 'Riêng tư B',
+      messageCount: 1,
+    });
+    const colleagueList = await listFolder(colleague.id, draftsB);
+    expect(colleagueList.items.find((i) => i.id === sharedDraft.threadId)).toMatchObject({
+      subject: 'Ghi chú C',
+      snippet: 'Riêng tư C',
+      messageCount: 1,
+    });
+    expect((await listFolder(owner.id, draftsA)).items.map((i) => i.id)).not.toContain(sharedDraft.threadId);
+    expect((await listFolder(owner.id, draftsB)).items.map((i) => i.id)).not.toContain(sharedDraft.threadId);
+    expect((await listFolder(reader.id, draftsB)).items.map((i) => i.id)).not.toContain(sharedDraft.threadId);
+
+    // thread.get also rebuilds each author's own metadata and leaks nothing to owner.
+    const senderDetail = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: sharedDraft.threadId }, { actor: asUser(sender.id), orgId });
+    expect(senderDetail.thread).toMatchObject({ subject: 'Ghi chú B', snippet: 'Riêng tư B', messageCount: 1 });
+    const colleagueDetail = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: sharedDraft.threadId }, { actor: asUser(colleague.id), orgId });
+    expect(colleagueDetail.thread).toMatchObject({ subject: 'Ghi chú C', snippet: 'Riêng tư C', messageCount: 1 });
+    const ownerDetail = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: sharedDraft.threadId }, { actor: asUser(owner.id), orgId });
+    expect(ownerDetail.thread).toMatchObject({ subject: '', snippet: '', messageCount: 0, participants: [] });
+
+    // Sync with two surviving private-draft authors must keep private_draft_author_user_id NULL so neither author is hidden.
+    await sync();
+    const rawAfterMultiSync = await withAdmin(async (c) => {
+      const r = await c.query(
+        `SELECT subject, message_count, private_draft_author_user_id FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+        [orgId, sharedDraft.threadId],
+      );
+      return r.rows[0] as { subject: string; message_count: number; private_draft_author_user_id: string | null };
+    });
+    expect(rawAfterMultiSync).toEqual({ subject: '', message_count: 0, private_draft_author_user_id: null });
+    expect((await listFolder(sender.id, draftsB)).items.find((i) => i.id === sharedDraft.threadId)).toMatchObject({
+      subject: 'Ghi chú B',
+      snippet: 'Riêng tư B',
+      messageCount: 1,
+    });
+    expect((await listFolder(colleague.id, draftsB)).items.find((i) => i.id === sharedDraft.threadId)).toMatchObject({
+      subject: 'Ghi chú C',
+      snippet: 'Riêng tư C',
+      messageCount: 1,
+    });
+
+    // Once only sender's private draft remains, sync reconciles the thread row to sender alone.
+    expect((await discard(colleague.id, colleagueDraft.message.id)).threadEmptied).toBe(true);
+    await sync();
+    const rawAfterSingleSync = await withAdmin(async (c) => {
+      const r = await c.query(
+        `SELECT subject, snippet, message_count, private_draft_author_user_id FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+        [orgId, sharedDraft.threadId],
+      );
+      return r.rows[0] as { subject: string; snippet: string; message_count: number; private_draft_author_user_id: string | null };
+    });
+    expect(rawAfterSingleSync).toEqual({
+      subject: 'Ghi chú B',
+      snippet: 'Riêng tư B',
+      message_count: 1,
+      private_draft_author_user_id: sender.id,
+    });
+    expect((await listFolder(sender.id, draftsB)).items.map((i) => i.id)).toContain(sharedDraft.threadId);
+    await expect(api.query<MailThreadDetailView>('mail.thread.get', { threadId: sharedDraft.threadId }, { actor: asUser(owner.id), orgId })).rejects.toMatchObject({ status: 404 });
+
+    // Discarding the last private draft followed by sync cleans up the thread and all Drafts links.
+    expect((await discard(sender.id, senderDraft.message.id)).threadEmptied).toBe(true);
+    await sync();
+    expect(
+      await withAdmin(async (c) =>
+        (await c.query(`SELECT 1 FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`, [orgId, sharedDraft.threadId])).rowCount,
+      ),
+    ).toBe(0);
+    expect(await threadFolders(sharedDraft.threadId)).toEqual([]);
   });
 
   it('keeps a sent email in its conversation when its copy is synced from the Sent folder (#13942)', async () => {
@@ -749,6 +1010,316 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       ),
     );
     expect(stored.rows).toEqual([{ id: draft.message.id, thread_id: draft.threadId, status: 'sent' }]);
+  });
+
+  it('dedupes Sent copies across folders and >250 UIDs, promotes aliases on kept delete without PDPL resurrection, and preserves stored HTML on headers-only sync (#13943)', async () => {
+    const owner = await newUser('owner-sent-dedupe');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Sent Dedupe Org');
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'toi@example.com', displayName: 'Tôi' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const htmlKey = mailKey(orgId, sha256Hex(Buffer.from('<p>Báo giá chi tiết</p>', 'utf8')));
+    const draft = await api.execute<MailDraftSaveResult>(
+      'mail.draft.save',
+      {
+        mailboxId: box.id,
+        toAddresses: [{ email: 'khach@other.test' }],
+        subject: 'Báo giá lớn',
+        bodyText: 'Chào anh',
+      },
+      { actor: asUser(owner.id), orgId },
+    );
+    await api.execute(
+      'mail.message.send',
+      { messageId: draft.message.id, expectedDraftVersion: draft.draftVersion, expectedContentHash: draft.draftContentHash },
+      { actor: asUser(owner.id), orgId },
+    );
+    const sendSys = { actor: { type: 'system' as const, component: 'mail.send' }, orgId };
+    const plan = await worker.execute<{ rfcMessageId: string | null; externalCallKey: string | null }>(
+      'mail.message.begin_send',
+      { messageId: draft.message.id },
+      sendSys,
+    );
+    await worker.execute(
+      'mail.message.record_send',
+      {
+        messageId: draft.message.id,
+        externalCallKey: plan.externalCallKey!,
+        outcome: 'sent',
+        providerMessageId: 'smtp-msg-13943',
+        providerThreadId: `imap-msg:${plan.rfcMessageId}`,
+        sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+      },
+      sendSys,
+    );
+    await withAdmin((c) =>
+      c.query(
+        'UPDATE ludy_mail.message SET sanitized_html_key = $3, has_remote_images = true WHERE org_id = $1 AND id = $2',
+        [orgId, draft.message.id, htmlKey],
+      ),
+    );
+
+    const syncSys = { actor: { type: 'system' as const, component: 'mail.sync' }, orgId };
+    const makeSentCopy = (
+      folder: string,
+      uidv: number,
+      uid: number,
+      sanitizedHtmlKey: string | null,
+      hasRemoteImages: boolean,
+    ) => ({
+      providerMessageId: `imap:${folder}:${uidv}:${uid}`,
+      providerThreadId: `imap-msg:${plan.rfcMessageId}`,
+      providerFolderIds: [folder],
+      providerUid: uid,
+      rfcMessageId: plan.rfcMessageId,
+      direction: 'outbound' as const,
+      fromAddress: 'toi@example.com',
+      fromName: null,
+      toAddresses: [{ email: 'khach@other.test', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Báo giá lớn',
+      bodyText: '[Message body omitted: exceeded 25 MiB IMAP sync size limit (28000000 bytes)]',
+      sanitizedHtmlKey,
+      hasRemoteImages,
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+      attachments: [],
+    });
+
+    // Sync 1 receives UID 3 in Sent (headers-only stub, no HTML), duplicate UID 4 in Sent,
+    // and cross-folder duplicate UID 7 in Sent Items.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          { providerFolderId: 'Sent', name: 'Sent', kind: 'sent', sortOrder: 20, imapUidvalidity: 9 },
+          { providerFolderId: 'Sent Items', name: 'Sent Items', kind: 'sent', sortOrder: 21, imapUidvalidity: 12 },
+        ],
+        messages: [
+          makeSentCopy('Sent', 9, 3, null, false),
+          makeSentCopy('Sent', 9, 4, null, false),
+          makeSentCopy('Sent Items', 12, 7, null, false),
+        ],
+      },
+      syncSys,
+    );
+
+    const afterFirst = await withAdmin((c) =>
+      c.query<{
+        id: string;
+        provider_message_id: string;
+        provider_uid: string;
+        sanitized_html_key: string | null;
+        has_remote_images: boolean;
+      }>(
+        'SELECT id, provider_message_id, provider_uid, sanitized_html_key, has_remote_images FROM ludy_mail.message WHERE org_id = $1 AND mailbox_id = $2 AND rfc_message_id = $3',
+        [orgId, box.id, plan.rfcMessageId],
+      ),
+    );
+    expect(afterFirst.rows).toEqual([
+      {
+        id: draft.message.id,
+        provider_message_id: 'imap:Sent:9:3',
+        provider_uid: '3',
+        sanitized_html_key: htmlKey,
+        has_remote_images: true,
+      },
+    ]);
+
+    // Both duplicate UIDs (same folder and cross-folder) are reported in mail.sync.imap_state knownUids.
+    const state1 = await worker.query<{
+      folders: Array<{ providerFolderId: string; knownUids: number[] }>;
+    }>('mail.sync.imap_state', { mailboxId: box.id }, syncSys);
+    expect(state1.folders.find((f) => f.providerFolderId === 'Sent')?.knownUids.sort((a, b) => a - b)).toEqual([3, 4]);
+    expect(state1.folders.find((f) => f.providerFolderId === 'Sent Items')?.knownUids).toEqual([7]);
+
+    // Over 250 duplicate UIDs in Sent stay in knownUids without cursor truncation.
+    const sentFolderRow = await withAdmin((c) =>
+      c.query<{ id: string }>('SELECT id FROM ludy_mail.folder WHERE org_id = $1 AND mailbox_id = $2 AND provider_folder_id = $3', [
+        orgId,
+        box.id,
+        'Sent',
+      ]),
+    );
+    const sentFolderId = sentFolderRow.rows[0]!.id;
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_mail.imap_duplicate_uid (org_id, mailbox_id, folder_id, duplicate_uid, kept_folder_id, kept_uid)
+         SELECT $1, $2, $3, gs, $3, 3 FROM generate_series(101, 360) AS gs`,
+        [orgId, box.id, sentFolderId],
+      ),
+    );
+    const stateMany = await worker.query<{
+      folders: Array<{ providerFolderId: string; knownUids: number[] }>;
+    }>('mail.sync.imap_state', { mailboxId: box.id }, syncSys);
+    const sentKnown = stateMany.folders.find((f) => f.providerFolderId === 'Sent')?.knownUids ?? [];
+    expect(sentKnown.length).toBe(262);
+    expect(sentKnown).toContain(101);
+    expect(sentKnown).toContain(360);
+
+    // Owner user context cannot delete duplicate alias rows directly (P2 hardening from #13943 Step 0 review).
+    const ownerAttempt = await asTenantUser(orgId, owner.id, async (c) => {
+      const res = await c.query('DELETE FROM ludy_mail.imap_duplicate_uid WHERE org_id = $1 AND mailbox_id = $2', [
+        orgId,
+        box.id,
+      ]);
+      return res.rowCount ?? 0;
+    });
+    expect(ownerAttempt).toBe(0);
+
+    // Clean bulk test aliases so promotion tests stay deterministic.
+    await withAdmin((c) =>
+      c.query('DELETE FROM ludy_mail.imap_duplicate_uid WHERE org_id = $1 AND mailbox_id = $2 AND duplicate_uid >= 101', [
+        orgId,
+        box.id,
+      ]),
+    );
+
+    // PDPL-erase the message, then delete kept UID 3 WITHOUT fetching UID 4:
+    // mail.sync.apply must promote surviving alias UID 4 onto the existing row instead of deleting/resurrecting it.
+    await withAdmin((c) =>
+      c.query('UPDATE ludy_mail.message SET pii_erased_at = now(), sanitized_html_key = NULL, has_remote_images = false WHERE org_id = $1 AND id = $2', [
+        orgId,
+        draft.message.id,
+      ]),
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [],
+        messages: [],
+        deletedProviderUids: [{ providerFolderId: 'Sent', uid: 3 }],
+      },
+      syncSys,
+    );
+    const afterPromote = await withAdmin((c) =>
+      c.query<{
+        id: string;
+        provider_message_id: string;
+        provider_uid: string;
+        pii_erased_at: Date | null;
+        sanitized_html_key: string | null;
+        has_remote_images: boolean;
+      }>(
+        'SELECT id, provider_message_id, provider_uid, pii_erased_at, sanitized_html_key, has_remote_images FROM ludy_mail.message WHERE org_id = $1 AND id = $2',
+        [orgId, draft.message.id],
+      ),
+    );
+    expect(afterPromote.rows).toHaveLength(1);
+    expect(afterPromote.rows[0]!.id).toBe(draft.message.id);
+    expect(afterPromote.rows[0]!.provider_message_id).toBe('imap:Sent:9:4');
+    expect(afterPromote.rows[0]!.provider_uid).toBe('4');
+    expect(afterPromote.rows[0]!.pii_erased_at).not.toBeNull();
+    expect(afterPromote.rows[0]!.sanitized_html_key).toBeNull();
+    expect(afterPromote.rows[0]!.has_remote_images).toBe(false);
+
+    // Surviving cross-folder alias (Sent Items UID 7) must now point at promoted Sent UID 4.
+    const stateAfterPromote = await worker.query<{
+      folders: Array<{ providerFolderId: string; knownUids: number[] }>;
+    }>('mail.sync.imap_state', { mailboxId: box.id }, syncSys);
+    expect(stateAfterPromote.folders.find((f) => f.providerFolderId === 'Sent')?.knownUids).toEqual([4]);
+    expect(stateAfterPromote.folders.find((f) => f.providerFolderId === 'Sent Items')?.knownUids).toEqual([7]);
+
+    // Multi-flush replacement: UID 4 is hinted in pendingDeletedProviderUids while replacement UID 8 arrives
+    // on an earlier flush, followed by the final flush deleting UID 4.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [],
+        messages: [makeSentCopy('Sent', 9, 8, null, false)],
+        deletedProviderUids: [],
+        pendingDeletedProviderUids: [{ providerFolderId: 'Sent', uid: 4 }],
+      },
+      syncSys,
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [],
+        messages: [],
+        deletedProviderUids: [{ providerFolderId: 'Sent', uid: 4 }],
+      },
+      syncSys,
+    );
+    const afterMultiFlush = await withAdmin((c) =>
+      c.query<{ id: string; provider_message_id: string; provider_uid: string; pii_erased_at: Date | null }>(
+        'SELECT id, provider_message_id, provider_uid, pii_erased_at FROM ludy_mail.message WHERE org_id = $1 AND id = $2',
+        [orgId, draft.message.id],
+      ),
+    );
+    expect(afterMultiFlush.rows).toHaveLength(1);
+    expect(afterMultiFlush.rows[0]!.provider_message_id).toBe('imap:Sent:9:8');
+    expect(afterMultiFlush.rows[0]!.provider_uid).toBe('8');
+    expect(afterMultiFlush.rows[0]!.pii_erased_at).not.toBeNull();
+
+    // Flag update targeting a duplicate UID (Sent Items UID 7) propagates true values to the kept message row
+    // (Sent UID 8), while false values from a duplicate copy never clear flags set on the kept copy.
+    await withAdmin((c) =>
+      c.query('UPDATE ludy_mail.message SET is_read = false WHERE org_id = $1 AND id = $2', [orgId, draft.message.id]),
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [],
+        messages: [],
+        flagUpdates: [
+          { providerFolderId: 'Sent', providerUid: 8, isRead: true, isFlagged: true },
+          { providerFolderId: 'Sent Items', providerUid: 7, isRead: false, isFlagged: false },
+        ],
+      },
+      syncSys,
+    );
+    const afterFlag = await withAdmin((c) =>
+      c.query<{ is_read: boolean; is_flagged: boolean }>(
+        `SELECT m.is_read, t.is_flagged
+           FROM ludy_mail.message m
+           JOIN ludy_mail.thread t ON t.org_id = m.org_id AND t.id = m.thread_id
+          WHERE m.org_id = $1 AND m.id = $2`,
+        [orgId, draft.message.id],
+      ),
+    );
+    expect(afterFlag.rows[0]).toEqual({ is_read: true, is_flagged: true });
+
+    // UIDVALIDITY reset on Sent promotes the PDPL-erased row onto the surviving cross-folder alias
+    // (Sent Items UID 7) before dropping old-epoch Sent UIDs, so erased data cannot resurrect.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          {
+            providerFolderId: 'Sent',
+            name: 'Sent',
+            kind: 'sent',
+            sortOrder: 20,
+            imapUidvalidity: 99,
+            uidvalidityReset: true,
+          },
+        ],
+        messages: [],
+      },
+      syncSys,
+    );
+    const afterReset = await withAdmin((c) =>
+      c.query<{ id: string; provider_message_id: string; provider_uid: string; pii_erased_at: Date | null }>(
+        'SELECT id, provider_message_id, provider_uid, pii_erased_at FROM ludy_mail.message WHERE org_id = $1 AND id = $2',
+        [orgId, draft.message.id],
+      ),
+    );
+    expect(afterReset.rows).toHaveLength(1);
+    expect(afterReset.rows[0]!.provider_message_id).toBe('imap:Sent Items:12:7');
+    expect(afterReset.rows[0]!.provider_uid).toBe('7');
+    expect(afterReset.rows[0]!.pii_erased_at).not.toBeNull();
   });
 
   it('finds email without accents, by word start, domain and recipient, and never what the caller cannot read (#13745)', async () => {
@@ -1011,6 +1582,64 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect((await list(peer.id, { folder: 'all_mail', search: 'nhap rieng' })).items).toEqual([]);
   });
 
+  it('ignores words and senders that appear only in a deleted email of an inbox thread during all_mail search (#13972)', async () => {
+    const owner = await newUser('owner-allmail-deleted-word');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'All Mail Deleted Word Org');
+    const mailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const mail = (key: string, folder: string, fromAddress: string, bodyText: string) => ({
+      providerMessageId: key,
+      providerThreadId: 'mixed-thread',
+      providerFolderIds: [folder],
+      direction: 'inbound',
+      fromAddress,
+      fromName: null,
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Trao đổi hợp đồng',
+      bodyText,
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt: new Date(Date.UTC(2026, 11, 2, 8)).toISOString(),
+      attachments: [],
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: mailbox.id,
+        folders: [
+          { providerFolderId: 'X-inbox', name: 'X inbox', kind: 'inbox', sortOrder: 200 },
+          { providerFolderId: 'X-trash', name: 'X trash', kind: 'trash', sortOrder: 201 },
+        ],
+        messages: [
+          mail('live-msg', 'X-inbox', 'an@minhphat.test', 'Nội dung còn trong hộp thư'),
+          mail('gone-msg', 'X-trash', 'rac@deleted.test', 'Từ khóa bí mật đã xóa'),
+        ],
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+
+    const list = (input: Record<string, unknown>) =>
+      api.query<MailThreadListResult>('mail.thread.list', { mailboxId: mailbox.id, ...input }, { actor: asUser(owner.id), orgId });
+
+    // Searching whole mailbox excludes the trashed message's text and sender.
+    expect((await list({ folder: 'all_mail', search: 'bi mat da xoa' })).items).toEqual([]);
+    expect((await list({ folder: 'all_mail', sender: 'rac@deleted.test' })).items).toEqual([]);
+    // Live message in the same thread still matches, and Trash search still finds the deleted message.
+    const liveHit = await list({ folder: 'all_mail', search: 'con trong hop thu' });
+    expect(liveHit.items.map((item) => item.providerThreadId)).toEqual(['mixed-thread']);
+    expect((await list({ folder: 'trash', search: 'bi mat da xoa' })).items.map((item) => item.providerThreadId)).toEqual(['mixed-thread']);
+
+    // Restoring the conversation removes the Trash placement so the restored message is searchable again.
+    await api.execute('mail.thread.move', { threadId: liveHit.items[0]!.id, targetFolderKind: 'inbox' }, { actor: asUser(owner.id), orgId });
+    expect((await list({ folder: 'all_mail', search: 'bi mat da xoa' })).items.map((item) => item.providerThreadId)).toEqual(['mixed-thread']);
+  });
+
   it('pages the attachment finder by email date and leaves out Spam and Trash (#14012)', async () => {
     const owner = await newUser('owner-finder');
     const peer = await newUser('peer-finder');
@@ -1246,7 +1875,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     for (const [user, role] of [[sender, 'sender'], [reader, 'viewer']] as const) {
       await api.execute('mail.mailbox.member_set', { mailboxId: mailbox.id, userId: user.id, role }, { actor: asUser(owner.id), orgId });
     }
-    const sync = (key: string, threadKey: string, isImportant: boolean, direction = 'inbound') =>
+    const sync = (key: string, threadKey: string, isImportant: boolean, direction = 'inbound', rfcMessageId?: string) =>
       worker.execute(
         'mail.sync.apply',
         {
@@ -1262,6 +1891,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
               toAddresses: [{ email: 'sales@example.com', name: null }],
               subject: threadKey,
               isImportant,
+              ...(rfcMessageId ? { rfcMessageId } : {}),
               sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
             },
           ],
@@ -1286,7 +1916,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     await sync('p-1', 'plain', false);
     await sync('s-1', 'sent', true, 'outbound');
     expect(await important()).toEqual([]);
-    await sync('g-1', 'gmail', true);
+    await sync('g-1', 'gmail', true, 'inbound', '<g-1@example.test>');
     expect(await important()).toEqual(['gmail']);
 
     const all = await api.query<MailThreadListResult>('mail.thread.list', { mailboxId: mailbox.id }, { actor: asUser(owner.id), orgId });
@@ -1294,12 +1924,45 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
 
     // A person takes the mark off; the same email synced again leaves it off, a new one sets it.
     expect((await mark(sender.id, idOf('gmail'), false)).isImportant).toBe(false);
-    await sync('g-1', 'gmail', true);
+    // In-flight or retried AI triage must not restore a manually cleared is_important flag (#14074).
+    await withAdmin((c) =>
+      c.query(`UPDATE ludy_mail.mailbox_account SET auto_ai_triage_enabled = true WHERE org_id = $1 AND id = $2`, [orgId, mailbox.id]),
+    );
+    const triageUrgent = (threadId: string) =>
+      worker.execute(
+        'mail.ai.triage_apply',
+        {
+          mailboxId: mailbox.id,
+          threadId,
+          priority: 'urgent',
+          category: 'customer',
+          intent: 'quote_request',
+          reason: 'Urgent customer request',
+          actionItems: [],
+          invoiceAttachmentNames: [],
+          mode: 'deterministic',
+        },
+        { actor: { type: 'system', component: 'mail.ai' }, orgId },
+      );
+    await triageUrgent(idOf('gmail'));
     expect(await important()).toEqual([]);
-    await sync('g-2', 'gmail', true);
+    await sync('g-1', 'gmail', true, 'inbound', '<g-1@example.test>');
+    expect(await important()).toEqual([]);
+    // A moved copy with a new providerMessageId but the same rfcMessageId (e.g. Outlook folder move) also keeps the clear (#14074).
+    await sync('g-1-moved', 'gmail', true, 'inbound', '<g-1@example.test>');
+    expect(await important()).toEqual([]);
+    await triageUrgent(idOf('gmail'));
+    expect(await important()).toEqual([]);
+    await sync('g-2', 'gmail', true, 'inbound', '<g-2@example.test>');
     expect(await important()).toEqual(['gmail']);
-    // A later email that is not important does not take it off.
-    await sync('g-3', 'gmail', false);
+    // A later email that is not important does not take it off, and a new inbound email resets a prior clear so AI urgent works again (#14074).
+    await sync('g-3', 'gmail', false, 'inbound', '<g-3@example.test>');
+    expect(await important()).toEqual(['gmail']);
+    await mark(owner.id, idOf('gmail'), false);
+    await triageUrgent(idOf('gmail'));
+    expect(await important()).toEqual([]);
+    await sync('g-4', 'gmail', false, 'inbound', '<g-4@example.test>');
+    await triageUrgent(idOf('gmail'));
     expect(await important()).toEqual(['gmail']);
     await mark(owner.id, idOf('gmail'), false);
 
@@ -1322,6 +1985,125 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     const secret = await seedThreadAndMessage(orgId, own.id, { subject: 'Riêng tư' });
     await expect(mark(owner.id, secret.threadId, true)).rejects.toMatchObject({ code: 'MAIL_THREAD_NOT_FOUND' });
     expect((await mark(sender.id, secret.threadId, true)).isImportant).toBe(true);
+  });
+
+  it('batches rfcMessageId duplicate checks with exact intra-batch, move, case, and tenancy semantics (#14179)', async () => {
+    const owner = await newUser('owner-rfc-batch');
+    const otherOwner = await newUser('other-owner-rfc-batch');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'RFC Batch Org');
+    const { orgId: otherOrgId } = await createOrg(api, asUser(otherOwner.id), 'Other RFC Batch Org');
+
+    const mailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const otherMailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'billing@example.com', displayName: 'Billing' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const otherOrgMailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@other.example.com', displayName: 'Other Sales' },
+      { actor: asUser(otherOwner.id), orgId: otherOrgId },
+    );
+
+    const makeMsg = (
+      key: string,
+      threadKey: string,
+      over: { direction?: 'inbound' | 'outbound'; isImportant?: boolean; rfcMessageId?: string } = {},
+    ) => ({
+      providerMessageId: key,
+      providerThreadId: threadKey,
+      providerFolderIds: ['INBOX'],
+      direction: over.direction ?? 'inbound',
+      fromAddress: 'an@minhphat.test',
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      subject: threadKey,
+      isImportant: over.isImportant ?? false,
+      ...(over.rfcMessageId ? { rfcMessageId: over.rfcMessageId } : {}),
+      sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+    });
+    const syncBatch = (
+      targetOrgId: string,
+      targetMailboxId: string,
+      messages: ReturnType<typeof makeMsg>[],
+    ) =>
+      worker.execute<{ upserted: number }>(
+        'mail.sync.apply',
+        {
+          mailboxId: targetMailboxId,
+          folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 }],
+          messages,
+        },
+        { actor: { type: 'system', component: 'mail.sync' }, orgId: targetOrgId },
+      );
+
+    await syncBatch(orgId, mailbox.id, [
+      makeMsg('pre-1', 't-pre', { isImportant: true, rfcMessageId: '<pre@example.test>' }),
+      makeMsg('eb-0', 't-existing-batch', { rfcMessageId: '<eb-0@example.test>' }),
+      makeMsg('oi-0', 't-out-in', { isImportant: true, rfcMessageId: '<oi-0@example.test>' }),
+      makeMsg('cs-1', 't-case', { rfcMessageId: '<CaseId@example.test>' }),
+      makeMsg('mv-1', 't-move-from', { rfcMessageId: '<move@example.test>' }),
+      makeMsg('mv-0', 't-move-to', { rfcMessageId: '<mv-0@example.test>' }),
+      makeMsg('cm-0', 't-cross-mb', { rfcMessageId: '<cm-0@example.test>' }),
+      makeMsg('co-0', 't-cross-org', { rfcMessageId: '<co-0@example.test>' }),
+    ]);
+    await syncBatch(orgId, otherMailbox.id, [
+      makeMsg('omb-1', 't-cross-mb', { rfcMessageId: '<cross-mb@example.test>' }),
+    ]);
+    await syncBatch(otherOrgId, otherOrgMailbox.id, [
+      makeMsg('oo-1', 't-cross-org', { rfcMessageId: '<cross-org@example.test>' }),
+    ]);
+
+    const allBefore = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: mailbox.id },
+      { actor: asUser(owner.id), orgId },
+    );
+    const idOf = (subject: string) => allBefore.items.find((item) => item.subject === subject)!.id;
+    await api.execute('mail.thread.set_important', { threadId: idOf('t-pre'), important: false }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.thread.set_important', { threadId: idOf('t-out-in'), important: false }, { actor: asUser(owner.id), orgId });
+
+    const res = await syncBatch(orgId, mailbox.id, [
+      makeMsg('pre-moved', 't-pre', { isImportant: true, rfcMessageId: '<pre@example.test>' }),
+      makeMsg('eb-1', 't-existing-batch', { isImportant: false, rfcMessageId: '<eb-dup@example.test>' }),
+      makeMsg('eb-2', 't-existing-batch', { isImportant: true, rfcMessageId: '<eb-dup@example.test>' }),
+      makeMsg('nb-1', 't-new-batch', { isImportant: false, rfcMessageId: '<nb-dup@example.test>' }),
+      makeMsg('nb-2', 't-new-batch', { isImportant: true, rfcMessageId: '<nb-dup@example.test>' }),
+      makeMsg('oi-out', 't-out-in', { direction: 'outbound', isImportant: false, rfcMessageId: '<oi-dup@example.test>' }),
+      makeMsg('oi-in', 't-out-in', { direction: 'inbound', isImportant: true, rfcMessageId: '<oi-dup@example.test>' }),
+      makeMsg('cs-2', 't-case', { isImportant: true, rfcMessageId: '<caseid@example.test>' }),
+      makeMsg('mv-1', 't-move-to', { isImportant: false, rfcMessageId: '<move@example.test>' }),
+      makeMsg('mv-in-from', 't-move-from', { isImportant: true, rfcMessageId: '<move@example.test>' }),
+      makeMsg('mv-in-to', 't-move-to', { isImportant: true, rfcMessageId: '<move@example.test>' }),
+      makeMsg('cm-1', 't-cross-mb', { isImportant: true, rfcMessageId: '<cross-mb@example.test>' }),
+      makeMsg('co-1', 't-cross-org', { isImportant: true, rfcMessageId: '<cross-org@example.test>' }),
+    ]);
+    expect(res.upserted).toBe(13);
+
+    const important = (
+      await api.query<MailThreadListResult>(
+        'mail.thread.list',
+        { mailboxId: mailbox.id, importantOnly: true },
+        { actor: asUser(owner.id), orgId },
+      )
+    ).items
+      .map((item) => item.subject)
+      .sort();
+    expect(important).toEqual(['t-case', 't-cross-mb', 't-cross-org', 't-move-from']);
+
+    const clearedRows = await withAdmin((c) =>
+      c.query<{ id: string; is_important_cleared_at: Date | null }>(
+        `SELECT id, is_important_cleared_at FROM ludy_mail.thread WHERE org_id = $1 AND mailbox_id = $2 AND id = ANY($3::uuid[])`,
+        [orgId, mailbox.id, [idOf('t-pre'), idOf('t-out-in')]],
+      ),
+    );
+    expect(clearedRows.rows).toHaveLength(2);
+    for (const row of clearedRows.rows) {
+      expect(row.is_important_cleared_at).not.toBeNull();
+    }
   });
 
   it('filters threads strictly by sender via mail.thread.list without matching To/Cc/body (#13864)', async () => {
@@ -1648,5 +2430,3666 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       return out;
     });
     expect(remaining).toEqual(Object.fromEntries([...MAIL_TENANT_TABLES, 'ludy_mail.mailbox_credential'].map((t) => [t, 0])));
+  });
+
+  it('mail.shared_thread export ignores inline body pictures with and without a private draft (#13673)', async () => {
+    const owner = await newUser('owner-inline-export');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Inline Export Org');
+    const sharedBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'support@example.com', displayName: 'Support Shared' },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    const inlineOnlyNoDraft = await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Inline image only (no draft)',
+    });
+    const inlineOnlyWithDraft = await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Inline image only (with private draft)',
+    });
+    const realFileWithDraft = await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Inline image plus PDF (with private draft)',
+    });
+    const inlineNoCidWithDraft = await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Inline image without Content-ID (with private draft)',
+    });
+    const inlinePdfWithDraft = await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Inline PDF with Content-ID (with private draft)',
+    });
+
+    await withAdmin(async (c) => {
+      const insertAtt = async (
+        messageId: string,
+        opts: { filename: string; contentType: string; isInline: boolean; contentId: string | null; tag: string },
+      ) => {
+        const sha = sha256Hex(Buffer.from(opts.tag));
+        await c.query(
+          `INSERT INTO ludy_mail.message_attachment (
+             org_id, mailbox_id, message_id, filename, content_type, size_bytes, sha256, storage_key, is_inline, content_id
+           ) VALUES ($1, $2, $3, $4, $5, 128, $6, $7, $8, $9)`,
+          [orgId, sharedBox.id, messageId, opts.filename, opts.contentType, sha, mailKey(orgId, sha), opts.isInline, opts.contentId],
+        );
+      };
+      const insertPrivateDraft = async (threadId: string, folderId: string) => {
+        await c.query(
+          `INSERT INTO ludy_mail.message (
+             org_id, mailbox_id, thread_id, folder_id, direction, status,
+             draft_author_user_id, draft_visibility, from_address, to_addresses, subject, body_text
+           ) VALUES (
+             $1, $2, $3, $4, 'outbound', 'draft',
+             $5, 'author_only', 'owner@example.com', '[{"address":"internal@example.com"}]'::jsonb,
+             'Private draft', 'Private draft body'
+           )`,
+          [orgId, sharedBox.id, threadId, folderId, owner.id],
+        );
+      };
+
+      // Thread 1: inline raster picture with Content-ID, no private draft.
+      await insertAtt(inlineOnlyNoDraft.messageId, {
+        filename: 'logo.png',
+        contentType: 'image/PNG',
+        isInline: true,
+        contentId: 'logo-1@example.com',
+        tag: 'inline-only-no-draft',
+      });
+      await c.query(`UPDATE ludy_mail.thread SET has_attachments = false WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        inlineOnlyNoDraft.threadId,
+      ]);
+
+      // Thread 2: inline raster picture with Content-ID, plus an author_only draft.
+      await insertAtt(inlineOnlyWithDraft.messageId, {
+        filename: 'logo.png',
+        contentType: 'image/PNG',
+        isInline: true,
+        contentId: 'logo-2@example.com',
+        tag: 'inline-only-with-draft',
+      });
+      await insertPrivateDraft(inlineOnlyWithDraft.threadId, inlineOnlyWithDraft.folderId);
+      await c.query(`UPDATE ludy_mail.thread SET has_attachments = false WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        inlineOnlyWithDraft.threadId,
+      ]);
+
+      // Thread 3: inline raster picture plus a real non-inline PDF, plus an author_only draft.
+      await insertAtt(realFileWithDraft.messageId, {
+        filename: 'logo.png',
+        contentType: 'image/png',
+        isInline: true,
+        contentId: 'logo-3@example.com',
+        tag: 'real-file-inline-logo',
+      });
+      await insertAtt(realFileWithDraft.messageId, {
+        filename: 'invoice.pdf',
+        contentType: 'application/pdf',
+        isInline: false,
+        contentId: null,
+        tag: 'real-file-pdf',
+      });
+      await insertPrivateDraft(realFileWithDraft.threadId, realFileWithDraft.folderId);
+      await c.query(`UPDATE ludy_mail.thread SET has_attachments = true WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        realFileWithDraft.threadId,
+      ]);
+
+      // Thread 4: inline raster picture with NULL Content-ID (still counts as a file), plus an author_only draft.
+      await insertAtt(inlineNoCidWithDraft.messageId, {
+        filename: 'photo.jpg',
+        contentType: 'image/jpeg',
+        isInline: true,
+        contentId: null,
+        tag: 'inline-no-cid',
+      });
+      await insertPrivateDraft(inlineNoCidWithDraft.threadId, inlineNoCidWithDraft.folderId);
+      await c.query(`UPDATE ludy_mail.thread SET has_attachments = true WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        inlineNoCidWithDraft.threadId,
+      ]);
+
+      // Thread 5: inline non-picture PDF with Content-ID (still counts as a file), plus an author_only draft.
+      await insertAtt(inlinePdfWithDraft.messageId, {
+        filename: 'contract.pdf',
+        contentType: 'application/pdf',
+        isInline: true,
+        contentId: 'pdf-1@example.com',
+        tag: 'inline-pdf',
+      });
+      await insertPrivateDraft(inlinePdfWithDraft.threadId, inlinePdfWithDraft.folderId);
+      await c.query(`UPDATE ludy_mail.thread SET has_attachments = true WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        inlinePdfWithDraft.threadId,
+      ]);
+    });
+
+    const rows: Array<Record<string, unknown>> = [];
+    await worker.stream(
+      'kernel.org.export.snapshot',
+      { table: 'mail.shared_thread' },
+      { actor: { type: 'system', component: 'mail-export-inline-test' }, orgId },
+      async (batch) => {
+        for (const line of (batch as ExportBatch).lines) rows.push(JSON.parse(line) as Record<string, unknown>);
+      },
+    );
+
+    const byId = new Map(rows.map((r) => [String(r.id), r]));
+    expect(byId.get(inlineOnlyNoDraft.threadId)?.has_attachments).toBe(false);
+    expect(byId.get(inlineOnlyWithDraft.threadId)?.has_attachments).toBe(false);
+    expect(byId.get(realFileWithDraft.threadId)?.has_attachments).toBe(true);
+    expect(byId.get(inlineNoCidWithDraft.threadId)?.has_attachments).toBe(true);
+    expect(byId.get(inlinePdfWithDraft.threadId)?.has_attachments).toBe(true);
+  });
+
+  it('preserves conversation & links across Outlook moves, reconciles pending deletes in place, and prunes deleted custom folders only on complete listings (#13850)', async () => {
+    const owner = await newUser('owner-outlook-13850');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Outlook Move Org');
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales Outlook' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const sentAt = new Date(Date.UTC(2026, 11, 1, 8)).toISOString();
+    const baseMsg = {
+      direction: 'inbound' as const,
+      fromAddress: 'client@partner.test',
+      fromName: 'Client',
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      bodyText: 'Báo giá tháng 12',
+      isRead: false,
+      isFlagged: false,
+      labels: [],
+      sentAt,
+      attachments: [],
+    };
+
+    // Seed inbox-1, projects-1, old-proj with one message each.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          { providerFolderId: 'inbox-1', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
+          { providerFolderId: 'projects-1', name: 'Projects', kind: 'custom', sortOrder: 100 },
+          { providerFolderId: 'old-proj', name: 'Old Project', kind: 'custom', sortOrder: 101 },
+        ],
+        messages: [
+          {
+            ...baseMsg,
+            providerMessageId: 'om-old-1',
+            providerThreadId: 'conv-move-1',
+            providerFolderIds: ['inbox-1'],
+            rfcMessageId: '<move-1@example.com>',
+            subject: 'Moved across passes',
+          },
+          {
+            ...baseMsg,
+            providerMessageId: 'om-old-2',
+            providerThreadId: 'conv-move-2',
+            providerFolderIds: ['inbox-1'],
+            rfcMessageId: '<move-2@example.com>',
+            subject: 'Moved in chunked pass',
+          },
+          {
+            ...baseMsg,
+            providerMessageId: 'om-gone-1',
+            providerThreadId: 'conv-gone-1',
+            providerFolderIds: ['old-proj'],
+            rfcMessageId: '<gone-1@example.com>',
+            subject: 'Deleted folder mail',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const dealId = randomUUID();
+    const seeded = await withAdmin(async (c) => {
+      const m1 = (
+        await c.query<{ id: string; thread_id: string }>(
+          `SELECT id, thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'om-old-1'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      const m2 = (
+        await c.query<{ id: string; thread_id: string }>(
+          `SELECT id, thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'om-old-2'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, m1.thread_id, dealId, owner.id],
+      );
+      await c.query(
+        `UPDATE ludy_mail.thread
+         SET ai_summary = 'Summary before move',
+             ai_category = 'billing',
+             ai_action_items = '[{"title":"Follow up","dueDate":null,"ownerHint":null}]'::jsonb,
+             ai_tainted = true,
+             ai_updated_at = now()
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, m1.thread_id],
+      );
+      return { m1, m2 };
+    });
+
+    // 1) Cross-pass move: old folder delta deletes om-old-1 before destination folder is read.
+    // Thread leaves every folder list (thread_folder deleted, content/AI fields cleared) but keeps thread & thread_link.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderMessageIds: ['om-old-1'],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const midState = await withAdmin(async (c) => {
+      const t = (
+        await c.query<{
+          id: string;
+          message_count: number;
+          subject: string;
+          snippet: string;
+          participants: unknown;
+          ai_summary: string | null;
+          ai_category: string | null;
+          ai_action_items: unknown;
+          ai_tainted: boolean;
+          ai_updated_at: string | null;
+        }>(
+          `SELECT id, message_count, subject, snippet, participants, ai_summary, ai_category, ai_action_items, ai_tainted, ai_updated_at
+           FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, seeded.m1.thread_id],
+        )
+      ).rows;
+      const tf = (
+        await c.query(`SELECT id FROM ludy_mail.thread_folder WHERE org_id = $1 AND thread_id = $2`, [
+          orgId,
+          seeded.m1.thread_id,
+        ])
+      ).rows;
+      const links = (
+        await c.query(`SELECT target_id FROM ludy_mail.thread_link WHERE org_id = $1 AND thread_id = $2`, [
+          orgId,
+          seeded.m1.thread_id,
+        ])
+      ).rows;
+      return { t, tf, links };
+    });
+    expect(midState.t).toEqual([
+      {
+        id: seeded.m1.thread_id,
+        message_count: 0,
+        subject: '',
+        snippet: '',
+        participants: [],
+        ai_summary: null,
+        ai_category: null,
+        ai_action_items: null,
+        ai_tainted: false,
+        ai_updated_at: null,
+      },
+    ]);
+    expect(midState.tf).toHaveLength(0);
+    expect(midState.links).toEqual([{ target_id: dealId }]);
+    const unfilteredMid = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: box.id },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(unfilteredMid.items.some((item) => item.id === seeded.m1.thread_id)).toBe(false);
+
+    // Destination folder is read on a later pass with a new Outlook id -> re-attaches to same thread & links.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          {
+            ...baseMsg,
+            providerMessageId: 'om-new-1',
+            providerThreadId: 'conv-move-1',
+            providerFolderIds: ['projects-1'],
+            rfcMessageId: '<move-1@example.com>',
+            subject: 'Moved across passes',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const afterCrossPass = await withAdmin(async (c) => {
+      const m = (
+        await c.query<{ thread_id: string; provider_folder_id: string }>(
+          `SELECT m.thread_id, f.provider_folder_id
+           FROM ludy_mail.message m
+           JOIN ludy_mail.folder f ON f.org_id = m.org_id AND f.id = m.folder_id
+           WHERE m.org_id = $1 AND m.provider_message_id = 'om-new-1'`,
+          [orgId],
+        )
+      ).rows;
+      const t = (
+        await c.query<{ message_count: number }>(
+          `SELECT message_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, seeded.m1.thread_id],
+        )
+      ).rows[0];
+      const links = (
+        await c.query(`SELECT target_id FROM ludy_mail.thread_link WHERE org_id = $1 AND thread_id = $2`, [
+          orgId,
+          seeded.m1.thread_id,
+        ])
+      ).rows;
+      return { m, t, links };
+    });
+    expect(afterCrossPass.m).toEqual([{ thread_id: seeded.m1.thread_id, provider_folder_id: 'projects-1' }]);
+    expect(afterCrossPass.t?.message_count).toBe(1);
+    expect(afterCrossPass.links).toEqual([{ target_id: dealId }]);
+
+    // 2) Same-pass / chunked move: flush 1 carries pendingDeletedProviderMessageIds, flush 2 carries deletedProviderMessageIds.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          {
+            ...baseMsg,
+            providerMessageId: 'om-new-2',
+            providerThreadId: 'conv-move-2',
+            providerFolderIds: ['projects-1'],
+            rfcMessageId: '<move-2@example.com>',
+            subject: 'Moved in chunked pass',
+          },
+        ],
+        pendingDeletedProviderMessageIds: ['om-old-2'],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderMessageIds: ['om-old-2'],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const afterChunked = await withAdmin(async (c) =>
+      (
+        await c.query<{ id: string; thread_id: string; provider_message_id: string; provider_folder_id: string }>(
+          `SELECT m.id, m.thread_id, m.provider_message_id, f.provider_folder_id
+           FROM ludy_mail.message m
+           JOIN ludy_mail.folder f ON f.org_id = m.org_id AND f.id = m.folder_id
+           WHERE m.org_id = $1 AND m.thread_id = $2`,
+          [orgId, seeded.m2.thread_id],
+        )
+      ).rows,
+    );
+    expect(afterChunked).toEqual([
+      {
+        id: seeded.m2.id,
+        thread_id: seeded.m2.thread_id,
+        provider_message_id: 'om-new-2',
+        provider_folder_id: 'projects-1',
+      },
+    ]);
+
+    // 3) Deleted folder pruning: incomplete listing (pruneMissingCustomFolders omitted) deletes nothing.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        presentProviderFolderIds: ['inbox-1', 'projects-1'],
+      },
+      { actor: sysActor, orgId },
+    );
+    const beforePrune = await withAdmin(async (c) =>
+      (
+        await c.query(`SELECT id FROM ludy_mail.folder WHERE org_id = $1 AND provider_folder_id = 'old-proj'`, [orgId])
+      ).rows,
+    );
+    expect(beforePrune).toHaveLength(1);
+
+    // Complete listing prunes old-proj, its message, and its unlinked empty thread while keeping inbox-1 & projects-1.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        pruneMissingCustomFolders: true,
+        presentProviderFolderIds: ['inbox-1', 'projects-1'],
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterPrune = await withAdmin(async (c) => {
+      const folders = (
+        await c.query<{ provider_folder_id: string }>(
+          `SELECT provider_folder_id FROM ludy_mail.folder WHERE org_id = $1 AND mailbox_id = $2 ORDER BY provider_folder_id`,
+          [orgId, box.id],
+        )
+      ).rows.map((r) => r.provider_folder_id);
+      const goneMsg = (
+        await c.query(`SELECT id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'om-gone-1'`, [
+          orgId,
+        ])
+      ).rows;
+      const goneThread = (
+        await c.query(`SELECT id FROM ludy_mail.thread WHERE org_id = $1 AND provider_thread_id = 'conv-gone-1'`, [
+          orgId,
+        ])
+      ).rows;
+      return { folders, goneMsg, goneThread };
+    });
+    expect(afterPrune.folders).not.toContain('old-proj');
+    expect(afterPrune.folders).toEqual(expect.arrayContaining(['inbox-1', 'projects-1']));
+    expect(afterPrune.goneMsg).toHaveLength(0);
+    expect(afterPrune.goneThread).toHaveLength(0);
+  });
+
+  it('aliases IMAP sent copies filed in custom folders instead of bouncing between Sent and custom (#13850)', async () => {
+    const owner = await newUser('owner-imap-sent-custom-13850');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'IMAP Sent Custom Org');
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'me@example.com', displayName: 'IMAP Shared' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const sentAt = new Date(Date.UTC(2026, 11, 2, 9)).toISOString();
+
+    const makeOutbound = (
+      folder: string,
+      uid: number,
+      rfcMessageId: string,
+      isSentFolder: boolean,
+    ) => ({
+      providerMessageId: `imap:${folder}:7:${uid}`,
+      // Real connector shape: Sent derives imap-msg:<id>, custom folders use imap:<folder>:<uv>:<uid>.
+      providerThreadId: isSentFolder ? `imap-msg:${rfcMessageId.replace(/^<|>$/g, '')}` : `imap:${folder}:7:${uid}`,
+      providerFolderIds: [folder],
+      providerUid: uid,
+      rfcMessageId,
+      direction: 'outbound' as const,
+      fromAddress: 'me@example.com',
+      fromName: 'Me',
+      toAddresses: [{ email: 'cust@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Quote',
+      bodyText: 'Sent quote',
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt,
+      attachments: [],
+    });
+
+    // Case A: Sent synced first (UID 11), custom folder copy arrives second (UID 21).
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          { providerFolderId: 'Sent', name: 'Sent', kind: 'sent', sortOrder: 20, imapUidvalidity: 7 },
+          { providerFolderId: 'Projects', name: 'Projects', kind: 'custom', sortOrder: 100, imapUidvalidity: 7 },
+          { providerFolderId: 'Clients', name: 'Clients', kind: 'custom', sortOrder: 101, imapUidvalidity: 7 },
+          { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10, imapUidvalidity: 7 },
+        ],
+        messages: [makeOutbound('Sent', 11, '<sent-first@example.com>', true)],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeOutbound('Projects', 21, '<sent-first@example.com>', false)],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    // Case B: Custom folder synced first (UID 31) with a CRM link, Sent copy arrives second (UID 41) with imap-msg threadId.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeOutbound('Projects', 31, '<custom-first@example.com>', false)],
+      },
+      { actor: sysActor, orgId },
+    );
+    const customFirstDealId = randomUUID();
+    const customFirstThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:Projects:7:31'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, customFirstDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeOutbound('Sent', 41, '<custom-first@example.com>', true)],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    // Case C: Sent email filed in two custom folders with no Sent copy -> aliases second folder without bouncing.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeOutbound('Projects', 51, '<two-custom@example.com>', false)],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeOutbound('Clients', 61, '<two-custom@example.com>', false)],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    // Case D: Inbound copy/label across INBOX + Projects deduplicates via imap_duplicate_uid.
+    const makeInbound = (folder: string, uid: number, rfcMessageId: string) => ({
+      providerMessageId: `imap:${folder}:7:${uid}`,
+      providerThreadId: `imap:${folder}:7:${uid}`,
+      providerFolderIds: [folder],
+      providerUid: uid,
+      rfcMessageId,
+      direction: 'inbound' as const,
+      fromAddress: 'vendor@partner.test',
+      fromName: 'Vendor',
+      toAddresses: [{ email: 'me@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Invoice',
+      bodyText: 'Inbound body',
+      isRead: false,
+      isFlagged: false,
+      labels: [],
+      sentAt,
+      attachments: [],
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeInbound('INBOX', 71, '<inbound-dup@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeInbound('Projects', 81, '<inbound-dup@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    // Case E: Inbound IMAP move across passes (INBOX deleted before Projects read) keeps linked thread & link.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeInbound('INBOX', 91, '<inbound-move@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    const inboundMoveDealId = randomUUID();
+    const inboundMoveThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:91'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, inboundMoveDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderUids: [{ providerFolderId: 'INBOX', uid: 91 }],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeInbound('Projects', 92, '<inbound-move@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const state = await withAdmin(async (c) => {
+      const msgs = (
+        await c.query<{ rfc_message_id: string; provider_folder_id: string; provider_uid: string; thread_id: string }>(
+          `SELECT m.rfc_message_id, f.provider_folder_id, m.provider_uid, m.thread_id
+           FROM ludy_mail.message m
+           JOIN ludy_mail.folder f ON f.org_id = m.org_id AND f.id = m.folder_id
+           WHERE m.org_id = $1 AND m.mailbox_id = $2
+           ORDER BY m.rfc_message_id`,
+          [orgId, box.id],
+        )
+      ).rows;
+      const aliases = (
+        await c.query<{
+          dup_folder: string;
+          dup_uid: string;
+          kept_folder: string;
+          kept_uid: string;
+        }>(
+          `SELECT df.provider_folder_id AS dup_folder, d.duplicate_uid::text AS dup_uid,
+                  kf.provider_folder_id AS kept_folder, d.kept_uid::text AS kept_uid
+           FROM ludy_mail.imap_duplicate_uid d
+           JOIN ludy_mail.folder df ON df.org_id = d.org_id AND df.id = d.folder_id
+           JOIN ludy_mail.folder kf ON kf.org_id = d.org_id AND kf.id = d.kept_folder_id
+           WHERE d.org_id = $1 AND d.mailbox_id = $2
+           ORDER BY d.duplicate_uid`,
+          [orgId, box.id],
+        )
+      ).rows;
+      const links = (
+        await c.query<{ thread_id: string; target_id: string }>(
+          `SELECT thread_id, target_id FROM ludy_mail.thread_link WHERE org_id = $1 AND mailbox_id = $2 ORDER BY thread_id`,
+          [orgId, box.id],
+        )
+      ).rows;
+      return { msgs, aliases, links };
+    });
+
+    expect(state.msgs.map((m) => [m.rfc_message_id, m.provider_folder_id, m.provider_uid])).toEqual([
+      ['<custom-first@example.com>', 'Sent', '41'],
+      ['<inbound-dup@example.com>', 'INBOX', '71'],
+      ['<inbound-move@example.com>', 'Projects', '92'],
+      ['<sent-first@example.com>', 'Sent', '11'],
+      ['<two-custom@example.com>', 'Projects', '51'],
+    ]);
+    // Custom-first outbound kept its original thread_id and link; inbound move re-attached to its original thread_id and link.
+    expect(state.msgs.find((m) => m.rfc_message_id === '<custom-first@example.com>')?.thread_id).toBe(
+      customFirstThreadId,
+    );
+    expect(state.msgs.find((m) => m.rfc_message_id === '<inbound-move@example.com>')?.thread_id).toBe(
+      inboundMoveThreadId,
+    );
+    expect(state.links).toEqual(
+      [
+        { thread_id: customFirstThreadId, target_id: customFirstDealId },
+        { thread_id: inboundMoveThreadId, target_id: inboundMoveDealId },
+      ].sort((a, b) => a.thread_id.localeCompare(b.thread_id)),
+    );
+    expect(state.aliases).toEqual([
+      { dup_folder: 'Projects', dup_uid: '21', kept_folder: 'Sent', kept_uid: '11' },
+      { dup_folder: 'Projects', dup_uid: '31', kept_folder: 'Sent', kept_uid: '41' },
+      { dup_folder: 'Clients', dup_uid: '61', kept_folder: 'Projects', kept_uid: '51' },
+      { dup_folder: 'Projects', dup_uid: '81', kept_folder: 'INBOX', kept_uid: '71' },
+    ]);
+
+    // Case F: Inbound copy synced in custom folder first (UID 101), then INBOX arrives (UID 102) -> promotes to INBOX.
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('Projects', 101, '<custom-first-in@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('INBOX', 102, '<custom-first-in@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    const caseF = await withAdmin(async (c) => {
+      const m = (
+        await c.query<{ provider_folder_id: string; provider_uid: string }>(
+          `SELECT f.provider_folder_id, m.provider_uid
+           FROM ludy_mail.message m
+           JOIN ludy_mail.folder f ON f.org_id = m.org_id AND f.id = m.folder_id
+           WHERE m.org_id = $1 AND m.mailbox_id = $2 AND m.rfc_message_id = '<custom-first-in@example.com>'`,
+          [orgId, box.id],
+        )
+      ).rows;
+      const a = (
+        await c.query<{ dup_folder: string; dup_uid: string; kept_folder: string; kept_uid: string }>(
+          `SELECT df.provider_folder_id AS dup_folder, d.duplicate_uid::text AS dup_uid,
+                  kf.provider_folder_id AS kept_folder, d.kept_uid::text AS kept_uid
+           FROM ludy_mail.imap_duplicate_uid d
+           JOIN ludy_mail.folder df ON df.org_id = d.org_id AND df.id = d.folder_id
+           JOIN ludy_mail.folder kf ON kf.org_id = d.org_id AND kf.id = d.kept_folder_id
+           WHERE d.org_id = $1 AND d.mailbox_id = $2 AND d.duplicate_uid = 101`,
+          [orgId, box.id],
+        )
+      ).rows;
+      return { m, a };
+    });
+    expect(caseF.m).toEqual([{ provider_folder_id: 'INBOX', provider_uid: '102' }]);
+    expect(caseF.a).toEqual([{ dup_folder: 'Projects', dup_uid: '101', kept_folder: 'INBOX', kept_uid: '102' }]);
+
+    // Case G: Linked Sent email (imap-msg:<id>) deleted from Sent, then arrives in custom folder -> keeps thread & link.
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeOutbound('Sent', 111, '<sent-to-custom@example.com>', true)] },
+      { actor: sysActor, orgId },
+    );
+    const sentMoveDealId = randomUUID();
+    const sentMoveThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:Sent:7:111'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, sentMoveDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, deletedProviderUids: [{ providerFolderId: 'Sent', uid: 111 }] },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeOutbound('Projects', 112, '<sent-to-custom@example.com>', false)] },
+      { actor: sysActor, orgId },
+    );
+    const caseG = await withAdmin(async (c) =>
+      (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:Projects:7:112'`,
+          [orgId],
+        )
+      ).rows,
+    );
+    expect(caseG).toEqual([{ thread_id: sentMoveThreadId }]);
+
+    // Case H: IMAP custom folder rename OldName -> NewName prunes OldName before NewName syncs, preserving linked thread.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'OldName', name: 'OldName', kind: 'custom', sortOrder: 102, imapUidvalidity: 7 }],
+        messages: [makeInbound('OldName', 121, '<renamed-folder@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    const renameDealId = randomUUID();
+    const renameThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:OldName:7:121'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, renameDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        pruneMissingCustomFolders: true,
+        presentProviderFolderIds: ['INBOX', 'Sent', 'Projects', 'Clients', 'NewName'],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'NewName', name: 'NewName', kind: 'custom', sortOrder: 103, imapUidvalidity: 7 }],
+        messages: [makeInbound('NewName', 122, '<renamed-folder@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseH = await withAdmin(async (c) => {
+      const oldFolder = (
+        await c.query(`SELECT id FROM ludy_mail.folder WHERE org_id = $1 AND provider_folder_id = 'OldName'`, [orgId])
+      ).rows;
+      const msg = (
+        await c.query<{ thread_id: string; provider_folder_id: string }>(
+          `SELECT m.thread_id, f.provider_folder_id
+           FROM ludy_mail.message m
+           JOIN ludy_mail.folder f ON f.org_id = m.org_id AND f.id = m.folder_id
+           WHERE m.org_id = $1 AND m.provider_message_id = 'imap:NewName:7:122'`,
+          [orgId],
+        )
+      ).rows;
+      return { oldFolder, msg };
+    });
+    expect(caseH.oldFolder).toHaveLength(0);
+    expect(caseH.msg).toEqual([{ thread_id: renameThreadId, provider_folder_id: 'NewName' }]);
+
+    // Case I: Multi-message linked IMAP thread (root m1 + reply m2) deleted root-first in INBOX, then synced in Projects.
+    // Must rekey by earliest message (m1) so both m1 and m2 stay in the original linked thread.
+    const tRoot = new Date(Date.UTC(2026, 11, 3, 8)).toISOString();
+    const tReply = new Date(Date.UTC(2026, 11, 3, 9)).toISOString();
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          { ...makeInbound('INBOX', 131, '<multi-root@example.com>'), sentAt: tRoot, subject: 'Multi root' },
+          {
+            ...makeInbound('INBOX', 132, '<multi-reply@example.com>'),
+            sentAt: tReply,
+            inReplyTo: '<multi-root@example.com>',
+            referencesIds: ['<multi-root@example.com>'],
+            subject: 'Re: Multi root',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const multiDealId = randomUUID();
+    const multiThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:131'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, multiDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderUids: [
+          { providerFolderId: 'INBOX', uid: 131 },
+          { providerFolderId: 'INBOX', uid: 132 },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          { ...makeInbound('Projects', 141, '<multi-root@example.com>'), sentAt: tRoot, subject: 'Multi root' },
+          {
+            ...makeInbound('Projects', 142, '<multi-reply@example.com>'),
+            sentAt: tReply,
+            inReplyTo: '<multi-root@example.com>',
+            referencesIds: ['<multi-root@example.com>'],
+            subject: 'Re: Multi root',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseI = await withAdmin(async (c) =>
+      (
+        await c.query<{ rfc_message_id: string; thread_id: string }>(
+          `SELECT rfc_message_id, thread_id FROM ludy_mail.message
+           WHERE org_id = $1 AND rfc_message_id IN ('<multi-root@example.com>', '<multi-reply@example.com>')
+           ORDER BY rfc_message_id`,
+          [orgId],
+        )
+      ).rows,
+    );
+    expect(caseI).toEqual([
+      { rfc_message_id: '<multi-reply@example.com>', thread_id: multiThreadId },
+      { rfc_message_id: '<multi-root@example.com>', thread_id: multiThreadId },
+    ]);
+
+    // Case J: Alias keeps thread_folder placement in the custom folder (visible in both Inbox and Projects).
+    const caseJFolders = await withAdmin(async (c) =>
+      (
+        await c.query<{ provider_folder_id: string }>(
+          `SELECT f.provider_folder_id
+           FROM ludy_mail.message m
+           JOIN ludy_mail.thread_folder tf ON tf.org_id = m.org_id AND tf.mailbox_id = m.mailbox_id AND tf.thread_id = m.thread_id
+           JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id
+           WHERE m.org_id = $1 AND m.rfc_message_id = '<inbound-dup@example.com>'
+           ORDER BY f.provider_folder_id`,
+          [orgId],
+        )
+      ).rows.map((r) => r.provider_folder_id),
+    );
+    expect(caseJFolders).toEqual(['INBOX', 'Projects']);
+
+    // Case K: Thread with INBOX + Sent reply moved via mail.thread.move(targetFolderId) to a custom folder;
+    // when that custom folder is pruned, INBOX placement is restored despite the Sent placement staying.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'MoveTarget', name: 'MoveTarget', kind: 'custom', sortOrder: 104, imapUidvalidity: 7 }],
+        messages: [
+          { ...makeInbound('INBOX', 151, '<replied-move@example.com>'), sentAt: tRoot, subject: 'Replied thread' },
+          {
+            ...makeOutbound('Sent', 152, '<replied-move-reply@example.com>', true),
+            sentAt: tReply,
+            inReplyTo: '<replied-move@example.com>',
+            referencesIds: ['<replied-move@example.com>'],
+            subject: 'Re: Replied thread',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseKMeta = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:151'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      const moveFolderId = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_mail.folder WHERE org_id = $1 AND mailbox_id = $2 AND provider_folder_id = 'MoveTarget'`,
+          [orgId, box.id],
+        )
+      ).rows[0]!.id;
+      return { tid, moveFolderId };
+    });
+    await api.execute(
+      'mail.thread.move',
+      { threadId: caseKMeta.tid, targetFolderId: caseKMeta.moveFolderId },
+      { actor: asUser(owner.id), orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        pruneMissingCustomFolders: true,
+        presentProviderFolderIds: ['INBOX', 'Sent', 'Projects', 'Clients', 'NewName'],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseKFolders = await withAdmin(async (c) =>
+      (
+        await c.query<{ provider_folder_id: string }>(
+          `SELECT f.provider_folder_id
+           FROM ludy_mail.thread_folder tf
+           JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id
+           WHERE tf.org_id = $1 AND tf.thread_id = $2
+           ORDER BY f.provider_folder_id`,
+          [orgId, caseKMeta.tid],
+        )
+      ).rows.map((r) => r.provider_folder_id),
+    );
+    expect(caseKFolders).toEqual(['INBOX', 'Sent']);
+
+    // Case L: UIDVALIDITY reset + re-downloaded message in the SAME mail.sync.apply keeps thread_id and link.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'ResetFolder', name: 'ResetFolder', kind: 'custom', sortOrder: 105, imapUidvalidity: 7 }],
+        messages: [makeInbound('ResetFolder', 161, '<reset-linked@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    const resetDealId = randomUUID();
+    const resetThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:ResetFolder:7:161'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, resetDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          {
+            providerFolderId: 'ResetFolder',
+            name: 'ResetFolder',
+            kind: 'custom',
+            sortOrder: 105,
+            imapUidvalidity: 8,
+            uidvalidityReset: true,
+          },
+        ],
+        messages: [
+          {
+            ...makeInbound('ResetFolder', 1, '<reset-linked@example.com>'),
+            providerMessageId: 'imap:ResetFolder:8:1',
+            providerThreadId: 'imap:ResetFolder:8:1',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseL = await withAdmin(async (c) =>
+      (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:ResetFolder:8:1'`,
+          [orgId],
+        )
+      ).rows,
+    );
+    expect(caseL).toEqual([{ thread_id: resetThreadId }]);
+
+    // Case M: Inbound message removed & returned to INBOX with a new UID in the same batch updates in place,
+    // keeping message.id, thread_id, thread_link, and pii_erased_at (without aliasing the deleted UID).
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('INBOX', 171, '<returned-uid@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    const caseMSeed = await withAdmin(async (c) => {
+      const row = (
+        await c.query<{ id: string; thread_id: string }>(
+          `UPDATE ludy_mail.message
+           SET pii_erased_at = now(), from_address = 'redacted@erased.invalid'
+           WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:171'
+           RETURNING id, thread_id`,
+          [orgId],
+        )
+      ).rows[0]!;
+      return row;
+    });
+    // A copy of the erased INBOX message in a custom folder must alias the erased row without re-importing PII.
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('Projects', 173, '<returned-uid@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    const erasedCustomCheck = await withAdmin(async (c) =>
+      (
+        await c.query<{ id: string; from_address: string; pii_erased_at: string | null }>(
+          `SELECT id, from_address, pii_erased_at::text
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND rfc_message_id = '<returned-uid@example.com>'`,
+          [orgId],
+        )
+      ).rows,
+    );
+    expect(erasedCustomCheck).toHaveLength(1);
+    expect(erasedCustomCheck[0]?.from_address).toBe('redacted@erased.invalid');
+    expect(erasedCustomCheck[0]?.pii_erased_at).not.toBeNull();
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeInbound('INBOX', 172, '<returned-uid@example.com>')],
+        deletedProviderUids: [
+          { providerFolderId: 'INBOX', uid: 171 },
+          { providerFolderId: 'Projects', uid: 173 },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseM = await withAdmin(async (c) => {
+      const msgs = (
+        await c.query<{ id: string; thread_id: string; provider_uid: string; pii_erased_at: string | null }>(
+          `SELECT id, thread_id, provider_uid, pii_erased_at::text
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND rfc_message_id = '<returned-uid@example.com>'`,
+          [orgId],
+        )
+      ).rows;
+      const aliases = (
+        await c.query(
+          `SELECT id FROM ludy_mail.imap_duplicate_uid WHERE org_id = $1 AND duplicate_uid = 171`,
+          [orgId],
+        )
+      ).rows;
+      return { msgs, aliases };
+    });
+    expect(caseM.msgs).toHaveLength(1);
+    expect(caseM.msgs[0]?.id).toBe(caseMSeed.id);
+    expect(caseM.msgs[0]?.thread_id).toBe(caseMSeed.thread_id);
+    expect(caseM.msgs[0]?.provider_uid).toBe('172');
+    expect(caseM.msgs[0]?.pii_erased_at).not.toBeNull();
+    expect(caseM.aliases).toHaveLength(0);
+
+    // Case O: Outbound custom-folder email removed & returned with a new UID keeps message.id and thread_id.
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeOutbound('Projects', 191, '<out-returned-uid@example.com>', false)] },
+      { actor: sysActor, orgId },
+    );
+    const caseOSeed = await withAdmin(async (c) =>
+      (
+        await c.query<{ id: string; thread_id: string }>(
+          `SELECT id, thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:Projects:7:191'`,
+          [orgId],
+        )
+      ).rows[0]!,
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeOutbound('Projects', 192, '<out-returned-uid@example.com>', false)],
+        deletedProviderUids: [{ providerFolderId: 'Projects', uid: 191 }],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseO = await withAdmin(async (c) =>
+      (
+        await c.query<{ id: string; thread_id: string; provider_uid: string }>(
+          `SELECT id, thread_id, provider_uid FROM ludy_mail.message WHERE org_id = $1 AND rfc_message_id = '<out-returned-uid@example.com>'`,
+          [orgId],
+        )
+      ).rows,
+    );
+    expect(caseO).toEqual([{ id: caseOSeed.id, thread_id: caseOSeed.thread_id, provider_uid: '192' }]);
+
+    // Case P: Trashed thread whose custom copy arrives later records the alias but does NOT add a custom placement.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'Trash', name: 'Trash', kind: 'trash', sortOrder: 60, imapUidvalidity: 7 }],
+        messages: [makeInbound('INBOX', 201, '<trashed-with-copy@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    const casePThreadId = await withAdmin(async (c) =>
+      (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:201'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id,
+    );
+    await api.execute(
+      'mail.thread.move',
+      { threadId: casePThreadId, targetFolderKind: 'trash' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('Projects', 202, '<trashed-with-copy@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    const casePFolders = await withAdmin(async (c) =>
+      (
+        await c.query<{ provider_folder_id: string }>(
+          `SELECT f.provider_folder_id
+           FROM ludy_mail.thread_folder tf
+           JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id
+           WHERE tf.org_id = $1 AND tf.thread_id = $2
+           ORDER BY f.provider_folder_id`,
+          [orgId, casePThreadId],
+        )
+      ).rows.map((r) => r.provider_folder_id),
+    );
+    expect(casePFolders).toEqual(['TRASH']);
+
+    // Promoting a trashed thread's alias when the INBOX copy is deleted must NOT re-add a Projects placement.
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, deletedProviderUids: [{ providerFolderId: 'INBOX', uid: 201 }] },
+      { actor: sysActor, orgId },
+    );
+    const casePAfterPromote = await withAdmin(async (c) =>
+      (
+        await c.query<{ provider_folder_id: string }>(
+          `SELECT f.provider_folder_id
+           FROM ludy_mail.thread_folder tf
+           JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id
+           WHERE tf.org_id = $1 AND tf.thread_id = $2
+           ORDER BY f.provider_folder_id`,
+          [orgId, casePThreadId],
+        )
+      ).rows.map((r) => r.provider_folder_id),
+    );
+    expect(casePAfterPromote).toEqual(['TRASH']);
+
+    // Custom-first counterpart: custom copy synced first, user trashed it in Ludy, then INBOX promotes
+    // the row to INBOX without adding an Inbox placement back.
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('Projects', 211, '<custom-trashed-promote@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    const caseP2ThreadId = await withAdmin(async (c) =>
+      (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:Projects:7:211'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id,
+    );
+    await api.execute(
+      'mail.thread.move',
+      { threadId: caseP2ThreadId, targetFolderKind: 'trash' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('INBOX', 212, '<custom-trashed-promote@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    const caseP2Folders = await withAdmin(async (c) =>
+      (
+        await c.query<{ provider_folder_id: string }>(
+          `SELECT f.provider_folder_id
+           FROM ludy_mail.thread_folder tf
+           JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id
+           WHERE tf.org_id = $1 AND tf.thread_id = $2
+           ORDER BY f.provider_folder_id`,
+          [orgId, caseP2ThreadId],
+        )
+      ).rows.map((r) => r.provider_folder_id),
+    );
+    expect(caseP2Folders).toEqual(['TRASH']);
+
+    // Case Q: Linked thread with INBOX root + Sent reply; delete the INBOX root UID and sync it in Projects.
+    // Rekeying the root row by movedKey keeps both messages and the link on the exact same thread (O(1) lookup).
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          { ...makeInbound('INBOX', 221, '<root-with-reply@example.com>'), sentAt: tRoot, subject: 'Root with reply' },
+          {
+            ...makeOutbound('Sent', 222, '<reply-to-moved-root@example.com>', true),
+            sentAt: tReply,
+            inReplyTo: '<root-with-reply@example.com>',
+            referencesIds: ['<root-with-reply@example.com>'],
+            subject: 'Re: Root with reply',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseQDealId = randomUUID();
+    const caseQThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:221'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, caseQDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, deletedProviderUids: [{ providerFolderId: 'INBOX', uid: 221 }] },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [{ ...makeInbound('Projects', 223, '<root-with-reply@example.com>'), sentAt: tRoot, subject: 'Root with reply' }],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseQ = await withAdmin(async (c) => {
+      const msgs = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:Projects:7:223'`,
+          [orgId],
+        )
+      ).rows;
+      const links = (
+        await c.query<{ target_id: string }>(
+          `SELECT target_id FROM ludy_mail.thread_link WHERE org_id = $1 AND thread_id = $2`,
+          [orgId, caseQThreadId],
+        )
+      ).rows;
+      return { msgs, links };
+    });
+    expect(caseQ.msgs).toEqual([{ thread_id: caseQThreadId }]);
+    expect(caseQ.links).toEqual([{ target_id: caseQDealId }]);
+  });
+
+  it('preserves detached PDPL erasure tombstones across folder prunes, deletes, moves, and uidvalidity resets (#13850)', async () => {
+    const owner = await newUser('owner-pdpl-tombstone');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'PDPL Tombstone Org');
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'me@example.com', displayName: 'PDPL Shared' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const sentAt = new Date(Date.UTC(2026, 11, 5, 10)).toISOString();
+    const htmlSha = sha256Hex(Buffer.from('<p>SECRET UNREDACTED HTML</p>', 'utf8'));
+    const htmlKey = mailKey(orgId, htmlSha);
+    const attSha = sha256Hex(Buffer.from('secret-pdf-bytes', 'utf8'));
+    const attKey = mailKey(orgId, attSha);
+
+    const makeFullInbound = (folder: string, uidv: number, uid: number, rfcMessageId: string, subject: string) => ({
+      providerMessageId: `imap:${folder}:${uidv}:${uid}`,
+      providerThreadId: `imap:${folder}:${uidv}:${uid}`,
+      providerFolderIds: [folder],
+      providerUid: uid,
+      rfcMessageId,
+      direction: 'inbound' as const,
+      fromAddress: 'victim@customer.test',
+      fromName: 'Secret Victim',
+      toAddresses: [{ email: 'me@example.com', name: 'Me' }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject,
+      bodyText: 'Sensitive personal body text',
+      sanitizedHtmlKey: htmlKey,
+      hasRemoteImages: true,
+      isRead: false,
+      isFlagged: false,
+      labels: [],
+      sentAt,
+      attachments: [
+        {
+          filename: 'id-card.pdf',
+          contentType: 'application/pdf',
+          sizeBytes: 16,
+          sha256: attSha,
+          storageKey: attKey,
+          isInline: false,
+          invoiceCandidate: false,
+        },
+      ],
+    });
+
+    const eraseMessage = async (providerMessageId: string) =>
+      withAdmin(async (c) => {
+        const row = (
+          await c.query<{ id: string; thread_id: string }>(
+            `UPDATE ludy_mail.message
+             SET pii_erased_at = now(),
+                 from_address = 'redacted@erased.invalid',
+                 from_name = NULL,
+                 to_addresses = '[]'::jsonb,
+                 cc_addresses = '[]'::jsonb,
+                 bcc_addresses = '[]'::jsonb,
+                 subject = '[đã xóa]',
+                 body_text = '[đã xóa]',
+                 sanitized_html_key = NULL,
+                 has_remote_images = false
+             WHERE org_id = $1 AND provider_message_id = $2
+             RETURNING id, thread_id`,
+            [orgId, providerMessageId],
+          )
+        ).rows[0]!;
+        await c.query(`DELETE FROM ludy_mail.message_attachment WHERE org_id = $1 AND message_id = $2`, [
+          orgId,
+          row.id,
+        ]);
+        await c.query(
+          `UPDATE ludy_mail.thread
+           SET subject = '[đã xóa]', snippet = '[đã xóa]', participants = '[]'::jsonb, has_attachments = false
+           WHERE org_id = $1 AND id = $2`,
+          [orgId, row.thread_id],
+        );
+        return row;
+      });
+
+    // Seed folders.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10, imapUidvalidity: 7 },
+          { providerFolderId: 'Trash', name: 'Trash', kind: 'trash', sortOrder: 60, imapUidvalidity: 7 },
+          { providerFolderId: 'OldName', name: 'OldName', kind: 'custom', sortOrder: 100, imapUidvalidity: 7 },
+          { providerFolderId: 'Projects', name: 'Projects', kind: 'custom', sortOrder: 101, imapUidvalidity: 7 },
+        ],
+        messages: [
+          makeFullInbound('OldName', 7, 10, '<erased-rename@example.com>', 'Secret rename subject'),
+          makeFullInbound('INBOX', 7, 30, '<erased-move@example.com>', 'Secret move subject'),
+          makeFullInbound('Trash', 7, 40, '<erased-trash-reset@example.com>', 'Secret trash subject'),
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const renameRow = await eraseMessage('imap:OldName:7:10');
+    const moveRow = await eraseMessage('imap:INBOX:7:30');
+    const trashRow = await eraseMessage('imap:Trash:7:40');
+
+    // 1. Custom folder rename across separate applies: OldName is pruned cleanly, tombstone stays detached
+    // without a Trash thread_folder placement, and thread is scrubbed instead of cascade-deleted.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'NewName', name: 'NewName', kind: 'custom', sortOrder: 102, imapUidvalidity: 7 }],
+        messages: [],
+        pruneMissingCustomFolders: true,
+        presentProviderFolderIds: ['INBOX', 'Trash', 'Projects', 'NewName'],
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterFolderPrune = await withAdmin(async (c) => {
+      const oldFolder = await c.query(
+        `SELECT id FROM ludy_mail.folder WHERE org_id = $1 AND provider_folder_id = 'OldName'`,
+        [orgId],
+      );
+      const msg = (
+        await c.query<{
+          id: string;
+          provider_uid: string | null;
+          provider_message_id: string | null;
+          pii_erased_at: Date | null;
+          folder_kind: string;
+        }>(
+          `SELECT m.id, m.provider_uid, m.provider_message_id, m.pii_erased_at, f.kind AS folder_kind
+           FROM ludy_mail.message m
+           JOIN ludy_mail.folder f ON f.org_id = m.org_id AND f.id = m.folder_id
+           WHERE m.org_id = $1 AND m.id = $2`,
+          [orgId, renameRow.id],
+        )
+      ).rows[0];
+      const thread = (
+        await c.query<{ message_count: number; unread_count: number; subject: string; snippet: string }>(
+          `SELECT message_count, unread_count, subject, snippet FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, renameRow.thread_id],
+        )
+      ).rows[0];
+      const tfs = await c.query(
+        `SELECT folder_id FROM ludy_mail.thread_folder WHERE org_id = $1 AND thread_id = $2`,
+        [orgId, renameRow.thread_id],
+      );
+      return { oldFolderCount: oldFolder.rowCount ?? 0, msg, thread, tfCount: tfs.rowCount ?? 0 };
+    });
+    expect(afterFolderPrune.oldFolderCount).toBe(0);
+    expect(afterFolderPrune.msg?.provider_uid).toBeNull();
+    expect(afterFolderPrune.msg?.provider_message_id).toBeNull();
+    expect(afterFolderPrune.msg?.pii_erased_at).not.toBeNull();
+    expect(afterFolderPrune.msg?.folder_kind).toBe('trash');
+    expect(afterFolderPrune.thread).toEqual({ message_count: 0, unread_count: 0, subject: '', snippet: '' });
+    expect(afterFolderPrune.tfCount).toBe(0);
+
+    // Detached tombstone is hidden from user list & detail queries.
+    const listBeforeReattach = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: box.id },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(listBeforeReattach.items.map((t) => t.id)).not.toContain(renameRow.thread_id);
+    const detailBeforeReattach = await api.query<MailThreadDetailView>(
+      'mail.thread.get',
+      { threadId: renameRow.thread_id },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(detailBeforeReattach.messages).toHaveLength(0);
+
+    // Next sync discovers renamed folder message with full unredacted body/HTML/attachments.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeFullInbound('NewName', 7, 20, '<erased-rename@example.com>', 'Secret rename subject')],
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterRenameSync = await withAdmin(async (c) => {
+      const msgs = (
+        await c.query<{
+          id: string;
+          thread_id: string;
+          provider_uid: string | null;
+          provider_message_id: string | null;
+          from_address: string;
+          subject: string;
+          body_text: string;
+          sanitized_html_key: string | null;
+          has_remote_images: boolean;
+          pii_erased_at: Date | null;
+        }>(
+          `SELECT id, thread_id, provider_uid, provider_message_id, from_address, subject, body_text,
+                  sanitized_html_key, has_remote_images, pii_erased_at
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND rfc_message_id = '<erased-rename@example.com>'`,
+          [orgId],
+        )
+      ).rows;
+      const atts = await c.query(
+        `SELECT id FROM ludy_mail.message_attachment WHERE org_id = $1 AND message_id = $2`,
+        [orgId, renameRow.id],
+      );
+      const thread = (
+        await c.query<{ subject: string; snippet: string }>(
+          `SELECT subject, snippet FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, renameRow.thread_id],
+        )
+      ).rows[0];
+      return { msgs, attCount: atts.rowCount ?? 0, thread };
+    });
+    expect(afterRenameSync.msgs).toHaveLength(1);
+    expect(afterRenameSync.msgs[0]).toMatchObject({
+      id: renameRow.id,
+      thread_id: renameRow.thread_id,
+      provider_uid: '20',
+      provider_message_id: 'imap:NewName:7:20',
+      from_address: 'redacted@erased.invalid',
+      subject: '',
+      body_text: '',
+      sanitized_html_key: null,
+      has_remote_images: false,
+    });
+    expect(afterRenameSync.msgs[0]?.pii_erased_at).not.toBeNull();
+    expect(afterRenameSync.attCount).toBe(0);
+    expect(afterRenameSync.thread).toEqual({ subject: '', snippet: '' });
+
+    // 2. Erased INBOX-to-custom move across separate applies: delete INBOX UID first, sync Projects later.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderUids: [{ providerFolderId: 'INBOX', uid: 30 }],
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterInboxDelete = await withAdmin(async (c) => {
+      const msg = (
+        await c.query<{ provider_uid: string | null; provider_message_id: string | null; pii_erased_at: Date | null }>(
+          `SELECT provider_uid, provider_message_id, pii_erased_at FROM ludy_mail.message WHERE org_id = $1 AND id = $2`,
+          [orgId, moveRow.id],
+        )
+      ).rows[0];
+      const tfs = await c.query(
+        `SELECT folder_id FROM ludy_mail.thread_folder WHERE org_id = $1 AND thread_id = $2`,
+        [orgId, moveRow.thread_id],
+      );
+      return { msg, tfCount: tfs.rowCount ?? 0 };
+    });
+    expect(afterInboxDelete.msg?.provider_uid).toBeNull();
+    expect(afterInboxDelete.msg?.provider_message_id).toBeNull();
+    expect(afterInboxDelete.msg?.pii_erased_at).not.toBeNull();
+    expect(afterInboxDelete.tfCount).toBe(0);
+
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeFullInbound('Projects', 7, 31, '<erased-move@example.com>', 'Secret move subject')],
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterMoveSync = await withAdmin(async (c) => {
+      const msgs = (
+        await c.query<{
+          id: string;
+          thread_id: string;
+          subject: string;
+          body_text: string;
+          sanitized_html_key: string | null;
+          has_remote_images: boolean;
+          pii_erased_at: Date | null;
+        }>(
+          `SELECT id, thread_id, subject, body_text, sanitized_html_key, has_remote_images, pii_erased_at
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND rfc_message_id = '<erased-move@example.com>'`,
+          [orgId],
+        )
+      ).rows;
+      const atts = await c.query(
+        `SELECT id FROM ludy_mail.message_attachment WHERE org_id = $1 AND message_id = $2`,
+        [orgId, moveRow.id],
+      );
+      return { msgs, attCount: atts.rowCount ?? 0 };
+    });
+    expect(afterMoveSync.msgs).toHaveLength(1);
+    expect(afterMoveSync.msgs[0]).toMatchObject({
+      id: moveRow.id,
+      thread_id: moveRow.thread_id,
+      subject: '',
+      body_text: '',
+      sanitized_html_key: null,
+      has_remote_images: false,
+    });
+    expect(afterMoveSync.msgs[0]?.pii_erased_at).not.toBeNull();
+    expect(afterMoveSync.attCount).toBe(0);
+
+    // 3. Trash UIDVALIDITY reset across separate applies preserves tombstone and prevents PII restoration.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          {
+            providerFolderId: 'Trash',
+            name: 'Trash',
+            kind: 'trash',
+            sortOrder: 60,
+            imapUidvalidity: 8,
+            uidvalidityReset: true,
+          },
+        ],
+        messages: [],
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterTrashReset = await withAdmin(
+      async (c) =>
+        (
+          await c.query<{ provider_uid: string | null; provider_message_id: string | null; pii_erased_at: Date | null }>(
+            `SELECT provider_uid, provider_message_id, pii_erased_at FROM ludy_mail.message WHERE org_id = $1 AND id = $2`,
+            [orgId, trashRow.id],
+          )
+        ).rows[0],
+    );
+    expect(afterTrashReset?.provider_uid).toBeNull();
+    expect(afterTrashReset?.provider_message_id).toBeNull();
+    expect(afterTrashReset?.pii_erased_at).not.toBeNull();
+
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeFullInbound('Trash', 8, 1, '<erased-trash-reset@example.com>', 'Secret trash subject')],
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterTrashResync = await withAdmin(async (c) => {
+      const msgs = (
+        await c.query<{
+          id: string;
+          thread_id: string;
+          subject: string;
+          body_text: string;
+          sanitized_html_key: string | null;
+          has_remote_images: boolean;
+          pii_erased_at: Date | null;
+        }>(
+          `SELECT id, thread_id, subject, body_text, sanitized_html_key, has_remote_images, pii_erased_at
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND rfc_message_id = '<erased-trash-reset@example.com>'`,
+          [orgId],
+        )
+      ).rows;
+      const atts = await c.query(
+        `SELECT id FROM ludy_mail.message_attachment WHERE org_id = $1 AND message_id = $2`,
+        [orgId, trashRow.id],
+      );
+      return { msgs, attCount: atts.rowCount ?? 0 };
+    });
+    expect(afterTrashResync.msgs).toHaveLength(1);
+    expect(afterTrashResync.msgs[0]).toMatchObject({
+      id: trashRow.id,
+      thread_id: trashRow.thread_id,
+      subject: '',
+      body_text: '',
+      sanitized_html_key: null,
+      has_remote_images: false,
+    });
+    expect(afterTrashResync.msgs[0]?.pii_erased_at).not.toBeNull();
+    expect(afterTrashResync.attCount).toBe(0);
+
+    // 4. deletedProviderMessageIds detaches erased message while recomputeThreadMetadata excludes it
+    // from live message_count/unread_count/subject/snippet when a live sibling remains in the thread.
+    const tReply = new Date(Date.UTC(2026, 11, 5, 11)).toISOString();
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          {
+            ...makeFullInbound('INBOX', 7, 50, '<sibling-root@example.com>', 'Erased root'),
+            providerMessageId: 'om-sibling-root',
+            providerThreadId: 'om-sibling-thread',
+            providerUid: null,
+          },
+          {
+            ...makeFullInbound('INBOX', 7, 51, '<sibling-reply@example.com>', 'Live reply'),
+            providerMessageId: 'om-sibling-reply',
+            providerThreadId: 'om-sibling-thread',
+            providerUid: null,
+            bodyText: 'Live reply body',
+            sentAt: tReply,
+            attachments: [],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const siblingRoot = await eraseMessage('om-sibling-root');
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderMessageIds: ['om-sibling-root'],
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterSiblingDelete = await withAdmin(async (c) => {
+      const root = (
+        await c.query<{ provider_uid: string | null; provider_message_id: string | null; pii_erased_at: Date | null }>(
+          `SELECT provider_uid, provider_message_id, pii_erased_at FROM ludy_mail.message WHERE org_id = $1 AND id = $2`,
+          [orgId, siblingRoot.id],
+        )
+      ).rows[0];
+      const thread = (
+        await c.query<{ message_count: number; unread_count: number; subject: string; snippet: string }>(
+          `SELECT message_count, unread_count, subject, snippet FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, siblingRoot.thread_id],
+        )
+      ).rows[0];
+      return { root, thread };
+    });
+    expect(afterSiblingDelete.root?.provider_uid).toBeNull();
+    expect(afterSiblingDelete.root?.provider_message_id).toBeNull();
+    expect(afterSiblingDelete.root?.pii_erased_at).not.toBeNull();
+    expect(afterSiblingDelete.thread).toEqual({
+      message_count: 1,
+      unread_count: 1,
+      subject: 'Live reply',
+      snippet: 'Live reply body',
+    });
+    const siblingDetail = await api.query<MailThreadDetailView>(
+      'mail.thread.get',
+      { threadId: siblingRoot.thread_id },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(siblingDetail.messages).toHaveLength(1);
+    expect(siblingDetail.messages[0]?.subject).toBe('Live reply');
+
+    // 5. mail.thread.list sender and text search ignore detached tombstones even inside live threads.
+    await withAdmin((c) =>
+      c.query(
+        `UPDATE ludy_mail.message SET subject = 'unique-tombstone-word', body_text = 'unique-tombstone-body' WHERE org_id = $1 AND id = $2`,
+        [orgId, siblingRoot.id],
+      ),
+    );
+    const byErasedSender = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: box.id, sender: 'redacted@erased.invalid' },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(byErasedSender.items.map((t) => t.id)).not.toContain(siblingRoot.thread_id);
+    const byErasedText = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: box.id, search: 'unique-tombstone-word' },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(byErasedText.items.map((t) => t.id)).not.toContain(siblingRoot.thread_id);
+
+    // 6. Erased local draft, queued, and ambiguous rows (no provider_uid/provider_message_id) remain
+    // visible and keep their folder placements when system sync recomputes their thread.
+    for (const localStatus of ['draft', 'queued', 'ambiguous'] as const) {
+      const seedId = `om-local-seed-${localStatus}`;
+      await worker.execute(
+        'mail.sync.apply',
+        {
+          mailboxId: box.id,
+          messages: [
+            {
+              ...makeFullInbound('INBOX', 7, 60, `<local-seed-${localStatus}@example.com>`, `Seed ${localStatus}`),
+              providerMessageId: seedId,
+              providerThreadId: `thread-local-${localStatus}`,
+              providerUid: null,
+              attachments: [],
+            },
+          ],
+        },
+        { actor: sysActor, orgId },
+      );
+      const seedThreadId = await withAdmin(
+        async (c) =>
+          (
+            await c.query<{ thread_id: string }>(
+              `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = $2`,
+              [orgId, seedId],
+            )
+          ).rows[0]!.thread_id,
+      );
+      const localDraft = await api.execute<MailDraftSaveResult>(
+        'mail.draft.save',
+        {
+          mailboxId: box.id,
+          threadId: seedThreadId,
+          toAddresses: [{ email: 'cust@example.com' }],
+          subject: `Erased ${localStatus}`,
+          bodyText: `Keep visible ${localStatus}`,
+        },
+        { actor: asUser(owner.id), orgId },
+      );
+      await withAdmin((c) =>
+        c.query(
+          `UPDATE ludy_mail.message
+           SET pii_erased_at = now(),
+               status = $3,
+               provider_uid = NULL,
+               provider_message_id = NULL,
+               sanitized_html_key = NULL,
+               has_remote_images = false
+           WHERE org_id = $1 AND id = $2`,
+          [orgId, localDraft.message.id, localStatus],
+        ),
+      );
+      // Delete the synced seed so recomputeThreadMetadata runs as system with only the erased local row left.
+      await worker.execute(
+        'mail.sync.apply',
+        { mailboxId: box.id, deletedProviderMessageIds: [seedId] },
+        { actor: sysActor, orgId },
+      );
+      const localDetail = await api.query<MailThreadDetailView>(
+        'mail.thread.get',
+        { threadId: seedThreadId },
+        { actor: asUser(owner.id), orgId },
+      );
+      expect(localDetail.messages.map((m) => m.id)).toContain(localDraft.message.id);
+      const localTfCount = await withAdmin(
+        async (c) =>
+          (
+            await c.query(`SELECT 1 FROM ludy_mail.thread_folder WHERE org_id = $1 AND thread_id = $2`, [
+              orgId,
+              seedThreadId,
+            ])
+          ).rowCount ?? 0,
+      );
+      expect(localTfCount).toBeGreaterThan(0);
+    }
+
+    // 7. Discarding the last reply draft in a thread holding a detached tombstone scrubs the thread
+    // without leaking discarded draft text or cascade-deleting the tombstone (shared and private mailboxes).
+    const privateBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'owner-pdpl-priv@example.com', displayName: 'PDPL Private' },
+      { actor: asUser(owner.id), orgId },
+    );
+    for (const targetBox of [box, privateBox]) {
+      const seedProvId = `om-discard-seed-${targetBox.scope}`;
+      await worker.execute(
+        'mail.sync.apply',
+        {
+          mailboxId: targetBox.id,
+          folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10, imapUidvalidity: 7 }],
+          messages: [
+            {
+              ...makeFullInbound('INBOX', 7, 70, `<discard-tomb-${targetBox.scope}@example.com>`, 'Erased before discard'),
+              providerMessageId: seedProvId,
+              providerThreadId: `thread-discard-${targetBox.scope}`,
+              providerUid: null,
+              attachments: [],
+            },
+          ],
+        },
+        { actor: sysActor, orgId },
+      );
+      const erasedParent = await eraseMessage(seedProvId);
+      const replyDraft = await api.execute<MailDraftSaveResult>(
+        'mail.draft.save',
+        {
+          mailboxId: targetBox.id,
+          threadId: erasedParent.thread_id,
+          toAddresses: [{ email: 'cust@example.com' }],
+          subject: 'Discarded reply subject',
+          bodyText: 'Discarded reply body',
+        },
+        { actor: asUser(owner.id), orgId },
+      );
+      await worker.execute(
+        'mail.sync.apply',
+        { mailboxId: targetBox.id, deletedProviderMessageIds: [seedProvId] },
+        { actor: sysActor, orgId },
+      );
+      const discardRes = await api.execute<MailDraftDiscardResult>(
+        'mail.draft.discard',
+        { messageId: replyDraft.message.id, expectedDraftVersion: replyDraft.draftVersion },
+        { actor: asUser(owner.id), orgId },
+      );
+      expect(discardRes.threadEmptied).toBe(true);
+      const afterDiscard = await withAdmin(async (c) => {
+        const tomb = (
+          await c.query<{
+            id: string;
+            provider_uid: string | null;
+            provider_message_id: string | null;
+            pii_erased_at: Date | null;
+          }>(
+            `SELECT id, provider_uid, provider_message_id, pii_erased_at FROM ludy_mail.message WHERE org_id = $1 AND id = $2`,
+            [orgId, erasedParent.id],
+          )
+        ).rows[0];
+        const thread = (
+          await c.query<{ message_count: number; unread_count: number; subject: string; snippet: string }>(
+            `SELECT message_count, unread_count, subject, snippet FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+            [orgId, erasedParent.thread_id],
+          )
+        ).rows[0];
+        const tfCount =
+          (
+            await c.query(`SELECT 1 FROM ludy_mail.thread_folder WHERE org_id = $1 AND thread_id = $2`, [
+              orgId,
+              erasedParent.thread_id,
+            ])
+          ).rowCount ?? 0;
+        return { tomb, thread, tfCount };
+      });
+      expect(afterDiscard.tomb?.id).toBe(erasedParent.id);
+      expect(afterDiscard.tomb?.provider_uid).toBeNull();
+      expect(afterDiscard.tomb?.provider_message_id).toBeNull();
+      expect(afterDiscard.tomb?.pii_erased_at).not.toBeNull();
+      expect(afterDiscard.thread).toEqual({
+        message_count: 0,
+        unread_count: 0,
+        subject: '',
+        snippet: '',
+      });
+      if (targetBox.scope === 'private') {
+        expect(afterDiscard.tfCount).toBe(0);
+      }
+    }
+
+    // 8. Mirror production Cc-only erasure (residual PII and message_attachment rows remain until delete):
+    // detaching wipes all residual PII and deletes attachment rows; even if a pre-existing tombstone still
+    // had an attachment row, list omits it and get / preview_source return 404.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'EraseAttDir', name: 'EraseAttDir', kind: 'custom', sortOrder: 105, imapUidvalidity: 7 }],
+        messages: [
+          {
+            ...makeFullInbound('EraseAttDir', 7, 80, '<erased-keep-att@example.com>', 'Residual subject'),
+            ccAddresses: [{ email: 'redacted@erased.invalid', name: null }],
+            bodyText: 'Residual body text from another person',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const keepAttInfo = await withAdmin(async (c) => {
+      const msg = (
+        await c.query<{ id: string; thread_id: string }>(
+          `UPDATE ludy_mail.message
+           SET pii_erased_at = now(),
+               sanitized_html_key = NULL,
+               has_remote_images = false
+           WHERE org_id = $1 AND provider_message_id = 'imap:EraseAttDir:7:80'
+           RETURNING id, thread_id`,
+          [orgId],
+        )
+      ).rows[0]!;
+      return { messageId: msg.id, threadId: msg.thread_id };
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        pruneMissingCustomFolders: true,
+        presentProviderFolderIds: ['INBOX', 'Trash', 'Projects', 'NewName'],
+      },
+      { actor: sysActor, orgId },
+    );
+    const detachedWiped = await withAdmin(async (c) => {
+      const msg = (
+        await c.query<{
+          from_address: string;
+          from_name: string | null;
+          to_addresses: unknown[];
+          cc_addresses: unknown[];
+          subject: string;
+          body_text: string;
+          sanitized_html_key: string | null;
+        }>(
+          `SELECT from_address, from_name, to_addresses, cc_addresses, subject, body_text, sanitized_html_key
+           FROM ludy_mail.message WHERE org_id = $1 AND id = $2`,
+          [orgId, keepAttInfo.messageId],
+        )
+      ).rows[0];
+      const attCount =
+        (
+          await c.query(`SELECT 1 FROM ludy_mail.message_attachment WHERE org_id = $1 AND message_id = $2`, [
+            orgId,
+            keepAttInfo.messageId,
+          ])
+        ).rowCount ?? 0;
+      return { msg, attCount };
+    });
+    expect(detachedWiped.msg).toEqual({
+      from_address: 'redacted@erased.invalid',
+      from_name: null,
+      to_addresses: [],
+      cc_addresses: [],
+      subject: '',
+      body_text: '',
+      sanitized_html_key: null,
+    });
+    expect(detachedWiped.attCount).toBe(0);
+
+    // Defense-in-depth check: even if a legacy detached tombstone still has an attachment row, reads hide it.
+    const orphanAttId = await withAdmin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_mail.message_attachment (
+               org_id, mailbox_id, message_id, filename, content_type, size_bytes, sha256, storage_key, is_inline
+             ) VALUES ($1, $2, $3, 'legacy.pdf', 'application/pdf', 16, $4, $5, false)
+             RETURNING id`,
+            [orgId, box.id, keepAttInfo.messageId, attSha, attKey],
+          )
+        ).rows[0]!.id,
+    );
+    const attListAfterDetach = await api.query<MailAttachmentFinderItem[]>(
+      'mail.attachment.list',
+      { mailboxId: box.id },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(attListAfterDetach.map((a) => a.id)).not.toContain(orphanAttId);
+    await expect(
+      api.query('mail.attachment.get', { attachmentId: orphanAttId }, { actor: asUser(owner.id), orgId }),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      api.query('mail.message.preview_source', { messageId: keepAttInfo.messageId }, { actor: asUser(owner.id), orgId }),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // 9. An erased failed outbound row reconciled when it appears in Sent transitions to status='sent',
+    // so a subsequent provider delete treats it as a hidden detached tombstone.
+    const failedDraft = await api.execute<MailDraftSaveResult>(
+      'mail.draft.save',
+      {
+        mailboxId: box.id,
+        toAddresses: [{ email: 'cust@example.com' }],
+        subject: 'Failed send',
+        bodyText: 'Failed send body',
+      },
+      { actor: asUser(owner.id), orgId },
+    );
+    await withAdmin((c) =>
+      c.query(
+        `UPDATE ludy_mail.message
+         SET status = 'failed',
+             direction = 'outbound',
+             rfc_message_id = '<erased-failed@example.com>',
+             sent_at = $3::timestamptz,
+             pii_erased_at = now(),
+             error_code = 'SMTP_TEMP'
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, failedDraft.message.id, sentAt],
+      ),
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          {
+            ...makeFullInbound('INBOX', 7, 90, '<erased-failed@example.com>', 'Unredacted sent subject'),
+            providerMessageId: 'om-erased-failed-sent',
+            providerThreadId: 'om-erased-failed-thread',
+            providerUid: null,
+            direction: 'outbound',
+            attachments: [],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, deletedProviderMessageIds: ['om-erased-failed-sent'] },
+      { actor: sysActor, orgId },
+    );
+    const failedAfterDelete = await withAdmin(
+      async (c) =>
+        (
+          await c.query<{ status: string; provider_message_id: string | null; error_code: string | null }>(
+            `SELECT status, provider_message_id, error_code FROM ludy_mail.message WHERE org_id = $1 AND id = $2`,
+            [orgId, failedDraft.message.id],
+          )
+        ).rows[0],
+    );
+    expect(failedAfterDelete).toEqual({ status: 'sent', provider_message_id: null, error_code: null });
+    const failedDetail = await api.query<MailThreadDetailView>(
+      'mail.thread.get',
+      { threadId: failedDraft.threadId },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(failedDetail.messages).toHaveLength(0);
+
+    // 10. Non-IMAP move where the new ID arrives before the old @removed stores a redacted copy bound to
+    // the new provider_message_id, so deleting the old ID later keeps the redacted email visible.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          {
+            ...makeFullInbound('INBOX', 7, 91, '<nonimap-dup@example.com>', 'Dup A'),
+            providerMessageId: 'om-erased-dup-a',
+            providerThreadId: 'om-erased-dup-thread',
+            providerUid: null,
+            attachments: [],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const dupA = await eraseMessage('om-erased-dup-a');
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          {
+            ...makeFullInbound('INBOX', 7, 92, '<nonimap-dup@example.com>', 'Dup B unredacted'),
+            providerMessageId: 'om-erased-dup-b',
+            providerThreadId: 'om-erased-dup-thread',
+            providerUid: null,
+            attachments: [],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, deletedProviderMessageIds: ['om-erased-dup-a'] },
+      { actor: sysActor, orgId },
+    );
+    const dupAfterOldRemoved = await withAdmin(async (c) => {
+      const rows = (
+        await c.query<{
+          id: string;
+          provider_message_id: string | null;
+          subject: string;
+          sanitized_html_key: string | null;
+          pii_erased_at: Date | null;
+        }>(
+          `SELECT id, provider_message_id, subject, sanitized_html_key, pii_erased_at
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND rfc_message_id = '<nonimap-dup@example.com>'
+           ORDER BY provider_message_id NULLS LAST`,
+          [orgId],
+        )
+      ).rows;
+      return rows;
+    });
+    expect(dupAfterOldRemoved).toHaveLength(2);
+    expect(dupAfterOldRemoved[0]).toMatchObject({
+      provider_message_id: 'om-erased-dup-b',
+      subject: '[đã xóa]',
+      sanitized_html_key: null,
+    });
+    expect(dupAfterOldRemoved[0]?.pii_erased_at).not.toBeNull();
+    expect(dupAfterOldRemoved[1]).toMatchObject({
+      id: dupA.id,
+      provider_message_id: null,
+      subject: '',
+      sanitized_html_key: null,
+    });
+    const dupDetail = await api.query<MailThreadDetailView>(
+      'mail.thread.get',
+      { threadId: dupA.thread_id },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(dupDetail.messages).toHaveLength(1);
+    expect(dupDetail.messages[0]?.providerMessageId).toBe('om-erased-dup-b');
+
+    // 11. Erased outbound Sent email deleted from Sent and later synced from Trash as direction='inbound'
+    // (with a different sent_at than the RFC Date header, as mail.message.record_send writes post-send time)
+    // still matches the detached outbound tombstone and never restores PII.
+    const postSendAt = new Date(Date.UTC(2026, 11, 5, 10, 0, 5)).toISOString();
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'Sent', name: 'Sent', kind: 'sent', sortOrder: 20, imapUidvalidity: 7 }],
+        messages: [
+          {
+            ...makeFullInbound('Sent', 7, 101, '<sent-to-trash-imap@example.com>', 'Secret sent IMAP'),
+            direction: 'outbound',
+            sentAt: postSendAt,
+          },
+          {
+            ...makeFullInbound('Sent', 7, 102, '<sent-to-trash-om@example.com>', 'Secret sent Outlook'),
+            providerMessageId: 'om-sent-erased-1',
+            providerThreadId: 'om-sent-erased-thread',
+            providerUid: null,
+            direction: 'outbound',
+            sentAt: postSendAt,
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const sentImapErased = await eraseMessage('imap:Sent:7:101');
+    const sentOmErased = await eraseMessage('om-sent-erased-1');
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderUids: [{ providerFolderId: 'Sent', uid: 101 }],
+        deletedProviderMessageIds: ['om-sent-erased-1'],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          {
+            ...makeFullInbound('Trash', 8, 50, '<sent-to-trash-imap@example.com>', 'Secret sent IMAP'),
+            direction: 'inbound',
+            sentAt,
+          },
+          {
+            ...makeFullInbound('Trash', 8, 51, '<sent-to-trash-om@example.com>', 'Secret sent Outlook'),
+            providerMessageId: 'om-sent-erased-trash-1',
+            providerThreadId: 'om-sent-erased-thread',
+            providerUid: null,
+            direction: 'inbound',
+            sentAt,
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const sentTrashCheck = await withAdmin(
+      async (c) =>
+        (
+          await c.query<{
+            id: string;
+            rfc_message_id: string;
+            from_address: string;
+            subject: string;
+            body_text: string;
+            sanitized_html_key: string | null;
+            pii_erased_at: Date | null;
+          }>(
+            `SELECT id, rfc_message_id, from_address, subject, body_text, sanitized_html_key, pii_erased_at
+             FROM ludy_mail.message
+             WHERE org_id = $1 AND rfc_message_id IN ('<sent-to-trash-imap@example.com>', '<sent-to-trash-om@example.com>')
+             ORDER BY rfc_message_id`,
+            [orgId],
+          )
+        ).rows,
+    );
+    expect(sentTrashCheck).toHaveLength(2);
+    expect(sentTrashCheck[0]).toMatchObject({
+      id: sentImapErased.id,
+      from_address: 'redacted@erased.invalid',
+      subject: '',
+      body_text: '',
+      sanitized_html_key: null,
+    });
+    expect(sentTrashCheck[1]).toMatchObject({
+      id: sentOmErased.id,
+      from_address: 'redacted@erased.invalid',
+      subject: '',
+      body_text: '',
+      sanitized_html_key: null,
+    });
+    expect(sentTrashCheck[0]?.pii_erased_at).not.toBeNull();
+    expect(sentTrashCheck[1]?.pii_erased_at).not.toBeNull();
+  });
+
+  it('writes at most 1 mail.sync.apply audit row on idle IMAP sync and skips redundant folder/unread updates (#14295)', async () => {
+    const owner = await newUser('owner-imap-noop-audit');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'IMAP No-op Audit Org');
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const mailboxId = randomUUID();
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'idle@example.com', password: 'secret' }),
+      mailCredentialBinding(orgId, mailboxId, 'imap_smtp'),
+    );
+    await api.execute(
+      'mail.mailbox.connect',
+      {
+        mailboxId,
+        provider: 'imap_smtp',
+        emailAddress: 'idle@example.com',
+        displayName: 'Idle IMAP',
+        imapHost: 'imap.example.com',
+        imapPort: 993,
+        smtpHost: 'smtp.example.com',
+        smtpPort: 587,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    const sysFolders = [
+      { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+      { providerFolderId: 'Sent', name: 'Sent', kind: 'sent' as const, sortOrder: 20 },
+      { providerFolderId: 'Archive', name: 'Archive', kind: 'archive' as const, sortOrder: 30 },
+      { providerFolderId: 'Trash', name: 'Trash', kind: 'trash' as const, sortOrder: 40 },
+      { providerFolderId: 'Spam', name: 'Spam', kind: 'spam' as const, sortOrder: 50 },
+    ];
+    const customFolders = Array.from({ length: 10 }, (_, i) => ({
+      providerFolderId: `Projects/P${i}`,
+      name: `P${i}`,
+      kind: 'custom' as const,
+      sortOrder: 100 + i,
+    }));
+    const allFolders = [...sysFolders, ...customFolders];
+    let inboxUidnext = 2;
+    let inboxHighestmodseq = '100';
+    let inboxUpserts: WebmailSyncedRawMessage[] = [];
+
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      async verifyAndListFolders() {
+        return allFolders;
+      },
+      async syncFolder(_cfg: unknown, _sec: unknown, folderName: string) {
+        return {
+          state: {
+            providerFolderId: folderName,
+            uidvalidity: 10,
+            uidnext: folderName === 'INBOX' ? inboxUidnext : 2,
+            highestmodseq: folderName === 'INBOX' ? inboxHighestmodseq : '100',
+            uidvalidityReset: false,
+          },
+          upserts: folderName === 'INBOX' ? inboxUpserts : [],
+          deletedUids: [],
+          flagUpdates: [],
+          nextFlagSweepOffset: 0,
+          nextCondstoreAfterUid: 0,
+          nextCondstoreTargetModseq: null,
+          hasMore: false,
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    const extractStub: ExtractClient = {
+      async extract(kind) {
+        expect(kind).toBe('mail_mime');
+        return {
+          ok: true,
+          kind: 'mail_mime',
+          message: {
+            from: { address: 'sender@partner.test', name: 'Sender' },
+            to: [{ address: 'idle@example.com', name: null }],
+            cc: [],
+            bcc: [],
+            replyTo: [],
+            subject: 'Real new mail',
+            messageId: '<noop-audit-1@partner.test>',
+            inReplyTo: null,
+            references: [],
+            sentAt: new Date(Date.UTC(2026, 11, 10, 9)).toISOString(),
+            bodyText: 'New message body',
+            sanitizedHtml: null,
+            hasRemoteImages: false,
+            strippedTrackingPixels: 0,
+            attachments: [],
+            truncatedAttachments: 0,
+            automated: false,
+            multipleFrom: false,
+            authResults: [],
+          },
+        } as never;
+      },
+    };
+
+    const deps = {
+      workerDb: createDb(workerPool),
+      runtime: worker,
+      store: blobStore,
+      extract: extractStub,
+      broker,
+      mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+    };
+    const countSyncAudit = async () =>
+      withAdmin(
+        async (c) =>
+          Number(
+            (
+              await c.query<{ cnt: string }>(
+                `SELECT count(*)::text AS cnt FROM ludy_kernel.audit_event
+                 WHERE org_id = $1 AND command = 'mail.sync.apply'`,
+                [orgId],
+              )
+            ).rows[0]?.cnt ?? '0',
+          ),
+      );
+    const folderTimestamps = async () =>
+      withAdmin(
+        async (c) =>
+          (
+            await c.query<{ provider_folder_id: string; updated_at: Date; unread_count: number }>(
+              `SELECT provider_folder_id, updated_at, unread_count
+               FROM ludy_mail.folder
+               WHERE org_id = $1 AND mailbox_id = $2
+               ORDER BY provider_folder_id`,
+              [orgId, mailboxId],
+            )
+          ).rows.map((r) => ({
+            provider_folder_id: r.provider_folder_id,
+            updated_at: r.updated_at.toISOString(),
+            unread_count: r.unread_count,
+          })),
+      );
+    const lastSyncedAt = async () =>
+      withAdmin(
+        async (c) =>
+          (
+            await c.query<{ last_synced_at: Date | null }>(
+              `SELECT last_synced_at FROM ludy_mail.mailbox_account WHERE org_id = $1 AND id = $2`,
+              [orgId, mailboxId],
+            )
+          ).rows[0]?.last_synced_at ?? null,
+      );
+
+    // Pass 1: creates 5 system + 10 custom folders (15 mail.sync.apply audit rows).
+    await runMailSyncJob(deps, { orgId, mailboxId });
+    const afterPass1Count = await countSyncAudit();
+    expect(afterPass1Count).toBe(15);
+    const stateAfterPass1 = await worker.query<MailSyncImapStateView>(
+      'mail.sync.imap_state',
+      { mailboxId },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+    expect(stateAfterPass1.folders.find((f) => f.providerFolderId === 'Projects/P0')).toMatchObject({
+      name: 'P0',
+      sortOrder: 100,
+    });
+    const tsAfterPass1 = await folderTimestamps();
+    const syncedAfterPass1 = await lastSyncedAt();
+    expect(syncedAfterPass1).not.toBeNull();
+
+    // Pass 2: no server change -> at most 1 mail.sync.apply audit row (not 15), last_synced_at moves forward,
+    // and zero ludy_mail.folder rows are touched (no redundant folder UPDATE or refreshFolderUnreadCounts).
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    await runMailSyncJob(deps, { orgId, mailboxId });
+    expect((await countSyncAudit()) - afterPass1Count).toBeLessThanOrEqual(1);
+    expect(await folderTimestamps()).toEqual(tsAfterPass1);
+    const syncedAfterPass2 = await lastSyncedAt();
+    expect(syncedAfterPass2 && syncedAfterPass1 ? syncedAfterPass2.getTime() > syncedAfterPass1.getTime() : false).toBe(true);
+
+    // Direct mail.sync.apply with unchanged folder metadata also skips folder updates & refreshFolderUnreadCounts.
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId,
+        folders: allFolders.map((f) => ({
+          ...f,
+          imapUidvalidity: 10,
+          imapUidnext: 2,
+          imapHighestmodseq: '100',
+        })),
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+    expect(await folderTimestamps()).toEqual(tsAfterPass1);
+
+    // Pass 3: 1 new email in INBOX is stored, audited with upserted: 1, and updates INBOX unread_count.
+    const beforePass3Count = await countSyncAudit();
+    inboxUidnext = 3;
+    inboxHighestmodseq = '101';
+    inboxUpserts = [
+      {
+        providerMessageId: 'imap:INBOX:10:2',
+        providerThreadId: 'imap:INBOX:10:2',
+        providerFolderIds: ['INBOX'],
+        providerUid: 2,
+        isRead: false,
+        isFlagged: false,
+        rawRfc822: Buffer.from(
+          'From: Sender <sender@partner.test>\r\nTo: idle@example.com\r\nSubject: Real new mail\r\nMessage-ID: <noop-audit-1@partner.test>\r\n\r\nNew message body',
+          'utf8',
+        ),
+      },
+    ];
+    await runMailSyncJob(deps, { orgId, mailboxId });
+    expect((await countSyncAudit()) - beforePass3Count).toBe(1);
+    const latestAudit = await withAdmin(
+      async (c) =>
+        (
+          await c.query<{ detail: { upserted?: number; deleted?: number; flagUpdated?: number } | null }>(
+            `SELECT detail FROM ludy_kernel.audit_event
+             WHERE org_id = $1 AND command = 'mail.sync.apply'
+             ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+            [orgId],
+          )
+        ).rows[0]?.detail ?? null,
+    );
+    expect(latestAudit).toMatchObject({ upserted: 1, deleted: 0, flagUpdated: 0 });
+    const inboxAfterPass3 = (await folderTimestamps()).find((f) => f.provider_folder_id === 'INBOX');
+    expect(inboxAfterPass3?.unread_count).toBe(1);
+  });
+
+  it('batches deletedProviderUids alias deletes and promotions without per-UID query amplification while preserving PDPL tombstones and stale-flush guards (#14304)', async () => {
+    const owner = await newUser('owner-14304');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail Batch Delete Org');
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'batch14304@example.com', displayName: 'Batch 14304 Box' },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    let inboxFolderId = '';
+    let projectsFolderId = '';
+    const bulkThreadId = randomUUID();
+    await withAdmin(async (c) => {
+      const upsertedFolders = (
+        await c.query<{ id: string; provider_folder_id: string }>(
+          `INSERT INTO ludy_mail.folder (org_id, id, mailbox_id, kind, name, provider_folder_id, imap_uidvalidity, sort_order)
+           VALUES
+             ($1, $2, $4, 'inbox', 'Inbox', 'INBOX', 7, 10),
+             ($1, $3, $4, 'custom', 'Projects', 'Projects', 7, 100)
+           ON CONFLICT (org_id, mailbox_id, provider_folder_id)
+           DO UPDATE SET imap_uidvalidity = EXCLUDED.imap_uidvalidity
+           RETURNING id, provider_folder_id`,
+          [orgId, randomUUID(), randomUUID(), box.id],
+        )
+      ).rows;
+      inboxFolderId = upsertedFolders.find((f) => f.provider_folder_id === 'INBOX')!.id;
+      projectsFolderId = upsertedFolders.find((f) => f.provider_folder_id === 'Projects')!.id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread (org_id, id, mailbox_id, provider_thread_id, subject, snippet, last_message_at, message_count, unread_count)
+         VALUES ($1, $2, $3, 'imap:bulk-14304', 'Bulk delete thread', 'bulk', now(), 500, 0)`,
+        [orgId, bulkThreadId, box.id],
+      );
+      await c.query(
+        `INSERT INTO ludy_mail.thread_folder (org_id, mailbox_id, folder_id, thread_id, last_message_at)
+         VALUES ($1, $2, $3, $4, now())`,
+        [orgId, box.id, inboxFolderId, bulkThreadId],
+      );
+      await c.query(
+        `INSERT INTO ludy_mail.message (
+           org_id, mailbox_id, thread_id, folder_id, provider_message_id, provider_uid,
+           rfc_message_id, direction, status, from_address, to_addresses, subject, body_text, is_read, sent_at
+         )
+         SELECT
+           $1, $2, $3, $4, 'imap:INBOX:7:' || g, g,
+           '<bulk-' || g || '@example.com>', 'inbound', 'received',
+           'sender@example.com', '[]'::jsonb, 'Bulk ' || g, 'Body ' || g, true, now()
+         FROM generate_series(1001, 1500) AS g`,
+        [orgId, box.id, bulkThreadId, inboxFolderId],
+      );
+    });
+
+    // 1. Delete 500 UIDs with zero duplicates and confirm O(1) batched alias queries (not 1,500+).
+    const origConnect = workerPool.connect.bind(workerPool);
+    let totalQueries = 0;
+    let aliasTableQueries = 0;
+    const countQuery = (sqlArg: unknown) => {
+      totalQueries += 1;
+      const text = typeof sqlArg === 'string' ? sqlArg : String((sqlArg as { text?: unknown } | null)?.text ?? '');
+      if (text.includes('imap_duplicate_uid')) aliasTableQueries += 1;
+    };
+    (workerPool as unknown as { connect: unknown }).connect = async () => {
+      const client = await origConnect();
+      const origQuery = client.query.bind(client) as (...args: unknown[]) => unknown;
+      (client as unknown as { query: unknown }).query = (...args: unknown[]) => {
+        countQuery(args[0]);
+        return origQuery(...args);
+      };
+      const origRelease = client.release.bind(client);
+      client.release = (err?: Error | boolean) => {
+        (client as unknown as { query: unknown }).query = origQuery;
+        client.release = origRelease;
+        origRelease(err);
+      };
+      return client;
+    };
+    let bulkDeleteResult: { deleted: number };
+    try {
+      bulkDeleteResult = await worker.execute<{ deleted: number }>(
+        'mail.sync.apply',
+        {
+          mailboxId: box.id,
+          deletedProviderUids: Array.from({ length: 500 }, (_, i) => ({
+            providerFolderId: 'INBOX',
+            uid: 1001 + i,
+          })),
+        },
+        { actor: sysActor, orgId },
+      );
+    } finally {
+      (workerPool as unknown as { connect: unknown }).connect = origConnect;
+    }
+    expect(bulkDeleteResult.deleted).toBe(500);
+    expect(aliasTableQueries).toBeLessThanOrEqual(4);
+    expect(totalQueries).toBeLessThan(60);
+
+    // 2. Mixed batch: promotion (including PDPL-erased), erased detach without alias,
+    // kept message whose only alias is also deleted in the same batch, and standalone alias delete.
+    const msgPromotedErased = randomUUID();
+    const msgDetachedErased = randomUUID();
+    const msgBothDeleted = randomUUID();
+    const msgSurvivingKept = randomUUID();
+    const msgPendingAliasDel = randomUUID();
+    const thrPromotedErased = randomUUID();
+    const thrDetachedErased = randomUUID();
+    const thrBothDeleted = randomUUID();
+    const thrSurvivingKept = randomUUID();
+    const thrPendingAliasDel = randomUUID();
+    const attSha = sha256Hex(Buffer.from('residual-att-14304'));
+    const attKey = mailKey(orgId, attSha);
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_mail.thread (org_id, id, mailbox_id, provider_thread_id, subject, snippet, last_message_at, message_count, unread_count)
+         VALUES
+           ($1, $2, $7, 'imap:INBOX:7:10', '[đã xóa]', '', now(), 1, 0),
+           ($1, $3, $7, 'imap:INBOX:7:11', 'Residual', 'Residual', now(), 1, 0),
+           ($1, $4, $7, 'imap:INBOX:7:12', 'Both deleted', 'Both', now(), 1, 0),
+           ($1, $5, $7, 'imap:INBOX:7:13', 'Surviving', 'Surviving', now(), 1, 0),
+           ($1, $6, $7, 'imap:INBOX:7:14', 'Pending alias', 'Pending', now(), 1, 0)`,
+        [orgId, thrPromotedErased, thrDetachedErased, thrBothDeleted, thrSurvivingKept, thrPendingAliasDel, box.id],
+      );
+      await c.query(
+        `INSERT INTO ludy_mail.thread_folder (org_id, mailbox_id, folder_id, thread_id, last_message_at)
+         VALUES
+           ($1, $7, $8, $2, now()),
+           ($1, $7, $9, $2, now()),
+           ($1, $7, $8, $3, now()),
+           ($1, $7, $8, $4, now()),
+           ($1, $7, $9, $4, now()),
+           ($1, $7, $8, $5, now()),
+           ($1, $7, $9, $5, now()),
+           ($1, $7, $8, $6, now()),
+           ($1, $7, $9, $6, now())`,
+        [orgId, thrPromotedErased, thrDetachedErased, thrBothDeleted, thrSurvivingKept, thrPendingAliasDel, box.id, inboxFolderId, projectsFolderId],
+      );
+      await c.query(
+        `INSERT INTO ludy_mail.message (
+           org_id, id, mailbox_id, thread_id, folder_id, provider_message_id, provider_uid,
+           rfc_message_id, direction, status, from_address, to_addresses, subject, body_text, is_read, pii_erased_at, sent_at
+         ) VALUES
+           ($1, $2, $7, $9, $8, 'imap:INBOX:7:10', 10, '<promo-erased@example.com>', 'inbound', 'received', 'redacted@erased.invalid', '[]'::jsonb, '[đã xóa]', '', true, now(), now()),
+           ($1, $3, $7, $10, $8, 'imap:INBOX:7:11', 11, '<detach-erased@example.com>', 'inbound', 'received', 'sender@example.com', '[]'::jsonb, 'Residual', 'Residual body', true, now(), now()),
+           ($1, $4, $7, $11, $8, 'imap:INBOX:7:12', 12, '<both-del@example.com>', 'inbound', 'received', 'sender@example.com', '[]'::jsonb, 'Both deleted', 'Both', true, NULL, now()),
+           ($1, $5, $7, $12, $8, 'imap:INBOX:7:13', 13, '<surv-kept@example.com>', 'inbound', 'received', 'sender@example.com', '[]'::jsonb, 'Surviving', 'Surviving', true, NULL, now()),
+           ($1, $6, $7, $13, $8, 'imap:INBOX:7:14', 14, '<pending-alias@example.com>', 'inbound', 'received', 'sender@example.com', '[]'::jsonb, 'Pending alias', 'Pending', true, NULL, now())`,
+        [
+          orgId,
+          msgPromotedErased,
+          msgDetachedErased,
+          msgBothDeleted,
+          msgSurvivingKept,
+          msgPendingAliasDel,
+          box.id,
+          inboxFolderId,
+          thrPromotedErased,
+          thrDetachedErased,
+          thrBothDeleted,
+          thrSurvivingKept,
+          thrPendingAliasDel,
+        ],
+      );
+      await c.query(
+        `INSERT INTO ludy_mail.message_attachment (
+           org_id, mailbox_id, message_id, filename, content_type, size_bytes, sha256, storage_key, is_inline
+         ) VALUES ($1, $2, $3, 'residual.pdf', 'application/pdf', 12, $4, $5, false)`,
+        [orgId, box.id, msgDetachedErased, attSha, attKey],
+      );
+      await c.query(
+        `INSERT INTO ludy_mail.imap_duplicate_uid (
+           org_id, mailbox_id, folder_id, duplicate_uid, kept_folder_id, kept_uid
+         ) VALUES
+           ($1, $2, $4, 20, $3, 10),
+           ($1, $2, $4, 22, $3, 12),
+           ($1, $2, $4, 23, $3, 13),
+           ($1, $2, $4, 24, $3, 14)`,
+        [orgId, box.id, inboxFolderId, projectsFolderId],
+      );
+    });
+
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderUids: [
+          { providerFolderId: 'INBOX', uid: 10 },
+          { providerFolderId: 'INBOX', uid: 11 },
+          { providerFolderId: 'INBOX', uid: 12 },
+          { providerFolderId: 'INBOX', uid: 14 },
+          { providerFolderId: 'Projects', uid: 22 },
+          { providerFolderId: 'Projects', uid: 23 },
+        ],
+        pendingDeletedProviderUids: [{ providerFolderId: 'Projects', uid: 24 }],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const mixedState = await withAdmin(async (c) => {
+      const msgs = (
+        await c.query<{
+          id: string;
+          folder_id: string;
+          provider_uid: string | null;
+          provider_message_id: string | null;
+          from_address: string;
+          subject: string;
+          body_text: string;
+          pii_erased_at: Date | null;
+        }>(
+          `SELECT id, folder_id, provider_uid::text AS provider_uid, provider_message_id,
+                  from_address, subject, body_text, pii_erased_at
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+          [orgId, [msgPromotedErased, msgDetachedErased, msgBothDeleted, msgSurvivingKept, msgPendingAliasDel]],
+        )
+      ).rows;
+      const dupCount =
+        (await c.query(`SELECT 1 FROM ludy_mail.imap_duplicate_uid WHERE org_id = $1 AND mailbox_id = $2`, [orgId, box.id]))
+          .rowCount ?? 0;
+      const attCount =
+        (await c.query(`SELECT 1 FROM ludy_mail.message_attachment WHERE org_id = $1 AND message_id = $2`, [orgId, msgDetachedErased]))
+          .rowCount ?? 0;
+      const survAliasPruned =
+        (
+          await c.query(
+            `SELECT 1 FROM ludy_mail.thread_folder WHERE org_id = $1 AND thread_id = $2 AND folder_id = $3`,
+            [orgId, thrSurvivingKept, projectsFolderId],
+          )
+        ).rowCount ?? 0;
+      return { msgs: new Map(msgs.map((m) => [m.id, m])), dupCount, attCount, survAliasPruned };
+    });
+
+    expect(mixedState.msgs.get(msgPromotedErased)).toMatchObject({
+      folder_id: projectsFolderId,
+      provider_uid: '20',
+      provider_message_id: 'imap:Projects:7:20',
+    });
+    expect(mixedState.msgs.get(msgPromotedErased)?.pii_erased_at).not.toBeNull();
+    expect(mixedState.msgs.get(msgDetachedErased)).toMatchObject({
+      provider_uid: null,
+      provider_message_id: null,
+      from_address: 'redacted@erased.invalid',
+      subject: '',
+      body_text: '',
+    });
+    expect(mixedState.msgs.get(msgDetachedErased)?.pii_erased_at).not.toBeNull();
+    expect(mixedState.msgs.has(msgBothDeleted)).toBe(false);
+    expect(mixedState.msgs.has(msgPendingAliasDel)).toBe(false);
+    expect(mixedState.msgs.get(msgSurvivingKept)).toMatchObject({
+      folder_id: inboxFolderId,
+      provider_uid: '13',
+      provider_message_id: 'imap:INBOX:7:13',
+    });
+    expect(mixedState.dupCount).toBe(0);
+    expect(mixedState.attCount).toBe(0);
+    expect(mixedState.survAliasPruned).toBe(0);
+
+    // 3. Stale extraction-failure flush is rejected and matching flush without nextCursor preserves last_synced_at.
+    const baselineSyncAt = new Date(Date.UTC(2026, 11, 20, 12, 0, 0));
+    await withAdmin((c) =>
+      c.query(
+        `UPDATE ludy_mail.mailbox_account
+         SET sync_cursor = '{"v":1,"cursor":"fresh"}',
+             last_synced_at = $2::timestamptz
+         WHERE org_id = $1 AND id = $3`,
+        [orgId, baselineSyncAt.toISOString(), box.id],
+      ),
+    );
+    const staleRes = await worker.execute<{ upserted: number }>(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        expectedSyncCursor: '{"v":1,"cursor":"stale"}',
+        expectedLastSyncedAt: new Date(Date.UTC(2026, 11, 20, 11, 0, 0)).toISOString(),
+        messages: [
+          {
+            providerMessageId: 'stale-om-msg-1',
+            providerThreadId: 'stale-om-thr-1',
+            providerFolderIds: ['INBOX'],
+            providerUid: null,
+            direction: 'inbound',
+            fromAddress: 'stale@example.com',
+            fromName: null,
+            toAddresses: [],
+            ccAddresses: [],
+            bccAddresses: [],
+            replyToAddresses: [],
+            subject: 'Stale',
+            bodyText: 'Should be rejected',
+            sanitizedHtmlKey: null,
+            hasRemoteImages: false,
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            sentAt: baselineSyncAt.toISOString(),
+            attachments: [],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    expect(staleRes.upserted).toBe(0);
+    const staleMsgCount = await withAdmin(
+      async (c) =>
+        (await c.query(`SELECT 1 FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'stale-om-msg-1'`, [orgId]))
+          .rowCount ?? 0,
+    );
+    expect(staleMsgCount).toBe(0);
+    const guardedNoCursor = await worker.execute<{ upserted: number }>(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        expectedSyncCursor: '{"v":1,"cursor":"fresh"}',
+        expectedLastSyncedAt: baselineSyncAt.toISOString(),
+        messages: [],
+      },
+      { actor: sysActor, orgId },
+    );
+    expect(guardedNoCursor.upserted).toBe(0);
+    const afterGuarded = await withAdmin(
+      async (c) =>
+        (
+          await c.query<{ sync_cursor: string; last_synced_at: Date }>(
+            `SELECT sync_cursor, last_synced_at FROM ludy_mail.mailbox_account WHERE org_id = $1 AND id = $2`,
+            [orgId, box.id],
+          )
+        ).rows[0]!,
+    );
+    expect(afterGuarded.sync_cursor).toBe('{"v":1,"cursor":"fresh"}');
+    expect(afterGuarded.last_synced_at.toISOString()).toBe(baselineSyncAt.toISOString());
+  });
+
+  it('merges true isRead/isFlagged flags from duplicate Sent UID aliases immediately without breaking PDPL tombstones (#14329)', async () => {
+    const owner = await newUser('owner-14329');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail Dup Sent Flags Org');
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'sentflags14329@example.com', displayName: 'Sent Flags 14329 Box' },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    const makeSent = (
+      uid: number,
+      rfcMessageId: string,
+      flags: { isRead: boolean; isFlagged: boolean },
+      subject = 'Duplicate Sent Copy',
+      bodyText = 'Original outbound body',
+    ) => ({
+      providerMessageId: `imap:Sent:7:${uid}`,
+      providerThreadId: `imap-msg:${rfcMessageId.replace(/^<|>$/g, '')}`,
+      providerFolderIds: ['Sent'],
+      providerUid: uid,
+      rfcMessageId,
+      direction: 'outbound' as const,
+      fromAddress: 'sentflags14329@example.com',
+      fromName: 'Sender',
+      toAddresses: [{ email: 'cust@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      replyToAddresses: [],
+      subject,
+      bodyText,
+      sanitizedHtmlKey: null,
+      hasRemoteImages: false,
+      isRead: flags.isRead,
+      isFlagged: flags.isFlagged,
+      labels: [],
+      sentAt: '2027-01-10T08:00:00.000Z',
+      attachments: [],
+    });
+
+    // Sync Sent UID 901 unread and unflagged first.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'Sent', kind: 'sent', name: 'Sent', sortOrder: 20, imapUidvalidity: 7 }],
+        messages: [makeSent(901, '<sent-dup-flags@example.com>', { isRead: false, isFlagged: false })],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    // Sync duplicate Sent UID 902 with isRead=true, isFlagged=true -> aliases 902 -> 901 and merges true flags immediately.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeSent(902, '<sent-dup-flags@example.com>', { isRead: true, isFlagged: true })],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const afterTrueMerge = await withAdmin(async (c) => {
+      const msg = (
+        await c.query<{ id: string; thread_id: string; provider_uid: string; is_read: boolean }>(
+          `SELECT id, thread_id, provider_uid::text AS provider_uid, is_read
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND mailbox_id = $2 AND rfc_message_id = '<sent-dup-flags@example.com>'`,
+          [orgId, box.id],
+        )
+      ).rows;
+      const thread = (
+        await c.query<{ is_flagged: boolean; unread_count: number }>(
+          `SELECT is_flagged, unread_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, msg[0]!.thread_id],
+        )
+      ).rows[0]!;
+      const alias = (
+        await c.query<{ duplicate_uid: string; kept_uid: string }>(
+          `SELECT duplicate_uid::text AS duplicate_uid, kept_uid::text AS kept_uid
+           FROM ludy_mail.imap_duplicate_uid
+           WHERE org_id = $1 AND mailbox_id = $2 AND duplicate_uid = 902`,
+          [orgId, box.id],
+        )
+      ).rows;
+      return { msg, thread, alias };
+    });
+    expect(afterTrueMerge.msg).toHaveLength(1);
+    expect(afterTrueMerge.msg[0]!.provider_uid).toBe('901');
+    expect(afterTrueMerge.msg[0]!.is_read).toBe(true);
+    expect(afterTrueMerge.thread).toEqual({ is_flagged: true, unread_count: 0 });
+    expect(afterTrueMerge.alias).toEqual([{ duplicate_uid: '902', kept_uid: '901' }]);
+
+    // Sync a third duplicate Sent UID 903 with false flags -> must NOT clear true flags on the kept row/thread.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeSent(903, '<sent-dup-flags@example.com>', { isRead: false, isFlagged: false })],
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterFalseDup = await withAdmin(async (c) => {
+      const msg = (
+        await c.query<{ is_read: boolean; thread_id: string }>(
+          `SELECT is_read, thread_id FROM ludy_mail.message
+           WHERE org_id = $1 AND mailbox_id = $2 AND rfc_message_id = '<sent-dup-flags@example.com>'`,
+          [orgId, box.id],
+        )
+      ).rows[0]!;
+      const thread = (
+        await c.query<{ is_flagged: boolean; unread_count: number }>(
+          `SELECT is_flagged, unread_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, msg.thread_id],
+        )
+      ).rows[0]!;
+      return { msg, thread };
+    });
+    expect(afterFalseDup.msg.is_read).toBe(true);
+    expect(afterFalseDup.thread).toEqual({ is_flagged: true, unread_count: 0 });
+
+    // PDPL erasure: erase Sent UID 911, then sync duplicate Sent UID 912 with unredacted PII and true flags.
+    // Flags merge without restoring PII or overwriting pii_erased_at.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeSent(911, '<sent-erased-dup@example.com>', { isRead: false, isFlagged: false })],
+      },
+      { actor: sysActor, orgId },
+    );
+    const erasedBefore = await withAdmin(async (c) => {
+      const row = (
+        await c.query<{ id: string; thread_id: string; pii_erased_at: Date }>(
+          `UPDATE ludy_mail.message
+           SET pii_erased_at = now(),
+               from_address = 'redacted@erased.invalid',
+               from_name = NULL,
+               to_addresses = '[]'::jsonb,
+               subject = '',
+               body_text = '',
+               sanitized_html_key = NULL,
+               has_remote_images = false
+           WHERE org_id = $1 AND mailbox_id = $2 AND rfc_message_id = '<sent-erased-dup@example.com>'
+           RETURNING id, thread_id, pii_erased_at`,
+          [orgId, box.id],
+        )
+      ).rows[0]!;
+      return row;
+    });
+
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          makeSent(
+            912,
+            '<sent-erased-dup@example.com>',
+            { isRead: true, isFlagged: true },
+            'SECRET UNREDACTED SUBJECT',
+            'SECRET UNREDACTED BODY',
+          ),
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const erasedAfter = await withAdmin(async (c) => {
+      const msg = (
+        await c.query<{
+          provider_uid: string;
+          is_read: boolean;
+          subject: string;
+          body_text: string;
+          from_address: string;
+          sanitized_html_key: string | null;
+          pii_erased_at: Date | null;
+        }>(
+          `SELECT provider_uid::text AS provider_uid, is_read, subject, body_text, from_address, sanitized_html_key, pii_erased_at
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND id = $2`,
+          [orgId, erasedBefore.id],
+        )
+      ).rows[0]!;
+      const thread = (
+        await c.query<{ is_flagged: boolean; unread_count: number }>(
+          `SELECT is_flagged, unread_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, erasedBefore.thread_id],
+        )
+      ).rows[0]!;
+      return { msg, thread };
+    });
+    expect(erasedAfter.msg.provider_uid).toBe('911');
+    expect(erasedAfter.msg.is_read).toBe(true);
+    expect(erasedAfter.thread).toEqual({ is_flagged: true, unread_count: 0 });
+    expect(erasedAfter.msg.pii_erased_at?.toISOString()).toBe(erasedBefore.pii_erased_at.toISOString());
+    expect(erasedAfter.msg.subject).toBe('');
+    expect(erasedAfter.msg.body_text).toBe('');
+    expect(erasedAfter.msg.from_address).toBe('redacted@erased.invalid');
+    expect(erasedAfter.msg.sanitized_html_key).toBeNull();
+  });
+
+  it('queues move, read, and star writebacks, protects them from stale syncs, retries safely, and keeps message.folder_id aligned (#13642)', async () => {
+    const owner = await newUser('owner-writeback');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail Writeback Org');
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      {
+        provider: 'sandbox',
+        emailAddress: 'wb@example.com',
+        displayName: 'Writeback Box',
+      },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
+          { providerFolderId: 'ARCHIVE', name: 'Archive', kind: 'archive', sortOrder: 40 },
+          { providerFolderId: 'TRASH', name: 'Trash', kind: 'trash', sortOrder: 60 },
+        ],
+        messages: [
+          {
+            providerMessageId: 'wb-msg-1',
+            providerThreadId: 'wb-thr-1',
+            providerFolderIds: ['INBOX'],
+            direction: 'inbound',
+            fromAddress: 'sender@example.com',
+            fromName: 'Sender',
+            toAddresses: [{ email: 'wb@example.com', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            replyToAddresses: [],
+            subject: 'Writeback test',
+            bodyText: 'Hello writeback',
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date(Date.UTC(2026, 11, 22, 9, 0, 0)).toISOString(),
+            attachments: [],
+          },
+          {
+            providerMessageId: 'wb-msg-2',
+            providerThreadId: 'wb-thr-1',
+            providerFolderIds: ['INBOX'],
+            direction: 'inbound',
+            fromAddress: 'sender@example.com',
+            fromName: 'Sender',
+            toAddresses: [{ email: 'wb@example.com', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            replyToAddresses: [],
+            subject: 'Re: Writeback test',
+            bodyText: 'Follow up',
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date(Date.UTC(2026, 11, 22, 9, 5, 0)).toISOString(),
+            attachments: [],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const { threadId, msg1Id, msg2Id, archiveFolderId } = await withAdmin(async (c) => {
+      const m1 = (
+        await c.query<{ id: string; thread_id: string }>(
+          `SELECT id, thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'wb-msg-1'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      const m2 = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'wb-msg-2'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      const arch = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_mail.folder WHERE org_id = $1 AND mailbox_id = $2 AND kind = 'archive'`,
+          [orgId, box.id],
+        )
+      ).rows[0]!;
+      return { threadId: m1.thread_id, msg1Id: m1.id, msg2Id: m2.id, archiveFolderId: arch.id };
+    });
+
+    await api.execute('mail.thread.mark_read', { threadId, read: true }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.thread.set_flagged', { threadId, flagged: true }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.thread.move', { threadId, targetFolderKind: 'archive' }, { actor: asUser(owner.id), orgId });
+
+    // Verify outbox emitted mail.mailbox.writeback_requested.
+    const outboxCount = await withAdmin(
+      async (c) =>
+        (
+          await c.query(
+            `SELECT 1 FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'mail.mailbox.writeback_requested' AND payload->>'mailboxId' = $2`,
+            [orgId, box.id],
+          )
+        ).rowCount ?? 0,
+    );
+    expect(outboxCount).toBeGreaterThanOrEqual(3);
+
+    // While writebacks are pending, a stale sync flagUpdate MUST NOT undo move, read, or star.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        flagUpdates: [
+          {
+            providerMessageId: 'wb-msg-1',
+            isRead: false,
+            isFlagged: false,
+            providerFolderIds: ['INBOX'],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const midState = await withAdmin(async (c) => {
+      const thr = (
+        await c.query<{ is_flagged: boolean; unread_count: number }>(
+          `SELECT is_flagged, unread_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, threadId],
+        )
+      ).rows[0]!;
+      const folders = (
+        await c.query<{ kind: string }>(
+          `SELECT f.kind FROM ludy_mail.thread_folder tf JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id WHERE tf.org_id = $1 AND tf.thread_id = $2`,
+          [orgId, threadId],
+        )
+      ).rows.map((r) => r.kind);
+      return { thr, folders };
+    });
+    expect(midState.thr.is_flagged).toBe(true);
+    expect(midState.thr.unread_count).toBe(0);
+    expect(midState.folders).toEqual(['archive']);
+
+    // Worker atomically claims pending writebacks (with lease + generation numbers).
+    const pending1 = await worker.execute<{
+      items: Array<{
+        threadId: string;
+        pendingMoveFolderId: string | null;
+        pendingMoveGen: number | null;
+        pendingRead: boolean | null;
+        pendingReadGen: number | null;
+        pendingFlag: boolean | null;
+        pendingFlagGen: number | null;
+        messages: Array<{ messageId: string }>;
+      }>;
+    }>('mail.sync.writeback_claim', { mailboxId: box.id }, { actor: sysActor, orgId });
+    expect(pending1.items).toHaveLength(1);
+    const item = pending1.items[0]!;
+    expect(item.pendingMoveFolderId).toBe(archiveFolderId);
+    expect(item.pendingRead).toBe(true);
+    expect(item.pendingFlag).toBe(true);
+
+    // While leased, a second concurrent worker claim returns empty.
+    const leasedAgain = await worker.execute<{ items: unknown[] }>(
+      'mail.sync.writeback_claim',
+      { mailboxId: box.id },
+      { actor: sysActor, orgId },
+    );
+    expect(leasedAgain.items).toHaveLength(0);
+
+    // Transient failure releases lease, schedules exponential backoff, and keeps pending guards active.
+    const failRes = await worker.execute<{ attempts: number; gaveUp: boolean; nextAttemptAt: string | null }>(
+      'mail.sync.writeback_fail',
+      {
+        mailboxId: box.id,
+        threadId,
+        errorCode: 'HTTP_503',
+        appliedMoveGen: item.pendingMoveGen,
+        appliedReadGen: item.pendingReadGen,
+        appliedFlagGen: item.pendingFlagGen,
+      },
+      { actor: sysActor, orgId },
+    );
+    expect(failRes.attempts).toBe(1);
+    expect(failRes.gaveUp).toBe(false);
+    expect(failRes.nextAttemptAt).not.toBeNull();
+
+    // While backed off, writeback_claim hides it until nextAttemptAt arrives.
+    const pendingDuringBackoff = await worker.execute<{ items: unknown[] }>(
+      'mail.sync.writeback_claim',
+      { mailboxId: box.id },
+      { actor: sysActor, orgId },
+    );
+    expect(pendingDuringBackoff.items).toHaveLength(0);
+
+    // Simulate a newer user read toggle while the earlier writeback was in flight.
+    await api.execute('mail.thread.mark_read', { threadId, read: false }, { actor: asUser(owner.id), orgId });
+
+    // ACK with the OLD read gen must clear move and flag, update message.folder_id,
+    // and preserve the newer pending_read = false!
+    const ackRes = await worker.execute<{
+      clearedMove: boolean;
+      clearedRead: boolean;
+      clearedFlag: boolean;
+      updatedMessages: number;
+    }>(
+      'mail.sync.writeback_ack',
+      {
+        mailboxId: box.id,
+        threadId,
+        appliedMoveGen: item.pendingMoveGen,
+        movedFolderId: archiveFolderId,
+        movedMessages: [{ messageId: msg1Id }, { messageId: msg2Id }],
+        appliedReadGen: item.pendingReadGen,
+        appliedFlagGen: item.pendingFlagGen,
+      },
+      { actor: sysActor, orgId },
+    );
+    expect(ackRes.clearedMove).toBe(true);
+    expect(ackRes.clearedFlag).toBe(true);
+    expect(ackRes.clearedRead).toBe(false);
+    expect(ackRes.updatedMessages).toBe(2);
+
+    // Confirm BOTH messages now point to archiveFolderId so a later sibling flagUpdate cannot undo the move!
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        flagUpdates: [
+          {
+            providerMessageId: 'wb-msg-1',
+            providerFolderIds: ['ARCHIVE'],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const afterState = await withAdmin(async (c) => {
+      const msgFolders = (
+        await c.query<{ folder_id: string }>(
+          `SELECT folder_id FROM ludy_mail.message WHERE org_id = $1 AND thread_id = $2 ORDER BY provider_message_id`,
+          [orgId, threadId],
+        )
+      ).rows.map((r) => r.folder_id);
+      const threadFolders = (
+        await c.query<{ kind: string }>(
+          `SELECT f.kind FROM ludy_mail.thread_folder tf JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id WHERE tf.org_id = $1 AND tf.thread_id = $2`,
+          [orgId, threadId],
+        )
+      ).rows.map((r) => r.kind);
+      const thr = (
+        await c.query<{ pending_read: boolean | null; pending_move_folder_id: string | null; pending_flag: boolean | null }>(
+          `SELECT pending_read, pending_move_folder_id, pending_flag FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, threadId],
+        )
+      ).rows[0]!;
+      return { msgFolders, threadFolders, thr };
+    });
+    expect(afterState.msgFolders).toEqual([archiveFolderId, archiveFolderId]);
+    expect(afterState.threadFolders).toEqual(['archive']);
+    expect(afterState.thr.pending_move_folder_id).toBeNull();
+    expect(afterState.thr.pending_flag).toBeNull();
+    expect(afterState.thr.pending_read).toBe(false);
+  });
+
+  it('clears writeback_lease_until on stale ack without advancing cursor, skips unchanged batch flag updates, locks threads deterministically, and clears leases on needs_reauth (#14339)', async () => {
+    const owner = await newUser('owner-mail-14339');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail 14339 Org');
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      {
+        provider: 'sandbox',
+        emailAddress: 'm14339@example.com',
+        displayName: 'Mail 14339 Box',
+      },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
+          { providerFolderId: 'ARCHIVE', name: 'Archive', kind: 'archive', sortOrder: 40 },
+          { providerFolderId: 'TRASH', name: 'Trash', kind: 'trash', sortOrder: 60 },
+        ],
+        messages: [
+          {
+            providerMessageId: 'p14339-msg-1',
+            providerThreadId: 'p14339-thr-1',
+            providerFolderIds: ['INBOX'],
+            providerUid: 101,
+            direction: 'inbound',
+            fromAddress: 'sender@example.com',
+            fromName: 'Sender',
+            toAddresses: [{ email: 'm14339@example.com', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            replyToAddresses: [],
+            subject: 'Thread 1',
+            bodyText: 'Body 1',
+            isRead: true,
+            isFlagged: true,
+            labels: ['vip'],
+            sentAt: new Date(Date.UTC(2026, 11, 23, 9, 0, 0)).toISOString(),
+            attachments: [],
+          },
+          {
+            providerMessageId: 'p14339-msg-2',
+            providerThreadId: 'p14339-thr-2',
+            providerFolderIds: ['INBOX'],
+            providerUid: 102,
+            direction: 'inbound',
+            fromAddress: 'sender@example.com',
+            fromName: 'Sender',
+            toAddresses: [{ email: 'm14339@example.com', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            replyToAddresses: [],
+            subject: 'Thread 2',
+            bodyText: 'Body 2',
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date(Date.UTC(2026, 11, 23, 9, 5, 0)).toISOString(),
+            attachments: [],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const { thread1Id, thread2Id, msg1Id, msg2CreatedAt } = await withAdmin(async (c) => {
+      const m1 = (
+        await c.query<{ id: string; thread_id: string }>(
+          `SELECT id, thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'p14339-msg-1'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      const m2 = (
+        await c.query<{ thread_id: string; created_at: Date }>(
+          `SELECT thread_id, created_at FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'p14339-msg-2'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      return {
+        thread1Id: m1.thread_id,
+        thread2Id: m2.thread_id,
+        msg1Id: m1.id,
+        msg2CreatedAt: m2.created_at,
+      };
+    });
+
+    // (c) Unchanged flags are skipped in batch sync without redundant writes or thread recomputes.
+    const sentinelTs = new Date('2026-01-01T00:00:00.000Z');
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_mail.message SET updated_at = $3 WHERE org_id = $1 AND mailbox_id = $2`,
+        [orgId, box.id, sentinelTs],
+      );
+      await c.query(
+        `UPDATE ludy_mail.thread SET updated_at = $3 WHERE org_id = $1 AND mailbox_id = $2`,
+        [orgId, box.id, sentinelTs],
+      );
+    });
+
+    const noopSync = await worker.execute<{ flagUpdated: number }>(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        flagUpdates: [
+          { providerMessageId: 'p14339-msg-1', isRead: true, isFlagged: true, labels: ['vip'] },
+          { providerFolderId: 'INBOX', providerUid: 102, isRead: false, isFlagged: false, labels: [] },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    expect(noopSync.flagUpdated).toBe(0);
+
+    const afterNoop = await withAdmin(async (c) => {
+      const msgTs = (
+        await c.query<{ updated_at: Date }>(
+          `SELECT updated_at FROM ludy_mail.message WHERE org_id = $1 AND mailbox_id = $2 ORDER BY provider_uid`,
+          [orgId, box.id],
+        )
+      ).rows.map((r) => r.updated_at.toISOString());
+      const thrTs = (
+        await c.query<{ updated_at: Date }>(
+          `SELECT updated_at FROM ludy_mail.thread WHERE org_id = $1 AND mailbox_id = $2 ORDER BY provider_thread_id`,
+          [orgId, box.id],
+        )
+      ).rows.map((r) => r.updated_at.toISOString());
+      return { msgTs, thrTs };
+    });
+    expect(afterNoop.msgTs).toEqual([sentinelTs.toISOString(), sentinelTs.toISOString()]);
+    expect(afterNoop.thrTs).toEqual([sentinelTs.toISOString(), sentinelTs.toISOString()]);
+
+    // Mixed batch: only msg 2 changes; msg 1 stays untouched.
+    const mixedSync = await worker.execute<{ flagUpdated: number }>(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        flagUpdates: [
+          { providerMessageId: 'p14339-msg-1', isRead: true, isFlagged: true, labels: ['vip'] },
+          { providerFolderId: 'INBOX', providerUid: 102, isRead: true },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    expect(mixedSync.flagUpdated).toBe(1);
+
+    const afterMixed = await withAdmin(async (c) => {
+      const m1 = (
+        await c.query<{ updated_at: Date }>(
+          `SELECT updated_at FROM ludy_mail.message WHERE org_id = $1 AND id = $2`,
+          [orgId, msg1Id],
+        )
+      ).rows[0]!;
+      const t2 = (
+        await c.query<{ unread_count: number }>(
+          `SELECT unread_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, thread2Id],
+        )
+      ).rows[0]!;
+      return { m1UpdatedAt: m1.updated_at.toISOString(), t2Unread: t2.unread_count };
+    });
+    expect(afterMixed.m1UpdatedAt).toBe(sentinelTs.toISOString());
+    expect(afterMixed.t2Unread).toBe(0);
+
+    // (a) Stale ack after a newer queued op clears writeback_lease_until without advancing cursor.
+    await api.execute('mail.thread.move', { threadId: thread1Id, targetFolderKind: 'archive' }, { actor: asUser(owner.id), orgId });
+    const claim1 = await worker.execute<{
+      items: Array<{
+        threadId: string;
+        writebackGen: number;
+        claimedLeaseUntil?: string | null;
+        pendingMoveGen: number | null;
+      }>;
+    }>('mail.sync.writeback_claim', { mailboxId: box.id }, { actor: sysActor, orgId });
+    expect(claim1.items).toHaveLength(1);
+    const firstItem = claim1.items[0]!;
+    expect(firstItem.claimedLeaseUntil).toBeTruthy();
+
+    // Queue a newer move on the same thread while writeback 1 is in flight (supersedes gen & pendingMoveGen).
+    await api.execute('mail.thread.move', { threadId: thread1Id, targetFolderKind: 'trash' }, { actor: asUser(owner.id), orgId });
+
+    // Ack with the stale gen, matching claimedLeaseUntil, and a cursor patch:
+    // lease MUST clear (no second worker claimed yet), cursor MUST stay null, newer move MUST remain pending.
+    const staleAck = await worker.execute<{
+      clearedMove: boolean;
+      clearedRead: boolean;
+      clearedFlag: boolean;
+    }>(
+      'mail.sync.writeback_ack',
+      {
+        mailboxId: box.id,
+        threadId: thread1Id,
+        expectedWritebackGen: firstItem.writebackGen,
+        claimedLeaseUntil: firstItem.claimedLeaseUntil,
+        appliedMoveGen: firstItem.pendingMoveGen,
+        nextMessageCursor: { createdAt: msg2CreatedAt.toISOString(), id: msg1Id },
+      },
+      { actor: sysActor, orgId },
+    );
+    expect(staleAck.clearedMove).toBe(false);
+    expect(staleAck.clearedRead).toBe(false);
+    expect(staleAck.clearedFlag).toBe(false);
+
+    const afterStaleAck = await withAdmin(async (c) => {
+      return (
+        await c.query<{
+          writeback_lease_until: Date | null;
+          writeback_cursor_at: Date | null;
+          writeback_cursor_id: string | null;
+          pending_move_folder_id: string | null;
+        }>(
+          `SELECT writeback_lease_until, writeback_cursor_at, writeback_cursor_id, pending_move_folder_id
+           FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, thread1Id],
+        )
+      ).rows[0]!;
+    });
+    expect(afterStaleAck.writeback_lease_until).toBeNull();
+    expect(afterStaleAck.writeback_cursor_at).toBeNull();
+    expect(afterStaleAck.writeback_cursor_id).toBeNull();
+    expect(afterStaleAck.pending_move_folder_id).not.toBeNull();
+
+    // Immediate re-claim succeeds without waiting for the 300s lease expiry.
+    const claim2 = await worker.execute<{
+      items: Array<{ threadId: string; targetFolderKind: string | null; claimedLeaseUntil?: string | null }>;
+    }>('mail.sync.writeback_claim', { mailboxId: box.id }, { actor: sysActor, orgId });
+    expect(claim2.items).toHaveLength(1);
+    expect(claim2.items[0]!.targetFolderKind).toBe('trash');
+    const secondLeaseUntil = claim2.items[0]!.claimedLeaseUntil!;
+
+    // A late ack or fail carrying worker 1's superseded claimedLeaseUntil MUST NOT clear worker 2's live lease.
+    await worker.execute(
+      'mail.sync.writeback_ack',
+      {
+        mailboxId: box.id,
+        threadId: thread1Id,
+        expectedWritebackGen: firstItem.writebackGen,
+        claimedLeaseUntil: firstItem.claimedLeaseUntil,
+        appliedMoveGen: firstItem.pendingMoveGen,
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.writeback_fail',
+      {
+        mailboxId: box.id,
+        threadId: thread1Id,
+        claimedLeaseUntil: firstItem.claimedLeaseUntil,
+        errorCode: 'HTTP_503',
+        appliedMoveGen: firstItem.pendingMoveGen,
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterLateFromFirst = await withAdmin(async (c) => {
+      return (
+        await c.query<{ writeback_lease_until: Date | null; writeback_attempts: number }>(
+          `SELECT writeback_lease_until, writeback_attempts
+           FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, thread1Id],
+        )
+      ).rows[0]!;
+    });
+    expect(afterLateFromFirst.writeback_lease_until?.toISOString()).toBe(secondLeaseUntil);
+    expect(afterLateFromFirst.writeback_attempts).toBe(0);
+
+    // (b) Concurrent mark_read and reverse-ordered batch flagUpdates complete without deadlock.
+    await Promise.all([
+      api.execute('mail.thread.mark_read', { threadId: thread1Id, read: false }, { actor: asUser(owner.id), orgId }),
+      api.execute('mail.thread.mark_read', { threadId: thread2Id, read: false }, { actor: asUser(owner.id), orgId }),
+      worker.execute(
+        'mail.sync.apply',
+        {
+          mailboxId: box.id,
+          flagUpdates: [
+            { providerMessageId: 'p14339-msg-2', isRead: true },
+            { providerMessageId: 'p14339-msg-1', isRead: true },
+          ],
+        },
+        { actor: sysActor, orgId },
+      ),
+    ]);
+
+    // (d) Transitioning mailbox status to needs_reauth clears held writeback_lease_until while keeping pending ops.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        mailboxStatus: 'needs_reauth',
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const afterReauth = await withAdmin(async (c) => {
+      const mbox = (
+        await c.query<{ status: string }>(
+          `SELECT status FROM ludy_mail.mailbox_account WHERE org_id = $1 AND id = $2`,
+          [orgId, box.id],
+        )
+      ).rows[0]!;
+      const thr = (
+        await c.query<{
+          writeback_lease_until: Date | null;
+          pending_move_folder_id: string | null;
+        }>(
+          `SELECT writeback_lease_until, pending_move_folder_id
+           FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, thread1Id],
+        )
+      ).rows[0]!;
+      return { mbox, thr };
+    });
+    expect(afterReauth.mbox.status).toBe('needs_reauth');
+    expect(afterReauth.thr.writeback_lease_until).toBeNull();
+    expect(afterReauth.thr.pending_move_folder_id).not.toBeNull();
   });
 });

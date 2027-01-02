@@ -62,6 +62,7 @@ import type {
   MailComposerMode,
   MailComposerSendPayload,
   MailDraftConflict,
+  MailDraftVisibility,
   MailSignatureOption,
 } from './types.ts';
 
@@ -412,15 +413,42 @@ export function MailComposer({
   const [signatureId, setSignatureId] = useState<string>(initialDraft.signatureId ?? '');
   const [visibility, setVisibility] = useState(initialDraft.visibility);
   const [visibilitySaveInFlight, setVisibilitySaveInFlight] = useState(false);
+  const [unconfirmedToggle, setUnconfirmedToggle] = useState<{
+    baseDraftId: string | null;
+    baseVersion: number;
+    baseConfirmed: MailDraftVisibility;
+  } | null>(null);
+  const visibilityToggleLockedRef = useRef(false);
+  const effectiveConfirmedVisibility = initialDraft.confirmedVisibility ?? 'author_only';
+  // A toggle whose save failed or whose response was lost stays unconfirmed even if local visibility
+  // matches a stale confirmedVisibility (#14074). Comparing draftId too catches a new draft's first
+  // server save, which keeps draftVersion at 1.
+  const toggleStillUnconfirmed =
+    unconfirmedToggle !== null &&
+    (initialDraft.draftId ?? null) === unconfirmedToggle.baseDraftId &&
+    initialDraft.draftVersion === unconfirmedToggle.baseVersion &&
+    effectiveConfirmedVisibility === unconfirmedToggle.baseConfirmed;
   // Until the server confirms a change (and any save queued behind an earlier visibility change settles),
   // others may still see (or not yet see) the draft (#13987, #13989).
   const visibilityPending =
-    visibilitySaveInFlight || visibility !== (initialDraft.confirmedVisibility ?? 'author_only');
+    visibilitySaveInFlight || toggleStillUnconfirmed || visibility !== effectiveConfirmedVisibility;
+  // Lock the toggle only while a save is in flight (#14074) so a failed share can still be reverted immediately.
+  const visibilityToggleBusy = saving || visibilitySaveInFlight;
   useEffect(() => {
     if (!saving && visibilitySaveInFlight) {
       setVisibilitySaveInFlight(false);
     }
   }, [saving, visibilitySaveInFlight]);
+  useEffect(() => {
+    if (!visibilityToggleBusy) {
+      visibilityToggleLockedRef.current = false;
+    }
+  }, [visibilityToggleBusy]);
+  useEffect(() => {
+    if (unconfirmedToggle !== null && !toggleStillUnconfirmed) {
+      setUnconfirmedToggle(null);
+    }
+  }, [unconfirmedToggle, toggleStillUnconfirmed]);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RecipientFieldKey | 'form', string | undefined>>>({});
   const [linkPanelOpen, setLinkPanelOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState('');
@@ -913,14 +941,19 @@ export function MailComposer({
               type="button"
               size="xs"
               variant="ghost"
-              disabled={sending || Boolean(conflict)}
+              disabled={sending || Boolean(conflict) || visibilityToggleBusy}
               onClick={() => {
+                if (visibilityToggleBusy || visibilityToggleLockedRef.current) return;
                 const next = visibility === 'shared' ? 'author_only' : 'shared';
                 setVisibility(next);
                 if (onSaveDraft) {
-                  if (saving) {
-                    setVisibilitySaveInFlight(true);
-                  }
+                  visibilityToggleLockedRef.current = true;
+                  setVisibilitySaveInFlight(true);
+                  setUnconfirmedToggle({
+                    baseDraftId: initialDraft.draftId ?? null,
+                    baseVersion: initialDraft.draftVersion,
+                    baseConfirmed: effectiveConfirmedVisibility,
+                  });
                   lastNotifiedFieldsRef.current = JSON.stringify([
                     toList,
                     ccList,

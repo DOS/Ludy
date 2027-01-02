@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Automated verification for #11741: strictly non-PII shell chrome cache, logout & user-switch wipe,
-// zero-CLS fixed VersionBanner overlay, matched route skeletons, and parallel router/auth boot.
+// Automated verification for #11741 and #14198: strictly non-PII shell chrome cache, logout & user-switch wipe,
+// no-cache HTML headers with silent chunk reload (no VersionBanner), matched route skeletons, and parallel router/auth boot.
+import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -17,10 +18,15 @@ import {
   APP_RAIL_COLLAPSED_STORAGE_KEY,
   APP_RAIL_HIDDEN_STORAGE_PREFIX,
   APP_RAIL_ORDER_STORAGE_PREFIX,
+  APP_RAIL_PENDING_PINS_STORAGE_PREFIX,
   APP_RAIL_V2_MIGRATED_STORAGE_PREFIX,
   APP_RAIL_WIDTH_STORAGE_KEY,
 } from '../src/lib/app-rail-prefs.ts';
-import { SIDEBAR_COLLAPSED_STORAGE_KEY } from '../src/lib/sidebar-rail.ts';
+import {
+  MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY,
+  SIDEBAR_COLLAPSED_STORAGE_KEY,
+} from '../src/lib/sidebar-rail.ts';
+import { sidebarWidthStorageKey } from '../src/lib/resizable-sidebar.ts';
 import { VY_DOCK_MINIMIZED_STORAGE_KEY } from '../src/lib/vy-floating-dock.ts';
 import {
   SHELL_CHROME_STORAGE_KEY,
@@ -143,12 +149,15 @@ describe('non-PII shell chrome cache (#11741)', () => {
     setVyRightPanelOpen(false, store);
     toggleVyPinnedThreadId('org-1', 'thread-alpha', store);
     store.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    store.setItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    store.setItem(sidebarWidthStorageKey('shell-secondary'), '280');
     store.setItem(APP_RAIL_COLLAPSED_STORAGE_KEY, '0');
     store.setItem(APP_RAIL_WIDTH_STORAGE_KEY, '196');
     store.setItem(`${APP_RAIL_ORDER_STORAGE_PREFIX}acme`, JSON.stringify(['finance', 'work']));
     store.setItem(`${APP_RAIL_HIDDEN_STORAGE_PREFIX}acme`, JSON.stringify(['hr', 'analytics']));
     store.setItem(`${APP_RAIL_V2_MIGRATED_STORAGE_PREFIX}acme`, '1');
     store.setItem(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}acme`, '1');
+    store.setItem(`${APP_RAIL_PENDING_PINS_STORAGE_PREFIX}acme`, JSON.stringify(['hr']));
     store.setItem(VY_DOCK_MINIMIZED_STORAGE_KEY, '1');
 
     // Same user reloading keeps preferences intact, without storing raw org IDs.
@@ -167,12 +176,15 @@ describe('non-PII shell chrome cache (#11741)', () => {
     expect(onSwitch).toHaveBeenCalledTimes(1);
     expect(store.getItem(SHELL_CHROME_STORAGE_KEY)).toBeNull();
     expect(store.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)).toBeNull();
+    expect(store.getItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY)).toBeNull();
+    expect(store.getItem(sidebarWidthStorageKey('shell-secondary'))).toBeNull();
     expect(store.getItem(APP_RAIL_COLLAPSED_STORAGE_KEY)).toBeNull();
     expect(store.getItem(APP_RAIL_WIDTH_STORAGE_KEY)).toBeNull();
     expect(store.getItem(`${APP_RAIL_ORDER_STORAGE_PREFIX}acme`)).toBeNull();
     expect(store.getItem(`${APP_RAIL_HIDDEN_STORAGE_PREFIX}acme`)).toBeNull();
     expect(store.getItem(`${APP_RAIL_V2_MIGRATED_STORAGE_PREFIX}acme`)).toBeNull();
     expect(store.getItem(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}acme`)).toBeNull();
+    expect(store.getItem(`${APP_RAIL_PENDING_PINS_STORAGE_PREFIX}acme`)).toBeNull();
     expect(store.getItem(VY_DOCK_MINIMIZED_STORAGE_KEY)).toBeNull();
     expect(store.getItem(VY_LEFT_SIDEBAR_OPEN_STORAGE_KEY)).toBeNull();
     expect(store.getItem(VY_RIGHT_PANEL_OPEN_STORAGE_KEY)).toBeNull();
@@ -184,6 +196,8 @@ describe('non-PII shell chrome cache (#11741)', () => {
     setVyLeftSidebarOpen(false, store);
     toggleVyPinnedThreadId('org-1', 'thread-beta', store);
     store.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    store.setItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    store.setItem(sidebarWidthStorageKey('shell-secondary'), '280');
     clearShellChromeCache(store);
     expect(store.values.size).toBe(0);
 
@@ -193,6 +207,8 @@ describe('non-PII shell chrome cache (#11741)', () => {
     browserStore.setItem(SHELL_CHROME_STORAGE_KEY, JSON.stringify({ version: 1, vyBriefCollapsed: true, lastRouteKind: 'vy' }));
     browserStore.setItem(SHELL_CHROME_USER_KEY, fpA);
     browserStore.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    browserStore.setItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    browserStore.setItem(sidebarWidthStorageKey('messenger-channels'), '300');
     browserStore.setItem(APP_RAIL_COLLAPSED_STORAGE_KEY, '0');
     browserStore.setItem(APP_RAIL_WIDTH_STORAGE_KEY, '212');
     browserStore.setItem(`${APP_RAIL_ORDER_STORAGE_PREFIX}acme`, JSON.stringify(['finance', 'work']));
@@ -202,6 +218,8 @@ describe('non-PII shell chrome cache (#11741)', () => {
     browserStore.setItem(`${APP_RAIL_V2_MIGRATED_STORAGE_PREFIX}beta`, '1');
     browserStore.setItem(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}acme`, '1');
     browserStore.setItem(`${APP_RAIL_B1_PRESET_STORAGE_PREFIX}beta`, '1');
+    browserStore.setItem(`${APP_RAIL_PENDING_PINS_STORAGE_PREFIX}acme`, JSON.stringify(['hr']));
+    browserStore.setItem(`${APP_RAIL_PENDING_PINS_STORAGE_PREFIX}beta`, JSON.stringify(['crm']));
     browserStore.setItem(VY_DOCK_MINIMIZED_STORAGE_KEY, '1');
     browserStore.setItem(VY_LEFT_SIDEBAR_OPEN_STORAGE_KEY, '0');
     browserStore.setItem(VY_RIGHT_PANEL_OPEN_STORAGE_KEY, '0');
@@ -325,5 +343,35 @@ describe('matched route skeletons & zero-CLS geometry (#11741)', () => {
     releaseAuth();
     await bootPromise;
     expect(events.at(-1)).toBe('render-router');
+  });
+});
+
+describe('HTML no-cache headers and silent chunk reload (#14198)', () => {
+  it('sets no-cache headers on HTML routes while keeping hashed assets immutable and connect-meta short-cached', () => {
+    const vercel = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8')) as {
+      headers: Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
+    };
+    const cacheValue = (source: string) =>
+      vercel.headers
+        .find((rule) => rule.source === source)
+        ?.headers.find((h) => h.key.toLowerCase() === 'cache-control')?.value;
+
+    expect(cacheValue('/')).toBe('no-cache, no-store, must-revalidate');
+    expect(cacheValue('/((?!assets/|favicon.svg).*)')).toBe('no-cache, no-store, must-revalidate');
+    expect(cacheValue('/assets/h/(.*)')).toBe('public, max-age=31536000, immutable');
+    expect(cacheValue('/assets/connect-meta.json')).toBe('public, max-age=300');
+  });
+
+  it('removes VersionBanner and avoids global vite:preloadError reloads on background intent preloads', () => {
+    const routerSrc = readFileSync(new URL('../src/router.tsx', import.meta.url), 'utf8');
+    const mainSrc = readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8');
+    const errorPageSrc = readFileSync(new URL('../src/components/app-error-page.tsx', import.meta.url), 'utf8');
+
+    expect(routerSrc).not.toContain('VersionBanner');
+    expect(routerSrc).not.toContain('version-banner');
+    expect(mainSrc).not.toContain('vite:preloadError');
+    expect(mainSrc).not.toContain('registerChunkReloadListener');
+    expect(errorPageSrc).toContain('tryChunkReloadOnce');
+    expect(errorPageSrc).toContain('isChunkLoadError');
   });
 });

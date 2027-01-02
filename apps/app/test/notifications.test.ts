@@ -194,6 +194,7 @@ describe('notificationKinds', () => {
     expect(notificationApp('kernel.flow_paused')).toBe('ai');
     expect(notificationApp('kernel.flow_rate_limited')).toBe('ai');
     expect(notificationTarget({ kind: 'kernel.flow_notice', subjectId: '00000000-0000-4000-8000-000000000001', detail: {} })).toEqual({ to: 'aiFlows' });
+    expect(notificationTarget({ kind: 'kernel.flow_notice', subjectType: 'kernel.proposal', subjectId: '00000000-0000-4000-8000-000000000001', detail: { trigger: 'kernel.proposal.original_flagged', differs: 'true', signature: 'unverified' } })).toEqual({ to: 'proposal', id: '00000000-0000-4000-8000-000000000001' });
     expect(notificationTarget({ kind: 'kernel.flow_paused', subjectId: '00000000-0000-4000-8000-000000000001', detail: { reason: 'consecutive_failures' } })).toEqual({ to: 'aiFlows' });
     expect(notificationTarget({ kind: 'kernel.flow_rate_limited', subjectId: '00000000-0000-4000-8000-000000000001', detail: { cap: 'org_active' } })).toEqual({ to: 'aiFlows' });
     for (const messages of [en, vi]) {

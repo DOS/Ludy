@@ -31,6 +31,13 @@ const PACK_LINKS: Readonly<Record<SignVyOpsDispatchKind, '/$slug/sign/envelopes'
   renewal_and_expiry_pack: '/$slug/sign/envelopes',
   post_seal_handoff_pack: '/$slug/sign/envelopes',
   stuck_signers_and_installments_pack: '/$slug/sign/envelopes',
+  obligations_and_milestones_pack: '/$slug/sign/envelopes',
+  bulk_velocity_and_deposit_health_pack: '/$slug/sign/envelopes',
+  dossier_readiness_and_playbook_pack: '/$slug/sign/envelopes',
+  approvals_redlines_and_kyc_pack: '/$slug/sign/envelopes',
+  ca_webhooks_and_turnaround_health_pack: '/$slug/sign/envelopes',
+  vault_seal_and_scheduled_send_health_pack: '/$slug/sign/envelopes',
+  api_keys_templates_and_messaging_health_pack: '/$slug/sign/envelopes',
 };
 
 function makeIdempotencyNonce(): string {
@@ -77,7 +84,8 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
     readiness.isError || (readiness.data !== undefined && !readiness.data.appEnabled);
 
   const handleRunSelected = () => {
-    const sig = `pack:${orgId}:${selectedKind}:${stageTasks ? '1' : '0'}:${language}`;
+    const windowDays = selectedKind === 'dossier_readiness_and_playbook_pack' ? 90 : 30;
+    const sig = `pack:${orgId}:${selectedKind}:${windowDays}:${stageTasks ? '1' : '0'}:${language}`;
     const idempotencyKey =
       pendingKeyRef.current?.sig === sig
         ? pendingKeyRef.current.key
@@ -88,7 +96,7 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
       stageTasks,
       language,
       horizonDays: 30,
-      windowDays: 30,
+      windowDays,
       idempotencyKey,
     });
   };
@@ -155,7 +163,7 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
       ) : (
         <Card className="space-y-3 p-3.5">
           <form onSubmit={handleSubmit} className="space-y-3">
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {SIGN_VY_OPS_DISPATCH_KINDS.map((kind) => {
                 const active = selectedKind === kind;
                 return (
@@ -294,6 +302,119 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
                     </Badge>
                   ) : null}
                 </div>
+              ) : null}
+
+              {lastResult.pack.kind === 'dossier_readiness_and_playbook_pack' &&
+              lastResult.pack.dossier.attentionAliases.length > 0 ? (
+                <ul className="flex flex-wrap gap-1.5" aria-label={t('packs.dossier_readiness_and_playbook_pack.title')}>
+                  {lastResult.pack.dossier.attentionAliases.slice(0, 12).map((item, idx) => (
+                    <li key={`${item.alias}-${idx}`} className="max-w-full">
+                      <Badge
+                        variant="outline"
+                        className="h-auto max-w-full whitespace-normal py-1 text-left tabular-nums"
+                      >
+                        {item.alias}: {t(`dossierReadiness.${item.readinessStatus}`)}
+                        {item.missingPieces.length > 0
+                          ? ` (${item.missingPieces.map((p) => t(`taxPieces.${p}`)).join(', ')})`
+                          : ''}
+                        {item.highestPlaybookSeverity !== 'none'
+                          ? ` - ${t(`playbookSeverities.${item.highestPlaybookSeverity}`)}`
+                          : ''}
+                      </Badge>
+                    </li>
+                  ))}
+                  {lastResult.pack.dossier.attentionAliases.length > 12 ? (
+                    <li>
+                      <Badge variant="secondary" className="tabular-nums">
+                        {t('moreAlerts', {
+                          count: String(lastResult.pack.dossier.attentionAliases.length - 12),
+                        })}
+                      </Badge>
+                    </li>
+                  ) : null}
+                </ul>
+              ) : null}
+
+              {lastResult.pack.kind === 'approvals_redlines_and_kyc_pack' &&
+              lastResult.pack.attentionAliases.length > 0 ? (
+                <ul className="flex flex-wrap gap-1.5" aria-label={t('packs.approvals_redlines_and_kyc_pack.title')}>
+                  {lastResult.pack.attentionAliases.slice(0, 12).map((item, idx) => (
+                    <li key={`${item.alias}-${idx}`} className="max-w-full">
+                      <Badge
+                        variant="outline"
+                        className="h-auto max-w-full whitespace-normal py-1 text-left tabular-nums"
+                      >
+                        {item.alias}: {item.blockers.map((b) => t(`preSendBlockers.${b}`)).join(', ')} ({t(`preSendAges.${item.ageBucket}`)})
+                      </Badge>
+                    </li>
+                  ))}
+                  {lastResult.pack.attentionAliases.length > 12 ? (
+                    <li>
+                      <Badge variant="secondary" className="tabular-nums">
+                        {t('moreAlerts', {
+                          count: String(lastResult.pack.attentionAliases.length - 12),
+                        })}
+                      </Badge>
+                    </li>
+                  ) : null}
+                </ul>
+              ) : null}
+
+              {lastResult.pack.kind === 'ca_webhooks_and_turnaround_health_pack' &&
+              lastResult.pack.healthFlags.length > 0 ? (
+                <ul
+                  className="flex flex-wrap gap-1.5"
+                  aria-label={t('packs.ca_webhooks_and_turnaround_health_pack.title')}
+                >
+                  {lastResult.pack.healthFlags.map((flag) => (
+                    <li key={flag} className="max-w-full">
+                      <Badge
+                        variant="outline"
+                        className="h-auto max-w-full whitespace-normal py-1 text-left"
+                      >
+                        {t(`caWebhookHealthFlags.${flag}`)}
+                      </Badge>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {lastResult.pack.kind === 'vault_seal_and_scheduled_send_health_pack' &&
+              lastResult.pack.healthFlags.length > 0 ? (
+                <ul
+                  className="flex flex-wrap gap-1.5"
+                  aria-label={t('packs.vault_seal_and_scheduled_send_health_pack.title')}
+                >
+                  {lastResult.pack.healthFlags.map((flag) => (
+                    <li key={flag} className="max-w-full">
+                      <Badge
+                        variant="outline"
+                        className="h-auto max-w-full whitespace-normal py-1 text-left"
+                      >
+                        {t(`vaultSealHealthFlags.${flag}`)}
+                      </Badge>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {lastResult.pack.kind === 'api_keys_templates_and_messaging_health_pack' &&
+              lastResult.pack.healthFlags.length > 0 ? (
+                <ul
+                  className="flex flex-wrap gap-1.5"
+                  aria-label={t('packs.api_keys_templates_and_messaging_health_pack.title')}
+                >
+                  {lastResult.pack.healthFlags.map((flag) => (
+                    <li key={flag} className="max-w-full">
+                      <Badge
+                        variant="outline"
+                        className="h-auto max-w-full whitespace-normal py-1 text-left"
+                      >
+                        {t(`apiKeysTemplatesMessagingHealthFlags.${flag}`)}
+                      </Badge>
+                    </li>
+                  ))}
+                </ul>
               ) : null}
 
               {(lastResult.pack.kind === 'stuck_signers_and_installments_pack'

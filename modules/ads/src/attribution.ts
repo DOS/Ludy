@@ -15,6 +15,7 @@ import type { MemberRole } from '@ludy/db';
 import {
   ADS_ATTRIBUTION_MAX_DAYS,
   ADS_ATTRIBUTION_UNLINKED_ADS_MAX,
+  canonicalIanaTimeZone,
   plainLine,
   vietnamToday,
   zAdsAttributionInput,
@@ -25,10 +26,11 @@ import {
   type CrmWonDealSignal,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { addDays, costPerResult, spendText } from './domain.ts';
+import { addDays, costPerResult, spendText, todayIn } from './domain.ts';
 
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const META_PROVIDERS = ['meta_ads', 'sandbox_ads'] as const;
+const DEFAULT_ATTRIBUTION_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 const NAME_MAX = 200;
 const FALLBACK_NAME = /^(Meta ad account|Google Ads account|TikTok ad account)\s+\S+/i;
 const accountNameLine = (value: string): string => plainLine(plainLine(value, NAME_MAX).replace(FALLBACK_NAME, '$1'), NAME_MAX);
@@ -53,10 +55,22 @@ interface UnlinkedBucket {
   wonAmount: Decimal;
 }
 
-async function readWonDeals(ctx: QueryContext): Promise<{ crmAvailable: boolean; deals: CrmWonDealSignal[] }> {
+export function resolveAttributionTimeZone(accounts: ReadonlyArray<{ time_zone: string | null }>): string {
+  const zones = new Set(
+    accounts.map((a) => canonicalIanaTimeZone(a.time_zone?.trim() ?? '') ?? DEFAULT_ATTRIBUTION_TIME_ZONE),
+  );
+  if (zones.size === 1) {
+    const [only] = zones;
+    if (only) return only;
+  }
+  return DEFAULT_ATTRIBUTION_TIME_ZONE;
+}
+
+async function readWonDeals(ctx: QueryContext, timeZone: string): Promise<{ crmAvailable: boolean; deals: CrmWonDealSignal[] }> {
   if (!ctx.installed('crm')) return { crmAvailable: false, deals: [] };
   try {
-    const res = await ctx.query<CrmWonDealSignal[]>('crm.signals.won_deals', {});
+    const payload = timeZone === DEFAULT_ATTRIBUTION_TIME_ZONE ? {} : { timeZone };
+    const res = await ctx.query<CrmWonDealSignal[]>('crm.signals.won_deals', payload);
     if (res.status !== 'ok') return { crmAvailable: false, deals: [] };
     return { crmAvailable: true, deals: res.value };
   } catch (error) {
@@ -67,12 +81,14 @@ async function readWonDeals(ctx: QueryContext): Promise<{ crmAvailable: boolean;
   }
 }
 
-// Resolves the inclusive attribution date range, defaulting `to` to today in Vietnam (UTC+7).
+// Resolves the inclusive attribution date range, defaulting `to` to today in the resolved time zone (default Vietnam UTC+7).
 export function resolveAttributionRange(
   input: Pick<AdsAttributionInput, 'from' | 'to'>,
   now: Date = new Date(),
+  timeZone: string = DEFAULT_ATTRIBUTION_TIME_ZONE,
 ): { from: string; to: string } {
-  const to = input.to ?? vietnamToday(now);
+  const resolvedTimeZone = canonicalIanaTimeZone(timeZone.trim()) ?? DEFAULT_ATTRIBUTION_TIME_ZONE;
+  const to = input.to ?? (resolvedTimeZone === DEFAULT_ATTRIBUTION_TIME_ZONE ? vietnamToday(now) : todayIn(resolvedTimeZone, now));
   const from = input.from ?? addDays(to, -29);
   if (from > to || (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 >= ADS_ATTRIBUTION_MAX_DAYS) {
     throw new DomainError('ADS_RANGE_INVALID', 422, `Chỉ xem được tối đa ${ADS_ATTRIBUTION_MAX_DAYS} ngày một lần`);
@@ -81,7 +97,9 @@ export function resolveAttributionRange(
 }
 
 export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributionInput, now: Date = new Date()): Promise<AdsAttributionReport> {
-  const { from, to } = resolveAttributionRange(input, now);
+  if (input.from && input.to) {
+    resolveAttributionRange(input, now);
+  }
 
   if (input.adAccountId) {
     const exists = await ctx.trx
@@ -95,13 +113,15 @@ export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributi
 
   let accountsQuery = ctx.trx
     .selectFrom('ludy_ads.ad_account')
-    .select(['id', 'name', 'currency', 'provider'])
+    .select(['id', 'name', 'currency', 'provider', 'time_zone'])
     .where('org_id', '=', ctx.orgId)
     .where('provider', 'in', [...META_PROVIDERS]);
   if (input.adAccountId) {
     accountsQuery = accountsQuery.where('id', '=', input.adAccountId);
   }
   const accountRows = await accountsQuery.orderBy('name').orderBy('id').execute();
+  const attributionTimeZone = resolveAttributionTimeZone(accountRows);
+  const { from, to } = resolveAttributionRange(input, now, attributionTimeZone);
   const accountById = new Map(accountRows.map((a) => [a.id, a]));
   const accountIds = accountRows.map((a) => a.id);
 
@@ -193,13 +213,13 @@ export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributi
     opened_at: Date;
   }>`
     SELECT c.id, c.referral_ad_id, c.party_id,
-           pg_catalog.to_char((c.opened_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS opened_on,
+           pg_catalog.to_char((c.opened_at AT TIME ZONE ${attributionTimeZone}::text)::date, 'YYYY-MM-DD') AS opened_on,
            c.opened_at
     FROM ludy_kernel.conversation c
     WHERE c.org_id = ${ctx.orgId}::uuid
       AND c.referral_ad_id IS NOT NULL
-      AND (c.opened_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${from}::date
-      AND (c.opened_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${to}::date
+      AND (c.opened_at AT TIME ZONE ${attributionTimeZone}::text)::date >= ${from}::date
+      AND (c.opened_at AT TIME ZONE ${attributionTimeZone}::text)::date <= ${to}::date
     ORDER BY c.opened_at DESC, c.id DESC`.execute(ctx.trx);
 
   const ensureCampaignBucket = (mapped: { adAccountId: string; launchId: string; campaignExternalId: string; campaignName: string }): CampaignBucket | null => {
@@ -253,7 +273,15 @@ export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributi
   }
 
   // Attribute won deals via CRM signal query (last-touch attributed conversation on or before wonOn, at most one ad per deal).
-  const { crmAvailable, deals } = await readWonDeals(ctx);
+  // Format wonAmount using the org's base_currency (matching crm.signals.won_deals) instead of hardcoding VND.
+  const tenantRow = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select('base_currency')
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const normalizedBaseCurrency = tenantRow?.base_currency?.trim().toUpperCase() ?? '';
+  const baseCurrency = /^[A-Z]{3}$/.test(normalizedBaseCurrency) ? normalizedBaseCurrency : 'VND';
+  const { crmAvailable, deals } = await readWonDeals(ctx, attributionTimeZone);
   for (const deal of deals) {
     if (deal.wonOn < from || deal.wonOn > to) continue;
     const partyConvs = convsByParty.get(deal.partyId);
@@ -296,7 +324,7 @@ export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributi
         spend: spendText(b.spend, b.currency),
         conversations: b.conversations,
         wonDeals: b.wonDeals,
-        wonAmount: spendText(b.wonAmount, 'VND'),
+        wonAmount: spendText(b.wonAmount, baseCurrency),
         costPerConversation: costPerResult(b.spend, b.conversations > 0 ? b.conversations : null, b.currency),
         costPerWonDeal: costPerResult(b.spend, b.wonDeals > 0 ? b.wonDeals : null, b.currency),
       }),
@@ -309,7 +337,7 @@ export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributi
         referralAdId: u.referralAdId,
         conversations: u.conversations,
         wonDeals: u.wonDeals,
-        wonAmount: spendText(u.wonAmount, 'VND'),
+        wonAmount: spendText(u.wonAmount, baseCurrency),
       }),
     );
 
@@ -318,6 +346,7 @@ export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributi
     from,
     to,
     crmAvailable,
+    wonAmountCurrency: baseCurrency,
     campaigns: allCampaigns.slice(0, limit),
     truncated: allCampaigns.length > limit,
     unlinkedAds: allUnlinked.slice(0, ADS_ATTRIBUTION_UNLINKED_ADS_MAX),

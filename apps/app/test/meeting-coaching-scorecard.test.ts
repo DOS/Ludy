@@ -400,6 +400,182 @@ describe('meeting-coaching-scorecard pure engine (#12444)', () => {
     expect(asciiOnly!.checklist.find((c) => c.id === 'objections')?.status).toBe('partial');
   });
 
+  it('matches diacritic checklist phrases ending with question marks while preserving question cadence (#12470)', () => {
+    const model = buildMeetingCoachingScorecard({
+      segments: [
+        makeSeg('Anh Minh', 0, 20, 'Giá này đắt quá?'),
+        makeSeg('Chị Lan', 20, 40, 'Đây có phải vấn đề?'),
+        makeSeg('Anh Minh', 40, 60, 'Khách còn e ngại?'),
+      ],
+      isRecorder: false,
+    });
+    expect(model).not.toBeNull();
+    expect(model!.checklist.find((c) => c.id === 'objections')?.status).toBe('covered');
+    expect(model!.checklist.find((c) => c.id === 'objections')?.citation?.startSeconds).toBe(0);
+    expect(model!.checklist.find((c) => c.id === 'needs')?.status).toBe('partial');
+    expect(model!.checklist.find((c) => c.id === 'needs')?.citation?.startSeconds).toBe(20);
+    expect(model!.questionCadence.totalQuestions).toBe(3);
+
+    const negative = buildMeetingCoachingScorecard({
+      segments: [
+        makeSeg('Anh Minh', 0, 20, 'Đặt qua app?'),
+        makeSeg('Chị Lan', 20, 40, 'Vẫn để ở kho?'),
+      ],
+      isRecorder: false,
+    });
+    expect(negative!.checklist.find((c) => c.id === 'needs')?.status).toBe('missing');
+    expect(negative!.checklist.find((c) => c.id === 'objections')?.status).toBe('missing');
+    expect(negative!.questionCadence.totalQuestions).toBe(2);
+  });
+
+  it('pairs next_step owner check with the same action item citation and keeps owner-only without cue partial (#12470)', () => {
+    const plainSegments = [
+      makeSeg('Chị Lan', 0, 30, 'Hôm nay mình rà lại tiến độ chung của nhóm.'),
+    ];
+    const cueSegments = [
+      makeSeg('Chị Lan', 180, 210, 'Bước tiếp theo mình chốt gửi tài liệu nhé.'),
+    ];
+    const noCueResults = (items: ActionItemView[]) =>
+      makeResults({
+        published: {
+          id: 'res-no-cue',
+          feature: 'manual',
+          stage: 'published',
+          summary: 'Trao đổi vận hành định kỳ.',
+          decisions: [],
+          tainted: false,
+        },
+        items,
+      });
+
+    const unownedWithTs = makeActionItem({
+      id: 'item-unowned-ts',
+      who: '',
+      whoUserId: null,
+      when: '',
+      whenDate: null,
+      transcriptSeconds: 100,
+    });
+    const ownerOnlyNoTs = makeActionItem({
+      id: 'item-owner-no-ts',
+      who: 'Chị Lan',
+      whoUserId: USER_ID,
+      when: '',
+      whenDate: null,
+      transcriptSeconds: null,
+    });
+    const ownerOnlyWithTs = makeActionItem({
+      id: 'item-owner-ts',
+      who: 'Anh Minh',
+      whoUserId: USER_ID,
+      when: '',
+      whenDate: null,
+      transcriptSeconds: 220,
+    });
+    const confirmedNoTs = makeActionItem({
+      id: 'item-confirmed-no-ts',
+      who: 'Chị Lan',
+      whoUserId: USER_ID,
+      when: 'Thứ Sáu',
+      whenDate: '2026-12-26',
+      transcriptSeconds: null,
+    });
+    const confirmedWithTs = makeActionItem({
+      id: 'item-confirmed-ts',
+      who: 'Chị Lan',
+      whoUserId: USER_ID,
+      when: 'Thứ Sáu',
+      whenDate: '2026-12-26',
+      transcriptSeconds: 260,
+    });
+
+    // Single owner-only item with its own timestamp, no due date, no transcript cue -> stays partial.
+    const singleOwnerOnly = buildMeetingCoachingScorecard({
+      segments: plainSegments,
+      isRecorder: false,
+      results: noCueResults([ownerOnlyWithTs]),
+    });
+    expect(singleOwnerOnly!.checklist.find((c) => c.id === 'next_step')).toMatchObject({
+      status: 'partial',
+      citation: { startSeconds: 220, speaker: 'Anh Minh' },
+    });
+
+    // Unowned item A timestamp must not pair with owner-only item B (no ts) and no cue -> partial, null citation.
+    const unownedPlusOwnerNoTs = buildMeetingCoachingScorecard({
+      segments: plainSegments,
+      isRecorder: false,
+      results: noCueResults([unownedWithTs, ownerOnlyNoTs]),
+    });
+    expect(unownedPlusOwnerNoTs!.checklist.find((c) => c.id === 'next_step')).toMatchObject({
+      status: 'partial',
+      citation: null,
+    });
+
+    // Unowned item A (100s) + owner-only item B (220s), no cue -> partial with item B citation (220s).
+    const unownedPlusOwnerTs = buildMeetingCoachingScorecard({
+      segments: plainSegments,
+      isRecorder: false,
+      results: noCueResults([unownedWithTs, ownerOnlyWithTs]),
+    });
+    expect(unownedPlusOwnerTs!.checklist.find((c) => c.id === 'next_step')).toMatchObject({
+      status: 'partial',
+      citation: { startSeconds: 220, speaker: 'Anh Minh' },
+    });
+
+    // Owner-only item corroborated by next-step transcript cue -> covered, using item B ts (220s) or cue ts (180s).
+    const ownerCorroboratedWithTs = buildMeetingCoachingScorecard({
+      segments: cueSegments,
+      isRecorder: false,
+      results: noCueResults([unownedWithTs, ownerOnlyWithTs]),
+    });
+    expect(ownerCorroboratedWithTs!.checklist.find((c) => c.id === 'next_step')).toMatchObject({
+      status: 'covered',
+      citation: { startSeconds: 220, speaker: 'Anh Minh' },
+    });
+
+    const ownerCorroboratedCueFallback = buildMeetingCoachingScorecard({
+      segments: cueSegments,
+      isRecorder: false,
+      results: noCueResults([unownedWithTs, ownerOnlyNoTs]),
+    });
+    expect(ownerCorroboratedCueFallback!.checklist.find((c) => c.id === 'next_step')).toMatchObject({
+      status: 'covered',
+      citation: { startSeconds: 180, speaker: 'Chị Lan' },
+    });
+
+    // Confirmed owner+due item ignores earlier unowned item's timestamp.
+    const confirmedUsesOwnTs = buildMeetingCoachingScorecard({
+      segments: plainSegments,
+      isRecorder: false,
+      results: noCueResults([unownedWithTs, confirmedWithTs]),
+    });
+    expect(confirmedUsesOwnTs!.checklist.find((c) => c.id === 'next_step')).toMatchObject({
+      status: 'covered',
+      citation: { startSeconds: 260, speaker: 'Chị Lan' },
+    });
+
+    const confirmedNoTsDoesNotBorrowUnowned = buildMeetingCoachingScorecard({
+      segments: plainSegments,
+      isRecorder: false,
+      results: noCueResults([unownedWithTs, confirmedNoTs]),
+    });
+    expect(confirmedNoTsDoesNotBorrowUnowned!.checklist.find((c) => c.id === 'next_step')).toMatchObject({
+      status: 'covered',
+      citation: null,
+    });
+
+    // Single unowned item with timestamp stays partial and keeps its own citation.
+    const unownedOnly = buildMeetingCoachingScorecard({
+      segments: plainSegments,
+      isRecorder: false,
+      results: noCueResults([unownedWithTs]),
+    });
+    expect(unownedOnly!.checklist.find((c) => c.id === 'next_step')).toMatchObject({
+      status: 'partial',
+      citation: { startSeconds: 100, speaker: null },
+    });
+  });
+
   it('matches English and diacritic-stripped Vietnamese discovery signals accurately', () => {
     expect(normalizeScorecardText('Đánh giá Nhu Cầu & Báo Giá!')).toBe('danh gia nhu cau bao gia');
 

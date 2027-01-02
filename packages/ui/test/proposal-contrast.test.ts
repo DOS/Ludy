@@ -65,3 +65,62 @@ describe('the proposal hue as text on its badge (WCAG 1.4.3)', () => {
     }
   }
 });
+
+// Linear RGB -> sRGB transfer, alpha-blend in sRGB (matching browser compositing), then back to WCAG relative luminance.
+function labToSrgb([lightness, a, b]: Lab): [number, number, number] {
+  const l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ].map((c) => {
+    const clamped = Math.min(1, Math.max(0, c));
+    return clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055;
+  }) as [number, number, number];
+}
+
+function srgbLuminance([r, g, b]: [number, number, number]): number {
+  const [rl, gl, bl] = [r, g, b].map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * (rl ?? 0) + 0.7152 * (gl ?? 0) + 0.0722 * (bl ?? 0);
+}
+
+function srgbContrast(fg: [number, number, number], bg: [number, number, number]): number {
+  const [x, y] = [srgbLuminance(fg), srgbLuminance(bg)];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+const blendSrgb = (fg: [number, number, number], bg: [number, number, number], alpha: number): [number, number, number] =>
+  [0, 1, 2].map((i) => fg[i]! * alpha + bg[i]! * (1 - alpha)) as [number, number, number];
+
+describe('the destructive hue as text on its button and badge fills in dark mode (WCAG 1.4.3, #14099)', () => {
+  const tokens = block('.dark');
+  const destructive = labToSrgb(parse(tokens.get('destructive') ?? ''));
+  const foreground = labToSrgb(parse(tokens.get('foreground') ?? ''));
+
+  for (const surface of ['background', 'card', 'popover', 'muted', 'accent'] as const) {
+    const base = labToSrgb(parse(tokens.get(surface) ?? ''));
+    it(`--destructive is at least 4.5:1 on bg-destructive/10 over --${surface}`, () => {
+      expect(srgbContrast(destructive, blendSrgb(destructive, base, 0.1))).toBeGreaterThanOrEqual(4.5);
+    });
+    it(`--foreground is at least 4.5:1 on hover bg-destructive/20 over --${surface}`, () => {
+      expect(srgbContrast(foreground, blendSrgb(destructive, base, 0.2))).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+});
+
+describe('the primary tint avatar/chip using --link text (WCAG 1.4.3, #14149)', () => {
+  for (const [theme, selector] of [['light', ':root'], ['dark', '.dark']] as const) {
+    const tokens = block(selector);
+    const primary = labToSrgb(parse(tokens.get('primary') ?? ''));
+    const link = labToSrgb(parse(tokens.get('link') ?? ''));
+
+    for (const surface of SURFACES) {
+      const base = labToSrgb(parse(tokens.get(surface) ?? ''));
+      it(`--link is at least 4.5:1 on bg-primary/15 over --${surface} in ${theme}`, () => {
+        expect(srgbContrast(link, blendSrgb(primary, base, 0.15))).toBeGreaterThanOrEqual(4.5);
+      });
+    }
+  }
+});

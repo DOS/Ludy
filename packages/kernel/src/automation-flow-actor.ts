@@ -4,7 +4,7 @@
 // control-plane tables like user_account directly.
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 
 export interface AutomationActorContext {
   readonly userId: string;
@@ -16,7 +16,7 @@ export interface AutomationActorContext {
 }
 
 export async function loadAutomationActorContext(
-  ctx: Pick<CommandContext, 'trx' | 'actor'>,
+  ctx: Pick<QueryContext, 'trx' | 'actor'>,
   actingUserId: string,
 ): Promise<AutomationActorContext | null> {
   if (ctx.actor.type !== 'system') {
@@ -54,7 +54,7 @@ export function actorHasEntityAccess(
 }
 
 export async function assertAutomationActor(
-  ctx: Pick<CommandContext, 'trx' | 'actor'>,
+  ctx: Pick<QueryContext, 'trx' | 'actor'>,
   actingUserId: string,
   allowedRoles: readonly MemberRole[] = ['owner', 'admin', 'member'],
   legalEntityId?: string | null,

@@ -10,13 +10,25 @@ import { BlobNotFoundError, DomainError, sha256Hex, type BlobStore, type Credent
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import type { AuthUser } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
+import { Hono } from 'hono';
+import { ConcurrencyLimiter } from '../src/concurrency.ts';
+import { handleConversationOutboundAttachmentUpload } from '../src/conversation-outbound-media.ts';
 import { handleHrCvExtractUpload } from '../src/hr-cv-http.ts';
 import { createHttpApp } from '../src/http.ts';
 import { handleMailAttachmentUpload } from '../src/mail-attachments-http.ts';
 import { handleMeetingTranscriptExtractUpload } from '../src/meeting-transcript-extract-http.ts';
+import { mountMessengerAttachmentRoutes } from '../src/messenger-attachments-http.ts';
 import { handleNoteAttachmentUpload } from '../src/note-attachments.ts';
 import { handleEnexImportUpload } from '../src/note-imports.ts';
-import { handleProjectCommsAttachmentUpload, handleProjectTaskAttachmentUpload } from '../src/project-attachments.ts';
+import {
+  handleProjectCommsAttachmentUpload,
+  handleProjectDrawingRevisionUpload,
+  handleProjectEquipmentPhotoUpload,
+  handleProjectProofRevisionUpload,
+  handleProjectPunchItemPhotoUpload,
+  handleProjectSiteLogPhotoUpload,
+  handleProjectTaskAttachmentUpload,
+} from '../src/project-attachments.ts';
 
 const SECRET = 'test-only-jwt-secret-for-upload-cap-paths-7263-0123456789abcdef';
 const TINY_PNG_BASE64 =
@@ -566,4 +578,463 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
       });
     });
   }
+
+  it('forwards storageReservationId from admit to messenger.attachment.create and outbound_staging_insert (#13918)', async () => {
+    const orgId = randomUUID();
+    const channelId = randomUUID();
+    const convId = randomUUID();
+    const connId = randomUUID();
+    const user = makeUser();
+    const msgReservationId = randomUUID();
+    const inboxReservationId = randomUUID();
+    const store = makeMemoryStore();
+
+    const msgExecuted: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const msgRuntime = {
+      installed: () => true,
+      query: vi.fn(async () => ({ channelId })),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
+        msgExecuted.push({ name, input });
+        if (name === 'messenger.attachment.create') {
+          return { fileId: input.attachmentId, filename: input.filename, contentType: input.contentType, sizeBytes: input.sizeBytes };
+        }
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    const msgApp = new Hono<{ Variables: { user: AuthUser } }>();
+    msgApp.use('*', async (c, next) => {
+      c.set('user', user);
+      await next();
+    });
+    mountMessengerAttachmentRoutes(msgApp, {
+      runtime: msgRuntime,
+      store,
+      directUploads: new ConcurrencyLimiter({ total: 2 }),
+      busy: () => new DomainError('BUSY', 503, 'busy'),
+      readOrgHeader: () => orgId,
+      resolveOrg: async () => orgId,
+      assertUploadOrigin: () => {},
+      admitUploadBytes: async () => ({ counted: true, storageReservationId: msgReservationId }),
+      putFile: async (s, key, bytes, ct) => s.put(key, bytes, ct),
+      readVerified: async () => {
+        throw new Error('unused');
+      },
+      problem: (c, err) => c.json({ error: String(err) }, 500),
+    });
+
+    const pdfReq = makeMultipartRequest(
+      `https://ludy.test/api/messenger/channels/${channelId}/attachments`,
+      SAMPLE_PDF,
+      'doc.pdf',
+      'application/pdf',
+    );
+    const msgRes = await msgApp.request(pdfReq);
+    expect(msgRes.status).toBe(201);
+    expect(msgExecuted).toHaveLength(1);
+    expect(msgExecuted[0]?.name).toBe('messenger.attachment.create');
+    expect(msgExecuted[0]?.input.storageReservationId).toBe(msgReservationId);
+
+    const inboxExecuted: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const inboxRuntime = {
+      query: vi.fn(async () => ({
+        conversationId: convId,
+        channelConnectionId: connId,
+        kind: 'direct',
+        provider: 'facebook_page',
+        pendingCount: 0,
+      })),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
+        inboxExecuted.push({ name, input });
+        if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: inboxReservationId };
+        if (name === 'kernel.conversation.outbound_staging_insert') return { id: randomUUID() };
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    const staged = await handleConversationOutboundAttachmentUpload({
+      runtime: inboxRuntime,
+      store,
+      user,
+      orgId,
+      conversationId: convId,
+      req: makeMultipartRequest('https://ludy.test/api/inbox/attachments', TINY_PNG_BYTES, 'photo.png', 'image/png'),
+    });
+    expect(staged.sizeBytes).toBe(TINY_PNG_BYTES.byteLength);
+    expect(inboxExecuted.map((e) => e.name)).toEqual([
+      'kernel.file.upload.admit',
+      'kernel.conversation.outbound_staging_insert',
+    ]);
+    expect(inboxExecuted[1]?.input.storageReservationId).toBe(inboxReservationId);
+  });
+
+  it('forwards storageReservationId from admit to note-attachments and all 7 project-attachments commit commands (#13918)', async () => {
+    const orgId = randomUUID();
+    const projectId = randomUUID();
+    const user = makeUser();
+    const store = makeMemoryStore();
+
+    const makeCapturingRuntime = (reservationId: string, queryResult: unknown = undefined) => {
+      const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
+      const runtime = {
+        query: vi.fn(async () => queryResult),
+        execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
+          executed.push({ name, input });
+          if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: reservationId };
+          if (name === 'notes.attachment.create') {
+            return {
+              attachmentId: input.attachmentId,
+              noteId: input.noteId,
+              extractStatus: input.extractStatus,
+              createdAt: new Date().toISOString(),
+            };
+          }
+          return { attachment: { id: input.attachmentId }, photo: { id: input.photoId }, revision: { id: input.revisionId } };
+        }),
+      } as unknown as Runtime;
+      return { runtime, executed };
+    };
+
+    const noteResId = randomUUID();
+    const noteCap = makeCapturingRuntime(noteResId);
+    await handleNoteAttachmentUpload({
+      runtime: noteCap.runtime,
+      store,
+      user,
+      orgId,
+      noteId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/notes/attachments', SAMPLE_PDF, 'note.pdf', 'application/pdf'),
+    });
+    expect(noteCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'notes.attachment.create']);
+    expect(noteCap.executed[1]?.input.storageReservationId).toBe(noteResId);
+
+    const taskResId = randomUUID();
+    const taskCap = makeCapturingRuntime(taskResId);
+    await handleProjectTaskAttachmentUpload({
+      runtime: taskCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      projectTaskId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/projects/attachments', SAMPLE_PDF, 'task.pdf', 'application/pdf'),
+    });
+    expect(taskCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.task.attachment.create']);
+    expect(taskCap.executed[1]?.input.storageReservationId).toBe(taskResId);
+
+    const commsResId = randomUUID();
+    const commsCap = makeCapturingRuntime(commsResId);
+    await handleProjectCommsAttachmentUpload({
+      runtime: commsCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      threadId: randomUUID(),
+      messageId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/projects/comms/attachments', SAMPLE_PDF, 'comms.pdf', 'application/pdf'),
+    });
+    expect(commsCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.comms.attachment.create']);
+    expect(commsCap.executed[1]?.input.storageReservationId).toBe(commsResId);
+
+    const proofResId = randomUUID();
+    const proofCap = makeCapturingRuntime(proofResId, { canManage: true, proof: { status: 'in_review' } });
+    await handleProjectProofRevisionUpload({
+      runtime: proofCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      proofId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/projects/proofs/revisions', TINY_PNG_BYTES, 'proof.png', 'image/png'),
+    });
+    expect(proofCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.proof.revision_add']);
+    expect(proofCap.executed[1]?.input.storageReservationId).toBe(proofResId);
+
+    const siteLogResId = randomUUID();
+    const siteLogCap = makeCapturingRuntime(siteLogResId, {
+      canEdit: true,
+      canManage: true,
+      siteLog: { status: 'draft', portalVisible: false, photos: [] },
+    });
+    await handleProjectSiteLogPhotoUpload({
+      runtime: siteLogCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      siteLogId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/projects/site-logs/photos', TINY_PNG_BYTES, 'site.png', 'image/png'),
+    });
+    expect(siteLogCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.site_log.photo_attach']);
+    expect(siteLogCap.executed[1]?.input.storageReservationId).toBe(siteLogResId);
+
+    const punchResId = randomUUID();
+    const punchCap = makeCapturingRuntime(punchResId, { canEdit: true, item: { status: 'open' }, photos: [] });
+    await handleProjectPunchItemPhotoUpload({
+      runtime: punchCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      punchItemId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/projects/punch/photos', TINY_PNG_BYTES, 'punch.png', 'image/png'),
+    });
+    expect(punchCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.punch_item.photo_attach']);
+    expect(punchCap.executed[1]?.input.storageReservationId).toBe(punchResId);
+
+    const equipResId = randomUUID();
+    const equipCap = makeCapturingRuntime(equipResId, {
+      canManage: true,
+      checkout: { status: 'checked_out' },
+      photos: [],
+    });
+    await handleProjectEquipmentPhotoUpload({
+      runtime: equipCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      checkoutId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/projects/equipment/photos', TINY_PNG_BYTES, 'equip.png', 'image/png'),
+    });
+    expect(equipCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.equipment_photo.attach']);
+    expect(equipCap.executed[1]?.input.storageReservationId).toBe(equipResId);
+
+    const drawingResId = randomUUID();
+    const drawingCap = makeCapturingRuntime(drawingResId, {
+      canManage: true,
+      drawing: { status: 'active' },
+      revisions: [],
+    });
+    const drawingForm = new FormData();
+    drawingForm.append('file', new File([new Uint8Array(TINY_PNG_BYTES)], 'plan.png', { type: 'image/png' }));
+    drawingForm.append('revisionCode', 'REV-1');
+    await handleProjectDrawingRevisionUpload({
+      runtime: drawingCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      drawingId: randomUUID(),
+      req: new Request('https://ludy.test/api/projects/drawings/revisions', { method: 'POST', body: drawingForm }),
+    });
+    expect(drawingCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.drawing_revision.create']);
+    expect(drawingCap.executed[1]?.input.storageReservationId).toBe(drawingResId);
+  });
+
+  it('releases storageReservationId on drawing upload post-admit failures and replay race without masking errors (#14406)', async () => {
+    const orgId = randomUUID();
+    const projectId = randomUUID();
+    const drawingId = randomUUID();
+    const user = makeUser();
+    const makeDrawingReq = (revisionCode: string, clientUploadToken?: string) => {
+      const form = new FormData();
+      form.append('file', new File([new Uint8Array(SAMPLE_PDF)], 'plan.pdf', { type: 'application/pdf' }));
+      form.append('revisionCode', revisionCode);
+      if (clientUploadToken) form.append('clientUploadToken', clientUploadToken);
+      return new Request('https://ludy.test/api/projects/drawings/revisions', { method: 'POST', body: form });
+    };
+    const drawingPrecheck = { canManage: true, drawing: { status: 'active' }, revisions: [] };
+
+    // 1. Blob store put failure releases reservation with reason blob_put_failed and rethrows original error.
+    const putErr = new Error('blob write boom');
+    const putFailResId = randomUUID();
+    const putFailExec: Array<{ name: string; input: Record<string, unknown>; orgId: string }> = [];
+    const putFailStore = makeMemoryStore();
+    putFailStore.put = async () => {
+      throw putErr;
+    };
+    const putFailRuntime = {
+      query: vi.fn(async () => drawingPrecheck),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>, opts: { orgId: string }) => {
+        putFailExec.push({ name, input, orgId: opts.orgId });
+        if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: putFailResId };
+        if (name === 'kernel.file.upload.release_failed_reservation') return { released: true };
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+    await expect(
+      handleProjectDrawingRevisionUpload({
+        runtime: putFailRuntime,
+        store: putFailStore,
+        user,
+        orgId,
+        projectId,
+        drawingId,
+        req: makeDrawingReq('REV-PUT-FAIL'),
+      }),
+    ).rejects.toBe(putErr);
+    expect(putFailExec).toEqual([
+      { name: 'kernel.file.upload.admit', input: { sizeBytes: SAMPLE_PDF.byteLength }, orgId },
+      {
+        name: 'kernel.file.upload.release_failed_reservation',
+        input: { reservationId: putFailResId, sizeBytes: SAMPLE_PDF.byteLength, releaseCause: 'blob_put_failed' },
+        orgId,
+      },
+    ]);
+
+    // 2. Commit failure deletes blob, releases reservation with reason commit_failed, and does not mask error even if release throws.
+    const commitErr = new DomainError('INTERNAL', 500, 'commit boom');
+    const commitFailResId = randomUUID();
+    const commitFailExec: Array<{ name: string; input: Record<string, unknown>; orgId: string }> = [];
+    const commitFailStore = makeMemoryStore();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const commitFailRuntime = {
+        query: vi.fn(async () => drawingPrecheck),
+        execute: vi.fn(async (name: string, input: Record<string, unknown>, opts: { orgId: string }) => {
+          commitFailExec.push({ name, input, orgId: opts.orgId });
+          if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: commitFailResId };
+          if (name === 'projects.drawing_revision.create') throw commitErr;
+          if (name === 'kernel.file.upload.release_failed_reservation') throw new Error('release boom');
+          throw new Error(`unexpected command: ${name}`);
+        }),
+      } as unknown as Runtime;
+      await expect(
+        handleProjectDrawingRevisionUpload({
+          runtime: commitFailRuntime,
+          store: commitFailStore,
+          user,
+          orgId,
+          projectId,
+          drawingId,
+          req: makeDrawingReq('REV-COMMIT-FAIL'),
+        }),
+      ).rejects.toBe(commitErr);
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(commitFailStore.blobs.size).toBe(0);
+    expect(commitFailExec.map((e) => e.name)).toEqual([
+      'kernel.file.upload.admit',
+      'projects.drawing_revision.create',
+      'kernel.file.upload.release_failed_reservation',
+    ]);
+    expect(commitFailExec[2]).toEqual({
+      name: 'kernel.file.upload.release_failed_reservation',
+      input: { reservationId: commitFailResId, sizeBytes: SAMPLE_PDF.byteLength, releaseCause: 'commit_failed' },
+      orgId,
+    });
+
+    // 3. Concurrent clientUploadToken replay race deletes losing blob and releases reservation with reason replay_race.
+    const raceToken = randomUUID();
+    const raceResId = randomUUID();
+    const raceExec: Array<{ name: string; input: Record<string, unknown>; orgId: string }> = [];
+    const raceStore = makeMemoryStore();
+    const winningResult = {
+      drawing: { id: drawingId },
+      revision: { id: randomUUID(), revisionCode: 'REV-RACE' },
+    };
+    let lookupCalls = 0;
+    const raceRuntime = {
+      query: vi.fn(async (name: string) => {
+        if (name === 'projects.drawing.get') return drawingPrecheck;
+        if (name === 'projects.drawing_revision.find_by_upload_token') {
+          lookupCalls += 1;
+          return lookupCalls === 1 ? { status: 'not_found' } : { status: 'found', result: winningResult };
+        }
+        throw new Error(`unexpected query: ${name}`);
+      }),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>, opts: { orgId: string }) => {
+        raceExec.push({ name, input, orgId: opts.orgId });
+        if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: raceResId };
+        if (name === 'projects.drawing_revision.create') {
+          throw new DomainError('PROJECT_DRAWING_REVISION_UPLOAD_TOKEN_TAKEN', 409, 'taken');
+        }
+        if (name === 'kernel.file.upload.release_failed_reservation') return { released: true };
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+    const raceOutcome = await handleProjectDrawingRevisionUpload({
+      runtime: raceRuntime,
+      store: raceStore,
+      user,
+      orgId,
+      projectId,
+      drawingId,
+      req: makeDrawingReq('REV-RACE', raceToken),
+    });
+    expect(raceOutcome).toEqual({ result: winningResult, replayed: true });
+    expect(raceStore.blobs.size).toBe(0);
+    expect(raceExec.map((e) => e.name)).toEqual([
+      'kernel.file.upload.admit',
+      'projects.drawing_revision.create',
+      'kernel.file.upload.release_failed_reservation',
+    ]);
+    expect(raceExec[2]).toEqual({
+      name: 'kernel.file.upload.release_failed_reservation',
+      input: { reservationId: raceResId, sizeBytes: SAMPLE_PDF.byteLength, releaseCause: 'replay_race' },
+      orgId,
+    });
+
+    // 4. Lookup error inside replay race catch still releases reservation before propagating the lookup error.
+    const foreignToken = randomUUID();
+    const foreignResId = randomUUID();
+    const foreignExec: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const foreignStore = makeMemoryStore();
+    let foreignLookupCalls = 0;
+    const foreignRuntime = {
+      query: vi.fn(async (name: string) => {
+        if (name === 'projects.drawing.get') return drawingPrecheck;
+        if (name === 'projects.drawing_revision.find_by_upload_token') {
+          foreignLookupCalls += 1;
+          return foreignLookupCalls === 1 ? { status: 'not_found' } : { status: 'foreign_owner' };
+        }
+        throw new Error(`unexpected query: ${name}`);
+      }),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
+        foreignExec.push({ name, input });
+        if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: foreignResId };
+        if (name === 'projects.drawing_revision.create') {
+          throw new DomainError('PROJECT_DRAWING_REVISION_UPLOAD_TOKEN_TAKEN', 409, 'taken');
+        }
+        if (name === 'kernel.file.upload.release_failed_reservation') return { released: true };
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+    await expect(
+      handleProjectDrawingRevisionUpload({
+        runtime: foreignRuntime,
+        store: foreignStore,
+        user,
+        orgId,
+        projectId,
+        drawingId,
+        req: makeDrawingReq('REV-FOREIGN', foreignToken),
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_DRAWING_REVISION_UPLOAD_TOKEN_TAKEN', status: 409 });
+    expect(foreignStore.blobs.size).toBe(0);
+    expect(foreignExec[2]).toEqual({
+      name: 'kernel.file.upload.release_failed_reservation',
+      input: { reservationId: foreignResId, sizeBytes: SAMPLE_PDF.byteLength, releaseCause: 'commit_failed' },
+    });
+
+    // 5. Self-host admit (no storageReservationId) never calls release_failed_reservation.
+    const selfHostExec: Array<{ name: string }> = [];
+    const selfHostStore = makeMemoryStore();
+    const selfHostRuntime = {
+      query: vi.fn(async () => drawingPrecheck),
+      execute: vi.fn(async (name: string) => {
+        selfHostExec.push({ name });
+        if (name === 'kernel.file.upload.admit') return { counted: true };
+        throw commitErr;
+      }),
+    } as unknown as Runtime;
+    await expect(
+      handleProjectDrawingRevisionUpload({
+        runtime: selfHostRuntime,
+        store: selfHostStore,
+        user,
+        orgId,
+        projectId,
+        drawingId,
+        req: makeDrawingReq('REV-SELFHOST'),
+      }),
+    ).rejects.toBe(commitErr);
+    expect(selfHostExec.map((e) => e.name)).toEqual([
+      'kernel.file.upload.admit',
+      'projects.drawing_revision.create',
+    ]);
+  });
 });

@@ -355,6 +355,10 @@ export function notificationTarget(item: {
       return { to: 'aiConnections' };
     // Automation flow notices, auto-pause alerts, and rate-limit alerts (#13408, #13542, #13610) open Ludy Flows so members or admins can review the rule and trace.
     case 'kernel.flow_notice':
+      if (item.subjectType === 'kernel.proposal' && item.subjectId) {
+        return { to: 'proposal', id: item.subjectId };
+      }
+      return { to: 'aiFlows' };
     case 'kernel.flow_paused':
     case 'kernel.flow_rate_limited':
       return { to: 'aiFlows' };

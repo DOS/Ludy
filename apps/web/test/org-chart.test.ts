@@ -163,4 +163,34 @@ describe('OrgChart rendered markup and guardrails (#13228)', () => {
     expect(css).toContain('.org-flow-pulse');
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.travel-up,\s*\.org-flow-pulse\s*\{\s*display:\s*none;\s*\}/);
   });
+
+  it('keeps org-chart status chip words intact on narrow mobile screens without overflow-wrap: anywhere (#13938)', () => {
+    for (const dict of [vi, en]) {
+      const html = renderToStaticMarkup(createElement(OrgChart, { dict }));
+      for (const id of ['lan', 'minh'] as const) {
+        const nodeMatch = html.match(new RegExp(`data-org-node-id="${id}"[\\s\\S]*?<\\/button>`));
+        expect(nodeMatch, `${dict.lang} ${id} node markup`).not.toBeNull();
+        const nodeHtml = nodeMatch?.[0] ?? '';
+        const label = dict.agents.nodes.find((n) => n.id === id)?.chip?.label ?? '';
+        expect(label.length, `${dict.lang} ${id} chip label`).toBeGreaterThan(0);
+
+        const chipMatch = nodeHtml.match(/<span class="inline-flex[^"]*rounded-full[^"]*">[\s\S]*?<\/span>\s*<\/span>/);
+        expect(chipMatch, `${dict.lang} ${id} chip markup`).not.toBeNull();
+        const chipHtml = chipMatch?.[0] ?? '';
+        expect(chipHtml, `${dict.lang} ${id} label`).toContain(label);
+        expect(chipHtml, `${dict.lang} ${id} compact padding`).toContain('px-1.5');
+        expect(chipHtml, `${dict.lang} ${id} compact gap`).toContain('gap-0.5');
+        expect(chipHtml, `${dict.lang} ${id} compact text`).toContain('text-[11px]');
+        expect(chipHtml, `${dict.lang} ${id} max-w-full`).toContain('max-w-full');
+        expect(chipHtml, `${dict.lang} ${id} break-word`).toContain('[overflow-wrap:break-word]');
+        expect(chipHtml, `${dict.lang} ${id} min-w-0`).toContain('min-w-0');
+        expect(chipHtml, `${dict.lang} ${id} no hyphens-auto`).not.toContain('hyphens-auto');
+        expect(chipHtml, `${dict.lang} ${id} no anywhere`).not.toContain('[overflow-wrap:anywhere]');
+      }
+    }
+
+    const uiSrc = readFileSync(join(WEB_SRC, 'components', 'landing', 'ui.tsx'), 'utf8');
+    expect(uiSrc).toContain('gap-1 px-2 py-0.5 text-xs');
+    expect(uiSrc).toContain('gap-0.5 px-1.5 py-0.5 text-[11px] sm:gap-1 sm:px-2 sm:text-xs');
+  });
 });

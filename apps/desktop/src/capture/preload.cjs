@@ -94,7 +94,6 @@ contextBridge.exposeInMainWorld('ludyDesktopBridge', {
   homeRefreshAgenda: () => ipcRenderer.invoke('desktop:home-refresh-agenda'),
   homeRefreshRecent: () => ipcRenderer.invoke('desktop:home-refresh-recent'),
   homeRecordEvent: (eventId) => ipcRenderer.invoke('desktop:home-record-event', eventId),
-  homeOpenPrepMeeting: (meetingId) => ipcRenderer.invoke('desktop:home-open-prep-meeting', meetingId),
   homeOpenRecentMeeting: (meetingId) => ipcRenderer.invoke('desktop:home-open-recent-meeting', meetingId),
   homeRefreshPermissions: () => ipcRenderer.invoke('desktop:home-refresh-permissions'),
   homeRequestMacMic: () => ipcRenderer.invoke('desktop:home-request-mac-mic'),

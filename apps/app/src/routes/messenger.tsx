@@ -37,7 +37,14 @@ import {
   type MessengerRightPanelState,
 } from '../components/messenger/chat-right-panel.tsx';
 import { MoreHorizontalIcon } from '../components/sign/sign-icons.tsx';
-import { DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS } from '../lib/sidebar-rail.ts';
+import { SidebarResizeHandle } from '../components/sidebar-resize-handle.tsx';
+import { hasOpenModalDialog } from '../lib/quick-add.ts';
+import { useResizableSidebar } from '../lib/resizable-sidebar.ts';
+import {
+  DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH,
+  isSidebarToggleShortcut,
+  useMessengerSidebarCollapsed,
+} from '../lib/sidebar-rail.ts';
 import { CreateChannelDialog } from '../components/messenger/create-channel-dialog.tsx';
 import { MessengerComposer } from '../components/messenger/message-composer.tsx';
 import { MessengerMessageItem } from '../components/messenger/message-item.tsx';
@@ -68,9 +75,20 @@ import {
   objectRecordPath,
 } from '../lib/messenger.ts';
 import { mergeMentionCandidates } from '../lib/messenger-mentions.ts';
+import {
+  MESSENGER_PAGE_LIMIT,
+  isUnreadCacheStale,
+  messengerMessageListQueryKey,
+  prefetchMessengerChannel,
+  selectIdleWarmChannelIds,
+} from '../lib/messenger-prefetch.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
 import { captureCurrentOrg } from '../lib/project-optimistic.ts';
+import {
+  ROUTE_PREFETCH_MIN_STALE_TIME_MS,
+  isSaveDataEnabled,
+} from '../lib/route-prefetch.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { toast } from '../lib/toast.ts';
 
@@ -89,9 +107,67 @@ export function MessengerPage() {
   const search = useSearch({ strict: false }) as MessengerSearch;
   const navigate = useNavigate();
   const t = useTranslations('messenger');
+  const tNav = useTranslations('nav');
   const tc = useTranslations('common');
   const tRoles = useTranslations('roles');
   const f = useFormat();
+  const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useMessengerSidebarCollapsed();
+  const channelSidebarRef = useRef<HTMLDivElement>(null);
+  const collapseSidebarBtnRef = useRef<HTMLButtonElement>(null);
+  const expandSidebarBtnRef = useRef<HTMLButtonElement>(null);
+  const channelsResize = useResizableSidebar({
+    id: 'messenger-channels',
+    minWidth: 180,
+    defaultWidth: DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH,
+    maxWidth: 360,
+    reservedViewportWidth: 200 + 360,
+  });
+
+  const expandDesktopSidebar = useCallback(() => {
+    setDesktopSidebarCollapsed(false);
+    requestAnimationFrame(() => collapseSidebarBtnRef.current?.focus({ preventScroll: true }));
+  }, [setDesktopSidebarCollapsed]);
+
+  const collapseDesktopSidebar = useCallback(() => {
+    setDesktopSidebarCollapsed(true);
+    requestAnimationFrame(() => expandSidebarBtnRef.current?.focus({ preventScroll: true }));
+  }, [setDesktopSidebarCollapsed]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const doc = typeof document !== 'undefined' ? document : null;
+      const activeElement = doc?.activeElement ?? null;
+      const isDesktop =
+        typeof window === 'undefined' || !window.matchMedia
+          ? true
+          : window.matchMedia('(min-width: 1024px)').matches;
+      if (
+        !isSidebarToggleShortcut(event, {
+          hasSecondary: true,
+          modalOpen: hasOpenModalDialog(doc),
+          isDesktop,
+          activeElement,
+        })
+      ) {
+        return;
+      }
+      event.preventDefault();
+      const collapsingFromSidebar =
+        !desktopSidebarCollapsed &&
+        Boolean(activeElement) &&
+        Boolean(channelSidebarRef.current?.contains(activeElement));
+      const expandingFromExpandBtn =
+        desktopSidebarCollapsed && activeElement === expandSidebarBtnRef.current;
+      setDesktopSidebarCollapsed((prev) => !prev);
+      if (collapsingFromSidebar) {
+        requestAnimationFrame(() => expandSidebarBtnRef.current?.focus({ preventScroll: true }));
+      } else if (expandingFromExpandBtn) {
+        requestAnimationFrame(() => collapseSidebarBtnRef.current?.focus({ preventScroll: true }));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [desktopSidebarCollapsed, setDesktopSidebarCollapsed]);
 
   const live = useStreamLive();
   const meQuery = useQuery(orpc.me.get.queryOptions());
@@ -550,7 +626,7 @@ export function MessengerPage() {
   const messagesQueryKey = useMemo(
     () =>
       activeChannel
-        ? ([['messenger', 'messageList'], { type: 'infinite', input: { channelId: activeChannel.id, limit: 50 } }] as const)
+        ? messengerMessageListQueryKey(activeChannel.id)
         : (['messenger', 'messageList', 'none'] as const),
     [activeChannel],
   );
@@ -569,7 +645,7 @@ export function MessengerPage() {
         ? client.messenger.messageList({
             channelId: activeChannel.id,
             ...(pageParam ? { beforeId: pageParam } : {}),
-            limit: 50,
+            limit: MESSENGER_PAGE_LIMIT,
           })
         : { items: [], nextCursor: null, hasMore: false },
     getNextPageParam: (lastPage) =>
@@ -577,6 +653,128 @@ export function MessengerPage() {
     enabled: Boolean(activeChannel),
     refetchInterval: pollEvery(live, 15_000, SAFETY_POLL_MS),
   });
+
+  const prefetchChannel = useCallback(
+    async (channelId: string): Promise<void> => {
+      const originSlug = slug;
+      const originEpoch = getCacheEpoch(activeQueryClient);
+      await prefetchMessengerChannel(
+        {
+          queryClient: activeQueryClient,
+          orgSlug: originSlug,
+          getCurrentOrg,
+          getEpoch: () => getCacheEpoch(activeQueryClient),
+          fetchPage: async (targetChannelId) => {
+            if (
+              getCurrentOrg() !== originSlug ||
+              getCacheEpoch(activeQueryClient) !== originEpoch
+            ) {
+              throw new Error('org_changed');
+            }
+            const page = await client.messenger.messageList({
+              channelId: targetChannelId,
+              limit: MESSENGER_PAGE_LIMIT,
+            });
+            if (
+              getCurrentOrg() !== originSlug ||
+              getCacheEpoch(activeQueryClient) !== originEpoch
+            ) {
+              throw new Error('org_changed');
+            }
+            return page;
+          },
+          staleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
+        },
+        channelId,
+      );
+    },
+    [activeQueryClient, slug],
+  );
+
+  const handlePrefetchChannel = useCallback(
+    (channelId: string) => {
+      void prefetchChannel(channelId);
+    },
+    [prefetchChannel],
+  );
+
+  const idleWarmIds = useMemo(
+    () => selectIdleWarmChannelIds(channels, activeChannelId || null, 2),
+    [channels, activeChannelId],
+  );
+  const idleWarmKey = idleWarmIds.join('\u0000');
+  const idleWarmIdsRef = useRef<readonly string[]>(idleWarmIds);
+  idleWarmIdsRef.current = idleWarmIds;
+
+  // Opportunistically warm up to 2 top non-active channels (unread prioritized) after the active channel loads.
+  useEffect(() => {
+    if (!channelsQuery.isSuccess || !messagesQuery.isSuccess || !activeChannelId) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (getCurrentOrg() !== originSlug) return;
+
+    type IdleCallbackWindow = Omit<Window, 'requestIdleCallback' | 'cancelIdleCallback'> & {
+      requestIdleCallback?: ((callback: () => void, options?: { timeout: number }) => number) | undefined;
+      cancelIdleCallback?: ((handle: number) => void) | undefined;
+    };
+
+    let cancelled = false;
+    let idleHandle: number | null = null;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    const idleWin = window as IdleCallbackWindow;
+
+    const runIdleWarm = async () => {
+      for (const targetChannelId of targets) {
+        if (cancelled) return;
+        if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+        if (
+          getCurrentOrg() !== originSlug ||
+          getCacheEpoch(activeQueryClient) !== originEpoch
+        ) {
+          return;
+        }
+        await prefetchChannel(targetChannelId);
+      }
+    };
+
+    if (typeof idleWin.requestIdleCallback === 'function') {
+      idleHandle = idleWin.requestIdleCallback(
+        () => {
+          idleHandle = null;
+          void runIdleWarm();
+        },
+        { timeout: 1_500 },
+      );
+    } else {
+      timeoutHandle = setTimeout(() => {
+        timeoutHandle = null;
+        void runIdleWarm();
+      }, 300);
+    }
+
+    return () => {
+      cancelled = true;
+      if (idleHandle !== null && typeof idleWin.cancelIdleCallback === 'function') {
+        idleWin.cancelIdleCallback(idleHandle);
+      }
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+      }
+    };
+  }, [
+    slug,
+    activeQueryClient,
+    channelsQuery.isSuccess,
+    messagesQuery.isSuccess,
+    activeChannelId,
+    idleWarmKey,
+    prefetchChannel,
+  ]);
 
   const messages = useMemo(() => {
     const pages = messagesQuery.data?.pages ?? [];
@@ -890,12 +1088,29 @@ export function MessengerPage() {
     }
   }, []);
 
+  const staleUnreadRefreshRef = useRef<{ key: string; beforeUpdatedAt: number } | null>(null);
   // Snapshot unread cursor BEFORE readMark clears activeChannel.unreadCount to 0.
-  // When reopening a cached channel with unread messages, wait for the background refetch to finish first.
+  // When reopening a cached channel with unread messages, invalidate if lastMessageAt is newer than the cache and wait for refetch.
   useEffect(() => {
     if (!activeChannel || messagesQuery.isPending || messagesQuery.isError) return;
     if (unreadSnapshot.channelId === activeChannel.id && unreadSnapshot.captured) return;
-    if (activeChannel.unreadCount > 0 && messagesQuery.isFetching && !messagesQuery.isFetchingNextPage) return;
+    if (activeChannel.unreadCount > 0) {
+      if (messagesQuery.isFetching && !messagesQuery.isFetchingNextPage) return;
+      const refreshKey = `${slug}:${activeChannel.id}:${activeChannel.lastMessageAt ?? ''}`;
+      if (isUnreadCacheStale(activeChannel.unreadCount, activeChannel.lastMessageAt, messagesQuery.dataUpdatedAt)) {
+        if (staleUnreadRefreshRef.current?.key !== refreshKey) {
+          staleUnreadRefreshRef.current = { key: refreshKey, beforeUpdatedAt: messagesQuery.dataUpdatedAt };
+          void activeQueryClient.invalidateQueries({ queryKey: messagesQueryKey });
+          return;
+        }
+        if (
+          messagesQuery.dataUpdatedAt === staleUnreadRefreshRef.current.beforeUpdatedAt &&
+          messagesQuery.fetchStatus !== 'paused'
+        ) {
+          return;
+        }
+      }
+    }
     setUnreadSnapshot({
       channelId: activeChannel.id,
       captured: true,
@@ -903,11 +1118,16 @@ export function MessengerPage() {
       lastReadAt: activeChannel.lastReadAt,
     });
   }, [
+    slug,
+    activeQueryClient,
     activeChannel,
+    messagesQueryKey,
     messagesQuery.isPending,
     messagesQuery.isError,
     messagesQuery.isFetching,
     messagesQuery.isFetchingNextPage,
+    messagesQuery.dataUpdatedAt,
+    messagesQuery.fetchStatus,
     unreadSnapshot.channelId,
     unreadSnapshot.captured,
   ]);
@@ -1295,7 +1515,7 @@ export function MessengerPage() {
 
   return (
     <div
-      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 flex-col overflow-hidden bg-background"
+      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 flex-col overflow-hidden bg-background md:h-auto md:flex-1"
       data-testid="messenger-page"
     >
       <ScreenTitle name={t('title')} />
@@ -1315,9 +1535,12 @@ export function MessengerPage() {
       {/* Responsive 3-pane workspace: mobile toggles cleanly between channels, chat, and thread so nothing is hidden. */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
+          ref={channelSidebarRef}
+          data-collapsed={desktopSidebarCollapsed ? 'true' : 'false'}
+          style={channelsResize.cssVarStyle}
           className={cn(
-            'min-h-0 w-full shrink-0 lg:block',
-            DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS,
+            'relative min-h-0 w-full shrink-0 lg:w-[var(--ludy-sidebar-w)]',
+            desktopSidebarCollapsed ? 'lg:hidden' : 'lg:block',
             effectiveMobilePane === 'channels' ? 'block' : 'hidden',
           )}
         >
@@ -1325,11 +1548,21 @@ export function MessengerPage() {
             channels={channels}
             selectedChannelId={activeChannel?.id ?? null}
             onSelectChannel={handleSelectChannel}
+            onPrefetchChannel={handlePrefetchChannel}
             onOpenCreateChannel={() => setCreateChannelOpen(true)}
             onOpenStartDm={() => setStartDmOpen(true)}
             canCreateChannel={canCreateChannel}
             isPending={channelsQuery.isPending}
+            onCollapseDesktop={collapseDesktopSidebar}
+            collapseButtonRef={collapseSidebarBtnRef}
           />
+          {!desktopSidebarCollapsed ? (
+            <SidebarResizeHandle
+              controller={channelsResize}
+              label={tNav('sidebarResize.messenger')}
+              breakpoint="lg"
+            />
+          ) : null}
         </div>
 
         <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -1348,6 +1581,21 @@ export function MessengerPage() {
             <>
               <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 lg:px-4">
                 <div className="flex min-w-0 items-center gap-2">
+                  {desktopSidebarCollapsed ? (
+                    <Button
+                      ref={expandSidebarBtnRef}
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={expandDesktopSidebar}
+                      aria-label={t('sidebar.expandSidebar')}
+                      aria-expanded="false"
+                      data-testid="messenger-sidebar-expand"
+                      className="hidden size-8 shrink-0 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground lg:inline-flex"
+                    >
+                      <NavIcon name="sidebarExpand" className="size-4" />
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
                     variant="ghost"
@@ -1565,7 +1813,7 @@ export function MessengerPage() {
                         </div>
                       ))}
                     </div>
-                  ) : messagesQuery.error ? (
+                  ) : messagesQuery.error && !messagesQuery.data ? (
                     <div className="space-y-2 p-4">
                       <ErrorText>{errorMessage(messagesQuery.error)}</ErrorText>
                       <Button
@@ -1578,14 +1826,34 @@ export function MessengerPage() {
                         {t('channel.retry')}
                       </Button>
                     </div>
-                  ) : groupedMessages.length === 0 ? (
-                    <div className="flex h-full items-center justify-center p-6 text-center">
-                      <p className="max-w-sm text-sm text-muted-foreground">
-                        {t('channel.noMessages')}
-                      </p>
-                    </div>
                   ) : (
-                    <div className="space-y-4">
+                    <>
+                      {messagesQuery.error ? (
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2">
+                          <ErrorText>{errorMessage(messagesQuery.error)}</ErrorText>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              void (messagesQuery.isFetchNextPageError
+                                ? messagesQuery.fetchNextPage()
+                                : messagesQuery.refetch())
+                            }
+                            className="min-h-11 shrink-0 md:min-h-8"
+                          >
+                            {t('channel.retry')}
+                          </Button>
+                        </div>
+                      ) : null}
+                      {groupedMessages.length === 0 ? (
+                        <div className="flex h-full items-center justify-center p-6 text-center">
+                          <p className="max-w-sm text-sm text-muted-foreground">
+                            {t('channel.noMessages')}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-4">
                       {messagesQuery.hasNextPage ? (
                         <div className="flex justify-center">
                           <Button
@@ -1688,7 +1956,9 @@ export function MessengerPage() {
                           })}
                         </div>
                       ))}
-                    </div>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -1744,7 +2014,24 @@ export function MessengerPage() {
               />
             </>
           ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+            <div className="relative flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+              {desktopSidebarCollapsed ? (
+                <div className="hidden lg:absolute lg:top-2 lg:left-3 lg:flex lg:items-center">
+                  <Button
+                    ref={expandSidebarBtnRef}
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={expandDesktopSidebar}
+                    aria-label={t('sidebar.expandSidebar')}
+                    aria-expanded="false"
+                    data-testid="messenger-sidebar-expand"
+                    className="size-8 shrink-0 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+                  >
+                    <NavIcon name="sidebarExpand" className="size-4" />
+                  </Button>
+                </div>
+              ) : null}
               <Button
                 type="button"
                 variant="outline"

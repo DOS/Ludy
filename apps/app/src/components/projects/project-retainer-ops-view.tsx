@@ -6,8 +6,8 @@
 // numeric use-intl parameters.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
-  PROJECT_MILESTONE_VAT_RATES,
   PROJECT_RETAINER_OPS_BATCH_MAX,
+  isGlobalPack,
   vietnamToday,
   type ProjectMilestoneVatRate,
   type ProjectRetainerBatchRolloverTarget,
@@ -16,6 +16,7 @@ import {
   type ProjectRetainerNextMonthSopStatus,
   type ProjectRetainerOpsFilter,
 } from '@ludy/kernel-contract';
+import { defaultSalesVatRate, reducedRateApplies } from '@ludy/l10n-vn';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -50,7 +51,7 @@ import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../../lib/cache-
 import { setPendingProjectView } from '../../lib/project-nav-prefs.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import { formatPercentDisplay, formatProfitabilityMoney } from '../../lib/project-profitability.ts';
-import { MILESTONE_BILLING_STATUS_VARIANT } from '../../lib/projects.ts';
+import { MILESTONE_BILLING_STATUS_VARIANT, projectVatRateOptions } from '../../lib/projects.ts';
 import { formatDecimalHours } from '../../lib/projects-time.ts';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 import { ProjectCashInflowsPanel } from './project-cash-inflows-panel.tsx';
@@ -148,9 +149,9 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
   const t = useTranslations('projectRetainerOps');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const baseId = useId();
-  const initialMonth = useMemo(() => vietnamToday(new Date()).slice(0, 7), []);
+  const todayVn = vietnamToday();
 
-  const [billingMonth, setBillingMonth] = useState(initialMonth);
+  const [billingMonth, setBillingMonth] = useState(() => todayVn.slice(0, 7));
   const [healthFilter, setHealthFilter] = useState<ProjectRetainerOpsFilter>('all');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -187,6 +188,15 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
     () => createOrgScopedKeepPreviousData(queryClient, slug, captureCurrentOrg),
     [slug],
   );
+
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const orgLocalizationPack =
+    orgQuery.data?.slug === slug ? orgQuery.data.localizationPack : undefined;
+  const isGlobalOrg = isGlobalPack(orgLocalizationPack);
 
   const consoleQuery = useQuery({
     ...orpc.projects.retainer.monthEndConsole.queryOptions({
@@ -391,7 +401,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
       rows: eligible,
       rolloverTarget: defaultTarget,
       spawnTasksOnRollover: true,
-      vatRate: '8%',
+      vatRate: defaultSalesVatRate(todayVn),
       createPaymentIntent: false,
     });
   };
@@ -485,6 +495,18 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
       hasVnd,
     };
   }, [dialogState]);
+
+  const billingVatRateOptions = projectVatRateOptions(
+    todayVn,
+    dialogState?.vatRate ?? null,
+    orgLocalizationPack,
+  );
+  const billingVatExpired =
+    !isGlobalOrg &&
+    dialogDryRun?.mode === 'billing' &&
+    dialogDryRun.hasVnd &&
+    dialogState?.vatRate === '8%' &&
+    !reducedRateApplies(todayVn);
 
   const filterPills: Array<{
     key: ProjectRetainerOpsFilter;
@@ -1437,6 +1459,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                     <NativeSelect
                       id={`${baseId}-vat`}
                       value={dialogState.vatRate}
+                      aria-describedby={billingVatExpired ? `${baseId}-vat-warning` : undefined}
                       onChange={(e) =>
                         setDialogState((prev) =>
                           prev
@@ -1446,12 +1469,17 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                       }
                       className="min-h-11 md:min-h-9"
                     >
-                      {PROJECT_MILESTONE_VAT_RATES.map((rate) => (
+                      {billingVatRateOptions.map((rate) => (
                         <NativeSelectOption key={rate} value={rate}>
                           {rate}
                         </NativeSelectOption>
                       ))}
                     </NativeSelect>
+                    {billingVatExpired && (
+                      <p id={`${baseId}-vat-warning`} className="text-xs text-destructive" data-testid="retainer-ops-vat-warning">
+                        {t('dialog.billing.vatReducedExpiredWarning', { date: todayVn })}
+                      </p>
+                    )}
                   </div>
 
                   {dialogDryRun.hasVnd && (

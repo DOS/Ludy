@@ -2999,7 +2999,7 @@ export const zProjectMilestoneLinkAcceptanceEnvelopeInput = z.strictObject({
 export const zProjectMilestoneRequestBillingProposalInput = z.strictObject({
   projectId: zId,
   milestoneId: zId,
-  vatRate: zProjectMilestoneVatRate.default('8%'),
+  vatRate: zProjectMilestoneVatRate.optional(),
   createPaymentIntent: z.boolean().default(false),
   clientPartyId: zId.nullable().optional(),
   acceptanceCertificateCode: z.string().trim().max(64).nullable().optional(),
@@ -4434,7 +4434,7 @@ export type ProjectExpensePassthroughHandoffResult = z.infer<typeof zProjectExpe
 export const zProjectExpenseCreatePassthroughInvoiceDraftInput = z.strictObject({
   projectId: zId,
   expenseIds: z.array(zId).min(1).max(PROJECT_EXPENSE_PASSTHROUGH_BATCH_MAX),
-  vatRate: zProjectMilestoneVatRate.default('8%'),
+  vatRate: zProjectMilestoneVatRate.optional(),
   clientPartyId: zId.nullable().optional(),
   invoiceRef: z.string().trim().max(PROJECT_EXPENSE_INVOICE_REF_MAX).nullable().optional(),
   exchangeRate: zExchangeRate.nullable().optional(),
@@ -5929,7 +5929,7 @@ export type ProjectTimeBatchApproveResult = z.infer<typeof zProjectTimeBatchAppr
 export const zProjectTimeCreateFinanceInvoiceDraftInput = z.strictObject({
   projectId: zId,
   entryIds: z.array(zId).min(1).max(PROJECT_TIMESHEET_BATCH_MAX),
-  vatRate: zProjectMilestoneVatRate.default('8%'),
+  vatRate: zProjectMilestoneVatRate.optional(),
   clientPartyId: zId.nullable().optional(),
   invoiceRef: z.string().trim().max(PROJECT_TIME_INVOICE_REF_MAX).nullable().optional(),
   exchangeRate: zExchangeRate.nullable().optional(),

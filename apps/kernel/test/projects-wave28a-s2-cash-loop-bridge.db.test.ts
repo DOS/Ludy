@@ -13,7 +13,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -458,7 +458,7 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
     const reusedProp = zProjectMilestoneRequestBillingProposalResult.parse(
       await rtFull.execute<ProjectMilestoneRequestBillingProposalResult>(
         'projects.milestone.request_billing_proposal',
-        { projectId, milestoneId: milestone.id, vatRate: '8%', createPaymentIntent: false },
+        { projectId, milestoneId: milestone.id, vatRate: '10%', createPaymentIntent: false },
         { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
       ),
     );
@@ -511,7 +511,7 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
         {
           projectId,
           milestoneId: milestone.id,
-          vatRate: '8%',
+          vatRate: '10%',
           createPaymentIntent: true,
           invoiceRef: 'HD-W28A-001',
         },
@@ -533,7 +533,7 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
     expect(approved.appliedCount).toBe(1);
     expect(approved.proposal.status).toBe('approved');
 
-    // Verify milestone stamped with finance_draft_id, payment_intent_id, billed_amount = 27,000,000 (25M + 8% VAT).
+    // Verify milestone stamped with finance_draft_id, payment_intent_id, billed_amount = 27,500,000 (25M + 10% VAT).
     const msAfterApprove = await rtFull.query<ProjectMilestonesListResult>(
       'projects.milestone.list',
       { projectId },
@@ -544,7 +544,7 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
     expect(invoicedMs.financeDraftId).toBeTruthy();
     expect(invoicedMs.paymentIntentId).toBeTruthy();
     expect(invoicedMs.invoiceRef).toBe('HD-W28A-001');
-    expect(invoicedMs.billedAmount).toBe('27000000.0000');
+    expect(invoicedMs.billedAmount).toBe('27500000.0000');
 
     // Verify Finance draft is strictly 'draft' with ZERO journal entries and ZERO GDT issuance.
     const financeDbState = await withAdmin(async (c) => {
@@ -559,14 +559,14 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
       return { draft: draft.rows[0], journals: journals.rows[0]!.cnt };
     });
     expect(financeDbState.draft?.state).toBe('draft');
-    expect(financeDbState.draft?.total).toBe('27000000.0000');
+    expect(financeDbState.draft?.total).toBe('27500000.0000');
     expect(financeDbState.journals).toBe(0);
 
     // 10. Duplicate request_billing_proposal on already-invoiced milestone throws 409 MILESTONE_ALREADY_INVOICED.
     await expect(
       rtFull.execute(
         'projects.milestone.request_billing_proposal',
-        { projectId, milestoneId: milestone.id, vatRate: '8%' },
+        { projectId, milestoneId: milestone.id, vatRate: '10%' },
         { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'MILESTONE_ALREADY_INVOICED', status: 409 });
@@ -587,10 +587,10 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
       signStatus: 'draft',
       financeDraftId: invoicedMs.financeDraftId,
       financeDraftState: 'draft',
-      financeDraftTotal: '27000000',
+      financeDraftTotal: '27500000',
       paymentIntentId: invoicedMs.paymentIntentId,
       paymentIntentStatus: 'pending',
-      paymentIntentAmount: '27000000.0000',
+      paymentIntentAmount: '27500000.0000',
       paymentIntentPaidAmount: '0.0000',
       pendingProposalId: null,
     });
@@ -675,15 +675,15 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    // Second webhook payment (17,000,000 VND) completes the full 27,000,000 VND invoice -> 'collected'.
-    const pay2 = await sendSandboxPayment('17000000', `TX-FINAL-${randomUUID().slice(0, 8)}`);
+    // Second webhook payment (17,500,000 VND) completes the full 27,500,000 VND invoice -> 'collected'.
+    const pay2 = await sendSandboxPayment('17500000', `TX-FINAL-${randomUUID().slice(0, 8)}`);
     const sync2 = zProjectMilestoneSyncCollectionResult.parse(
       await rtWorker.execute<ProjectMilestoneSyncCollectionResult>(
         'projects.milestone.sync_collection_from_event',
         {
           eventId: pay2.eventId,
           intentId: pay2.intentId!,
-          amount: '17000000.0000',
+          amount: '17500000.0000',
           currency: 'VND',
           paidAt: now.toISOString(),
           provider: 'sandbox',
@@ -694,7 +694,7 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
     expect(sync2.matched).toBe(true);
     expect(sync2.updated).toBe(true);
     expect(sync2.billingStatus).toBe('collected');
-    expect(sync2.collectedAmount).toBe('27000000.0000');
+    expect(sync2.collectedAmount).toBe('27500000.0000');
 
     // Disable projects app -> worker relay job gates cleanly and applies nothing.
     await rtFull.execute(
@@ -807,5 +807,191 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
     expect(updatedUsd.financeDraftId).toBeNull();
     expect(updatedUsd.billedAmount).toBe('2500.0000');
     expect(updatedUsd.invoiceRef).toBe('USD-INV-01');
+  });
+
+  it('defaults milestone, eSign acceptance, and retainer batch proposals to 8% on 2026-12-31 VN and 10% on 2027-01-01 VN, and refuses approving an expired 8% proposal (#14177)', async () => {
+    const owner = await person('vat-owner');
+    const { orgId } = await createOrg(rtFull, asUser(owner.userId), 'VAT 2027 Boundary Org');
+    const { projectId } = await rtFull.execute<{ projectId: string }>(
+      'projects.project.create',
+      { name: 'Dự án VAT 2027' },
+      { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const makeMs = async (name: string) =>
+      (
+        await rtFull.execute<ProjectMilestoneMutateResult>(
+          'projects.milestone.create',
+          { projectId, name, billableAmount: '100000000', billingCurrency: 'VND' },
+          { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+        )
+      ).milestone;
+
+    const msDecManual = await makeMs('Dec Manual');
+    const msDecEsign = await makeMs('Dec eSign');
+    const msDecRetainer = await makeMs('Dec Retainer');
+    const msJanManual = await makeMs('Jan Manual');
+    const msJanEsign = await makeMs('Jan eSign');
+    const msJanRetainer = await makeMs('Jan Retainer');
+
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_projects.project_milestone SET retainer_period_key = '2026-12' WHERE org_id = $1 AND id = $2`,
+        [orgId, msDecRetainer.id],
+      );
+      await c.query(
+        `UPDATE ludy_projects.project_milestone SET retainer_period_key = '2027-01' WHERE org_id = $1 AND id = $2`,
+        [orgId, msJanRetainer.id],
+      );
+    });
+
+    const envDec = await seedAcceptanceEnvelope(orgId, owner.userId, projectId, 'vat-dec');
+    const envJan = await seedAcceptanceEnvelope(orgId, owner.userId, projectId, 'vat-jan');
+    await rtFull.execute(
+      'projects.milestone.link_acceptance_envelope',
+      { projectId, milestoneId: msDecEsign.id, envelopeId: envDec },
+      { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+    );
+    await rtFull.execute(
+      'projects.milestone.link_acceptance_envelope',
+      { projectId, milestoneId: msJanEsign.id, envelopeId: envJan },
+      { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const readProposalVat = (proposalId: string) =>
+      withAdmin(async (c) => {
+        const res = await c.query<{ payload: { vatRate: string } }>(
+          `SELECT payload FROM ludy_projects.project_automation_proposal WHERE org_id = $1 AND id = $2`,
+          [orgId, proposalId],
+        );
+        return res.rows[0]?.payload.vatRate;
+      });
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 2026-12-31 23:59:59 VN -> reduced rate applies ('8%').
+      vi.setSystemTime(new Date('2026-12-31T16:59:59Z'));
+      const decManual = await rtFull.execute<ProjectMilestoneRequestBillingProposalResult>(
+        'projects.milestone.request_billing_proposal',
+        { projectId, milestoneId: msDecManual.id },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      );
+      expect(await readProposalVat(decManual.proposalId)).toBe('8%');
+
+      const decEsign = await rtWorker.execute<ProjectAutomationRecordEsignCompletedResult>(
+        'projects.automation.record_esign_completed',
+        { projectId, envelopeId: envDec, eventId: randomUUID(), certificateCode: 'CERT-DEC-8' },
+        { actor: asSystem, orgId, idempotencyKey: randomUUID() },
+      );
+      expect(await readProposalVat(decEsign.proposalId!)).toBe('8%');
+
+      const decRetainer = await rtFull.execute<{ items: Array<{ proposalId: string | null }> }>(
+        'projects.retainer.batch_request_billing_proposals',
+        { milestoneIds: [msDecRetainer.id] },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      );
+      expect(await readProposalVat(decRetainer.items[0]!.proposalId!)).toBe('8%');
+
+      // 2027-01-01 00:00:00 VN (still 2026-12-31 UTC!) -> reduced rate expired ('10%').
+      vi.setSystemTime(new Date('2026-12-31T17:00:00Z'));
+
+      // Approving December's pending 8% proposal in January must fail closed without invoicing.
+      await expect(
+        rtFull.execute(
+          'projects.automation.proposal.approve',
+          { projectId, proposalId: decManual.proposalId },
+          { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_VAT_OUTSIDE_REDUCED_PERIOD', status: 422 });
+
+      const afterRefusal = await withAdmin(async (c) => {
+        const ms = await c.query<{ billing_status: string; finance_draft_id: string | null; billed_amount: string | null }>(
+          `SELECT billing_status, finance_draft_id, billed_amount::text FROM ludy_projects.project_milestone WHERE org_id = $1 AND id = $2`,
+          [orgId, msDecManual.id],
+        );
+        const drafts = await c.query<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt FROM ludy_finance.einvoice_draft WHERE org_id = $1`,
+          [orgId],
+        );
+        return { ms: ms.rows[0], drafts: drafts.rows[0]!.cnt };
+      });
+      expect(afterRefusal.ms).toEqual({
+        billing_status: 'invoice_proposed',
+        finance_draft_id: null,
+        billed_amount: null,
+      });
+      expect(afterRefusal.drafts).toBe(0);
+
+      // Explicit 8% on a new proposal on 2027-01-01 VN is also refused before queuing.
+      await expect(
+        rtFull.execute(
+          'projects.milestone.request_billing_proposal',
+          { projectId, milestoneId: msJanManual.id, vatRate: '8%' },
+          { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_VAT_OUTSIDE_REDUCED_PERIOD', status: 422 });
+
+      // New proposals created on 2027-01-01 VN default to '10%'.
+      const janManual = await rtFull.execute<ProjectMilestoneRequestBillingProposalResult>(
+        'projects.milestone.request_billing_proposal',
+        { projectId, milestoneId: msJanManual.id },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      );
+      expect(await readProposalVat(janManual.proposalId)).toBe('10%');
+
+      const janEsign = await rtWorker.execute<ProjectAutomationRecordEsignCompletedResult>(
+        'projects.automation.record_esign_completed',
+        { projectId, envelopeId: envJan, eventId: randomUUID(), certificateCode: 'CERT-JAN-10' },
+        { actor: asSystem, orgId, idempotencyKey: randomUUID() },
+      );
+      expect(await readProposalVat(janEsign.proposalId!)).toBe('10%');
+
+      const janRetainer = await rtFull.execute<{ items: Array<{ proposalId: string | null }> }>(
+        'projects.retainer.batch_request_billing_proposals',
+        { milestoneIds: [msJanRetainer.id] },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      );
+      expect(await readProposalVat(janRetainer.items[0]!.proposalId!)).toBe('10%');
+
+      // Approving January's 10% proposal succeeds with 110,000,000 VND total (100M + 10% VAT).
+      await rtFull.execute(
+        'projects.automation.proposal.approve',
+        { projectId, proposalId: janManual.proposalId },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      );
+      const janList = await rtFull.query<ProjectMilestonesListResult>(
+        'projects.milestone.list',
+        { projectId },
+        { actor: asUser(owner.userId), orgId },
+      );
+      const janMs = janList.milestones.find((m) => m.id === msJanManual.id)!;
+      expect(janMs.billingStatus).toBe('invoiced');
+      expect(janMs.billedAmount).toBe('110000000.0000');
+
+      // Approving a legacy proposal whose payload omits vatRate stamps the resolved rate onto payload (#14183).
+      const msLegacy = await makeMs('Jan Legacy Proposal');
+      const legacyProp = await rtFull.execute<ProjectMilestoneRequestBillingProposalResult>(
+        'projects.milestone.request_billing_proposal',
+        { projectId, milestoneId: msLegacy.id },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      );
+      await withAdmin(async (c) => {
+        await c.query(
+          `UPDATE ludy_projects.project_automation_proposal
+              SET payload = payload - 'vatRate'
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, legacyProp.proposalId],
+        );
+      });
+      expect(await readProposalVat(legacyProp.proposalId)).toBeUndefined();
+      await rtFull.execute(
+        'projects.automation.proposal.approve',
+        { projectId, proposalId: legacyProp.proposalId },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      );
+      expect(await readProposalVat(legacyProp.proposalId)).toBe('10%');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -570,6 +570,23 @@ export const MAIL_INLINE_PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/jpg'
 /** How many parts of one message a preview looks at; the MIME parser keeps at most 50 per message. */
 export const MAIL_PREVIEW_PARTS_MAX = 50;
 
+/** Maximum attachment IDs reclassified per mail.attachment.reclassify_inline command call (#14231). */
+export const MAIL_INLINE_RECLASSIFY_MAX_IDS = 200;
+
+export const zMailInlineImageReclassifyInput = z.strictObject({
+  mailboxId: zId,
+  messageId: zId,
+  expectedSanitizedHtmlKey: z.string().regex(MAIL_STORAGE_KEY_RE).nullable(),
+  attachmentIds: z.array(zId).min(1).max(MAIL_INLINE_RECLASSIFY_MAX_IDS),
+});
+export type MailInlineImageReclassifyInput = z.infer<typeof zMailInlineImageReclassifyInput>;
+
+export const zMailInlineImageReclassifyResult = z.strictObject({
+  updatedCount: z.number().int().nonnegative(),
+  threadId: zId.nullable(),
+});
+export type MailInlineImageReclassifyResult = z.infer<typeof zMailInlineImageReclassifyResult>;
+
 /** A stored part of the message that its HTML may show by Content-ID (#13671). */
 export const zMailPreviewPart = z.strictObject({
   contentId: z.string(),
@@ -708,12 +725,22 @@ export const zMailSyncApplyInput = z.strictObject({
   folders: z.array(zMailSyncFolderItem).max(500).default([]),
   messages: z.array(zMailSyncMessageItem).max(100).default([]),
   deletedProviderMessageIds: z.array(z.string().min(1).max(256)).max(500).default([]),
+  /** Full list of provider message IDs the sync saw removed across all flushes of this batch, so earlier flushes reconcile moved Outlook messages in place (#13850). */
+  pendingDeletedProviderMessageIds: z.array(z.string().min(1).max(256)).max(500).default([]),
   deletedProviderUids: z
+    .array(z.strictObject({ providerFolderId: z.string().min(1).max(256), uid: z.number().int() }))
+    .max(500)
+    .default([]),
+  /** Full list of UIDs the sync saw missing across all flushes of this folder, so earlier flushes never treat a replacement copy as a duplicate (#13943). */
+  pendingDeletedProviderUids: z
     .array(z.strictObject({ providerFolderId: z.string().min(1).max(256), uid: z.number().int() }))
     .max(500)
     .default([]),
   flagUpdates: z.array(zMailSyncFlagUpdateItem).max(500).default([]),
   clearedDeltaFolderIds: z.array(z.string().min(1).max(256)).max(500).default([]),
+  /** When true together with a non-empty presentProviderFolderIds list, custom folders absent from that complete listing are pruned (#13850). */
+  pruneMissingCustomFolders: z.boolean().optional(),
+  presentProviderFolderIds: z.array(z.string().min(1).max(256)).max(500).default([]),
   expectedSyncCursor: z.string().max(65536).nullable().optional(),
   expectedLastSyncedAt: z.iso.datetime().nullable().optional(),
   nextCursor: z.string().max(65536).nullable().optional(),
@@ -733,6 +760,8 @@ export const zMailSyncImapStateView = z.strictObject({
       folderId: zId,
       providerFolderId: z.string(),
       kind: zMailFolderKind,
+      name: z.string().optional(),
+      sortOrder: z.number().int().optional(),
       imapUidvalidity: z.number().int().nullable(),
       imapUidnext: z.number().int().nullable(),
       imapHighestmodseq: z.string().nullable(),
@@ -758,6 +787,137 @@ export const zMailSyncOutlookStateView = z.strictObject({
   ),
 });
 export type MailSyncOutlookStateView = z.infer<typeof zMailSyncOutlookStateView>;
+
+export const zMailSyncWritebackPendingInput = z.strictObject({
+  mailboxId: zId,
+  limit: z.number().int().min(1).max(100).optional(),
+});
+export type MailSyncWritebackPendingInput = z.infer<typeof zMailSyncWritebackPendingInput>;
+
+export const zMailSyncWritebackMessageItem = z.strictObject({
+  messageId: zId,
+  folderId: zId,
+  folderKind: zMailFolderKind,
+  providerFolderId: z.string().min(1).max(256),
+  providerMessageId: z.string().min(1).max(256).nullable(),
+  providerUid: z.number().int().positive().nullable(),
+  expectedUidvalidity: z.number().int().nullable().optional(),
+  rfcMessageId: z.string().max(512).nullable().optional(),
+  eligibleForMove: z.boolean().default(true),
+  eligibleForRead: z.boolean().default(true),
+  duplicateUids: z
+    .array(
+      z.strictObject({
+        providerFolderId: z.string().min(1).max(256),
+        uid: z.number().int().positive(),
+        expectedUidvalidity: z.number().int().nullable().optional(),
+      }),
+    )
+    .max(20)
+    .default([]),
+});
+export type MailSyncWritebackMessageItem = z.infer<typeof zMailSyncWritebackMessageItem>;
+
+export const zMailSyncWritebackItem = z.strictObject({
+  threadId: zId,
+  writebackGen: z.number().int().min(0).default(0),
+  claimedLeaseUntil: z.iso.datetime().nullable().optional(),
+  providerThreadId: z.string().min(1).max(256),
+  pendingMoveFolderId: zId.nullable(),
+  pendingMoveGen: z.number().int().positive().nullable(),
+  targetFolderKind: zMailFolderKind.nullable(),
+  targetProviderFolderId: z.string().min(1).max(256).nullable(),
+  targetFolderMissing: z.boolean(),
+  removeProviderFolderIds: z.array(z.string().min(1).max(256)).max(50).default([]),
+  pendingRead: z.boolean().nullable(),
+  pendingReadGen: z.number().int().positive().nullable(),
+  pendingFlag: z.boolean().nullable(),
+  pendingFlagGen: z.number().int().positive().nullable(),
+  attempts: z.number().int().min(0),
+  hasMoreMessages: z.boolean().default(false),
+  nextMessageCursor: z
+    .strictObject({
+      createdAt: z.iso.datetime(),
+      id: zId,
+    })
+    .nullable()
+    .default(null),
+  messages: z.array(zMailSyncWritebackMessageItem).max(500),
+});
+export type MailSyncWritebackItem = z.infer<typeof zMailSyncWritebackItem>;
+
+export const zMailSyncWritebackPendingView = z.strictObject({
+  items: z.array(zMailSyncWritebackItem).max(100),
+});
+export type MailSyncWritebackPendingView = z.infer<typeof zMailSyncWritebackPendingView>;
+
+export const zMailSyncWritebackMovedMessage = z.strictObject({
+  messageId: zId,
+  providerMessageId: z.string().min(1).max(256).optional(),
+  providerUid: z.number().int().positive().nullable().optional(),
+});
+export type MailSyncWritebackMovedMessage = z.infer<typeof zMailSyncWritebackMovedMessage>;
+
+export const zMailSyncWritebackAckInput = z.strictObject({
+  mailboxId: zId,
+  threadId: zId,
+  appliedMoveGen: z.number().int().positive().nullable().optional(),
+  movedFolderId: zId.nullable().optional(),
+  movedMessages: z.array(zMailSyncWritebackMovedMessage).max(500).default([]),
+  appliedReadGen: z.number().int().positive().nullable().optional(),
+  appliedFlagGen: z.number().int().positive().nullable().optional(),
+  expectedWritebackGen: z.number().int().min(0).nullable().optional(),
+  claimedLeaseUntil: z.iso.datetime().nullable().optional(),
+  nextMessageCursor: z
+    .strictObject({
+      createdAt: z.iso.datetime(),
+      id: zId,
+    })
+    .nullable()
+    .optional(),
+  refreshedCredential: zMailSealedCredentialInput.optional(),
+});
+export type MailSyncWritebackAckInput = z.infer<typeof zMailSyncWritebackAckInput>;
+
+export const zMailSyncWritebackAckResult = z.strictObject({
+  mailboxId: zId,
+  threadId: zId,
+  clearedMove: z.boolean(),
+  clearedRead: z.boolean(),
+  clearedFlag: z.boolean(),
+  updatedMessages: z.number().int().min(0),
+});
+export type MailSyncWritebackAckResult = z.infer<typeof zMailSyncWritebackAckResult>;
+
+export const zMailSyncWritebackFailInput = z.strictObject({
+  mailboxId: zId,
+  threadId: zId,
+  errorCode: z.string().min(1).max(128),
+  permanent: z.boolean().optional(),
+  appliedMoveGen: z.number().int().positive().nullable().optional(),
+  appliedReadGen: z.number().int().positive().nullable().optional(),
+  appliedFlagGen: z.number().int().positive().nullable().optional(),
+  expectedWritebackGen: z.number().int().min(0).nullable().optional(),
+  claimedLeaseUntil: z.iso.datetime().nullable().optional(),
+  nextMessageCursor: z
+    .strictObject({
+      createdAt: z.iso.datetime(),
+      id: zId,
+    })
+    .nullable()
+    .optional(),
+  refreshedCredential: zMailSealedCredentialInput.optional(),
+});
+export type MailSyncWritebackFailInput = z.infer<typeof zMailSyncWritebackFailInput>;
+
+export const zMailSyncWritebackFailResult = z.strictObject({
+  mailboxId: zId,
+  threadId: zId,
+  attempts: z.number().int().min(0),
+  gaveUp: z.boolean(),
+  nextAttemptAt: z.iso.datetime().nullable(),
+});
+export type MailSyncWritebackFailResult = z.infer<typeof zMailSyncWritebackFailResult>;
 
 // ============================================================================
 // Slice 4b (#13559): Vy AI wiring & 4 cross-app superpowers (Chat, Task, CRM, Finance)
@@ -1088,6 +1248,8 @@ export const zMailCrossAppCrmMatchParty = z.strictObject({
   name: z.string(),
   kind: z.string(),
   email: z.string(),
+  // Names of matched employees when this company was listed only through them (#13960).
+  matchedViaContactNames: z.array(z.string()).optional(),
   openDeals: z.array(zMailCrossAppCrmMatchDeal),
 });
 export type MailCrossAppCrmMatchParty = z.infer<typeof zMailCrossAppCrmMatchParty>;
@@ -1205,16 +1367,28 @@ export const zMailConnectImapInput = z.strictObject({
   imapPort: z.literal(993).default(993),
   smtpHost: z.string().trim().min(1).max(255),
   smtpPort: z.union([z.literal(465), z.literal(587)]).default(587),
-  username: z.string().trim().min(1).max(254),
+  username: z.string().trim().min(1).max(254).optional(),
   password: z.string().min(1).max(1024),
   signatureMarkdown: z.string().max(4000).optional(),
   autoAiTriageEnabled: z.boolean().optional(),
 });
 export type MailConnectImapInput = z.infer<typeof zMailConnectImapInput>;
 
+export const zMailMailboxReconnectCredentialContextInput = z.strictObject({
+  mailboxId: zId,
+});
+export type MailMailboxReconnectCredentialContextInput = z.infer<typeof zMailMailboxReconnectCredentialContextInput>;
+
+export const zMailMailboxReconnectCredentialContextView = z.strictObject({
+  keyId: z.string().regex(KEY_ID_RE),
+  envelope: z.string().min(1).max(90_000).regex(BASE64_RE),
+});
+export type MailMailboxReconnectCredentialContextView = z.infer<typeof zMailMailboxReconnectCredentialContextView>;
+
 export const zMailStartOAuthInput = z.strictObject({
   provider: zMailOAuthProvider,
   scope: zMailMailboxScope.default('private'),
+  mailboxId: zId.optional(),
 });
 export type MailStartOAuthInput = z.infer<typeof zMailStartOAuthInput>;
 

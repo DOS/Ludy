@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (30 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (45 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, #14244, #14248, #14271, #14272, #14274, #14297, #14298, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -787,7 +787,17 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     triggerType: 'schedule',
     triggerEvent: 'sign.envelope.attention_needed',
     triggerConfig: { lookbackDays: 14 },
-    conditions: EMPTY_CONDITIONS,
+    conditions: {
+      combinator: 'and',
+      rules: [
+        {
+          kind: 'rule',
+          field: 'envelope.reason',
+          op: 'in',
+          value: ['declined', 'change_request_open'],
+        },
+      ],
+    },
     requiredModules: ['sign'],
     hasAiStep: false,
     buildSteps: (d) => [
@@ -799,6 +809,64 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Xử lý hồ sơ eSign cần chú ý ({{trigger.envelope.reason}})',
           description:
             'Hồ sơ eSign {{trigger.envelope.id}} (nguồn: {{trigger.envelope.sourceKind}}, lý do: {{trigger.envelope.reason}}, yêu cầu chỉnh sửa đang mở: {{trigger.envelope.openChangeRequestCount}}, mốc: {{trigger.envelope.bucket}}) cần rà soát. Vui lòng mở trực tiếp Ludy eSign để kiểm tra và xử lý thủ công. Không chứa nội dung trao đổi của đối tác và không tự động gửi email hay tin nhắn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owner',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'sign_stuck_viewed_nudge',
+    titleVi: 'Hồ sơ eSign đã xem >= 48 giờ chưa ký -> Tạo việc & ghi chú nhắc nhẹ',
+    titleEn: 'eSign viewed 48h+ without signing -> Review item & reminder draft',
+    descriptionVi:
+      'Quét hồ sơ eSign đang chờ ký đã được người ký (không phải CC) mở xem từ 48 giờ trở lên mà chưa ký (loại trừ hợp đồng nhân sự, biên bản họp và hồ sơ riêng tư), soạn bản nháp ghi chú nhắc nhẹ (có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát nội bộ (R1) và gửi thông báo chỉ kèm liên kết. Không chứa nội dung trao đổi đối tác và không tự động gửi email/Zalo/SMS.',
+    descriptionEn:
+      'Scan active eSign envelopes where a non-CC signer viewed the document at least 48 hours ago without signing (strictly excluding HR contracts, meeting minutes, and private retained envelopes), stage a polite reminder draft note (metered AI with deterministic AI-off fallback), create an R1 internal follow-up item, and send a link-only notice. Zero untrusted counterparty prose and zero auto-send.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'sign.envelope.attention_needed',
+    triggerConfig: {},
+    conditions: {
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'envelope.reason', op: 'eq', value: 'stuck_viewed' }],
+    },
+    requiredModules: ['sign'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'draft_followup_note',
+        kind: 'ai',
+        actionType: 'ai.draft',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'gm',
+          language: 'vi',
+          purpose: 'internal_note',
+          includeSubject: true,
+          forbidNewNumbers: true,
+          fallbackSubject: 'Nhắc nhẹ hồ sơ eSign đã xem chưa ký ({{trigger.envelope.bucket}})',
+          fallbackBody:
+            'Chào anh/chị,\n\nHồ sơ eSign {{trigger.envelope.id}} đã được mở xem hơn 48 giờ ({{trigger.envelope.daysSinceEvent}} ngày kể từ lần xem) nhưng chưa hoàn tất ký. Vui lòng mở trực tiếp Ludy eSign để kiểm tra và chủ động liên hệ nếu đối tác cần hỗ trợ hoặc điều chỉnh thông tin.\n\n(Bản nháp chờ người duyệt và gửi thủ công, KHÔNG tự động gửi.)',
+          instruction:
+            'Soạn ghi chú nhắc nhẹ ngắn gọn, lịch sự bằng tiếng Việt cho hồ sơ eSign đã mở xem >= 48 giờ chưa ký từ siêu dữ liệu không mật. Không bịa số liệu mới, không chứa thông tin đối tác mật và không tự động gửi email hay tin nhắn.',
+        },
+      },
+      {
+        id: 'create_nudge_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Nhắc nhẹ hồ sơ eSign đã xem >= 48 giờ ({{trigger.envelope.bucket}})',
+          description:
+            'Hồ sơ eSign {{trigger.envelope.id}} (nguồn: {{trigger.envelope.sourceKind}}, lý do: {{trigger.envelope.reason}}, số ngày kể từ lần xem: {{trigger.envelope.daysSinceEvent}}, mốc: {{trigger.envelope.bucket}}) đã mở xem >= 48 giờ nhưng chưa ký.\n\nGhi chú nhắc nhẹ (bản nháp chờ người duyệt và gửi thủ công, KHÔNG tự động gửi):\n{{steps.draft_followup_note.subject}}\n{{steps.draft_followup_note.body}}\n\nVui lòng mở trực tiếp Ludy eSign để kiểm tra và xử lý thủ công. Không chứa nội dung trao đổi của đối tác.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },
@@ -1363,6 +1431,56 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     ],
   },
   {
+    templateKey: 'advance_overdue_review',
+    titleVi: 'Tạm ứng nhân viên quá hạn (TK 141) -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Overdue staff advances (141) -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện các nhóm tạm ứng nhân viên (TK 141 / 1130) quá hạn trên 30 ngày theo tuổi nợ (31-60, 61-90, trên 90 ngày). Hệ thống chỉ tổng hợp số lượng và chỉ số không gắn tên hay mã nhân viên (có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 cho kế toán và gửi thông báo chỉ kèm liên kết. Không tự động khấu trừ lương hay ghi sổ.',
+    descriptionEn:
+      'Automatically detects overdue employee advance buckets (TK 141 / 1130) past 30 days by age (31-60, 61-90, over 90 days). Aggregates counts and summary flags only with zero employee names or party IDs (deterministic fallback when AI is off), creates an R1 accountant review task, and sends a link-only notice. Zero payroll deductions or ledger edits.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.advance.overdue',
+    triggerConfig: { minOverdueDays: 31 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_advance_overdue',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình tạm ứng nhân viên quá hạn chỉ dựa trên nhóm tuổi nợ và số lượng tổng hợp. Tuyệt đối không nêu tên nhân viên, mã nhân sự, số tiền hay đề xuất tự động khấu trừ lương.',
+        },
+      },
+      {
+        id: 'create_advance_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title:
+            'Rà soát tạm ứng TK {{trigger.advanceOverdue.accountCode}} {{trigger.advanceOverdue.bucketLabel}}',
+          description:
+            '{{steps.summarize_advance_overdue.summary}}\nMở Ludy Tài chính để kiểm tra chi tiết từng khoản tạm ứng, xử lý các khoản chưa gắn người hoặc hoàn ứng vượt và lập đề xuất chờ phê duyệt. Hệ thống không tự động khấu trừ lương hay ghi sổ.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
     templateKey: 'payable_overdue_review',
     titleVi: 'Công nợ phải trả TK 331 quá hạn -> Tóm tắt & tạo việc rà soát',
     titleEn: 'Overdue payables (331) -> Summary & review task',
@@ -1435,6 +1553,939 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Kiểm tra bước hành trình nhân sự quá hạn',
           description:
             'Có bước checklist hội nhập hoặc nghỉ việc đã quá hạn cần rà soát. Mở Ludy Nhân sự để kiểm tra chi tiết và cập nhật tiến độ. Thông báo này không chứa tên nhân viên, tiêu đề mục, nội dung nhạy cảm hay mã hồ sơ; không tự động chấm dứt hợp đồng.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'original_invoice_mismatch_recovery',
+    titleVi: 'Hóa đơn gốc XML lệch/chưa xác minh -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Flagged original XML invoice -> Summary & recovery review task',
+    descriptionVi:
+      'Khi hóa đơn gốc XML về sau có số liệu khác chứng từ đã ghi sổ hoặc chữ ký số chưa xác minh/không có, tự động tạo việc rà soát nội bộ (R1) kèm tóm tắt trạng thái (có mẫu dự phòng khi tắt AI) và gửi thông báo chỉ kèm liên kết mở thẳng đề xuất trong Hộp duyệt để xử lý. Không đưa nội dung XML thô hay số tiền vào công việc chung, không tự động sửa sổ hay đảo bút toán.',
+    descriptionEn:
+      'When a later-arriving original XML e-invoice differs from the posted document or has an unverified/missing digital signature, automatically create an R1 internal review task with an optional status summary (deterministic fallback when AI is off) and send a link-only notice opening the Inbox proposal remedy view. Excludes raw XML text and amounts from org-visible tasks; zero automatic ledger edits or reversals.',
+    category: 'finance_ar',
+    triggerType: 'event',
+    triggerEvent: 'kernel.proposal.original_flagged',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_original_flag',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng hóa đơn gốc XML cần kiểm tra chỉ dựa trên cờ chênh lệch số liệu và trạng thái chữ ký số. Tuyệt đối không nêu nội dung XML thô, số tiền, mã số thuế hay tự động đảo bút toán.',
+        },
+      },
+      {
+        id: 'create_remedy_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Kiểm tra hóa đơn gốc XML cần xử lý',
+          description:
+            '{{steps.summarize_original_flag.summary}}\nĐề xuất trong Hộp duyệt: {{trigger.original.proposalId}}\nMở đề xuất này trong Hộp duyệt (mục Xử lý hóa đơn gốc) để kiểm tra chênh lệch và chọn hướng xử lý (R3 cần người phê duyệt). Hệ thống không tự động sửa sổ hay đảo bút toán.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_reviewers',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'bank_balance_mismatch_review',
+    titleVi: 'Lệch số dư sao kê ngân hàng 112 -> Tóm tắt & tạo việc đối soát',
+    titleEn: 'Bank statement balance (112) mismatch -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện tài khoản ngân hàng 112 có số dư lũy kế trên sao kê nhập vào bị lệch so với sổ cái, bỏ qua tài khoản chưa có cột số dư lũy kế. Hệ thống tóm tắt nguyên nhân gợi ý và chỉ số chẩn đoán (có mẫu dự phòng khi tắt AI, không gửi mã tài khoản phụ hay số dư thô cho AI), tạo đầu việc đối soát R1 trước khi khóa sổ cuối tháng và gửi thông báo chỉ kèm liên kết. Không tự động điều chỉnh sổ hay ghi sổ.',
+    descriptionEn:
+      'Automatically detects 112 bank accounts whose imported statement running balance drifts from the cumulative ledger balance, skipping accounts without running_balance. Summarizes likely cause and diagnostic counts (deterministic fallback when AI is off, excluding account codes and raw balances from AI facts), creates an R1 month-end reconciliation review task, and sends a link-only notice. Zero automatic ledger edits or postings.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.bank.balance_mismatch',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_bank_mismatch',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng lệch số dư sao kê ngân hàng dựa trên mức lệch và chỉ số chẩn đoán. Tuyệt đối không nêu mã tài khoản ngân hàng, số tài khoản, số dư thô hay số tiền.',
+        },
+      },
+      {
+        id: 'create_bank_mismatch_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Đối soát lệch số dư TK {{trigger.bankMismatch.accountCode}} ({{trigger.bankMismatch.driftBucketLabel}})',
+          description:
+            '{{steps.summarize_bank_mismatch.summary}}\nMở Ludy Tài chính (Đối soát ngân hàng) để kiểm tra sao kê ngày {{trigger.bankMismatch.statementDate}}, nguyên nhân gợi ý ({{trigger.bankMismatch.likelyCauseLabel}}) và chứng từ gốc trước khi khóa sổ. Hệ thống không tự động tạo bút toán điều chỉnh hay ghi sổ.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'hr_overtime_cap_warning_review',
+    titleVi: 'Cảnh báo trần làm thêm giờ (Điều 107) -> Tạo việc & nhắc nội bộ',
+    titleEn: 'Overtime cap warning (Art. 107) -> Review task & link-only notice',
+    descriptionVi:
+      'Định kỳ tổng hợp số lượng cảnh báo trần làm thêm giờ theo Bộ luật Lao động 2019 Điều 107 (đạt từ 80% hoặc vượt 40h/tháng, 200h-300h/năm, hoặc >12h/ngày kết hợp ca làm). Chỉ dùng số đếm tổng hợp không chứa dữ liệu cá nhân, tự động loại trừ nhân sự đã xóa; tạo đầu việc rà soát nội bộ (R1) và gửi thông báo chỉ kèm liên kết. Không gọi AI, không tự từ chối đơn OT và không tự sửa ca làm.',
+    descriptionEn:
+      'Periodically aggregates Vietnam Labor Code 2019 Art. 107 overtime cap alerts (>=80% or over 40h/month, 200h-300h/year, or >12h/day combined with shift). Uses strictly non-PII aggregate counts and excludes erased employees; creates a content-free R1 internal review task and dispatches a link-only notice. Zero AI calls, zero auto-rejection of OT, and zero shift edits.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.overtime.cap_warning',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_overtime_cap_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát cảnh báo trần làm thêm giờ (Điều 107 BLLĐ)',
+          description:
+            'Có cảnh báo nhân sự sắp chạm hoặc vượt giới hạn làm thêm giờ theo Điều 107 BLLĐ 2019 (tháng/năm/12h ngày). Mở Ludy Nhân sự để kiểm tra chi tiết và chủ động điều phối ca làm hoặc phê duyệt thủ công. Thông báo này không chứa tên nhân viên, mã hồ sơ hay số liệu cá nhân; không tự từ chối đơn OT và không tự sửa lịch ca.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'stock_low_reorder_review',
+    titleVi: 'Hàng sắp hết theo tốc độ bán 8 tuần -> Tóm tắt & tạo việc rà soát đặt hàng',
+    titleEn: 'Low stock by 8-week velocity -> Summary & reorder review task',
+    descriptionVi:
+      'Định kỳ so sánh tốc độ bán 8 tuần gần nhất với thời gian giao hàng của nhà cung cấp để cảnh báo mặt hàng sắp hết. Hệ thống tóm tắt mức độ khẩn cấp (có mẫu dự phòng khi tắt AI, không gửi mã hàng, tên hàng hay số lượng thô cho AI), tạo đầu việc rà soát đặt hàng R1 và gửi thông báo chỉ kèm liên kết. Không tự tạo đơn đặt hàng hay gửi email/Zalo cho nhà cung cấp.',
+    descriptionEn:
+      'Periodically compares 8-week sales velocity against supplier lead days to flag low-stock items. Summarizes urgency (deterministic fallback when AI is off, excluding item names, SKU codes, and raw quantities from AI facts), creates an R1 reorder review task, and sends a link-only notice. Zero automatic purchase orders or outbound supplier emails/Zalo messages.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.stock.low',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_stock_low',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn mức độ cảnh báo sắp hết hàng dựa trên số ngày tồn kho dự kiến và thời gian giao hàng. Tuyệt đối không nêu mã hàng, tên hàng, tên nhà cung cấp hay số lượng thô.',
+        },
+      },
+      {
+        id: 'create_stock_low_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát đặt hàng lại {{trigger.stockLow.itemCode}} ({{trigger.stockLow.bucketLabel}})',
+          description:
+            '{{steps.summarize_stock_low.summary}}\nMặt hàng: {{trigger.stockLow.itemName}} ({{trigger.stockLow.itemCode}}). Tồn kho: {{trigger.stockLow.onHand}} {{trigger.stockLow.unit}}, bán TB: {{trigger.stockLow.dailyOut}}/ngày, còn khoảng {{trigger.stockLow.coverDays}} ngày (thời gian giao hàng {{trigger.stockLow.leadDays}} ngày). Đề xuất đặt thử: {{trigger.stockLow.suggestedQuantity}} {{trigger.stockLow.unit}}. Mở Ludy Tài chính (Hàng hóa / Sắp hết hàng) để kiểm tra nhà cung cấp và tự lập đơn đặt hàng. Hệ thống không tự tạo đơn đặt hàng hay gửi email/Zalo cho nhà cung cấp.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'fx_revaluation_review',
+    titleVi: 'Đánh giá lại tỷ giá cuối kỳ (TT133/TT99) -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Period-end FX revaluation (TT133/TT99) -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện các ngoại tệ (USD, EUR, JPY...) có công nợ phải thu/phải trả chưa tất toán cần đánh giá lại chênh lệch tỷ giá cuối kỳ. Hệ thống chỉ tổng hợp số lượng và số dư theo loại tiền (không nêu tên đối tác, mã đối tác hay chi tiết từng hóa đơn; có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 để kế toán bổ sung số dư tiền gửi ngoại tệ và tỷ giá ngân hàng rồi tự duyệt bút toán, và gửi thông báo chỉ kèm liên kết. Không tự động ghi sổ bút toán chênh lệch tỷ giá hay gửi ra ngoài.',
+    descriptionEn:
+      'Automatically detects foreign currencies (USD, EUR, JPY, etc.) with open AR/AP balances requiring period-end unrealized FX revaluation review. Aggregates counts and totals by currency only (zero party names, party IDs, or individual invoice details; deterministic fallback when AI is off), creates an R1 review task so the accountant can add FX cash/bank balances and bank transfer rates before manual voucher approval, and sends a link-only notice. Zero automatic FX voucher posting or outbound sends.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.fx.revaluation_due',
+    triggerConfig: { leadDays: 5, graceDaysAfter: 5 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_fx_revaluation',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình đánh giá lại chênh lệch tỷ giá cuối kỳ chỉ dựa trên loại tiền, chế độ kế toán và số lượng khoản mục tổng hợp. Tuyệt đối không nêu tên đối tác, mã đối tác, số hóa đơn, số tiền hay đề xuất tự động ghi sổ.',
+        },
+      },
+      {
+        id: 'create_fx_revaluation_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title:
+            'Rà soát đánh giá lại tỷ giá {{trigger.fxReval.currency}} kỳ {{trigger.fxReval.period}}',
+          description:
+            '{{steps.summarize_fx_revaluation.summary}}\nMở Ludy Tài chính (Tổng quan kế toán -> Đánh giá lại tỷ giá) để bổ sung số dư tiền mặt/ngân hàng ngoại tệ (TK 1112/1122), nhập tỷ giá chuyển khoản trung bình của ngân hàng giao dịch và lập bút toán chờ phê duyệt thủ công. Hệ thống không tự động ghi sổ bút toán chênh lệch tỷ giá.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'shift_staffing_gap_review',
+    titleVi: 'Thiếu nhân sự theo định biên ca chi nhánh -> Tạo việc & nhắc nội bộ',
+    titleEn: 'Branch shift staffing gap alert -> Review task & link-only notice',
+    descriptionVi:
+      'Định kỳ kiểm tra lịch ca tuần hiện tại so với định biên nhân sự của từng chi nhánh và bộ phận. Chỉ dùng số đếm tổng hợp không chứa dữ liệu cá nhân (không chứa tên ứng viên, mã nhân viên hay tên chi nhánh); tạo đầu việc rà soát nội bộ (R1) không chứa nội dung cá nhân và gửi thông báo chỉ kèm liên kết. Không gọi AI, không tự sửa lịch ca và không gửi tin nhắn ra ngoài.',
+    descriptionEn:
+      'Periodically checks the current week shift schedule against branch and department staffing targets. Uses strictly non-PII aggregate counts (zero candidate names, zero employee IDs); creates a content-free R1 internal review task and dispatches a link-only notice. Zero AI calls, zero shift mutations, and zero outbound messages.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.shift.staffing_gap',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_shift_staffing_gap_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát thiếu nhân sự theo định biên ca trong tuần',
+          description:
+            'Có ca làm việc trong tuần hiện tại thấp hơn định biên tối thiểu hoặc mục tiêu tại một hoặc nhiều chi nhánh. Mở Ludy Nhân sự (Lịch ca / Thiếu nhân sự chi nhánh) để xem chi tiết và chủ động điều phối nhân sự. Thông báo này không chứa tên nhân viên, mã hồ sơ hay tên chi nhánh; không tự sửa lịch ca và không gửi tin nhắn ra ngoài.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'leave_carryover_expiring_review',
+    titleVi: 'Phép năm chuyển tiếp sắp hết hạn quý 1 -> Tạo việc rà soát & nhắc nội bộ',
+    titleEn: 'Q1 annual leave carryover expiring soon -> Review task & link-only notice',
+    descriptionVi:
+      'Định kỳ kiểm tra các bản ghi chuyển phép năm đã chốt sắp đến hạn hết hạn trong quý 1 sau khi trừ số ngày nghỉ phép năm đã duyệt trước hạn. Chỉ dùng số đếm tổng hợp và mức cảnh báo không chứa dữ liệu cá nhân (không chứa tên nhân viên, mã nhân viên, mức lương hay số ngày phép từng người); việc đánh giá dữ liệu chỉ dành cho quản trị viên. Tạo đầu việc rà soát nội bộ (R1) không chứa nội dung cá nhân và gửi thông báo chỉ kèm liên kết cho quản trị viên. Không gọi AI, không tự động hết hạn hay chi trả phép, và không gửi tin nhắn ra ngoài.',
+    descriptionEn:
+      'Periodically checks committed annual leave carryover entries approaching Q1 expiry after deducting approved annual leave taken before the expiry month. Uses strictly non-PII aggregate counts and urgency buckets (zero employee names, zero employee UUIDs, zero salaries, zero individual day balances); alert evaluation is restricted to owners and admins. Creates a content-free R1 internal review task and dispatches a link-only notice to owners and admins. Zero AI calls, zero auto-expiry or payout, and zero outbound messages.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.leave.carryover_expiring',
+    triggerConfig: { horizonDays: 30 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_carryover_expiry_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát phép năm chuyển tiếp sắp hết hạn quý 1',
+          description:
+            'Có bản ghi chuyển phép năm đã chốt còn ngày chưa sử dụng sắp đến hạn hoặc đã quá hạn xử lý. Mở Ludy Nhân sự (Chấm công -> Chuyển phép năm) để rà soát và quyết định thủ công. Thông báo này không chứa tên nhân viên, mã hồ sơ, lương hay số ngày phép cá nhân; hệ thống không tự động hết hạn phép, không tự lập chi trả và không gửi tin nhắn ra ngoài.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'compliance_doc_expiring_review',
+    titleVi: 'Chứng chỉ & hồ sơ nhân sự sắp hết hạn / còn thiếu -> Tạo việc rà soát & nhắc nội bộ',
+    titleEn: 'Compliance certificates & onboarding docs expiring/missing -> Review task & link-only notice',
+    descriptionVi:
+      'Định kỳ kiểm tra chứng chỉ, giấy phép, khám sức khỏe sắp/quá hạn và hồ sơ hội nhập bắt buộc còn thiếu. Chỉ dùng số đếm tổng hợp không chứa PII (không tên, mã NV, CCCD, tên tệp); chỉ chủ sở hữu/quản trị viên đánh giá. Tạo việc rà soát nội bộ (R1) không nội dung cá nhân và gửi thông báo chỉ kèm liên kết. Không gọi AI, không tự thu hồi/chấm dứt hợp đồng, không gửi ra ngoài.',
+    descriptionEn:
+      'Checks active employee certificates, work permits, health checks near/past expiry, and missing mandatory onboarding docs. Uses non-PII aggregate counts and buckets only (no names, UUIDs, CCCDs, file names); owner/admin evaluation only. Creates a content-free R1 review task and link-only notice. Zero AI calls, zero auto-revoke or termination, zero outbound sends.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.compliance_doc.expiring_soon',
+    triggerConfig: { horizonDays: 30 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_compliance_doc_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát chứng chỉ và hồ sơ nhân sự sắp hết hạn hoặc còn thiếu',
+          description:
+            'Có chứng chỉ, tài liệu tuân thủ sắp hết hạn/đã quá hạn hoặc hồ sơ hội nhập bắt buộc còn thiếu trong pháp nhân. Mở Ludy Nhân sự (Chứng chỉ & Đào tạo / Hồ sơ tài liệu nhân sự) để rà soát và xử lý thủ công. Thông báo này không chứa tên nhân viên, mã hồ sơ, số CCCD hay tên tệp; hệ thống không tự động thu hồi chứng chỉ, không chấm dứt hợp đồng và không gửi tin nhắn ra ngoài.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'depreciation_due_review',
+    titleVi: 'Khấu hao TSCĐ & phân bổ CCDC đến hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Fixed asset & prepaid depreciation due -> Summary & review task',
+    descriptionVi:
+      'Tự động kiểm tra hàng tháng các tài sản cố định (TK 214/1510) và chi phí trả trước/CCDC (TK 242/1300) đến hạn khấu hao hoặc có cảnh báo bất thường (thiếu thời gian sử dụng, hụt kỳ trước, thanh lý giữa tháng). Hệ thống chỉ tổng hợp số lượng và tổng số tiền (không nêu tên tài sản, mã tài sản hay thông tin nhà cung cấp; có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 để kế toán kiểm tra trước khi lập đề xuất duyệt thủ công, và gửi thông báo chỉ kèm liên kết. Không tự động ghi sổ bút toán khấu hao hay gửi ra ngoài.',
+    descriptionEn:
+      'Automatically checks monthly fixed assets (TK 214/1510) and prepaid costs (TK 242/1300) that are due for depreciation or flagged with pre-flight anomalies (missing useful life, prior-month gaps, mid-month disposal). Aggregates counts and totals only (zero asset names, asset IDs, or supplier details; deterministic fallback when AI is off), creates an R1 review task so the accountant can verify before manual approval, and sends a link-only notice. Zero automatic depreciation voucher posting or outbound sends.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.depreciation.due',
+    triggerConfig: { leadDays: 5, graceDaysAfter: 5 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_depreciation_due',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình khấu hao TSCĐ (TK 214/1510) và phân bổ chi phí trả trước (TK 242/1300) chỉ dựa trên kỳ kế toán, chế độ kế toán và số lượng khoản mục tổng hợp. Tuyệt đối không nêu tên tài sản, mã tài sản, nhà cung cấp, số tiền hay đề xuất tự động ghi sổ.',
+        },
+      },
+      {
+        id: 'create_depreciation_due_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát khấu hao & phân bổ CCDC kỳ {{trigger.depreciation.month}}',
+          description:
+            '{{steps.summarize_depreciation_due.summary}}\nMở Ludy Tài chính (Tài sản cố định & CCDC -> Khấu hao hàng tháng) để kiểm tra bảng tính trước khi lập đề xuất bút toán chờ phê duyệt thủ công. Hệ thống không tự động ghi sổ bút toán khấu hao.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'recurring_sales_due_review',
+    titleVi: 'Hóa đơn bán hàng định kỳ đến hạn/quá hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Recurring sales invoices due or overdue -> Summary & review task',
+    descriptionVi:
+      'Tự động kiểm tra các lịch hóa đơn bán hàng định kỳ sắp đến hạn, đến hạn hôm nay, lần chạy lỗi gần đây và hóa đơn nháp chưa phát hành/quá hạn trước kỳ chốt thuế GTGT. Hệ thống chỉ tổng hợp số lượng và tổng số tiền (không nêu tên khách hàng, mã số thuế, mã hóa đơn hay mô tả dòng hàng; có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 để kế toán kiểm tra trước khi phát hành thủ công, và gửi thông báo chỉ kèm liên kết. Không tự động phát hành hóa đơn hay gửi ra ngoài.',
+    descriptionEn:
+      'Automatically checks recurring sales invoice schedules due today or within the horizon, recent failed runs, and unissued or overdue draft invoices before the VAT cutoff. Aggregates counts and totals only (zero customer names, tax codes, invoice IDs, or line descriptions; deterministic fallback when AI is off), creates an R1 review task so the accountant can verify before manual issuance, and sends a link-only notice. Zero automatic invoice issuance or outbound sends.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.recurring_sales.due',
+    triggerConfig: { horizonDays: 14 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_recurring_sales_due',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình hóa đơn bán hàng định kỳ đến hạn hoặc quá hạn trước kỳ chốt thuế GTGT chỉ dựa trên kỳ, mức ưu tiên và số lượng tổng hợp. Tuyệt đối không nêu tên khách hàng, mã số thuế, mã hóa đơn, mô tả dòng hàng, số tiền hay đề xuất tự động phát hành.',
+        },
+      },
+      {
+        id: 'create_recurring_sales_due_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát hóa đơn bán hàng định kỳ kỳ {{trigger.recurringSales.period}}',
+          description:
+            '{{steps.summarize_recurring_sales_due.summary}}\nMở Ludy Tài chính (Hóa đơn bán hàng định kỳ) để kiểm tra lịch và hóa đơn nháp trước khi phát hành thủ công. Hệ thống không tự động phát hành hóa đơn hay gửi ra ngoài.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'stock_lot_expiring_soon_review',
+    titleVi: 'Lô hàng hết hạn/cận hạn (FEFO) -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Expired or expiring inventory lots (FEFO) -> Summary & review task',
+    descriptionVi:
+      'Tự động rà soát các lô hàng đã hết hạn và cận hạn sử dụng theo nguyên tắc FEFO cho bán lẻ, F&B, phòng khám và mỹ phẩm. Hệ thống chỉ tổng hợp số lượng lô hết hạn, lô cận hạn và số ngày cảnh báo (không nêu tên nhà cung cấp, mã lô, tên mặt hàng hay mã định danh nội bộ; có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động xuất hủy hay điều chỉnh tồn kho.',
+    descriptionEn:
+      'Automatically checks expired and expiring-soon inventory lots under FEFO for retail, F&B, clinic, and cosmetics SMEs. Aggregates expired count, expiring count, and warning days only (zero supplier names, lot codes, item names, or internal UUIDs; deterministic fallback when AI is off), creates an R1 review task, and sends a link-only notice. Zero automatic write-offs or stock mutations.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.stock_lot.expiring_soon',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_stock_lot_expiring',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình lô hàng hết hạn hoặc cận hạn theo nguyên tắc FEFO chỉ dựa trên kỳ, mức ưu tiên, số ngày cảnh báo và số lượng tổng hợp. Tuyệt đối không nêu tên nhà cung cấp, mã lô, tên mặt hàng, mã định danh nội bộ hay đề xuất tự động xuất hủy tồn kho.',
+        },
+      },
+      {
+        id: 'create_stock_lot_expiring_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát lô hàng cận hạn/hết hạn FEFO kỳ {{trigger.stockLot.period}}',
+          description:
+            '{{steps.summarize_stock_lot_expiring.summary}}\nMở Ludy Tài chính (Kho hàng / Lô & hạn sử dụng) để kiểm tra và xử lý theo thứ tự FEFO. Hệ thống không tự động xuất hủy hay điều chỉnh tồn kho.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'fct_unassessed_due_review',
+    titleVi: 'Hóa đơn ngoại tệ chưa tính thuế nhà thầu (01/NTNN) -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Unassessed foreign-currency invoices (FCT 01/NTNN) -> Summary & review task',
+    descriptionVi:
+      'Tự động rà soát hóa đơn ngoại tệ chưa tính thuế nhà thầu (TT 103/2014, mẫu 01/NTNN), bản tính nháp chưa hạch toán và thiếu biên lai nộp 01/NTNN cho kỳ đã đóng. AI và bản dự phòng chỉ dùng số lượng tổng hợp (không nêu tên NCC, MST, mã hóa đơn, số tiền hay nội dung tự do), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động hạch toán TK 33382 hay nộp tờ khai.',
+    descriptionEn:
+      'Automatically checks unassessed foreign-currency vendor invoices for Foreign Contractor Tax (Circular 103/2014, Form 01/NTNN), draft assessments awaiting posting, and missing 01/NTNN receipts for closed periods. AI and deterministic fallback use aggregate counts only (zero supplier names, tax codes, invoice IDs, totals, or free text), create an R1 review task, and send a link-only notice. Zero automatic TK 33382 posting or e-filing.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.fct.unassessed_due',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_fct_unassessed_due',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình thuế nhà thầu nước ngoài (TT 103/2014, mẫu 01/NTNN) chỉ dựa trên kỳ, mức ưu tiên, tài khoản 33382, trạng thái biên lai và số lượng tổng hợp. Tuyệt đối không nêu tên nhà cung cấp, mã số thuế, mã hóa đơn, số tiền hay đề xuất tự động hạch toán hoặc nộp tờ khai.',
+        },
+      },
+      {
+        id: 'create_fct_unassessed_due_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát thuế nhà thầu nước ngoài (01/NTNN) kỳ {{trigger.fct.period}}',
+          description:
+            '{{steps.summarize_fct_unassessed_due.summary}}\nMở Ludy Tài chính (Thuế nhà thầu 01/NTNN) để lập bản tính, trình duyệt bút toán TK 33382 và tải biên lai nộp tờ khai. Hệ thống không tự động hạch toán hay nộp tờ khai.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'missing_invoices_review',
+    titleVi: 'Hóa đơn mua vào còn thiếu hoặc chênh lệch trên cổng thuế -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Missing or mismatched purchase invoices on tax portal -> Summary & review task',
+    descriptionVi:
+      'Tự động rà soát hóa đơn mua vào trên cổng thuế còn thiếu hoặc chênh lệch số tiền trong các kỳ đang hoạt động trước khi kê khai GTGT. AI và bản dự phòng chỉ dùng số lượng tổng hợp (không nêu tên người bán, MST, số hóa đơn, số tiền hay nội dung tự do), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi email hay hạch toán.',
+    descriptionEn:
+      'Automatically checks active VAT periods when portal-listed purchase invoices remain missing or mismatched before filing. AI and deterministic fallback use aggregate counts only (zero seller names, tax codes, invoice numbers, totals, or free text), create an R1 review task, and send a link-only notice. Zero automatic email (missingInvoicesRequest stays human-approved) or posting.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.missing_invoices.detected',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_missing_invoices',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình đối chiếu hóa đơn mua vào trên cổng thuế chỉ dựa trên kỳ, loại cảnh báo, số lượng tổng hợp và cờ kiểm tra. Tuyệt đối không nêu tên người bán, mã số thuế, số hóa đơn, số tiền hay đề xuất tự động gửi email hoặc hạch toán.',
+        },
+      },
+      {
+        id: 'create_missing_invoices_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát hóa đơn mua vào còn thiếu/chênh lệch kỳ {{trigger.missingInvoices.period}}',
+          description:
+            '{{steps.summarize_missing_invoices.summary}}\nMở Ludy Tài chính (Đối chiếu cổng thuế) để kiểm tra danh sách và duyệt gửi yêu cầu bổ sung hóa đơn khi cần. Hệ thống không tự động gửi email hay hạch toán.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'document_request_overdue_review',
+    titleVi: 'Yêu cầu chứng từ sao kê quá hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Overdue bank-line document requests -> Summary & review task',
+    descriptionVi:
+      'Tự động rà soát các yêu cầu bổ sung chứng từ gắn với dòng sao kê đã quá hạn theo nhóm ngày quá hạn (1-3, 4-7, 8+ ngày). AI và bản dự phòng chỉ dùng số lượng tổng hợp và nhóm quá hạn (không nêu tên/email người nhận, ghi chú sao kê hay mã UUID), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi nhắc nhở hay email.',
+    descriptionEn:
+      'Automatically checks overdue bank-line-linked document requests grouped by days overdue (1-3, 4-7, 8+ days). AI and deterministic fallback use aggregate counts and day-overdue buckets only (zero recipient names/emails, bank line notes, or UUIDs), create an R1 review task, and send a link-only notice. Zero automatic reminders or emails (finance.document_request.remind stays human-approved).',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.document_request.overdue',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_document_request_overdue',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình yêu cầu chứng từ sao kê quá hạn chỉ dựa trên kỳ, nhóm ngày quá hạn và số lượng tổng hợp. Tuyệt đối không nêu tên/email người nhận, ghi chú dòng sao kê, mã UUID hay đề xuất tự động gửi email hoặc nhắc nhở.',
+        },
+      },
+      {
+        id: 'create_document_request_overdue_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát yêu cầu chứng từ quá hạn ({{trigger.documentRequest.bucketLabel}})',
+          description:
+            '{{steps.summarize_document_request_overdue.summary}}\nMở Ludy Tài chính (Yêu cầu chứng từ) để kiểm tra file đã tải và duyệt thủ công khi cần gửi nhắc nhở. Hệ thống không tự động gửi email hay nhắc nhở.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'seal_cert_expiring_soon_review',
+    titleVi: 'Chứng thư niêm phong PDF sắp hết hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'BYO PDF seal certificate expiring soon -> Summary & review task',
+    descriptionVi:
+      'Rà soát chứng thư niêm phong PDF BYO (PKCS#12 hoặc CSC) sắp hết hạn trong 30 ngày hoặc đã hết hạn theo nhóm (30/14/7 ngày, hết hạn); chế độ tự ký 0đ mặc định luôn im lặng. Chỉ dùng trạng thái, số ngày và nhóm (không đọc số serial, subject, issuer, nhãn, URL CSC hay khóa mã hóa), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự thay đổi cấu hình chứng thư.',
+    descriptionEn:
+      'Checks BYO PDF sealing certificates (PKCS#12 or CSC) expiring within 30 days or already expired by bucket (d30/d14/d7/expired); the $0 self-signed default stays silent. Uses strictly non-secret status, days remaining, and bucket counts (never serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, or ciphertext), creates an R1 review task, and sends a link-only notice. Never auto-changes certificate config.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'sign.seal_cert.expiring_soon',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['sign'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_seal_cert_expiring',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'gm',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng hết hạn chứng thư niêm phong PDF (BYO) chỉ dựa trên chế độ (pkcs12/csc), trạng thái hết hạn, số ngày còn lại và nhóm cảnh báo. Tuyệt đối không nêu serial, subject, issuer, nhãn, URL CSC, credential ID, khóa mã hóa hay đề xuất tự động thay đổi cấu hình.',
+        },
+      },
+      {
+        id: 'create_seal_cert_expiring_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát chứng thư niêm phong PDF ({{trigger.sealCert.bucketLabel}})',
+          description:
+            '{{steps.summarize_seal_cert_expiring.summary}}\nMở Cài đặt eSign (Chứng thư niêm phong PDF) để gia hạn hoặc cập nhật chứng thư bằng quyền chủ sở hữu/quản trị viên kèm MFA. Hệ thống không tự động thay đổi cấu hình chứng thư.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'scheduled_send_missed_review',
+    titleVi: 'Lịch gửi hồ sơ eSign bị lỡ / thất bại -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Missed or failed eSign scheduled sends -> Summary & review task',
+    descriptionVi:
+      'Rà soát các hồ sơ eSign nháp có sự kiện scheduled_send_failed gần đây (30 ngày) hoặc quá hạn scheduled_send_at chưa gửi. Loại trừ hoàn toàn hr_contract, meeting_minutes và hồ sơ retained_org_visible = false kể cả với chủ sở hữu/quản trị viên. Chỉ dùng số lượng tổng hợp và nhóm tuổi (không tiêu đề, email, ID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi lại.',
+    descriptionEn:
+      'Reviews draft eSign envelopes with recent (30d) scheduled_send_failed events or overdue stuck scheduled_send_at times. Strictly excludes hr_contract, meeting_minutes, and retained_org_visible = false envelopes even for owners/admins. Uses aggregate counts and age buckets only (zero titles, emails, or IDs), creates an R1 review task, and sends a link-only notice. Human-approved resend only; zero auto-send.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'sign.scheduled_send.missed',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['sign'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_scheduled_send_missed',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'gm',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng các lịch gửi hồ sơ eSign bị lỡ hoặc thất bại chỉ dựa trên số lượng tổng hợp và nhóm tuổi. Tuyệt đối không nêu tiêu đề hồ sơ, email người ký, mã ID/UUID, nội dung lỗi tự do hay đề xuất tự động gửi lại.',
+        },
+      },
+      {
+        id: 'create_scheduled_send_missed_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát lịch gửi hồ sơ eSign ({{trigger.scheduledSend.bucketLabel}})',
+          description:
+            '{{steps.summarize_scheduled_send_missed.summary}}\nMở ứng dụng eSign (Hồ sơ nháp / Lịch gửi) để kiểm tra và tự gửi lại hoặc hẹn giờ lại khi đã xác nhận. Hệ thống không tự động gửi lại hồ sơ.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'balance_confirmation_disputed_review',
+    titleVi: 'Đối chiếu công nợ chênh lệch chưa xử lý -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Unhandled disputed balance confirmations -> Summary & review task',
+    descriptionVi:
+      'Tự động kiểm tra các yêu cầu xác nhận công nợ (131/331) bị đối tác báo chênh lệch chưa xử lý hoặc phân loại AI bị lỗi/chậm. AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm và TK 131/331 (không nêu tên đối tác, MST, người phản hồi, ghi chú tranh chấp hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi hay hạch toán.',
+    descriptionEn:
+      'Automatically checks disputed party balance confirmations (131/331) awaiting follow-up or stuck/failed in triage. AI and deterministic fallback use aggregate counts by escalation bucket and direction (131/331) only (zero party names, tax codes, responder names, dispute notes, token hashes, or UUIDs), create an R1 review task, and send a link-only notice. Zero auto-send or auto-posting.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.balance_confirmation.disputed_unhandled',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_bal_conf_disputed',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình xác nhận công nợ bị báo chênh lệch chỉ dựa trên kỳ, nhóm mức độ ưu tiên và số lượng tổng hợp theo 131/331. Tuyệt đối không nêu tên đối tác, mã số thuế, người phản hồi, ghi chú chênh lệch, mã UUID hay đề xuất tự động gửi hoặc hạch toán.',
+        },
+      },
+      {
+        id: 'create_bal_conf_disputed_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát công nợ chênh lệch ({{trigger.balanceConfirmation.bucketLabel}})',
+          description:
+            '{{steps.summarize_bal_conf_disputed.summary}}\nMở Ludy Tài chính (Đối chiếu công nợ) để xem chi tiết tranh chấp và xử lý thủ công. Hệ thống không tự động gửi email hay hạch toán.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'einvoice_notice_pending_review',
+    titleVi: 'Thông báo sai sót HĐĐT 04/SS chưa xong -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Pending e-invoice 04/SS-HDDT notices -> Summary & review task',
+    descriptionVi:
+      'Tự động nhắc kế toán VN về hóa đơn điện tử đã phát hành còn thông báo sai sót (chưa gửi người mua hoặc chưa nộp mẫu 04/SS-HĐĐT). Bỏ qua với tổ chức global. AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm ngày tồn, loại trường và trạng thái (không nêu correct_text, tên bên mua, số hóa đơn hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi hay nộp tờ khai.',
+    descriptionEn:
+      'Automatically reminds VN accountants about issued e-invoices with pending buyer notices or unfiled Form 04/SS-HDDT notices. Skips global localization-pack orgs. AI and deterministic fallback use aggregate counts by aging bucket, error field, and todo state only (zero correct_text, party names, invoice numbers, or UUIDs), create an R1 review task, and send a link-only notice. Zero auto-send or auto-filing.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.einvoice_notice.pending_followup',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_einvoice_notice',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn danh sách kiểm tra kế toán về thông báo sai sót hóa đơn điện tử (mẫu 04/SS-HĐĐT) chỉ dựa trên kỳ, nhóm ngày tồn và số lượng tổng hợp theo loại trường và trạng thái. Tuyệt đối không nêu nội dung sửa (correct_text), tên hay địa chỉ bên mua, mã số thuế, số hóa đơn, mã UUID hay đề xuất tự động gửi email hoặc nộp tờ khai.',
+        },
+      },
+      {
+        id: 'create_einvoice_notice_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát thông báo sai sót HĐĐT 04/SS ({{trigger.einvoiceNotice.bucketLabel}})',
+          description:
+            '{{steps.summarize_einvoice_notice.summary}}\nMở Ludy Tài chính (Hóa đơn điện tử) để kiểm tra và thực hiện thủ công. Hệ thống không tự động gửi email cho người mua hay tự nộp mẫu 04/SS-HĐĐT.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'misa_amis_push_attention_review',
+    titleVi: 'Đồng bộ MISA AMIS cần rà soát -> Tóm tắt & tạo việc kiểm tra',
+    titleEn: 'MISA AMIS push attention needed -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện các lượt đẩy chứng từ MISA AMIS không rõ kết quả quá 3 ngày, lỗi/bị từ chối hoặc kẹt hàng đợi/đang gửi. AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm và loại chứng từ (không nêu lý do lỗi, số hiệu/ID, tên đối tác hay số tiền), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động đẩy lại.',
+    descriptionEn:
+      'Automatically detects MISA AMIS voucher pushes ambiguous >3 days, failed/refused, or stuck queued/sending. AI and deterministic fallback use aggregate counts by bucket and source type only (zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs), create an R1 review task, and send a link-only notice. Zero auto-retry or auto-push.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.misa_amis_push.attention_needed',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_misa_push_attn',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng đồng bộ chứng từ MISA AMIS cần rà soát chỉ dựa trên kỳ, nhóm mức độ ưu tiên và số lượng tổng hợp theo loại chứng từ. Tuyệt đối không nêu lý do lỗi từ MISA, org_refid, org_refno, tên đối tác, số tiền, mã UUID hay đề xuất tự động đẩy lại.',
+        },
+      },
+      {
+        id: 'create_misa_push_attn_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát đồng bộ MISA AMIS ({{trigger.misaAmisPush.bucketLabel}})',
+          description:
+            '{{steps.summarize_misa_push_attn.summary}}\nMở Ludy Tài chính (Đồng bộ MISA AMIS) để kiểm tra trên AMIS trước khi xác nhận xử lý. Hệ thống không tự động thử lại hay đẩy lại chứng từ.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'bank_feed_sync_attention_review',
+    titleVi: 'Nguồn sao kê ngân hàng cần rà soát -> Tóm tắt & tạo việc kiểm tra',
+    titleEn: 'Bank feed sync attention -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện kết nối nguồn sao kê ngân hàng lỗi xác thực/cấu hình/đọc trang, gián đoạn tạm thời hoặc quá hạn đồng bộ trên 2 ngày (hoặc chưa từng đồng bộ). AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm trạng thái (không nêu số tài khoản, mã kết nối hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Chủ sở hữu hoặc quản trị viên tự kết nối lại thông tin xác thực.',
+    descriptionEn:
+      'Automatically detects mapped bank feeds with auth/config/page failures, transient rate-limit/upstream errors, or stale/never-synced status over 2 days. AI and deterministic fallback use closed outcome-bucket counts only (zero bank_account, external_account_id, account_number, or UUIDs), create an R1 review task, and send a link-only notice. Reconnecting credentials stays human owner/admin work.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.bank_feed.sync_attention',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_bank_feed_sync',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng đồng bộ nguồn sao kê ngân hàng cần rà soát chỉ dựa trên kỳ, nhóm mức độ ưu tiên và số lượng tổng hợp theo từng nguyên nhân. Tuyệt đối không nêu số tài khoản ngân hàng, mã tài khoản ngoài, mã kết nối, tên hiển thị, mã UUID hay đề xuất tự động kết nối lại.',
+        },
+      },
+      {
+        id: 'create_bank_feed_sync_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát đồng bộ sao kê ngân hàng ({{trigger.bankFeed.bucketLabel}})',
+          description:
+            '{{steps.summarize_bank_feed_sync.summary}}\nMở Cài đặt > Kết nối để kiểm tra hoặc chủ sở hữu/quản trị viên kết nối lại nguồn giao dịch ngân hàng. Hệ thống không tự động kết nối lại hay sửa đổi chứng từ.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

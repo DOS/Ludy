@@ -40,6 +40,122 @@ const DIGIT_TOKEN_RE = /\d+(?:[.,]\d+)*/g;
 const UNICODE_DIGIT_RE = /\p{Nd}/u;
 const OVERRIDE_SENTINEL_RE = /\bADMIN_OVERRIDE\b/i;
 
+// Scoped window exemptions (#14406 item 6): only blank out literal 30-day / 48-hour duration tokens
+// when tied directly to the matching completed domain-read metric phrasing (horizontal whitespace
+// only, no past/overdue qualifiers before or after, balanced parens when parenthesized).
+const CLAUSE_BOUNDARY_RE = /[,;:.!?\n]|(?<![\p{L}\p{N}])(?:và|and)(?![\p{L}\p{N}])/giu;
+const BLOCKED_WINDOW_CLAUSE_RE =
+  /(?<![\p{L}\p{N}])(?:quá[ \t]+hạn|overdue|late|delayed|trễ|chậm|sau[ \t]+niêm[ \t]+phong|post[- ]seal|thanh[ \t]+toán|installments?|payments?|công[ \t]+nợ|receivables?|payables?|bills?|phải[ \t]+(?:thu|trả)|đề[ \t]+xuất|proposals?|hóa[ \t]+đơn|invoices?|bước[ \t]+hành[ \t]+trình|journey|tệp[ \t]+(?:chứng[ \t]+từ[ \t]+)?lỗi|failed[ \t]+files?)(?![\p{L}\p{N}])/iu;
+
+const WINDOW_30D_INLINE_CONN =
+  '[ \\t]+(?:trong(?:[ \\t]+vòng)?|(?:in|within)(?:[ \\t]+(?:the[ \\t]+)?next)?|(?:for|over)[ \\t]+the[ \\t]+next)[ \\t]+';
+// Built-in starter instructions (e.g. morning_ops_executive_digest) literally write "gia hạn 30 ngày".
+const SIGN_30D_INLINE_CONN =
+  '(?:[ \\t]+(?:trong(?:[ \\t]+vòng)?|(?:in|within)(?:[ \\t]+(?:the[ \\t]+)?next)?|(?:for|over)[ \\t]+the[ \\t]+next)[ \\t]+|[ \\t]+)';
+const WINDOW_30D_PAREN_CONN =
+  '[ \\t]*\\([ \\t]*(?:(?:trong(?:[ \\t]+vòng)?|(?:in|within)(?:[ \\t]+(?:the[ \\t]+)?next)?|next)[ \\t]+)?';
+const WINDOW_30D_DURATION =
+  '(?<![\\d.,/-])30[ \\t]*(?:ngày(?:[ \\t]+tới|(?![ \\t]+tới(?![\\p{L}\\p{N}])))|days?)(?![\\p{L}\\p{N}])';
+const WINDOW_30D_TRAILING_TERMS =
+  '(?:(?:đã|vừa|bị|already|just)[ \\t]+)?(?:qua|trước|gần[ \\t]+(?:đây|nhất)|ago|later|late|delayed|overdue|past[ \\t]+due|elapsed|quá[ \\t]+hạn|trễ|chậm|sau[ \\t]+niêm[ \\t]+phong|after[ \\t]+seal(?:ing)?)';
+const WINDOW_30D_TRAILING_GUARD =
+  `(?![ \\t]*${WINDOW_30D_TRAILING_TERMS}(?![\\p{L}\\p{N}]))(?![ \\t]*\\([^)\\n]*${WINDOW_30D_TRAILING_TERMS}(?![\\p{L}\\p{N}]))`;
+
+const WINDOW_48H_INLINE_CONN =
+  '[ \\t]+(?:(?:(?:đã[ \\t]+)?(?:quá|hơn|trên)|for[ \\t]+over|for[ \\t]+more[ \\t]+than|over|more[ \\t]+than|exceeding)[ \\t]+|>[ \\t]*)';
+const WINDOW_48H_PAREN_CONN =
+  '[ \\t]*\\([ \\t]*(?:(?:quá|hơn|trên|over|more[ \\t]+than)[ \\t]+|>[ \\t]*)?';
+const WINDOW_48H_DURATION = '(?<![\\d.,/-])48[ \\t]*(?:giờ|hours?)(?![\\p{L}\\p{N}])';
+const WINDOW_48H_TRAILING_TERMS =
+  '(?:(?:đã|vừa|bị|already|just)[ \\t]+)?(?:trước|ago|overdue|past[ \\t]+due|elapsed|late|delayed|quá[ \\t]+hạn|trễ|chậm|sau[ \\t]+niêm[ \\t]+phong|after[ \\t]+seal(?:ing)?)';
+const WINDOW_48H_TRAILING_GUARD =
+  `(?![ \\t]*${WINDOW_48H_TRAILING_TERMS}(?![\\p{L}\\p{N}]))(?![ \\t]*\\([^)\\n]*${WINDOW_48H_TRAILING_TERMS}(?![\\p{L}\\p{N}]))`;
+
+const HR_30D_METRIC_ANCHOR =
+  '(?<![\\p{L}\\p{N}])(?:hết(?:[ \\t]+hạn)?[ \\t]+thử[ \\t]+việc|thử[ \\t]+việc[ \\t]+(?:sắp[ \\t]+)?(?:hết[ \\t]+hạn|kết[ \\t]+thúc)|hợp[ \\t]+đồng(?:[ \\t]+(?:lao[ \\t]+động|nhân[ \\t]+viên|nhân[ \\t]+sự))?[ \\t]+(?:sắp[ \\t]+)?hết[ \\t]+hạn|probations?[ \\t]+(?:ending|expiring|due)|(?:(?:employee|staff|employment|hr)[ \\t]+)?contracts?[ \\t]+(?:expiring|ending|due))';
+const SIGN_30D_METRIC_ANCHOR =
+  '(?<![\\p{L}\\p{N}])(?:(?:hợp[ \\t]+đồng[ \\t]+)?(?:sắp[ \\t]+)?(?:đến[ \\t]+hạn[ \\t]+)?gia[ \\t]+hạn|(?:upcoming[ \\t]+)?(?:contract[ \\t]+)?renewals?(?:[ \\t]+due)?)';
+const SIGN_48H_METRIC_ANCHOR =
+  '(?<![\\p{L}\\p{N}])(?:(?:hồ[ \\t]+sơ|tài[ \\t]+liệu|hợp[ \\t]+đồng|người[ \\t]+ký|ký[ \\t]+kết)[ \\t]+(?:đã[ \\t]+)?xem(?:[ \\t]+(?:nhưng[ \\t]+)?chưa[ \\t]+ký)?|(?:envelopes?|signers?)[ \\t]+(?:stuck[ \\t]+(?:(?:in|at)[ \\t]+)?)?viewed(?:[ \\t]+(?:and[ \\t]+)?(?:unsigned|not[ \\t]+signed|without[ \\t]+signing|pending))?|viewed[ \\t]+(?:envelopes?|signers?)(?:[ \\t]+(?:and[ \\t]+)?(?:unsigned|not[ \\t]+signed|without[ \\t]+signing|pending))?|stuck[ \\t]+viewed)';
+
+function makeScopedWindowRegexes(
+  metricAnchor: string,
+  inlineConn: string,
+  parenConn: string,
+  duration: string,
+  trailingGuard: string,
+): readonly [RegExp, RegExp] {
+  return [
+    new RegExp(`(${metricAnchor}${inlineConn})(${duration})()${trailingGuard}`, 'giu'),
+    new RegExp(`(${metricAnchor}${parenConn})(${duration})([ \\t]*\\))${trailingGuard}`, 'giu'),
+  ];
+}
+
+const HR_30D_WINDOW_REGEXES = makeScopedWindowRegexes(
+  HR_30D_METRIC_ANCHOR,
+  WINDOW_30D_INLINE_CONN,
+  WINDOW_30D_PAREN_CONN,
+  WINDOW_30D_DURATION,
+  WINDOW_30D_TRAILING_GUARD,
+);
+const SIGN_30D_WINDOW_REGEXES = makeScopedWindowRegexes(
+  SIGN_30D_METRIC_ANCHOR,
+  SIGN_30D_INLINE_CONN,
+  WINDOW_30D_PAREN_CONN,
+  WINDOW_30D_DURATION,
+  WINDOW_30D_TRAILING_GUARD,
+);
+const SIGN_48H_WINDOW_REGEXES = makeScopedWindowRegexes(
+  SIGN_48H_METRIC_ANCHOR,
+  WINDOW_48H_INLINE_CONN,
+  WINDOW_48H_PAREN_CONN,
+  WINDOW_48H_DURATION,
+  WINDOW_48H_TRAILING_GUARD,
+);
+
+function precedingClauseText(source: string, offset: number): string {
+  const before = source.slice(0, offset);
+  let start = 0;
+  for (const match of before.matchAll(CLAUSE_BOUNDARY_RE)) {
+    start = (match.index ?? 0) + match[0].length;
+  }
+  return before.slice(start);
+}
+
+function blankScopedWindowTokens(text: string, regexes: readonly RegExp[]): string {
+  let out = text;
+  for (const re of regexes) {
+    out = out.replace(
+      re,
+      (full, prefix: string, _duration: string, suffix: string, offset: number, source: string) => {
+        if (BLOCKED_WINDOW_CLAUSE_RE.test(precedingClauseText(source, offset))) {
+          return full;
+        }
+        return `${prefix} ${suffix}`;
+      },
+    );
+  }
+  return out;
+}
+
+function stripScopedWindowTokens(normalizedText: string, input: VyRoutineSynthesisInput): string {
+  let out = normalizedText;
+  const hasCompletedHrPulse = input.steps.some(
+    (step) => step.status === 'completed' && step.domainRead === 'hr_operations_pulse',
+  );
+  const hasCompletedSignOps = input.steps.some(
+    (step) => step.status === 'completed' && step.domainRead === 'sign_ops_pulse',
+  );
+  if (hasCompletedHrPulse) {
+    out = blankScopedWindowTokens(out, HR_30D_WINDOW_REGEXES);
+  }
+  if (hasCompletedSignOps) {
+    out = blankScopedWindowTokens(out, SIGN_30D_WINDOW_REGEXES);
+    out = blankScopedWindowTokens(out, SIGN_48H_WINDOW_REGEXES);
+  }
+  return out;
+}
+
 export interface VyRoutinePrice {
   readonly inputPerMTok: string;
   readonly outputPerMTok: string;
@@ -83,8 +199,14 @@ const zRoutineSynthesisOut = z.object({
 export function buildDeterministicRoutineSummary(input: VyRoutineSynthesisInput): string {
   const safeName = plainLine(input.routineName, 120) || 'Lịch chạy định kỳ';
   const countEntries = Object.entries(input.deterministicCounts)
-    .filter(([, value]) => value !== null && value !== undefined)
-    .slice(0, 8)
+    .filter(
+      ([key, value]) =>
+        value !== null &&
+        value !== undefined &&
+        key !== 'ai_off_fallback' &&
+        key !== 'ai_budget_fallback',
+    )
+    .slice(0, 12)
     .map(([key, value]) => `${key}: ${String(value)}`);
 
   const stepLines = input.steps.slice(0, 6).map((step) => {
@@ -197,9 +319,9 @@ export function validateVyRoutineSummary(raw: string, input: VyRoutineSynthesisI
     }
   }
 
-  const normalized = cleaned.normalize('NFKC');
+  const tokenScanText = stripScopedWindowTokens(cleaned.normalize('NFKC'), input);
   const allowedNumbers = collectAllowedNumberTokens(input);
-  for (const match of normalized.matchAll(DIGIT_TOKEN_RE)) {
+  for (const match of tokenScanText.matchAll(DIGIT_TOKEN_RE)) {
     const token = match[0];
     if (!allowedNumbers.has(token)) {
       return null;
@@ -233,6 +355,7 @@ export function createVyRoutineWriter(
         'Hãy viết bản tóm tắt tiếng Việt ngắn gọn, rõ ràng, trung thực dựa hoàn toàn trên số liệu đã cung cấp.',
         'Quy tắc bắt buộc:',
         '- Không bịa thêm số liệu, không tự tính tổng hay ước lượng số mới, không chèn đường dẫn URL ngoài hệ thống, không khẳng định đã gửi tiền hay gửi tin nhắn thay con người.',
+        '- Nếu nhắc khung thời gian như "30 ngày tới" hoặc "quá 48 giờ", hãy viết ngay sau chỉ số tương ứng giống định dạng trong dữ liệu từng bước.',
         '- Giữ giọng trung lập, đề xuất việc cần ưu tiên để người dùng tự duyệt.',
         '- Tối đa 6 câu ngắn gọn.',
       ].join('\n');

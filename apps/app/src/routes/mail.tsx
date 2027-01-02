@@ -41,17 +41,19 @@ import {
 } from '../components/mail/mail-attachment-preview.tsx';
 import {
   addSessionAttachmentFailure,
-  attachmentStashKey,
-  clearSessionAttachmentFailure,
   formatSessionAttachmentFailureSummary,
   hasSessionUploadFailureSince,
   partitionDroppedFilesBySize,
-  rebindSessionAttachmentFailures,
   remainingUnattachedSlice,
   type AttachmentFileIdentity,
-  type SessionAttachmentFailureState,
   type UploadAttachmentOutcome,
 } from '../components/mail/mail-composer-format.ts';
+import {
+  createAttachmentErrorStashState,
+  reduceAttachmentErrorStash,
+  type AttachmentErrorStashAction,
+  type AttachmentErrorStashState,
+} from '../lib/mail-attachment-error-stash.ts';
 import { buildMailContactSuggestions } from '../components/mail/mail-contact-suggestions.ts';
 import { buildEmlFilename, buildThreadEml, downloadEmlFile } from '../components/mail/mail-export.ts';
 import {
@@ -102,6 +104,8 @@ import {
   nextAttachmentCursor,
   planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
+  reconcileDiscardedDraftHeldThreads,
+  reconcileMovedHeldThreads,
   recordDraftEdit,
   recordDraftSaved,
   resolveActiveThreadId,
@@ -137,7 +141,22 @@ import type {
 } from '../components/mail/types.ts';
 import { PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
-import { client, clientForOrg, errorMessage, isTrustedMailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
+import { client, clientForOrg, errorMessage, getCurrentOrg, isTrustedMailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import {
+  createHoverPrefetchScheduler,
+  defaultMailThreadGetInput,
+  invalidateMailPrefetchMailbox,
+  invalidateMailPrefetchOrg,
+  mailThreadHoverKey,
+  normalizeMailUuid,
+  prefetchMailThread,
+  scheduleIdleMailWarm,
+  selectIdleWarmMailTargets,
+  shouldSkipMailPrefetchForConnection,
+  type HoverPrefetchScheduler,
+  type MailThreadWarmTarget,
+} from '../lib/mail-prefetch.ts';
 import { useAppRailHidden } from '../lib/app-rail-prefs.ts';
 import { uploadMailDraftAttachment } from '../lib/attachments.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
@@ -210,6 +229,7 @@ export function MailPage() {
   const navigate = useNavigate();
   const router = useRouter();
   const t = useTranslations('ludyMail');
+  const tNav = useTranslations('nav');
   const locale = useLocale();
   const aiLanguage: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
   const { unpinItem } = useAppRailPinControl();
@@ -303,6 +323,26 @@ export function MailPage() {
   } | null>(null);
   const threadQueryKeyRef = useRef('');
   const activeThreadIdRef = useRef<string | null>(null);
+  const prefetchSchedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+  const pendingPrefetchRef = useRef<{
+    key: string;
+    target: MailThreadWarmTarget;
+    orgSlug: string;
+    userId: string;
+    mailboxId: string;
+    epoch: number;
+  } | null>(null);
+  const visibleThreadsByIdRef = useRef<Map<string, ContractMailThreadSummaryView>>(new Map());
+  const prevPrefetchScopeRef = useRef<{
+    orgSlug: string;
+    userId: string | null;
+    mailboxId: string | null;
+    folderId: string | null;
+  } | null>(null);
+  const [pageVisible, setPageVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState === 'visible',
+  );
+  const [warmGeneration, setWarmGeneration] = useState(0);
   const composerConflictRef = useRef<MailDraftConflict | null>(null);
   const savePendingRef = useRef(false);
   const sendInFlightRef = useRef(false);
@@ -325,9 +365,32 @@ export function MailPage() {
   const uploadFailuresBySessionRef = useRef(
     new Map<number, { count: number; lastError: string | null }>(),
   );
-  const sessionAttachmentErrorRef = useRef<SessionAttachmentFailureState | null>(null);
-  const parkedAttachmentFailuresRef = useRef(new Map<string, SessionAttachmentFailureState>());
-  const discardedSessionsRef = useRef(new Set<number>());
+  const attachmentErrorStashRef = useRef<AttachmentErrorStashState>(
+    createAttachmentErrorStashState(),
+  );
+  const attachmentDismissHintRef = useRef('');
+  attachmentDismissHintRef.current = t('attachmentsDismissToSendHint');
+  const inFlightFirstSaveBySessionRef = useRef(
+    new Map<number, { count: number; mailboxId: string; chainToken: number | null }>(),
+  );
+  const applyAttachmentErrorStash = useCallback(
+    (action: AttachmentErrorStashAction): AttachmentErrorStashState => {
+      const prev = attachmentErrorStashRef.current;
+      const next = reduceAttachmentErrorStash(prev, action);
+      attachmentErrorStashRef.current = next;
+      if (next.active !== prev.active || action.type === 'clearActive') {
+        setAttachmentError(
+          formatSessionAttachmentFailureSummary(
+            next.active,
+            composerSessionIdRef.current,
+            attachmentDismissHintRef.current,
+          ),
+        );
+      }
+      return next;
+    },
+    [],
+  );
   const pendingAutosaveSessionAfterUploadRef = useRef<number | null>(null);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestedPreviewExpiryRef = useRef<Map<string, number>>(new Map());
@@ -495,7 +558,18 @@ export function MailPage() {
     chosen: chosenSearchScope,
     folderKind: activeFolder?.kind,
   });
+  const searchThreadRef = useRef(search.thread);
+  searchThreadRef.current = search.thread;
+  const searchViewRef = useRef(search.view);
+  searchViewRef.current = search.view;
+  const activeFolderKind = activeFolder?.kind;
+  const activeFolderKindRef = useRef(activeFolderKind);
+  activeFolderKindRef.current = activeFolderKind;
+  const rawFoldersRef = useRef(rawFolders);
+  rawFoldersRef.current = rawFolders;
   const searchesMailbox = searchScope === 'mailbox';
+  const searchesMailboxRef = useRef(searchesMailbox);
+  searchesMailboxRef.current = searchesMailbox;
   const effectiveFilterFlags = useMemo(() => {
     const base = quickFilterToThreadListInput(quickFilter);
     return {
@@ -603,7 +677,7 @@ export function MailPage() {
 
   const threadDetailQuery = useQuery({
     ...orpc.mail.threadGet.queryOptions({
-      input: { threadId: activeThreadId ?? '00000000-0000-0000-0000-000000000000' },
+      input: defaultMailThreadGetInput(activeThreadId ?? '00000000-0000-0000-0000-000000000000'),
     }),
     enabled: Boolean(activeThreadId) && !attachmentsViewActive,
     staleTime: 5_000,
@@ -949,12 +1023,247 @@ export function MailPage() {
     updateSearch(search.view ? { view: undefined } : { thread: undefined }, { replace: true });
   }, [openedOverList, router, search.view, updateSearch]);
 
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    const onVisibilityChange = () => {
+      setPageVisible(document.visibilityState === 'visible');
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  const cacheEpoch = getCacheEpoch(queryClient);
+
+  const visibleThreadsMap = useMemo(() => {
+    const map = new Map<string, ContractMailThreadSummaryView>();
+    for (const row of mergedContractThreads) {
+      const id = normalizeMailUuid(row.id);
+      if (id) map.set(id, row);
+    }
+    return map;
+  }, [mergedContractThreads]);
+  visibleThreadsByIdRef.current = visibleThreadsMap;
+
+  const toWarmTarget = useCallback((row: ContractMailThreadSummaryView): MailThreadWarmTarget | null => {
+    const threadId = normalizeMailUuid(row.id);
+    const mailboxId = normalizeMailUuid(row.mailboxId);
+    if (!threadId || !mailboxId) return null;
+    return {
+      threadId,
+      mailboxId,
+      unreadCount: row.unreadCount,
+      isFlagged: row.isFlagged,
+      isImportant: row.isImportant,
+      messageCount: row.messageCount,
+      lastMessageAt: row.lastMessageAt,
+      updatedAt: row.updatedAt,
+    };
+  }, []);
+
+  const triggerMailThreadPrefetch = useCallback(
+    (
+      target: MailThreadWarmTarget,
+      expectedOrg: string,
+      expectedUserId: string,
+      expectedMailboxId: string,
+      expectedEpoch: number,
+    ) => {
+      if (!expectedOrg || !expectedUserId || !expectedMailboxId) return Promise.resolve();
+      if (activeOrgSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (currentUserIdRef.current !== expectedUserId) return Promise.resolve();
+      if (activeMailboxIdRef.current !== expectedMailboxId) return Promise.resolve();
+      if (getCacheEpoch(queryClient) !== expectedEpoch) return Promise.resolve();
+      if (searchViewRef.current === 'attachments') return Promise.resolve();
+
+      return prefetchMailThread(
+        {
+          queryClient,
+          orgSlug: expectedOrg,
+          userId: expectedUserId,
+          mailboxId: expectedMailboxId,
+          getCurrentOrg: () => getCurrentOrg(),
+          getQueryOptions: (threadId) =>
+            orpc.mail.threadGet.queryOptions({ input: defaultMailThreadGetInput(threadId) }),
+          isCancelled: () => {
+            if (activeOrgSlugRef.current !== expectedOrg) return true;
+            if (currentUserIdRef.current !== expectedUserId) return true;
+            if (activeMailboxIdRef.current !== expectedMailboxId) return true;
+            if (searchViewRef.current === 'attachments') return true;
+            if (getCacheEpoch(queryClient) !== expectedEpoch) return true;
+            return getCurrentOrg() !== expectedOrg;
+          },
+          getEpoch: () => getCacheEpoch(queryClient),
+        },
+        target,
+      );
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((key) => {
+      const pending = pendingPrefetchRef.current;
+      pendingPrefetchRef.current = null;
+      if (!pending || pending.key !== key) return;
+      const latestRow = visibleThreadsByIdRef.current.get(pending.target.threadId);
+      const target = latestRow ? toWarmTarget(latestRow) : pending.target;
+      if (!target || target.mailboxId !== pending.mailboxId) return;
+      void triggerMailThreadPrefetch(
+        target,
+        pending.orgSlug,
+        pending.userId,
+        pending.mailboxId,
+        pending.epoch,
+      );
+    });
+    prefetchSchedulerRef.current = scheduler;
+    return () => {
+      pendingPrefetchRef.current = null;
+      scheduler.dispose();
+      if (prefetchSchedulerRef.current === scheduler) {
+        prefetchSchedulerRef.current = null;
+      }
+    };
+  }, [toWarmTarget, triggerMailThreadPrefetch]);
+
+  useEffect(() => {
+    const prev = prevPrefetchScopeRef.current;
+    prevPrefetchScopeRef.current = {
+      orgSlug: slug,
+      userId: currentUserId,
+      mailboxId: activeMailboxId,
+      folderId: activeFolderId,
+    };
+    pendingPrefetchRef.current = null;
+    prefetchSchedulerRef.current?.cancel();
+    if (!prev) return;
+    if (prev.orgSlug !== slug || prev.userId !== currentUserId) {
+      invalidateMailPrefetchOrg(queryClient, prev.orgSlug);
+    } else if (prev.mailboxId && prev.mailboxId !== activeMailboxId) {
+      invalidateMailPrefetchMailbox(queryClient, prev.orgSlug, prev.mailboxId);
+    }
+  }, [slug, currentUserId, activeMailboxId, activeFolderId, cacheEpoch]);
+
+  const handleThreadPrefetchStart = useCallback(
+    (threadId: string) => {
+      if (attachmentsViewActive) return;
+      const userId = currentUserIdRef.current;
+      const mailboxId = activeMailboxIdRef.current;
+      const orgSlug = activeOrgSlugRef.current;
+      if (!userId || !mailboxId || !orgSlug || getCurrentOrg() !== orgSlug) return;
+      const normThread = normalizeMailUuid(threadId);
+      if (!normThread || normThread === normalizeMailUuid(activeThreadIdRef.current)) return;
+      const row = visibleThreadsByIdRef.current.get(normThread);
+      if (!row) return;
+      const target = toWarmTarget(row);
+      if (!target || target.mailboxId !== normalizeMailUuid(mailboxId)) return;
+      const key = mailThreadHoverKey(mailboxId, normThread);
+      if (!key) return;
+      pendingPrefetchRef.current = {
+        key,
+        target,
+        orgSlug,
+        userId,
+        mailboxId: target.mailboxId,
+        epoch: getCacheEpoch(queryClient),
+      };
+      prefetchSchedulerRef.current?.schedule(key);
+    },
+    [attachmentsViewActive, toWarmTarget],
+  );
+
+  const handleThreadPrefetchCancel = useCallback((threadId?: string) => {
+    const mailboxId = activeMailboxIdRef.current;
+    const key =
+      threadId !== undefined ? mailThreadHoverKey(mailboxId, threadId) : undefined;
+    if (threadId !== undefined && !key) return;
+    if (key === undefined || pendingPrefetchRef.current?.key === key) {
+      pendingPrefetchRef.current = null;
+    }
+    prefetchSchedulerRef.current?.cancel(key ?? undefined);
+  }, []);
+
+  const listReadyForWarm =
+    Boolean(currentUserId) &&
+    Boolean(activeMailboxId) &&
+    !attachmentsViewActive &&
+    !threadsQuery.isPending &&
+    !threadsQuery.isPlaceholderData &&
+    !threadsQuery.error &&
+    mergedContractThreads.length > 0;
+  const idleWarmTargets = useMemo(
+    () => selectIdleWarmMailTargets(mergedContractThreads, activeThreadId),
+    [activeThreadId, mergedContractThreads],
+  );
+  const idleWarmKey = idleWarmTargets
+    .map(
+      (target) =>
+        `${target.mailboxId}:${target.threadId}@${target.updatedAt ?? ''}:${target.unreadCount ?? ''}:${target.isFlagged ? 1 : 0}:${target.isImportant ? 1 : 0}:${target.messageCount ?? ''}`,
+    )
+    .join(',');
+  const idleWarmTargetsRef = useRef(idleWarmTargets);
+  idleWarmTargetsRef.current = idleWarmTargets;
+
+  // Idle-warm `mail.threadGet` for up to 2 visible unopened threads using the exact query options
+  // read by MailPage, skipping hidden tabs, Save-Data/slow connections, and stale/invalidated entries.
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const originSlug = slug;
+    const originUserId = currentUserId;
+    const originMailboxId = normalizeMailUuid(activeMailboxId);
+    if (!originSlug || !originUserId || !originMailboxId) return;
+    if (getCurrentOrg() !== originSlug) return;
+    if (document.visibilityState !== 'visible' || shouldSkipMailPrefetchForConnection()) return;
+    const targets = idleWarmTargetsRef.current;
+    if (targets.length === 0) return;
+    const originEpoch = getCacheEpoch(queryClient);
+
+    const handle = scheduleIdleMailWarm({
+      targets,
+      isCancelled: () => {
+        if (activeOrgSlugRef.current !== originSlug) return true;
+        if (currentUserIdRef.current !== originUserId) return true;
+        if (normalizeMailUuid(activeMailboxIdRef.current) !== originMailboxId) return true;
+        if (searchViewRef.current === 'attachments') return true;
+        if (getCacheEpoch(queryClient) !== originEpoch) return true;
+        return getCurrentOrg() !== originSlug;
+      },
+      onWarm: (target) =>
+        triggerMailThreadPrefetch(target, originSlug, originUserId, originMailboxId, originEpoch),
+    });
+    return () => handle.cancel();
+  }, [
+    activeFolderId,
+    activeMailboxId,
+    cacheEpoch,
+    currentUserId,
+    idleWarmKey,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    triggerMailThreadPrefetch,
+    warmGeneration,
+  ]);
+
   const invalidateMailQueries = useCallback(() => {
+    invalidateMailPrefetchMailbox(
+      queryClient,
+      activeOrgSlugRef.current,
+      activeMailboxIdRef.current,
+    );
     void queryClient.invalidateQueries({ queryKey: orpc.mail.folderList.key() });
-    void queryClient.invalidateQueries({ queryKey: orpc.mail.threadList.key() });
+    const listInvalidation = queryClient.invalidateQueries({ queryKey: orpc.mail.threadList.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.mail.threadGet.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.mail.mailboxList.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.mail.attachmentList.key() });
+    void listInvalidation.finally(() => {
+      if (mountedRef.current) {
+        setWarmGeneration((prev) => prev + 1);
+      }
+    });
   }, []);
 
   // Mutations
@@ -1058,13 +1367,55 @@ export function MailPage() {
       targetFolderKind: 'inbox' | 'archive' | 'spam' | 'trash';
     }) =>
       Promise.allSettled(threadIds.map((threadId) => client.mail.threadMove({ threadId, targetFolderKind }))),
-    onSuccess: (results, { threadIds }) => {
+    onSuccess: async (results, { threadIds, targetFolderKind }) => {
       // One failure must not keep the threads that did move in the list.
-      const movedIds = new Set(threadIds.filter((_, index) => results[index]?.status === 'fulfilled'));
-      setExtraThreads((prev) => prev.filter((item) => !movedIds.has(item.id)));
-      setKeptThreads((prev) => prev.filter((item) => !movedIds.has(item.id)));
-      // A filtered, searched or paged list keeps an unlisted thread open, so close the moved one here.
-      if (search.thread && !search.view && movedIds.has(search.thread)) closeOpened();
+      const movedById = new Map<string, ContractMailThreadSummaryView>();
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') {
+          movedById.set(threadIds[index]!, result.value);
+        }
+      });
+      const initialStaysInView = searchesMailboxRef.current
+        ? targetFolderKind === 'archive' || targetFolderKind === 'inbox'
+        : activeFolderKindRef.current === targetFolderKind;
+      let currentFolders = rawFoldersRef.current;
+      const mailboxId = activeMailboxIdRef.current;
+      if (initialStaysInView && mailboxId && !currentFolders.some((f) => f.kind === targetFolderKind)) {
+        // The server lazily creates a missing default target folder on move; fetch it so kept paged rows show its badge.
+        try {
+          currentFolders = await queryClient.fetchQuery({
+            ...orpc.mail.folderList.queryOptions({ input: { mailboxId } }),
+            staleTime: 0,
+          });
+        } catch {
+          // Keep currentFolders if refresh fails; invalidateMailQueries() retries below.
+        }
+      }
+      const staysInView = searchesMailboxRef.current
+        ? targetFolderKind === 'archive' || targetFolderKind === 'inbox'
+        : activeFolderKindRef.current === targetFolderKind;
+      setExtraThreads((prev) =>
+        reconcileMovedHeldThreads({
+          threads: prev,
+          movedById,
+          folders: currentFolders,
+          targetFolderKind,
+          staysInView,
+        }),
+      );
+      setKeptThreads((prev) =>
+        reconcileMovedHeldThreads({
+          threads: prev,
+          movedById,
+          folders: currentFolders,
+          targetFolderKind,
+          staysInView,
+        }),
+      );
+      // A filtered, searched or paged list keeps an unlisted thread open, so close the moved one when it leaves the view.
+      if (!staysInView && searchThreadRef.current && !searchViewRef.current && movedById.has(searchThreadRef.current)) {
+        closeOpened();
+      }
       const failed = results.find((result) => result.status === 'rejected');
       if (failed) setActionError(errorMessage(failed.reason));
       invalidateMailQueries();
@@ -1157,11 +1508,31 @@ export function MailPage() {
         autosaveTimerRef.current = null;
       }
       pendingAutosaveSessionAfterUploadRef.current = null;
-      composerSessionIdRef.current += 1;
+      const outgoingSessionId = composerSessionIdRef.current;
+      const outgoingDraftId =
+        draftStateBySessionRef.current.get(outgoingSessionId)?.draftId ??
+        latestDraftRef.current?.draftId ??
+        null;
+      const outgoingChainToken = activeChainTokenRef.current;
+      const hasOutgoingFirstSave =
+        !outgoingDraftId &&
+        (inFlightFirstSaveBySessionRef.current.has(outgoingSessionId) ||
+          activeDraftTokenRef.current !== null);
+      const nextSessionId = outgoingSessionId + 1;
+      composerSessionIdRef.current = nextSessionId;
+      applyAttachmentErrorStash({
+        type: 'park',
+        outgoingSessionId,
+        draftId: outgoingDraftId,
+        mailboxId: activeMailboxIdRef.current,
+        chainToken: outgoingChainToken,
+        clearIfEmpty: Boolean(outgoingDraftId),
+        allowMailboxFallback: hasOutgoingFirstSave,
+      });
       const nextDraft = mapAiDraftResultToComposer(
         res,
         vars.replyAll ? 'reply_all' : 'reply',
-        composerSessionIdRef.current,
+        nextSessionId,
       );
       composerReplyContextRef.current = {
         threadId: res.draft.threadId,
@@ -1175,6 +1546,13 @@ export function MailPage() {
       activeChainTokenRef.current = null;
       activeSendOriginSessionRef.current = null;
       if (activeMailboxIdRef.current) parkedDraftsRef.current.delete(activeMailboxIdRef.current);
+      applyAttachmentErrorStash({
+        type: 'restore',
+        nextSessionId,
+        draftId: nextDraft.draftId,
+        mailboxId: activeMailboxIdRef.current,
+        allowMailboxFallback: false,
+      });
       setComposerDraft(nextDraft);
       latestDraftRef.current = nextDraft;
       setSyncBanner({
@@ -1202,6 +1580,11 @@ export function MailPage() {
           ? t('financeAlreadySent', { filename: safeFilename })
           : t('financeSentSuccess', { filename: safeFilename }),
       });
+      invalidateMailPrefetchMailbox(
+        queryClient,
+        activeOrgSlugRef.current,
+        activeMailboxIdRef.current,
+      );
       void queryClient.invalidateQueries({ queryKey: orpc.mail.threadGet.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.mail.attachmentList.key() });
@@ -1323,6 +1706,19 @@ export function MailPage() {
       const capturedReplyAtEnqueue = origin ? origin.reply : composerReplyContextRef.current;
       const activeThreadAtEnqueue = activeThreadId;
       const loadedDetailAtEnqueue = threadDetailQuery.data;
+      const chainTokenAtEnqueue =
+        parkedOrigin?.chainToken ??
+        (sessionId === composerSessionIdRef.current ? activeChainTokenRef.current : null);
+      const isFirstSaveRequest = !draft.draftId;
+      let firstSaveSucceeded = false;
+      if (isFirstSaveRequest) {
+        const prevFirst = inFlightFirstSaveBySessionRef.current.get(sessionId);
+        inFlightFirstSaveBySessionRef.current.set(sessionId, {
+          count: (prevFirst?.count ?? 0) + 1,
+          mailboxId,
+          chainToken: chainTokenAtEnqueue ?? prevFirst?.chainToken ?? null,
+        });
+      }
       let releaseQueue: () => void = () => undefined;
       let previousQueue: Promise<void> | null = null;
       if (!skipQueue) {
@@ -1340,7 +1736,9 @@ export function MailPage() {
         }
         const sameSession = sessionId === composerSessionIdRef.current;
         const latest = sameSession ? latestDraftRef.current : null;
-        const effectiveChainToken = parkedOrigin?.chainToken ?? (sameSession ? activeChainTokenRef.current : null);
+        const effectiveChainToken =
+          parkedOrigin?.chainToken ??
+          (sameSession ? activeChainTokenRef.current : chainTokenAtEnqueue);
         const tokenRecorded =
           effectiveChainToken !== null ? draftStateByTokenRef.current.get(effectiveChainToken) : undefined;
         const recorded = !sameSession
@@ -1467,6 +1865,21 @@ export function MailPage() {
           attachments: effectiveDraft.attachments,
         };
         recordSessionDraftState(sessionId, savedEntry);
+        if (!effectiveDraft.draftId || parkedOrigin) {
+          if (!effectiveDraft.draftId) firstSaveSucceeded = true;
+          applyAttachmentErrorStash({
+            type: 'promote',
+            mailboxId,
+            draftId: saved.message.id,
+            originSessionId: sessionId,
+            chainToken: effectiveChainToken,
+            requireMatchingSession: true,
+            activeSessionId: composerSessionIdRef.current,
+            activeDraftId: latestDraftRef.current?.draftId ?? null,
+            activeChainToken: activeChainTokenRef.current,
+            activeHasLiveDraft: latestDraftRef.current !== null,
+          });
+        }
         if (parkedOrigin) {
           const tokenMap = draftStateByTokenRef.current;
           const prevToken = tokenMap.get(parkedOrigin.chainToken);
@@ -1510,6 +1923,30 @@ export function MailPage() {
         }
         return saved;
       } finally {
+        if (isFirstSaveRequest) {
+          const cur = inFlightFirstSaveBySessionRef.current.get(sessionId);
+          if (cur) {
+            if (cur.count <= 1) {
+              inFlightFirstSaveBySessionRef.current.delete(sessionId);
+              if (
+                !firstSaveSucceeded &&
+                !parkedOrigin &&
+                sessionId !== composerSessionIdRef.current &&
+                !parkedDraftsRef.current.has(mailboxId) &&
+                !draftStateBySessionRef.current.get(sessionId)?.draftId
+              ) {
+                applyAttachmentErrorStash({
+                  type: 'dropOrphanedMailbox',
+                  mailboxId,
+                  originSessionId: sessionId,
+                  chainToken: chainTokenAtEnqueue ?? cur.chainToken,
+                });
+              }
+            } else {
+              inFlightFirstSaveBySessionRef.current.set(sessionId, { ...cur, count: cur.count - 1 });
+            }
+          }
+        }
         releaseQueue();
       }
     },
@@ -1518,17 +1955,6 @@ export function MailPage() {
         const parked = parkedDraftsRef.current.get(vars.parkedOrigin.mailboxId);
         if (parked && parked.inFlightSaveToken === vars.parkedOrigin.saveToken) {
           parkedDraftsRef.current.delete(vars.parkedOrigin.mailboxId);
-        }
-        // Promote parked attachment failures from mailbox:<id> to draft:<res.message.id>
-        // so reopening the saved draft from Drafts still surfaces the warning and Send guard.
-        const mbKey = attachmentStashKey(null, vars.parkedOrigin.mailboxId);
-        const draftKey = attachmentStashKey(res.message.id, null);
-        if (mbKey && draftKey) {
-          const parkedFailure = parkedAttachmentFailuresRef.current.get(mbKey);
-          if (parkedFailure) {
-            parkedAttachmentFailuresRef.current.delete(mbKey);
-            parkedAttachmentFailuresRef.current.set(draftKey, parkedFailure);
-          }
         }
       }
       if (vars.sessionId !== composerSessionIdRef.current) {
@@ -1649,6 +2075,20 @@ export function MailPage() {
             latestDraftRef.current = next;
             return next;
           });
+          if (latestSaved) {
+            applyAttachmentErrorStash({
+              type: 'promote',
+              mailboxId: vars.parkedOrigin.mailboxId,
+              draftId: latestSaved.draftId,
+              originSessionId: vars.sessionId,
+              chainToken: vars.parkedOrigin.chainToken,
+              requireMatchingSession: true,
+              activeSessionId: composerSessionIdRef.current,
+              activeDraftId: latestSaved.draftId,
+              activeChainToken: activeChainTokenRef.current,
+              activeHasLiveDraft: true,
+            });
+          }
         }
       }
       if (vars.sessionId !== composerSessionIdRef.current) {
@@ -1905,8 +2345,7 @@ export function MailPage() {
       setComposerDraft(null);
       latestDraftRef.current = null;
       setComposerConflict(null);
-      sessionAttachmentErrorRef.current = null;
-      setAttachmentError(null);
+      applyAttachmentErrorStash({ type: 'clearActive' });
       setActionError(null);
       setSyncBanner({ state: 'synced', message: t('sendQueuedAnnouncement') });
       invalidateMailQueries();
@@ -1977,13 +2416,31 @@ export function MailPage() {
     onSuccess: (res) => {
       setActionError(null);
       setSyncBanner({ state: 'synced', message: t('draftDiscarded') });
-      const draftsFolderOpen = rawFolders.some((f) => f.id === activeFolderId && f.kind === 'drafts');
-      if (res && (res.threadEmptied || (draftsFolderOpen && !res.stillInDrafts))) {
-        // Rows held on the client are not refetched.
-        setExtraThreads((prev) => prev.filter((item) => item.id !== res.threadId));
-        setKeptThreads((prev) => prev.filter((item) => item.id !== res.threadId));
+      if (res) {
+        const currentSearchesMailbox = searchesMailboxRef.current;
+        const currentFolderKind = activeFolderKindRef.current;
+        const currentFolders = rawFoldersRef.current;
+        // Rows held on the client are not refetched; in whole-mailbox search, keep non-empty threads even if Drafts is active (#13972).
+        setExtraThreads((prev) =>
+          reconcileDiscardedDraftHeldThreads({
+            threads: prev,
+            result: res,
+            folders: currentFolders,
+            searchesMailbox: currentSearchesMailbox,
+            activeFolderKind: currentFolderKind,
+          }),
+        );
+        setKeptThreads((prev) =>
+          reconcileDiscardedDraftHeldThreads({
+            threads: prev,
+            result: res,
+            folders: currentFolders,
+            searchesMailbox: currentSearchesMailbox,
+            activeFolderKind: currentFolderKind,
+          }),
+        );
       }
-      if (res?.threadEmptied && search.thread === res.threadId && !search.view) closeOpened();
+      if (res?.threadEmptied && searchThreadRef.current === res.threadId && !searchViewRef.current) closeOpened();
       invalidateMailQueries();
     },
     onError: (err) => {
@@ -2018,23 +2475,20 @@ export function MailPage() {
     }
     pendingAutosaveSessionAfterUploadRef.current = null;
     const endingSessionId = composerSessionIdRef.current;
-    discardedSessionsRef.current.add(endingSessionId);
-    if (discardedSessionsRef.current.size > 64) {
-      const oldest = discardedSessionsRef.current.values().next().value;
-      if (oldest !== undefined) discardedSessionsRef.current.delete(oldest);
-    }
-    const discardedDraftKey = attachmentStashKey(target.draft?.draftId, null);
-    const discardedMbKey = attachmentStashKey(null, activeMailboxId);
-    if (discardedDraftKey) parkedAttachmentFailuresRef.current.delete(discardedDraftKey);
-    if (discardedMbKey) parkedAttachmentFailuresRef.current.delete(discardedMbKey);
+    const endingChainToken = target.chainToken;
     composerSessionIdRef.current += 1;
     composerReplyContextRef.current = null;
     activeDraftTokenRef.current = null;
     activeChainTokenRef.current = null;
     activeSendOriginSessionRef.current = null;
     if (activeMailboxId) parkedDraftsRef.current.delete(activeMailboxId);
-    sessionAttachmentErrorRef.current = null;
-    setAttachmentError(null);
+    applyAttachmentErrorStash({
+      type: 'discard',
+      sessionId: endingSessionId,
+      draftId: target.draft?.draftId ?? null,
+      mailboxId: activeMailboxId,
+      chainToken: endingChainToken,
+    });
     setComposerDraft(null);
     latestDraftRef.current = null;
     setComposerConflict(null);
@@ -2095,39 +2549,43 @@ export function MailPage() {
       nextParkedSaveTokenRef.current = saveToken + 1;
       parkedDraftsRef.current.set(previous, transition.parkedToStore);
     }
-    const chainToken = transition.parkedToStore?.chainToken ?? saveToken;
+    const parkedChainToken = transition.parkedToStore?.chainToken ?? activeChainTokenRef.current;
     if (transition.saveDraftOnSwitch && transition.parkedToStore) {
+      const saveChainToken = transition.parkedToStore.chainToken ?? saveToken;
       saveDraft({
         draft: transition.parkedToStore.draft,
         sessionId: oldSessionId,
         explicit: true,
         background: true,
         origin: { mailboxId: previous, reply: oldReplyContext },
-        parkedOrigin: { mailboxId: previous, saveToken, chainToken },
+        parkedOrigin: { mailboxId: previous, saveToken, chainToken: saveChainToken },
       });
     } else if (isCurrentDraftSending && currentSendSessionId !== null && transition.parkedToStore) {
       // Keep the original send session id as the map key across A->B->A->B cycles.
-      parkedSendsRef.current.set(currentSendSessionId, { mailboxId: previous, token: saveToken, chainToken });
+      const sendChainToken = transition.parkedToStore.chainToken ?? saveToken;
+      parkedSendsRef.current.set(currentSendSessionId, {
+        mailboxId: previous,
+        token: saveToken,
+        chainToken: sendChainToken,
+      });
     }
-    const prevStashKey = attachmentStashKey(latestDraftRef.current?.draftId, previous);
-    if (
-      prevStashKey &&
-      sessionAttachmentErrorRef.current &&
-      sessionAttachmentErrorRef.current.sessionId === oldSessionId &&
-      sessionAttachmentErrorRef.current.failures.length > 0
-    ) {
-      parkedAttachmentFailuresRef.current.set(prevStashKey, sessionAttachmentErrorRef.current);
-    } else if (prevStashKey) {
-      parkedAttachmentFailuresRef.current.delete(prevStashKey);
-    }
+    const nextSessionId = oldSessionId + 1;
+    composerSessionIdRef.current = nextSessionId;
+    applyAttachmentErrorStash({
+      type: 'park',
+      outgoingSessionId: oldSessionId,
+      draftId: latestDraftRef.current?.draftId ?? null,
+      mailboxId: previous,
+      chainToken: parkedChainToken,
+      clearIfEmpty: true,
+      allowMailboxFallback: true,
+    });
     if (autosaveTimerRef.current) {
       clearTimeout(autosaveTimerRef.current);
       autosaveTimerRef.current = null;
     }
     pendingAutosaveSessionAfterUploadRef.current = null;
     autoMarkedReadRef.current.clear();
-    const nextSessionId = oldSessionId + 1;
-    composerSessionIdRef.current = nextSessionId;
     setPendingSend(null);
     setPendingDiscard(null);
     setForwardChatThreadId(null);
@@ -2154,29 +2612,19 @@ export function MailPage() {
       latestDraftRef.current = restored;
       setRestoredDraftNonce(nextSessionId);
       setComposerConflict(transition.restoredDraft.conflict);
-      const restoreKey = attachmentStashKey(restored.draftId, activeMailboxId);
-      const fallbackMbKey = attachmentStashKey(null, activeMailboxId);
-      const parkedFailures =
-        (restoreKey ? parkedAttachmentFailuresRef.current.get(restoreKey) : undefined) ??
-        (fallbackMbKey ? parkedAttachmentFailuresRef.current.get(fallbackMbKey) : undefined) ??
-        null;
-      if (restoreKey) parkedAttachmentFailuresRef.current.delete(restoreKey);
-      if (fallbackMbKey) parkedAttachmentFailuresRef.current.delete(fallbackMbKey);
-      const reboundFailures = rebindSessionAttachmentFailures(parkedFailures, nextSessionId);
-      sessionAttachmentErrorRef.current = reboundFailures;
-      setAttachmentError(
-        formatSessionAttachmentFailureSummary(
-          reboundFailures,
-          nextSessionId,
-          t('attachmentsDismissToSendHint'),
-        ),
-      );
+      applyAttachmentErrorStash({
+        type: 'restore',
+        nextSessionId,
+        draftId: restored.draftId,
+        mailboxId: activeMailboxId,
+        chainToken: transition.restoredDraft.chainToken ?? null,
+        allowMailboxFallback: true,
+      });
       setActionError(transition.restoredDraft.saveError ?? null);
     } else {
       activeDraftTokenRef.current = null;
       activeChainTokenRef.current = null;
-      sessionAttachmentErrorRef.current = null;
-      setAttachmentError(null);
+      applyAttachmentErrorStash({ type: 'clearActive' });
       activeSendOriginSessionRef.current = null;
       composerReplyContextRef.current = null;
       setComposerDraft(null);
@@ -2185,7 +2633,7 @@ export function MailPage() {
       setComposerConflict(null);
       setActionError(null);
     }
-  }, [activeMailboxId, flushPendingUndoSend, saveDraft]);
+  }, [activeMailboxId, applyAttachmentErrorStash, flushPendingUndoSend, saveDraft]);
 
   const handleComposerFieldChange = useCallback(
     (nextDraft: MailComposerDraft) => {
@@ -2242,10 +2690,7 @@ export function MailPage() {
         autosaveTimerRef.current = null;
       }
       pendingAutosaveSessionAfterUploadRef.current = null;
-      const prevFailures =
-        sessionAttachmentErrorRef.current?.sessionId === sessionId
-          ? sessionAttachmentErrorRef.current
-          : null;
+      const previousChainToken = activeChainTokenRef.current;
       composerSessionIdRef.current += 1;
       const nextSessionId = composerSessionIdRef.current;
       const next = mapServerDraftToComposer(
@@ -2261,21 +2706,16 @@ export function MailPage() {
       activeSendOriginSessionRef.current = null;
       if (activeMailboxId) {
         parkedDraftsRef.current.delete(activeMailboxId);
-        const mbKey = attachmentStashKey(null, activeMailboxId);
-        const draftKey = attachmentStashKey(current.draftId, null);
-        if (mbKey) parkedAttachmentFailuresRef.current.delete(mbKey);
-        if (draftKey) parkedAttachmentFailuresRef.current.delete(draftKey);
       }
       setComposerConflict(null);
-      const reboundFailures = rebindSessionAttachmentFailures(prevFailures, nextSessionId);
-      sessionAttachmentErrorRef.current = reboundFailures;
-      setAttachmentError(
-        formatSessionAttachmentFailureSummary(
-          reboundFailures,
-          nextSessionId,
-          t('attachmentsDismissToSendHint'),
-        ),
-      );
+      applyAttachmentErrorStash({
+        type: 'rebind',
+        fromSessionId: sessionId,
+        nextSessionId,
+        draftId: current.draftId,
+        mailboxId: activeMailboxId,
+        chainToken: previousChainToken,
+      });
       setActionError(null);
       setSyncBanner({ state: 'synced', message: t('draftConflictReloaded') });
       invalidateMailQueries();
@@ -2283,63 +2723,57 @@ export function MailPage() {
       if (sessionId !== composerSessionIdRef.current) return;
       setActionError(errorMessage(err));
     }
-  }, [activeMailboxId, activeThreadId, composerDraft, invalidateMailQueries, t]);
+  }, [activeMailboxId, activeThreadId, applyAttachmentErrorStash, composerDraft, invalidateMailQueries, t]);
+
+  const bumpSessionUploadFailure = useCallback((sessionId: number, summary: string) => {
+    const prevEntry = uploadFailuresBySessionRef.current.get(sessionId);
+    uploadFailuresBySessionRef.current.set(sessionId, {
+      count: (prevEntry?.count ?? 0) + 1,
+      lastError: summary,
+    });
+    if (uploadFailuresBySessionRef.current.size > 64) {
+      const oldestKey = uploadFailuresBySessionRef.current.keys().next().value;
+      if (oldestKey !== undefined) uploadFailuresBySessionRef.current.delete(oldestKey);
+    }
+  }, []);
 
   const recordAttachmentError = useCallback(
     (sessionId: number, file: AttachmentFileIdentity, reason: string) => {
-      const prevEntry = uploadFailuresBySessionRef.current.get(sessionId);
-      const nextState = addSessionAttachmentFailure(
-        sessionAttachmentErrorRef.current,
-        sessionId,
-        file,
-        reason,
-      );
+      const isLive = sessionId === composerSessionIdRef.current;
+      const nextState = isLive
+        ? applyAttachmentErrorStash({
+            type: 'record',
+            sessionId,
+            activeSessionId: composerSessionIdRef.current,
+            file,
+            reason,
+          }).active
+        : addSessionAttachmentFailure(null, sessionId, file, reason);
       const summary =
         formatSessionAttachmentFailureSummary(
           nextState,
           sessionId,
           t('attachmentsDismissToSendHint'),
         ) ?? reason;
-      uploadFailuresBySessionRef.current.set(sessionId, {
-        count: (prevEntry?.count ?? 0) + 1,
-        lastError: summary,
-      });
-      if (uploadFailuresBySessionRef.current.size > 64) {
-        const oldestKey = uploadFailuresBySessionRef.current.keys().next().value;
-        if (oldestKey !== undefined) uploadFailuresBySessionRef.current.delete(oldestKey);
-      }
-      if (sessionId === composerSessionIdRef.current) {
-        sessionAttachmentErrorRef.current = nextState;
-        setAttachmentError(summary);
-      }
+      bumpSessionUploadFailure(sessionId, summary);
     },
-    [t],
+    [applyAttachmentErrorStash, bumpSessionUploadFailure, t],
   );
 
   const clearAttachmentErrorForFile = useCallback(
     (sessionId: number, file: AttachmentFileIdentity) => {
-      const nextState = clearSessionAttachmentFailure(
-        sessionAttachmentErrorRef.current,
+      applyAttachmentErrorStash({
+        type: 'clearFile',
         sessionId,
+        activeSessionId: composerSessionIdRef.current,
+        activeDraftId: latestDraftRef.current?.draftId ?? null,
+        activeHasLiveDraft: latestDraftRef.current !== null,
+        draftId: latestDraftRef.current?.draftId ?? null,
+        mailboxId: activeMailboxId,
         file,
-      );
-      if (sessionId !== composerSessionIdRef.current) return;
-      const hadFailureForSession =
-        sessionAttachmentErrorRef.current?.sessionId === sessionId;
-      sessionAttachmentErrorRef.current = nextState;
-      if (!hadFailureForSession) return;
-      if (!nextState) {
-        setAttachmentError(null);
-      } else {
-        const summary = formatSessionAttachmentFailureSummary(
-          nextState,
-          sessionId,
-          t('attachmentsDismissToSendHint'),
-        );
-        setAttachmentError(summary);
-      }
+      });
     },
-    [t],
+    [activeMailboxId, applyAttachmentErrorStash],
   );
 
   const stashUnattachedFilesForDraft = useCallback(
@@ -2350,33 +2784,45 @@ export function MailPage() {
       mailboxId: string | null | undefined,
     ) => {
       if (files.length === 0) return;
-      if (discardedSessionsRef.current.has(startSessionId)) return;
-      // Match strictly on draft lineage (known draft id or exact origin session), never on mailbox alone.
-      const liveDraft = latestDraftRef.current;
-      const matchesLiveDraft =
-        liveDraft !== null &&
-        ((draftId && liveDraft.draftId === draftId) ||
-          composerSessionIdRef.current === startSessionId);
-      if (matchesLiveDraft) {
-        for (const skipped of files) {
-          recordAttachmentError(composerSessionIdRef.current, skipped, t('attachmentsUploadError'));
-        }
-        return;
+      const parkedForMailbox = mailboxId ? parkedDraftsRef.current.get(mailboxId) : undefined;
+      const startChain = attachmentErrorStashRef.current.sessionChains.get(startSessionId) ?? null;
+      const matchesParkedDraft = Boolean(
+        parkedForMailbox &&
+          parkedForMailbox.chainToken !== undefined &&
+          startChain !== null &&
+          parkedForMailbox.chainToken === startChain,
+      );
+      const allowMailboxStash =
+        Boolean(draftId) ||
+        composerSessionIdRef.current === startSessionId ||
+        matchesParkedDraft ||
+        inFlightFirstSaveBySessionRef.current.has(startSessionId);
+      const prevActive = attachmentErrorStashRef.current.active;
+      const activeSessionId = composerSessionIdRef.current;
+      const nextStash = applyAttachmentErrorStash({
+        type: 'stashUnattached',
+        files,
+        startSessionId,
+        activeSessionId,
+        activeDraftId: latestDraftRef.current?.draftId ?? null,
+        activeChainToken: activeChainTokenRef.current,
+        activeHasLiveDraft: latestDraftRef.current !== null,
+        draftId,
+        mailboxId,
+        allowMailboxStash,
+        reason: t('attachmentsUploadError'),
+      });
+      if (nextStash.active !== prevActive && nextStash.active?.sessionId === activeSessionId) {
+        const summary =
+          formatSessionAttachmentFailureSummary(
+            nextStash.active,
+            activeSessionId,
+            t('attachmentsDismissToSendHint'),
+          ) ?? t('attachmentsUploadError');
+        bumpSessionUploadFailure(activeSessionId, summary);
       }
-      const key = attachmentStashKey(draftId, mailboxId);
-      if (!key) return;
-      let parked = parkedAttachmentFailuresRef.current.get(key) ?? null;
-      for (const skipped of files) {
-        parked = addSessionAttachmentFailure(
-          parked,
-          parked?.sessionId ?? startSessionId,
-          skipped,
-          t('attachmentsUploadError'),
-        );
-      }
-      if (parked) parkedAttachmentFailuresRef.current.set(key, parked);
     },
-    [recordAttachmentError, t],
+    [applyAttachmentErrorStash, bumpSessionUploadFailure, t],
   );
 
   const uploadSingleAttachmentFile = useCallback(
@@ -2387,6 +2833,7 @@ export function MailPage() {
       if (!activeMailboxId) return 'aborted';
       const sessionId = expectedSessionId ?? composerSessionIdRef.current;
       if (sessionId !== composerSessionIdRef.current) return 'aborted';
+      const startChainToken = activeChainTokenRef.current;
       const reportError = (targetFile: AttachmentFileIdentity, reason: string) => {
         recordAttachmentError(sessionId, targetFile, reason);
       };
@@ -2492,22 +2939,18 @@ export function MailPage() {
           // even if the user switched sessions so callers never flag a completed file as missing,
           // and clear any parked failure entry for this exact file on the draft.
           if (sessionId !== composerSessionIdRef.current) {
-            const draftKey = attachmentStashKey(messageId, null);
-            const mbKey = attachmentStashKey(null, activeMailboxId);
-            for (const key of [draftKey, mbKey]) {
-              if (!key) continue;
-              const parked = parkedAttachmentFailuresRef.current.get(key);
-              if (!parked) continue;
-              const nextParked = clearSessionAttachmentFailure(parked, parked.sessionId, file);
-              if (nextParked) {
-                parkedAttachmentFailuresRef.current.set(key, nextParked);
-              } else {
-                parkedAttachmentFailuresRef.current.delete(key);
-              }
-            }
-            if (latestDraftRef.current?.draftId === messageId) {
-              clearAttachmentErrorForFile(composerSessionIdRef.current, file);
-            }
+            applyAttachmentErrorStash({
+              type: 'clearFile',
+              sessionId,
+              activeSessionId: composerSessionIdRef.current,
+              activeDraftId: latestDraftRef.current?.draftId ?? null,
+              activeChainToken: activeChainTokenRef.current,
+              activeHasLiveDraft: latestDraftRef.current !== null,
+              draftId: messageId,
+              mailboxId: activeMailboxId,
+              chainToken: startChainToken,
+              file,
+            });
             return 'uploaded';
           }
           if (latestDraftRef.current) {
@@ -2597,6 +3040,7 @@ export function MailPage() {
     },
     [
       activeMailboxId,
+      applyAttachmentErrorStash,
       clearAttachmentErrorForFile,
       composerDraft,
       recordAttachmentError,
@@ -2942,9 +3386,16 @@ export function MailPage() {
         pending.sessionId,
         pending.uploadFailuresBefore,
       );
-      if (pendingUploadFailure.failed) {
+      const livePendingError = formatSessionAttachmentFailureSummary(
+        attachmentErrorStashRef.current.active,
+        pending.sessionId,
+        t('attachmentsDismissToSendHint'),
+      );
+      if (pendingUploadFailure.failed || livePendingError) {
         setPendingSend(null);
-        setAttachmentError(pendingUploadFailure.lastError || t('attachmentsUploadError'));
+        setAttachmentError(
+          livePendingError || pendingUploadFailure.lastError || t('attachmentsUploadError'),
+        );
         return;
       }
       // Flush any earlier queued email before replacing the controller so nothing is ever dropped.
@@ -3026,8 +3477,7 @@ export function MailPage() {
       setComposerDraft(null);
       latestDraftRef.current = null;
       setComposerConflict(null);
-      sessionAttachmentErrorRef.current = null;
-      setAttachmentError(null);
+      applyAttachmentErrorStash({ type: 'clearActive' });
       setActionError(null);
 
       // Persist an unsigned copy into the server Drafts queue before the countdown begins
@@ -3360,8 +3810,28 @@ export function MailPage() {
       autosaveTimerRef.current = null;
     }
     pendingAutosaveSessionAfterUploadRef.current = null;
-    composerSessionIdRef.current += 1;
-    const next = toDraft(composerSessionIdRef.current);
+    const outgoingSessionId = composerSessionIdRef.current;
+    const outgoingDraftId =
+      draftStateBySessionRef.current.get(outgoingSessionId)?.draftId ??
+      latestDraftRef.current?.draftId ??
+      null;
+    const outgoingChainToken = activeChainTokenRef.current;
+    const hasOutgoingFirstSave =
+      !outgoingDraftId &&
+      (inFlightFirstSaveBySessionRef.current.has(outgoingSessionId) ||
+        activeDraftTokenRef.current !== null);
+    const nextSessionId = outgoingSessionId + 1;
+    composerSessionIdRef.current = nextSessionId;
+    const next = toDraft(nextSessionId);
+    applyAttachmentErrorStash({
+      type: 'park',
+      outgoingSessionId,
+      draftId: outgoingDraftId,
+      mailboxId: activeMailboxId,
+      chainToken: outgoingChainToken,
+      clearIfEmpty: Boolean(outgoingDraftId),
+      allowMailboxFallback: hasOutgoingFirstSave,
+    });
     composerReplyContextRef.current =
       next.mode === 'new'
         ? null
@@ -3375,21 +3845,13 @@ export function MailPage() {
     activeChainTokenRef.current = null;
     activeSendOriginSessionRef.current = null;
     if (activeMailboxId) parkedDraftsRef.current.delete(activeMailboxId);
-    const openKey = attachmentStashKey(next.draftId, null);
-    const parkedForDraft = openKey ? parkedAttachmentFailuresRef.current.get(openKey) ?? null : null;
-    if (openKey) parkedAttachmentFailuresRef.current.delete(openKey);
-    const reboundFailures = rebindSessionAttachmentFailures(
-      parkedForDraft,
-      composerSessionIdRef.current,
-    );
-    sessionAttachmentErrorRef.current = reboundFailures;
-    setAttachmentError(
-      formatSessionAttachmentFailureSummary(
-        reboundFailures,
-        composerSessionIdRef.current,
-        t('attachmentsDismissToSendHint'),
-      ),
-    );
+    applyAttachmentErrorStash({
+      type: 'restore',
+      nextSessionId,
+      draftId: next.draftId,
+      mailboxId: activeMailboxId,
+      allowMailboxFallback: false,
+    });
     setComposerDraft(next);
     latestDraftRef.current = next;
   };
@@ -3402,7 +3864,7 @@ export function MailPage() {
 
   if (mailboxesQuery.isPending && rawMailboxes.length === 0) {
     return (
-      <div className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] flex-col bg-background p-6">
+      <div className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] flex-col overflow-y-auto bg-background p-6 md:h-auto md:min-h-0 md:flex-1 group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20">
         <ScreenTitle name={t('pageTitle')} />
         <PageSkeleton />
       </div>
@@ -3411,7 +3873,7 @@ export function MailPage() {
 
   return (
     <div
-      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 w-full flex-col overflow-hidden bg-background text-foreground"
+      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 w-full flex-col overflow-hidden bg-background text-foreground md:h-auto md:flex-1"
       data-testid="mail-route-shell"
     >
       <ScreenTitle name={t('pageTitle')} />
@@ -3511,8 +3973,7 @@ export function MailPage() {
               aria-label={t('closeError')}
               className="max-md:min-h-11 max-md:min-w-11"
               onClick={() => {
-                sessionAttachmentErrorRef.current = null;
-                setAttachmentError(null);
+                applyAttachmentErrorStash({ type: 'clearActive' });
               }}
             >
               <NavIcon name="close" className="size-3.5" />
@@ -3533,7 +3994,7 @@ export function MailPage() {
         <section
           aria-label={t('pageTitle')}
           data-testid="mail-empty-onboarding"
-          className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6"
+          className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6 group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20"
         >
           <Card className="w-full max-w-lg space-y-5 p-6">
             <div className="space-y-2">
@@ -3601,6 +4062,7 @@ export function MailPage() {
         >
           <MailWorkspace
             className="min-h-0 flex-1"
+            resizeFoldersLabel={tNav('sidebarResize.mail')}
             attachmentSlot={
               uploadingAttachmentCount > 0 ? (
                 <p role="status" className="text-xs text-muted-foreground" data-testid="mail-composer-uploading">
@@ -3767,16 +4229,22 @@ export function MailPage() {
             onTogglePin={railOrgKey ? handleToggleRailPin : undefined}
             onSelectMailbox={(mailboxId) => {
               // The composer closes when the mailbox changes (see the layout effect above).
+              handleThreadPrefetchCancel();
+              if (activeMailboxId && mailboxId !== activeMailboxId) {
+                invalidateMailPrefetchMailbox(queryClient, slug, activeMailboxId);
+              }
               setChosenSearchScope(null);
               updateSearch({ mailbox: mailboxId, folder: undefined, thread: undefined, view: undefined });
             }}
             onSelectFolder={(folderId) => {
               flushComposerDraftEdits();
+              handleThreadPrefetchCancel();
               if (searchInput.trim()) setChosenSearchScope('folder');
               updateSearch({ folder: folderId, thread: undefined, view: undefined });
             }}
             onSelectThread={(threadId) => {
               flushComposerDraftEdits();
+              handleThreadPrefetchCancel(threadId);
               releaseHeldUnread([threadId]);
               keepOpenedThread(mergedContractThreads.find((item) => item.id === threadId));
               // With all panes visible, the first thread is already open before it is in the address.
@@ -3785,6 +4253,8 @@ export function MailPage() {
                 { replace: threadId === activeThreadId && isWideMailLayout() },
               );
             }}
+            onThreadPrefetchStart={handleThreadPrefetchStart}
+            onThreadPrefetchCancel={handleThreadPrefetchCancel}
             onToggleStar={(threadId, nextFlagged) => {
               toggleStarMutation.mutate({ threadId, flagged: nextFlagged });
             }}
@@ -3822,20 +4292,25 @@ export function MailPage() {
               }
               pendingAutosaveSessionAfterUploadRef.current = null;
               const outgoingSessionId = composerSessionIdRef.current;
-              const outgoingFailures =
-                sessionAttachmentErrorRef.current?.sessionId === outgoingSessionId &&
-                sessionAttachmentErrorRef.current.failures.length > 0
-                  ? sessionAttachmentErrorRef.current
-                  : null;
               const outgoingDraftId =
                 draftStateBySessionRef.current.get(outgoingSessionId)?.draftId ??
                 latestDraftRef.current?.draftId ??
                 null;
-              if (outgoingFailures && outgoingDraftId) {
-                const draftKey = attachmentStashKey(outgoingDraftId, null);
-                if (draftKey) parkedAttachmentFailuresRef.current.set(draftKey, outgoingFailures);
-              }
+              const outgoingChainToken = activeChainTokenRef.current;
+              const hasOutgoingFirstSave =
+                !outgoingDraftId &&
+                (inFlightFirstSaveBySessionRef.current.has(outgoingSessionId) ||
+                  activeDraftTokenRef.current !== null);
               composerSessionIdRef.current += 1;
+              applyAttachmentErrorStash({
+                type: 'park',
+                outgoingSessionId,
+                draftId: outgoingDraftId,
+                mailboxId: activeMailboxId,
+                chainToken: outgoingChainToken,
+                clearIfEmpty: Boolean(outgoingDraftId),
+                allowMailboxFallback: hasOutgoingFirstSave,
+              });
               const nextDraft = draft
                 ? {
                     ...draft,
@@ -3868,8 +4343,6 @@ export function MailPage() {
               activeSendOriginSessionRef.current = null;
               if (activeMailboxId) parkedDraftsRef.current.delete(activeMailboxId);
               setComposerConflict(null);
-              sessionAttachmentErrorRef.current = null;
-              setAttachmentError(null);
             }}
             onEditDraft={(messageId) => {
               if (inFlightSendDraftIdsRef.current.has(messageId)) return;
@@ -4004,7 +4477,7 @@ export function MailPage() {
             }}
             onSendEmail={(payload) => {
               const pendingError = formatSessionAttachmentFailureSummary(
-                sessionAttachmentErrorRef.current,
+                attachmentErrorStashRef.current.active,
                 composerSessionIdRef.current,
                 t('attachmentsDismissToSendHint'),
               );
@@ -4103,6 +4576,8 @@ export function MailPage() {
               attachmentsLabel: t('printDialogAttachmentsLabel'),
               invoiceBadge: t('invoiceBadge'),
               draftBadge: t('printDialogDraftBadge'),
+              queuedBadge: t('printDialogQueuedBadge'),
+              sendingBadge: t('printDialogSendingBadge'),
               failedBadge: t('printDialogFailedBadge'),
               ambiguousBadge: t('printDialogAmbiguousBadge'),
             }}

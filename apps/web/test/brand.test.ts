@@ -66,6 +66,7 @@ describe('brand on the landing page (#1683)', () => {
       expect(offenders, dict.lang).toEqual([]);
       expect(dict.meta.title, dict.lang).toMatch(/^Ludy: /);
       expect(dict.footer.copyright, dict.lang).toContain('Ludy');
+      expect(dict.footer.copyright, dict.lang).toBe(`© ${new Date().getUTCFullYear()} Ludy`);
     }
     for (const [label, copy] of [
       ['accountingVi', accountingVi],

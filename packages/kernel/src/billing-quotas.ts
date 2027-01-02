@@ -224,23 +224,28 @@ export async function countActiveOrgStorageBytes(
 }
 
 // Prunes expired storage reservations for orgId and records one per-admit short-TTL reservation under ludy.upload_limit:<orgId>.
+// Returns the inserted reservation id so isolated attachment commits can release it in the same transaction.
 export async function reserveOrgStorageBytes(
   trx: Transaction<Database>,
   orgId: string,
   sizeBytes: number,
   sha256: string | undefined,
   now: Date,
-): Promise<void> {
+): Promise<string> {
   await sql`
     DELETE FROM ludy_kernel.org_storage_reservation
      WHERE org_id = ${orgId}::uuid
        AND expires_at <= ${now}
   `.execute(trx);
   const expiresAt = new Date(now.getTime() + STORAGE_RESERVATION_TTL_MS);
-  await sql`
+  const { rows } = await sql<{ id: string }>`
     INSERT INTO ludy_kernel.org_storage_reservation (org_id, size_bytes, sha256, expires_at)
     VALUES (${orgId}::uuid, ${String(sizeBytes)}::bigint, ${sha256 ?? null}, ${expiresAt})
+    RETURNING id::text AS id
   `.execute(trx);
+  const id = rows[0]?.id;
+  if (!id) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+  return id;
 }
 
 // Releases one matching per-admit reservation by sha256 when ingestFileRow commits (new or duplicate file).
@@ -261,6 +266,25 @@ export async function releaseOrgStorageReservation(
           LIMIT 1
        )
   `.execute(trx);
+}
+
+// Releases one non-deduped per-admit reservation (sha256 IS NULL) by exact id and byte size when an isolated
+// attachment row (Messenger or Inbox outbound staging) commits into org_active_storage_bytes() (#13918).
+export async function releaseOrgStorageReservationById(
+  trx: Transaction<Database>,
+  orgId: string,
+  reservationId: string,
+  sizeBytes: number,
+): Promise<boolean> {
+  const { rows } = await sql<{ id: string }>`
+    DELETE FROM ludy_kernel.org_storage_reservation
+     WHERE org_id = ${orgId}::uuid
+       AND id = ${reservationId}::uuid
+       AND sha256 IS NULL
+       AND size_bytes = ${String(sizeBytes)}::bigint
+    RETURNING id::text AS id
+  `.execute(trx);
+  return rows.length > 0;
 }
 
 // Billable outbound emails in the current Vietnam calendar month (excluding stream = 'system' and security-critical

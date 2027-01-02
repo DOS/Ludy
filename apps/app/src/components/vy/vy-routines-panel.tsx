@@ -205,6 +205,13 @@ function resolveStarterCopy(
         instruction: t('starters.weekly_cash_risk_check.instruction'),
         scheduleLabel: t('starters.weekly_cash_risk_check.scheduleLabel'),
       };
+    case 'morning_ops_executive_digest':
+      return {
+        name: t('starters.morning_ops_executive_digest.name'),
+        description: t('starters.morning_ops_executive_digest.description'),
+        instruction: t('starters.morning_ops_executive_digest.instruction'),
+        scheduleLabel: t('starters.morning_ops_executive_digest.scheduleLabel'),
+      };
   }
 }
 
@@ -946,7 +953,7 @@ export function VyRoutinesPanel({
         <section aria-labelledby="vy-routines-starters-heading" data-testid="vy-routines-starter-gallery" className="space-y-3">
           <div className="space-y-0.5">
             <h2 id="vy-routines-starters-heading" className="text-sm font-semibold text-foreground">
-              {t('startersHeading')}
+              {t('startersHeading', { count: String(VY_ROUTINE_STARTERS.length) })}
             </h2>
             <p className="text-xs text-muted-foreground">{t('startersHint')}</p>
           </div>

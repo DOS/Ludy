@@ -212,6 +212,12 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   ],
   // #13753 (Wave 37-3, graduated from Step 0b #13771): all 4 PDPL-safe read-only HR definers graduated to EXEMPT below.
   // #13812 (graduated from Step 0b #13859): all 3 ludy_kernel.conversation_outbound_* sealed-context definers graduated to EXEMPT below.
+  // #14249 (Step 2 follow-up to #13946, graduated from Step 0 #14233 / Step 1 #14239): ludy_mail.mailbox_credential_open_for_reconnect(uuid) graduated to EXEMPT below.
+  [
+    'ludy_notes.file_has_link(uuid)',
+    'sealed-context keeping-duty boolean definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, active tenant_member, and target owned un-erased user_avatar row in ludy_kernel.file); returns only EXISTS on ludy_notes.link (no note/todo IDs, titles, bodies, or authors) so avatar reclaim preserves legacy note/todo links including private ones even when notes app is off (#14406)',
+    { reason: '#14406 (Step 0 pre-register ludy_notes.file_has_link before Step 1 migration)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -849,6 +855,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_mail.hosted_dkim_key_put(uuid,text,text,bytea)', 'sealed-context definer storing a CredentialBroker-sealed 2048-bit RSA DKIM private key envelope in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and owner/admin or system actor in SQL (#13551, graduated from Step 0b #13495)'],
   ['ludy_mail.hosted_domain_held_elsewhere(text)', 'sealed-context boolean definer checking in system context whether another org holds a verified or failing ludy_mail.hosted_domain row for the given domain without revealing the holder; reachable only after Runtime enforces MODULE_OFF and entitlement (#13551, graduated from Step 0b #13495)'],
   ['ludy_mail.mailbox_credential_drop(uuid)', 'ADR-0053 keeping duty wiping a mailbox row in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id and either system context or active/offboarding tenant + active authorized mailbox owner/admin in SQL so credentials can always be revoked while Mail is off or offboarding (#13414, graduated from Step 0 #13404)'],
+  ['ludy_mail.mailbox_credential_open_for_reconnect(uuid)', "sealed-context definer returning only (key_id, envelope) for an existing non-disconnected imap_smtp mailbox so mailboxConnectImap can preserve the sealed username when omitted without exposing credentials; EXECUTE granted exclusively to ludy_app and enforces ctx_org_id, human user context (ctx_actor_type() = 'user', ctx_user_id() IS NOT NULL, ctx_agent_id() IS NULL, ctx_verified()->>'kind' IS NULL), active tenant, org_app_on(ctx_org_id, mail), and active private owner or org owner/admin (shared) in SQL (#13946, graduated #14249 from Step 0 #14233 / Step 1 #14239)"],
   ['ludy_mail.mailbox_credential_put(uuid,text,bytea,timestamp with time zone)', 'sealed-context definer storing a CredentialBroker-sealed OAuth or IMAP/SMTP credential envelope in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and active authorized mailbox owner/admin in SQL (#13414, graduated from Step 0 #13404)'],
   ['ludy_meetings.hook_rotate(jsonb,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hook_test()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

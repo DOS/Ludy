@@ -2,6 +2,7 @@
 // Outbox payload normalizers and trigger metadata registry for Ludy Flows
 // (#13408, Refs #13365, docs/plan/ludy-flows.md §3).
 import type { FlowTriggerEvent } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import type { FlowFieldAllowlist } from './automation-flow-dsl.ts';
 
 export interface TriggerSpec {
@@ -120,6 +121,49 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'envelope.openChangeRequestCount': { kind: 'number' },
       'envelope.daysSinceEvent': { kind: 'number' },
       'envelope.bucket': { kind: 'string' },
+    },
+  },
+  'sign.seal_cert.expiring_soon': {
+    module: 'sign',
+    confidential: true,
+    fields: {
+      'sealCert.asOfDate': { kind: 'string' },
+      'sealCert.period': { kind: 'string' },
+      'sealCert.mode': { kind: 'string' },
+      'sealCert.expiryStatus': { kind: 'string' },
+      'sealCert.daysUntilExpiry': { kind: 'number' },
+      'sealCert.bucket': { kind: 'string' },
+      'sealCert.bucketLabel': { kind: 'string' },
+      'sealCert.expiredCount': { kind: 'number' },
+      'sealCert.expiringSoonCount': { kind: 'number' },
+      'sealCert.sevenDayCount': { kind: 'number' },
+      'sealCert.fourteenDayCount': { kind: 'number' },
+      'sealCert.thirtyDayCount': { kind: 'number' },
+      'sealCert.needsReview': { kind: 'boolean' },
+      'sealCert.hasData': { kind: 'boolean' },
+    },
+  },
+  'sign.scheduled_send.missed': {
+    module: 'sign',
+    confidential: true,
+    fields: {
+      'scheduledSend.asOfDate': { kind: 'string' },
+      'scheduledSend.period': { kind: 'string' },
+      'scheduledSend.bucket': { kind: 'string' },
+      'scheduledSend.bucketLabel': { kind: 'string' },
+      'scheduledSend.totalAffectedCount': { kind: 'number' },
+      'scheduledSend.missedCount': { kind: 'number' },
+      'scheduledSend.stuckOverdueCount': { kind: 'number' },
+      'scheduledSend.missedFailedCount': { kind: 'number' },
+      'scheduledSend.failedOtherCount': { kind: 'number' },
+      'scheduledSend.oldestAgeHours': { kind: 'number' },
+      'scheduledSend.lt24hCount': { kind: 'number' },
+      'scheduledSend.h24_72Count': { kind: 'number' },
+      'scheduledSend.d3_7Count': { kind: 'number' },
+      'scheduledSend.d7PlusCount': { kind: 'number' },
+      'scheduledSend.truncated': { kind: 'boolean' },
+      'scheduledSend.needsReview': { kind: 'boolean' },
+      'scheduledSend.hasData': { kind: 'boolean' },
     },
   },
   'sign.obligation.renewal_due': {
@@ -245,6 +289,51 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'payableOverdue.hasData': { kind: 'boolean' },
     },
   },
+  'finance.advance.overdue': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'advanceOverdue.legalEntityId': { kind: 'string' },
+      'advanceOverdue.asOfDate': { kind: 'string' },
+      'advanceOverdue.accountCode': { kind: 'string' },
+      'advanceOverdue.bucket': { kind: 'string' },
+      'advanceOverdue.bucketLabel': { kind: 'string' },
+      'advanceOverdue.currency': { kind: 'string' },
+      'advanceOverdue.bucketBalance': { kind: 'decimal' },
+      'advanceOverdue.bucketPersonCount': { kind: 'number' },
+      'advanceOverdue.maxDaysOpen': { kind: 'number' },
+      'advanceOverdue.totalOverdueBalance': { kind: 'decimal' },
+      'advanceOverdue.totalOverduePersonCount': { kind: 'number' },
+      'advanceOverdue.unnamedBalance': { kind: 'decimal' },
+      'advanceOverdue.overSettledCount': { kind: 'number' },
+      'advanceOverdue.overSettledTotal': { kind: 'decimal' },
+      'advanceOverdue.truncated': { kind: 'boolean' },
+      'advanceOverdue.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.bank.balance_mismatch': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'bankMismatch.legalEntityId': { kind: 'string' },
+      'bankMismatch.asOfDate': { kind: 'string' },
+      'bankMismatch.accountCode': { kind: 'string' },
+      'bankMismatch.statementDate': { kind: 'string' },
+      'bankMismatch.driftBucket': { kind: 'string' },
+      'bankMismatch.driftBucketLabel': { kind: 'string' },
+      'bankMismatch.currency': { kind: 'string' },
+      'bankMismatch.statementBalance': { kind: 'decimal' },
+      'bankMismatch.ledgerBalance': { kind: 'decimal' },
+      'bankMismatch.difference': { kind: 'decimal' },
+      'bankMismatch.absDifference': { kind: 'decimal' },
+      'bankMismatch.likelyCause': { kind: 'string' },
+      'bankMismatch.likelyCauseLabel': { kind: 'string' },
+      'bankMismatch.manualVoucherCount': { kind: 'number' },
+      'bankMismatch.duplicateLineCount': { kind: 'number' },
+      'bankMismatch.balanceBreakCount': { kind: 'number' },
+      'bankMismatch.hasData': { kind: 'boolean' },
+    },
+  },
   'finance.expense_budget.threshold_crossed': {
     module: 'finance',
     confidential: false,
@@ -329,6 +418,319 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'taxDeadline.dueSoon7dCount': { kind: 'number' },
       'taxDeadline.blockedCount': { kind: 'number' },
       'taxDeadline.fctOpenCount': { kind: 'number' },
+    },
+  },
+  'finance.stock.low': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'stockLow.legalEntityId': { kind: 'string' },
+      'stockLow.asOfDate': { kind: 'string' },
+      'stockLow.itemId': { kind: 'string' },
+      'stockLow.itemCode': { kind: 'string' },
+      'stockLow.itemName': { kind: 'string' },
+      'stockLow.unit': { kind: 'string' },
+      'stockLow.bucket': { kind: 'string' },
+      'stockLow.bucketLabel': { kind: 'string' },
+      'stockLow.leadDays': { kind: 'number' },
+      'stockLow.onHand': { kind: 'decimal' },
+      'stockLow.dailyOut': { kind: 'decimal' },
+      'stockLow.coverDays': { kind: 'number' },
+      'stockLow.suggestedQuantity': { kind: 'decimal' },
+      'stockLow.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.fx.revaluation_due': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'fxReval.legalEntityId': { kind: 'string' },
+      'fxReval.asOfDate': { kind: 'string' },
+      'fxReval.reportingDate': { kind: 'string' },
+      'fxReval.period': { kind: 'string' },
+      'fxReval.regime': { kind: 'string' },
+      'fxReval.destination': { kind: 'string' },
+      'fxReval.destinationLabel': { kind: 'string' },
+      'fxReval.currency': { kind: 'string' },
+      'fxReval.bookCurrency': { kind: 'string' },
+      'fxReval.itemCount': { kind: 'number' },
+      'fxReval.arCount': { kind: 'number' },
+      'fxReval.apCount': { kind: 'number' },
+      'fxReval.arForeignTotal': { kind: 'decimal' },
+      'fxReval.apForeignTotal': { kind: 'decimal' },
+      'fxReval.arBookTotal': { kind: 'decimal' },
+      'fxReval.apBookTotal': { kind: 'decimal' },
+      'fxReval.exposureBookTotal': { kind: 'decimal' },
+      'fxReval.hasPendingProposal': { kind: 'boolean' },
+      'fxReval.truncated': { kind: 'boolean' },
+      'fxReval.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.depreciation.due': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'depreciation.legalEntityId': { kind: 'string' },
+      'depreciation.month': { kind: 'string' },
+      'depreciation.reportingDate': { kind: 'string' },
+      'depreciation.regime': { kind: 'string' },
+      'depreciation.currency': { kind: 'string' },
+      'depreciation.periodLocked': { kind: 'boolean' },
+      'depreciation.canPrepareProposal': { kind: 'boolean' },
+      'depreciation.dueCount': { kind: 'number' },
+      'depreciation.postedCount': { kind: 'number' },
+      'depreciation.fullyAmortizedCount': { kind: 'number' },
+      'depreciation.heldBackCount': { kind: 'number' },
+      'depreciation.fixedAssetDueCount': { kind: 'number' },
+      'depreciation.prepaidDueCount': { kind: 'number' },
+      'depreciation.anomalyCount': { kind: 'number' },
+      'depreciation.blockingAnomalyCount': { kind: 'number' },
+      'depreciation.warningAnomalyCount': { kind: 'number' },
+      'depreciation.dueMonthlyCharge': { kind: 'decimal' },
+      'depreciation.fixedDueMonthlyCharge': { kind: 'decimal' },
+      'depreciation.prepaidDueMonthlyCharge': { kind: 'decimal' },
+      'depreciation.postedThisMonthTotal': { kind: 'decimal' },
+      'depreciation.closingNbv': { kind: 'decimal' },
+      'depreciation.hasAnomalies': { kind: 'boolean' },
+      'depreciation.needsReview': { kind: 'boolean' },
+      'depreciation.truncated': { kind: 'boolean' },
+      'depreciation.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.recurring_sales.due': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'recurringSales.legalEntityId': { kind: 'string' },
+      'recurringSales.asOfDate': { kind: 'string' },
+      'recurringSales.period': { kind: 'string' },
+      'recurringSales.horizonDays': { kind: 'number' },
+      'recurringSales.currency': { kind: 'string' },
+      'recurringSales.bucket': { kind: 'string' },
+      'recurringSales.bucketLabel': { kind: 'string' },
+      'recurringSales.activeScheduleCount': { kind: 'number' },
+      'recurringSales.pausedScheduleCount': { kind: 'number' },
+      'recurringSales.endedScheduleCount': { kind: 'number' },
+      'recurringSales.dueTodayCount': { kind: 'number' },
+      'recurringSales.dueWithinHorizonCount': { kind: 'number' },
+      'recurringSales.dueWithinHorizonTotal': { kind: 'decimal' },
+      'recurringSales.unissuedCount': { kind: 'number' },
+      'recurringSales.unissuedTotal': { kind: 'decimal' },
+      'recurringSales.overdueCount': { kind: 'number' },
+      'recurringSales.failedRunCount': { kind: 'number' },
+      'recurringSales.needsReview': { kind: 'boolean' },
+      'recurringSales.truncated': { kind: 'boolean' },
+      'recurringSales.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.stock_lot.expiring_soon': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'stockLot.legalEntityId': { kind: 'string' },
+      'stockLot.asOfDate': { kind: 'string' },
+      'stockLot.period': { kind: 'string' },
+      'stockLot.warnDays': { kind: 'number' },
+      'stockLot.bucket': { kind: 'string' },
+      'stockLot.bucketLabel': { kind: 'string' },
+      'stockLot.expiredCount': { kind: 'number' },
+      'stockLot.expiringCount': { kind: 'number' },
+      'stockLot.totalFlaggedCount': { kind: 'number' },
+      'stockLot.needsReview': { kind: 'boolean' },
+      'stockLot.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.fct.unassessed_due': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'fct.legalEntityId': { kind: 'string' },
+      'fct.asOfDate': { kind: 'string' },
+      'fct.period': { kind: 'string' },
+      'fct.currency': { kind: 'string' },
+      'fct.liabilityAccount': { kind: 'string' },
+      'fct.bucket': { kind: 'string' },
+      'fct.bucketLabel': { kind: 'string' },
+      'fct.unassessedCount': { kind: 'number' },
+      'fct.unassessedTotalVnd': { kind: 'decimal' },
+      'fct.draftCount': { kind: 'number' },
+      'fct.postedCount': { kind: 'number' },
+      'fct.voidedCount': { kind: 'number' },
+      'fct.assessmentCount': { kind: 'number' },
+      'fct.assessedBaseVnd': { kind: 'decimal' },
+      'fct.citAmountVnd': { kind: 'decimal' },
+      'fct.vatAmountVnd': { kind: 'decimal' },
+      'fct.totalTaxVnd': { kind: 'decimal' },
+      'fct.filingLifecycle': { kind: 'string' },
+      'fct.hasReceipt': { kind: 'boolean' },
+      'fct.needsReview': { kind: 'boolean' },
+      'fct.truncated': { kind: 'boolean' },
+      'fct.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.missing_invoices.detected': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'missingInvoices.legalEntityId': { kind: 'string' },
+      'missingInvoices.asOfDate': { kind: 'string' },
+      'missingInvoices.period': { kind: 'string' },
+      'missingInvoices.currency': { kind: 'string' },
+      'missingInvoices.bucket': { kind: 'string' },
+      'missingInvoices.bucketLabel': { kind: 'string' },
+      'missingInvoices.missingCount': { kind: 'number' },
+      'missingInvoices.missingTotalVnd': { kind: 'decimal' },
+      'missingInvoices.missingForeignCount': { kind: 'number' },
+      'missingInvoices.missingUnvaluedCount': { kind: 'number' },
+      'missingInvoices.amountMismatchCount': { kind: 'number' },
+      'missingInvoices.amountMismatchTotalVnd': { kind: 'decimal' },
+      'missingInvoices.amountMismatchForeignCount': { kind: 'number' },
+      'missingInvoices.inInboxCount': { kind: 'number' },
+      'missingInvoices.voidInLudyCount': { kind: 'number' },
+      'missingInvoices.portalInvoiceCount': { kind: 'number' },
+      'missingInvoices.matchedCount': { kind: 'number' },
+      'missingInvoices.totalFlaggedCount': { kind: 'number' },
+      'missingInvoices.hasSkippedRows': { kind: 'boolean' },
+      'missingInvoices.needsReview': { kind: 'boolean' },
+      'missingInvoices.truncated': { kind: 'boolean' },
+      'missingInvoices.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.document_request.overdue': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'documentRequest.legalEntityId': { kind: 'string' },
+      'documentRequest.asOfDate': { kind: 'string' },
+      'documentRequest.period': { kind: 'string' },
+      'documentRequest.bucket': { kind: 'string' },
+      'documentRequest.bucketLabel': { kind: 'string' },
+      'documentRequest.bucketRequestCount': { kind: 'number' },
+      'documentRequest.overdueRequestCount': { kind: 'number' },
+      'documentRequest.bucketD1to3Count': { kind: 'number' },
+      'documentRequest.bucketD4to7Count': { kind: 'number' },
+      'documentRequest.bucketD8PlusCount': { kind: 'number' },
+      'documentRequest.openItemCount': { kind: 'number' },
+      'documentRequest.pendingItemCount': { kind: 'number' },
+      'documentRequest.receivedItemCount': { kind: 'number' },
+      'documentRequest.receivedPendingReviewCount': { kind: 'number' },
+      'documentRequest.reminderDueCount': { kind: 'number' },
+      'documentRequest.hasActiveLinkCount': { kind: 'number' },
+      'documentRequest.channelEmailCount': { kind: 'number' },
+      'documentRequest.channelLinkCount': { kind: 'number' },
+      'documentRequest.channelZaloCopyCount': { kind: 'number' },
+      'documentRequest.maxDaysOverdue': { kind: 'number' },
+      'documentRequest.oldestDueDate': { kind: 'string' },
+      'documentRequest.needsReview': { kind: 'boolean' },
+      'documentRequest.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.balance_confirmation.disputed_unhandled': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'balanceConfirmation.legalEntityId': { kind: 'string' },
+      'balanceConfirmation.asOfDate': { kind: 'string' },
+      'balanceConfirmation.period': { kind: 'string' },
+      'balanceConfirmation.bucket': { kind: 'string' },
+      'balanceConfirmation.bucketLabel': { kind: 'string' },
+      'balanceConfirmation.bucketRequestCount': { kind: 'number' },
+      'balanceConfirmation.disputedTotalCount': { kind: 'number' },
+      'balanceConfirmation.triageFailedCount': { kind: 'number' },
+      'balanceConfirmation.triagePendingStaleCount': { kind: 'number' },
+      'balanceConfirmation.disputedD4to7Count': { kind: 'number' },
+      'balanceConfirmation.disputedD8PlusCount': { kind: 'number' },
+      'balanceConfirmation.triageCompletedCount': { kind: 'number' },
+      'balanceConfirmation.direction131Count': { kind: 'number' },
+      'balanceConfirmation.direction331Count': { kind: 'number' },
+      'balanceConfirmation.maxDaysDisputed': { kind: 'number' },
+      'balanceConfirmation.oldestRespondedDate': { kind: 'string' },
+      'balanceConfirmation.needsReview': { kind: 'boolean' },
+      'balanceConfirmation.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.einvoice_notice.pending_followup': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'einvoiceNotice.legalEntityId': { kind: 'string' },
+      'einvoiceNotice.asOfDate': { kind: 'string' },
+      'einvoiceNotice.period': { kind: 'string' },
+      'einvoiceNotice.bucket': { kind: 'string' },
+      'einvoiceNotice.bucketLabel': { kind: 'string' },
+      'einvoiceNotice.bucketNoticeCount': { kind: 'number' },
+      'einvoiceNotice.pendingTotalCount': { kind: 'number' },
+      'einvoiceNotice.buyerNoticeTodoCount': { kind: 'number' },
+      'einvoiceNotice.buyerNoticeMailLinkedCount': { kind: 'number' },
+      'einvoiceNotice.formTodoCount': { kind: 'number' },
+      'einvoiceNotice.bothTodoCount': { kind: 'number' },
+      'einvoiceNotice.fieldBuyerNameCount': { kind: 'number' },
+      'einvoiceNotice.fieldBuyerAddressCount': { kind: 'number' },
+      'einvoiceNotice.fieldAmountInWordsCount': { kind: 'number' },
+      'einvoiceNotice.bucketD1to3Count': { kind: 'number' },
+      'einvoiceNotice.bucketD4to7Count': { kind: 'number' },
+      'einvoiceNotice.bucketD8PlusCount': { kind: 'number' },
+      'einvoiceNotice.maxDaysPending': { kind: 'number' },
+      'einvoiceNotice.oldestCreatedDate': { kind: 'string' },
+      'einvoiceNotice.needsReview': { kind: 'boolean' },
+      'einvoiceNotice.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.misa_amis_push.attention_needed': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'misaAmisPush.legalEntityId': { kind: 'string' },
+      'misaAmisPush.asOfDate': { kind: 'string' },
+      'misaAmisPush.period': { kind: 'string' },
+      'misaAmisPush.bucket': { kind: 'string' },
+      'misaAmisPush.bucketLabel': { kind: 'string' },
+      'misaAmisPush.bucketPushCount': { kind: 'number' },
+      'misaAmisPush.attentionTotalCount': { kind: 'number' },
+      'misaAmisPush.ambiguousOver3dCount': { kind: 'number' },
+      'misaAmisPush.failedOrRefusedCount': { kind: 'number' },
+      'misaAmisPush.failedCount': { kind: 'number' },
+      'misaAmisPush.refusedCount': { kind: 'number' },
+      'misaAmisPush.stuckQueuedOrSendingCount': { kind: 'number' },
+      'misaAmisPush.stuckQueuedCount': { kind: 'number' },
+      'misaAmisPush.stuckSendingCount': { kind: 'number' },
+      'misaAmisPush.cashVoucherCount': { kind: 'number' },
+      'misaAmisPush.purchaseDocumentCount': { kind: 'number' },
+      'misaAmisPush.salesDocumentCount': { kind: 'number' },
+      'misaAmisPush.maxDaysPending': { kind: 'number' },
+      'misaAmisPush.oldestPendingDate': { kind: 'string' },
+      'misaAmisPush.needsReview': { kind: 'boolean' },
+      'misaAmisPush.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.bank_feed.sync_attention': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'bankFeed.legalEntityId': { kind: 'string' },
+      'bankFeed.asOfDate': { kind: 'string' },
+      'bankFeed.period': { kind: 'string' },
+      'bankFeed.bucket': { kind: 'string' },
+      'bankFeed.bucketLabel': { kind: 'string' },
+      'bankFeed.bucketAccountCount': { kind: 'number' },
+      'bankFeed.attentionTotalCount': { kind: 'number' },
+      'bankFeed.actionRequiredCount': { kind: 'number' },
+      'bankFeed.connectionInactiveCount': { kind: 'number' },
+      'bankFeed.credentialsCount': { kind: 'number' },
+      'bankFeed.clockCount': { kind: 'number' },
+      'bankFeed.configCount': { kind: 'number' },
+      'bankFeed.badPageCount': { kind: 'number' },
+      'bankFeed.tooManyLinesCount': { kind: 'number' },
+      'bankFeed.transientFailureCount': { kind: 'number' },
+      'bankFeed.rateLimitedCount': { kind: 'number' },
+      'bankFeed.upstreamCount': { kind: 'number' },
+      'bankFeed.staleOrNeverSyncedCount': { kind: 'number' },
+      'bankFeed.staleSyncedCount': { kind: 'number' },
+      'bankFeed.neverSyncedCount': { kind: 'number' },
+      'bankFeed.maxDaysStale': { kind: 'number' },
+      'bankFeed.oldestPendingDate': { kind: 'string' },
+      'bankFeed.needsReview': { kind: 'boolean' },
+      'bankFeed.hasData': { kind: 'boolean' },
     },
   },
   'projects.task.created': {
@@ -446,6 +848,60 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'journey.bucket': { kind: 'string' },
     },
   },
+  'hr.overtime.cap_warning': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'overtime.legalEntityId': { kind: 'string' },
+      'overtime.periodMonth': { kind: 'string' },
+      'overtime.annualCapHours': { kind: 'number' },
+      'overtime.nearMonthlyCount': { kind: 'number' },
+      'overtime.overMonthlyCount': { kind: 'number' },
+      'overtime.nearAnnualCount': { kind: 'number' },
+      'overtime.overAnnualCount': { kind: 'number' },
+      'overtime.overDaily12hCount': { kind: 'number' },
+      'overtime.bucket': { kind: 'string' },
+    },
+  },
+  'hr.shift.staffing_gap': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'staffingGap.legalEntityId': { kind: 'string' },
+      'staffingGap.dateFrom': { kind: 'string' },
+      'staffingGap.dateTo': { kind: 'string' },
+      'staffingGap.criticalCount': { kind: 'number' },
+      'staffingGap.warnCount': { kind: 'number' },
+      'staffingGap.totalGaps': { kind: 'number' },
+      'staffingGap.bucket': { kind: 'string' },
+    },
+  },
+  'hr.leave.carryover_expiring': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'leaveCarryover.legalEntityId': { kind: 'string' },
+      'leaveCarryover.toYear': { kind: 'number' },
+      'leaveCarryover.expiringSoonCount': { kind: 'number' },
+      'leaveCarryover.expiredUnprocessedCount': { kind: 'number' },
+      'leaveCarryover.totalAtRiskCount': { kind: 'number' },
+      'leaveCarryover.earliestExpiryOn': { kind: 'string' },
+      'leaveCarryover.bucket': { kind: 'string' },
+    },
+  },
+  'hr.compliance_doc.expiring_soon': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'complianceDoc.legalEntityId': { kind: 'string' },
+      'complianceDoc.expiredCertCount': { kind: 'number' },
+      'complianceDoc.expiringCertCount': { kind: 'number' },
+      'complianceDoc.expiredDocCount': { kind: 'number' },
+      'complianceDoc.expiringDocCount': { kind: 'number' },
+      'complianceDoc.missingMandatoryDocCount': { kind: 'number' },
+      'complianceDoc.bucket': { kind: 'string' },
+    },
+  },
   'kernel.conversation.inbound_recorded': {
     module: 'crm',
     confidential: false,
@@ -457,6 +913,18 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'conversation.isFirstMessage': { kind: 'boolean' },
       'party.id': { kind: 'string' },
       'party.kind': { kind: 'string' },
+    },
+  },
+  'kernel.proposal.original_flagged': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'original.proposalId': { kind: 'string' },
+      'original.fileId': { kind: 'string' },
+      'original.legalEntityId': { kind: 'string' },
+      'original.differs': { kind: 'boolean' },
+      'original.signature': { kind: 'string' },
+      'original.needsReview': { kind: 'boolean' },
     },
   },
   'social.variant.outperforming': {
@@ -645,7 +1113,11 @@ export function formatTaxDeadlineBucketLabel(
     : `còn ${days} ngày`;
 }
 
-export const SIGN_ATTENTION_REASONS = ['declined', 'change_request_open'] as const;
+// Match modules/sign/src/pulse.ts (SIGN_STUCK_VIEWED_HOURS = 48) and modules/sign/src/queries.ts.
+export const SIGN_STUCK_VIEWED_HOURS = 48;
+export const SIGN_STUCK_VIEWED_MS = SIGN_STUCK_VIEWED_HOURS * 3_600_000;
+
+export const SIGN_ATTENTION_REASONS = ['declined', 'change_request_open', 'stuck_viewed'] as const;
 export type SignAttentionReason = (typeof SIGN_ATTENTION_REASONS)[number];
 
 const SIGN_ATTENTION_REASON_SET: ReadonlySet<string> = new Set(SIGN_ATTENTION_REASONS);
@@ -698,6 +1170,224 @@ export function formatPayableOverdueBucketLabel(
       return 'quá hạn 61-90 ngày';
     case 'overdue_over_90':
       return 'quá hạn trên 90 ngày';
+  }
+}
+
+export const ADVANCE_OVERDUE_BUCKET_KEYS = [
+  '31_60',
+  '61_90',
+  'over_90',
+] as const;
+export type AdvanceOverdueBucketKey = (typeof ADVANCE_OVERDUE_BUCKET_KEYS)[number];
+
+export function advanceOverdueBucket(daysOpen: number): AdvanceOverdueBucketKey | null {
+  if (!Number.isFinite(daysOpen) || daysOpen <= 30) return null;
+  if (daysOpen <= 60) return '31_60';
+  if (daysOpen <= 90) return '61_90';
+  return 'over_90';
+}
+
+export function formatAdvanceOverdueBucketLabel(
+  bucket: AdvanceOverdueBucketKey,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (bucket) {
+      case '31_60':
+        return 'open 31-60 days';
+      case '61_90':
+        return 'open 61-90 days';
+      case 'over_90':
+        return 'open over 90 days';
+    }
+  }
+  switch (bucket) {
+    case '31_60':
+      return 'đã mở 31-60 ngày';
+    case '61_90':
+      return 'đã mở 61-90 ngày';
+    case 'over_90':
+      return 'đã mở trên 90 ngày';
+  }
+}
+
+export const BANK_BALANCE_DRIFT_BUCKET_KEYS = [
+  'minor',
+  'moderate',
+  'major',
+  'critical',
+] as const;
+export type BankBalanceDriftBucketKey = (typeof BANK_BALANCE_DRIFT_BUCKET_KEYS)[number];
+
+export const STOCK_LOW_BUCKET_KEYS = [
+  'out_of_stock',
+  'critical',
+  'low',
+  'warning',
+] as const;
+export type StockLowBucketKey = (typeof STOCK_LOW_BUCKET_KEYS)[number];
+
+export function stockLowBucket(coverDays: number, onHand: string): StockLowBucketKey {
+  if (new Decimal(onHand).lessThanOrEqualTo(0)) return 'out_of_stock';
+  if (coverDays <= 3) return 'critical';
+  if (coverDays <= 7) return 'low';
+  return 'warning';
+}
+
+export function formatStockLowBucketLabel(
+  bucket: StockLowBucketKey,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (bucket) {
+      case 'out_of_stock':
+        return 'out of stock (0 days left)';
+      case 'critical':
+        return 'critical (1-3 days left)';
+      case 'low':
+        return 'low (4-7 days left)';
+      case 'warning':
+        return 'warning (within lead time)';
+    }
+  }
+  switch (bucket) {
+    case 'out_of_stock':
+      return 'hết hàng (0 ngày)';
+    case 'critical':
+      return 'nguy cấp (còn 1-3 ngày)';
+    case 'low':
+      return 'sắp hết (còn 4-7 ngày)';
+    case 'warning':
+      return 'cảnh báo (trong thời gian giao hàng)';
+  }
+}
+
+export const FX_REVALUATION_DESTINATIONS = [
+  'tt133_413_net',
+  'tt99_direct',
+  'intl_direct',
+] as const;
+export type FxRevaluationDestination = (typeof FX_REVALUATION_DESTINATIONS)[number];
+
+export function formatFxRevaluationDestinationLabel(
+  destination: FxRevaluationDestination,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (destination) {
+      case 'tt133_413_net':
+        return 'TT133 via 413 net then 515/635';
+      case 'tt99_direct':
+        return 'TT99 direct to 515/635';
+      case 'intl_direct':
+        return 'direct to 7050/7150';
+    }
+  }
+  switch (destination) {
+    case 'tt133_413_net':
+      return 'TT133 qua TK 413 bù trừ rồi 515/635';
+    case 'tt99_direct':
+      return 'TT99 trực tiếp vào 515/635';
+    case 'intl_direct':
+      return 'trực tiếp vào 7050/7150';
+  }
+}
+
+export function bankBalanceDriftBucket(
+  difference: string,
+  currency: string = 'VND',
+): BankBalanceDriftBucketKey {
+  const absDiff = new Decimal(difference).abs();
+  const isVnd = currency.trim().toUpperCase() === 'VND';
+  const [t1, t2, t3] = isVnd
+    ? ['1000000', '10000000', '100000000']
+    : ['100', '1000', '10000'];
+  if (absDiff.lessThan(t1)) return 'minor';
+  if (absDiff.lessThan(t2)) return 'moderate';
+  if (absDiff.lessThan(t3)) return 'major';
+  return 'critical';
+}
+
+export function formatBankBalanceDriftBucketLabel(
+  bucket: BankBalanceDriftBucketKey,
+  language: 'vi' | 'en' = 'vi',
+  currency: string = 'VND',
+): string {
+  const code = currency.trim().toUpperCase() || 'VND';
+  const isVnd = code === 'VND';
+  if (language === 'en') {
+    if (isVnd) {
+      switch (bucket) {
+        case 'minor':
+          return 'minor (< 1M VND)';
+        case 'moderate':
+          return 'moderate (1M-10M VND)';
+        case 'major':
+          return 'major (10M-100M VND)';
+        case 'critical':
+          return 'critical (>= 100M VND)';
+      }
+    }
+    switch (bucket) {
+      case 'minor':
+        return `minor (< 100 ${code})`;
+      case 'moderate':
+        return `moderate (100-1,000 ${code})`;
+      case 'major':
+        return `major (1,000-10,000 ${code})`;
+      case 'critical':
+        return `critical (>= 10,000 ${code})`;
+    }
+  }
+  if (isVnd) {
+    switch (bucket) {
+      case 'minor':
+        return 'nhỏ (< 1 triệu VND)';
+      case 'moderate':
+        return 'vừa (1-10 triệu VND)';
+      case 'major':
+        return 'lớn (10-100 triệu VND)';
+      case 'critical':
+        return 'rất lớn (>= 100 triệu VND)';
+    }
+  }
+  switch (bucket) {
+    case 'minor':
+      return `nhỏ (< 100 ${code})`;
+    case 'moderate':
+      return `vừa (100-1.000 ${code})`;
+    case 'major':
+      return `lớn (1.000-10.000 ${code})`;
+    case 'critical':
+      return `rất lớn (>= 10.000 ${code})`;
+  }
+}
+
+export function formatBankBalanceLikelyCauseLabel(
+  cause: string,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (cause) {
+      case 'manual_voucher':
+        return 'manual voucher posted without linked bank line';
+      case 'duplicate_import':
+        return 'possible duplicate imported statement lines';
+      case 'missing_statement_page':
+        return 'gap in statement running balance chain';
+      default:
+        return 'needs manual reconciliation';
+    }
+  }
+  switch (cause) {
+    case 'manual_voucher':
+      return 'chứng từ nhập tay chưa gắn dòng sao kê';
+    case 'duplicate_import':
+      return 'nghi trùng dòng sao kê khi nhập';
+    case 'missing_statement_page':
+      return 'đứt gãy chuỗi số dư lũy kế trên sao kê';
+    default:
+      return 'cần đối chiếu thủ công';
   }
 }
 
@@ -818,6 +1508,69 @@ export function normalizeTriggerEvent(
         scalars: { reason, openChangeRequestCount, daysSinceEvent, bucket },
       };
     }
+    case 'sign.seal_cert.expiring_soon': {
+      // Strictly exclude caller-supplied counts, mode, expiryStatus, daysUntilExpiry, serials,
+      // subjects, issuers, labels, CSC URLs, credential IDs, hints, or ciphertext.
+      // Non-secret expiry status is always hydrated authoritatively via sign.flow.seal_cert_expiring_eval.
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'expired' || rawBucket === 'd7' || rawBucket === 'd14' || rawBucket === 'd30'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: null,
+        ids: {},
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'sign.scheduled_send.missed': {
+      // Strictly exclude caller-supplied counts, envelope IDs, titles, signer emails, error codes,
+      // or free text. Aggregate counts and age buckets are always hydrated authoritatively via
+      // sign.flow.scheduled_send_missed_eval.
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'd7_plus' ||
+        rawBucket === 'h72_168' ||
+        rawBucket === 'h24_72' ||
+        rawBucket === 'failed_recent'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: null,
+        ids: {},
+        scalars: { asOfDate, period, bucket },
+      };
+    }
     case 'sign.obligation.renewal_due': {
       const obligationId = readUuid(rawPayload, 'obligationId', 'obligation_id');
       const envelopeId = readUuid(rawPayload, 'envelopeId', 'envelope_id');
@@ -918,6 +1671,373 @@ export function normalizeTriggerEvent(
         recordId: legalEntityId,
         ids: { legalEntityId },
         scalars: { bucket },
+      };
+    }
+    case 'finance.advance.overdue': {
+      // Strictly exclude caller-supplied amounts, counts, employee names, party UUIDs, or advance dates.
+      // Aggregate overdue TK 141 / 1130 facts are always hydrated authoritatively via finance.flow.overdue_advance_candidates.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket !== null && (ADVANCE_OVERDUE_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { bucket },
+      };
+    }
+    case 'finance.bank.balance_mismatch': {
+      // Strictly exclude caller-supplied balances, differences, counts, bank account numbers, party names, or tax codes.
+      // Balance mismatch facts are always hydrated authoritatively via finance.flow.bank_balance_mismatch_candidates.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAccountCode = readStr(rawPayload, 'accountCode', 'bankAccount', 'bank_account');
+      const accountCode =
+        rawAccountCode !== null && rawAccountCode.trim().length > 0 && rawAccountCode.trim().length <= 64
+          ? rawAccountCode.trim()
+          : null;
+      const rawDate = readStr(rawPayload, 'statementDate', 'asOfDate', 'statement_date');
+      const statementDate = rawDate !== null && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null;
+      const rawBucket = readStr(rawPayload, 'driftBucket', 'drift_bucket');
+      const driftBucket =
+        rawBucket !== null && (BANK_BALANCE_DRIFT_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { accountCode, statementDate, driftBucket },
+      };
+    }
+    case 'finance.stock.low': {
+      // Strictly exclude caller-supplied item names, SKU codes, quantities, suppliers, or prices.
+      // Low-stock facts are always hydrated authoritatively via finance.flow.low_stock_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const itemId = readUuid(rawPayload, 'itemId', 'item_id');
+      const rawDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      const asOfDate = rawDate !== null && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket !== null && (STOCK_LOW_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: itemId ?? legalEntityId,
+        ids: { legalEntityId, itemId },
+        scalars: { asOfDate, bucket },
+      };
+    }
+    case 'finance.fx.revaluation_due': {
+      // Strictly exclude caller-supplied amounts, counts, rates, party names, party UUIDs, document IDs, or invoice details.
+      // Aggregate FX revaluation facts are always hydrated authoritatively via finance.flow.fx_revaluation_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawCurrency = readStr(rawPayload, 'currency');
+      const normalizedCurrency = rawCurrency !== null ? rawCurrency.trim().toUpperCase() : null;
+      const currency =
+        normalizedCurrency !== null && /^[A-Z]{3}$/.test(normalizedCurrency)
+          ? normalizedCurrency
+          : null;
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^\d{4}-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { currency, period },
+      };
+    }
+    case 'finance.depreciation.due': {
+      // Strictly exclude caller-supplied amounts, counts, asset names, asset IDs, supplier PII, or overrides.
+      // Aggregate depreciation facts are always hydrated authoritatively via finance.flow.depreciation_due_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawMonth = readStr(rawPayload, 'month');
+      const month =
+        rawMonth !== null && /^\d{4}-(0[1-9]|1[0-2])$/.test(rawMonth) ? rawMonth : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { month },
+      };
+    }
+    case 'finance.recurring_sales.due': {
+      // Strictly exclude caller-supplied amounts, counts, horizon overrides, customer names, invoice IDs, or line descriptions.
+      // Aggregate recurring sales facts are always hydrated authoritatively via finance.flow.recurring_sales_due_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      const asOfDate =
+        rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)
+          ? rawAsOfDate
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'overdue' ||
+        rawBucket === 'failed_runs' ||
+        rawBucket === 'due_today' ||
+        rawBucket === 'upcoming'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, bucket },
+      };
+    }
+    case 'finance.stock_lot.expiring_soon': {
+      // Strictly exclude caller-supplied counts, warnDays overrides, supplier names, lot codes, item names, or internal lot/item UUIDs.
+      // Aggregate FEFO lot expiry facts are always hydrated authoritatively via finance.flow.stock_lot_expiring_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket = rawBucket === 'expired' || rawBucket === 'expiring' ? rawBucket : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, bucket },
+      };
+    }
+    case 'finance.fct.unassessed_due': {
+      // Strictly exclude caller-supplied counts, amounts, supplier names, tax codes, invoice numbers, invoice IDs, or free text.
+      // Aggregate FCT period facts are always hydrated authoritatively via finance.flow.fct_unassessed_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'unassessed' ||
+        rawBucket === 'draft_assessments' ||
+        rawBucket === 'missing_receipt'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.missing_invoices.detected': {
+      // Strictly exclude caller-supplied counts, amounts, seller names, tax codes, invoice numbers, invoice IDs, or free text.
+      // Aggregate reconciliation facts are always hydrated authoritatively via finance.flow.missing_invoices_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'missing' || rawBucket === 'amount_mismatch' || rawBucket === 'period_too_large'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.document_request.overdue': {
+      // Strictly exclude caller-supplied counts, recipient names, emails, bank line notes, request IDs, or link tokens.
+      // Aggregate overdue facts are always hydrated authoritatively via finance.flow.document_request_overdue_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'overdue_d8_plus' ||
+        rawBucket === 'overdue_d4_7' ||
+        rawBucket === 'overdue_d1_3'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.balance_confirmation.disputed_unhandled': {
+      // Strictly exclude caller-supplied counts, party/entity names, tax codes, responder names,
+      // dispute notes, claimed amounts, request IDs, or token hashes.
+      // Aggregate disputed facts are always hydrated authoritatively via finance.flow.balance_confirmation_disputed_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'triage_failed' ||
+        rawBucket === 'disputed_unhandled_d8_plus' ||
+        rawBucket === 'triage_pending_stale' ||
+        rawBucket === 'disputed_unhandled_d4_7'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.einvoice_notice.pending_followup': {
+      // Strictly exclude caller-supplied counts, correct_text, party/buyer names or addresses,
+      // tax codes, invoice numbers, draft IDs, notice IDs, mail IDs, or created_by UUIDs.
+      // Aggregate pending notice facts are always hydrated authoritatively via finance.flow.einvoice_notice_pending_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'pending_d8_plus' ||
+        rawBucket === 'pending_d4_7' ||
+        rawBucket === 'pending_d1_3'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.misa_amis_push.attention_needed': {
+      // Strictly exclude caller-supplied counts, reason text, org_refid, org_refno,
+      // party names, amounts, payload digests, params, or row/source/connection UUIDs.
+      // Aggregate push attention facts are always hydrated authoritatively via finance.flow.misa_amis_push_attention_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'ambiguous_over_3d' ||
+        rawBucket === 'failed_or_refused' ||
+        rawBucket === 'stuck_queued_or_sending'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.bank_feed.sync_attention': {
+      // Strictly exclude caller-supplied counts, bank_account, external_account_id,
+      // account_number, cursor, display_name, status_reason, or connection/row UUIDs.
+      // Aggregate bank feed sync facts are always hydrated authoritatively via finance.flow.bank_feed_sync_attention_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'action_required' ||
+        rawBucket === 'transient_failure' ||
+        rawBucket === 'stale_or_never_synced'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
       };
     }
     case 'finance.expense_budget.threshold_crossed': {
@@ -1119,6 +2239,146 @@ export function normalizeTriggerEvent(
         scalars: { journeyKind, milestone, ownerRole, dueOn, daysOverdue, bucket },
       };
     }
+    case 'hr.overtime.cap_warning': {
+      // Strictly non-PII aggregate counts per (legalEntityId, periodMonth, bucket) only.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawPeriodMonth = readStr(rawPayload, 'periodMonth', 'period_month');
+      const periodMonth =
+        rawPeriodMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(rawPeriodMonth) ? rawPeriodMonth : null;
+      const annualCapHours = readNum(rawPayload, 'annualCapHours', 'annual_cap_hours');
+      const nearMonthlyCount = readNum(rawPayload, 'nearMonthlyCount', 'near_monthly_count');
+      const overMonthlyCount = readNum(rawPayload, 'overMonthlyCount', 'over_monthly_count');
+      const nearAnnualCount = readNum(rawPayload, 'nearAnnualCount', 'near_annual_count');
+      const overAnnualCount = readNum(rawPayload, 'overAnnualCount', 'over_annual_count');
+      const overDaily12hCount = readNum(rawPayload, 'overDaily12hCount', 'over_daily_12h_count');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket = rawBucket === 'near' || rawBucket === 'over' ? rawBucket : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: {
+          periodMonth,
+          annualCapHours: annualCapHours === 300 ? 300 : annualCapHours === 200 ? 200 : null,
+          nearMonthlyCount,
+          overMonthlyCount,
+          nearAnnualCount,
+          overAnnualCount,
+          overDaily12hCount,
+          bucket,
+        },
+      };
+    }
+    case 'hr.shift.staffing_gap': {
+      // Strictly non-PII aggregate counts per (legalEntityId, week, bucket) only.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawDateFrom = readStr(rawPayload, 'dateFrom', 'date_from');
+      const rawDateTo = readStr(rawPayload, 'dateTo', 'date_to');
+      const readValidIsoDate = (raw: string | null): string | null => {
+        if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+        const [y, m, d] = raw.split('-').map(Number);
+        const ms = Date.UTC(y!, m! - 1, d!);
+        return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === raw ? raw : null;
+      };
+      const dateFrom = readValidIsoDate(rawDateFrom);
+      const dateTo = readValidIsoDate(rawDateTo);
+      const criticalCount = readNum(rawPayload, 'criticalCount', 'critical_count');
+      const warnCount = readNum(rawPayload, 'warnCount', 'warn_count');
+      const totalGaps = readNum(rawPayload, 'totalGaps', 'total_gaps');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket = rawBucket === 'warn' || rawBucket === 'critical' ? rawBucket : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: {
+          dateFrom,
+          dateTo,
+          criticalCount,
+          warnCount,
+          totalGaps,
+          bucket,
+        },
+      };
+    }
+    case 'hr.leave.carryover_expiring': {
+      // Strictly non-PII aggregate counts per (legalEntityId, toYear, bucket) only.
+      // Strips employee names, employee UUIDs, salaries, and raw individual day balances.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawToYear = readNum(rawPayload, 'toYear', 'to_year');
+      const toYear =
+        rawToYear !== null && Number.isInteger(rawToYear) && rawToYear >= 2000 && rawToYear <= 2101
+          ? rawToYear
+          : null;
+      const expiringSoonCount = readNum(rawPayload, 'expiringSoonCount', 'expiring_soon_count');
+      const expiredUnprocessedCount = readNum(
+        rawPayload,
+        'expiredUnprocessedCount',
+        'expired_unprocessed_count',
+      );
+      const totalAtRiskCount = readNum(rawPayload, 'totalAtRiskCount', 'total_at_risk_count');
+      const rawEarliest = readStr(rawPayload, 'earliestExpiryOn', 'earliest_expiry_on');
+      const earliestExpiryOn = (() => {
+        if (!rawEarliest || !/^\d{4}-\d{2}-\d{2}$/.test(rawEarliest)) return null;
+        const [y, m, d] = rawEarliest.split('-').map(Number);
+        const ms = Date.UTC(y!, m! - 1, d!);
+        return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === rawEarliest
+          ? rawEarliest
+          : null;
+      })();
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'd30' || rawBucket === 'd14' || rawBucket === 'd7' || rawBucket === 'overdue'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: {
+          toYear,
+          expiringSoonCount,
+          expiredUnprocessedCount,
+          totalAtRiskCount,
+          earliestExpiryOn,
+          bucket,
+        },
+      };
+    }
+    case 'hr.compliance_doc.expiring_soon': {
+      // Strictly non-PII aggregate counts per (legalEntityId, bucket) only.
+      // Strips employee names, employee UUIDs, CCCDs, certificate numbers, and file names or IDs.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const expiredCertCount = readNum(rawPayload, 'expiredCertCount', 'expired_cert_count');
+      const expiringCertCount = readNum(rawPayload, 'expiringCertCount', 'expiring_cert_count');
+      const expiredDocCount = readNum(rawPayload, 'expiredDocCount', 'expired_doc_count');
+      const expiringDocCount = readNum(rawPayload, 'expiringDocCount', 'expiring_doc_count');
+      const missingMandatoryDocCount = readNum(
+        rawPayload,
+        'missingMandatoryDocCount',
+        'missing_mandatory_doc_count',
+      );
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'expired' ||
+        rawBucket === 'expiring_soon' ||
+        rawBucket === 'missing_mandatory'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: {
+          expiredCertCount,
+          expiringCertCount,
+          expiredDocCount,
+          expiringDocCount,
+          missingMandatoryDocCount,
+          bucket,
+        },
+      };
+    }
     case 'kernel.conversation.inbound_recorded': {
       const conversationId = readUuid(rawPayload, 'conversationId', 'conversation_id');
       const messageId = readUuid(rawPayload, 'messageId', 'message_id');
@@ -1132,6 +2392,22 @@ export function normalizeTriggerEvent(
         recordId: conversationId,
         ids: { conversationId, messageId, partyId },
         scalars: { provider, kind, isAutoReply, fromBot },
+      };
+    }
+    case 'kernel.proposal.original_flagged': {
+      // Strictly drop raw XML text, filenames, amounts, tax codes, and vendor names.
+      // Differs/signature/entity facts are hydrated authoritatively from extraction and proposal rows.
+      const proposalId = readUuid(rawPayload, 'proposalId', 'proposal_id');
+      const fileId = readUuid(rawPayload, 'fileId', 'file_id');
+      const differs = readBool(rawPayload, 'differs');
+      const rawSignature = readStr(rawPayload, 'signature');
+      const signature =
+        rawSignature === 'unverified' || rawSignature === 'none' ? rawSignature : null;
+      return {
+        eventType,
+        recordId: proposalId,
+        ids: { proposalId, fileId },
+        scalars: { differs, signature },
       };
     }
     case 'social.variant.outperforming': {

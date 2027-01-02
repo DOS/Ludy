@@ -613,7 +613,7 @@ export function NotificationCenterPopoverContent({
 
         <div className="border-t border-border px-3 py-2">
           <Link
-            to="/$slug/settings/security"
+            to="/$slug/settings/notifications"
             params={{ slug }}
             hash={SETTINGS_CARD.notifications}
             onClick={onClose}
@@ -839,19 +839,23 @@ export function NotificationCenterPopover({
                   type="button"
                   aria-current={active ? 'page' : undefined}
                   data-testid="topbar-notifications-link"
-                  className={cn(triggerClassName, 'data-popup-open:bg-sidebar-accent data-popup-open:text-foreground')}
+                  className={cn(
+                    triggerClassName,
+                    unreadNotices ? 'h-7 w-auto min-w-7 gap-1 px-1.5' : 'size-7',
+                    'data-popup-open:bg-sidebar-accent data-popup-open:text-foreground',
+                  )}
                 />
               }
             />
           }
         >
           <span className="sr-only">{bellLabel}</span>
-          <NavIcon name="alerts" className="size-4" />
+          <NavIcon name="alerts" className="size-4 shrink-0" />
           {unreadNotices && (
             <span
               aria-hidden="true"
               data-testid="topbar-notifications-badge"
-              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-xs leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-sidebar"
+              className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 font-mono text-xs leading-none font-semibold text-primary-foreground tabular-nums"
             >
               {unreadNotices}
             </span>

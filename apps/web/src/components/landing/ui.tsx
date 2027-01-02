@@ -12,9 +12,22 @@ export function toneOf(value: string): Tone {
   return value === 'ok' || value === 'warn' || value === 'accent' ? value : 'neutral';
 }
 
-export function Chip({ tone = 'neutral', wrap = false, children, className = '' }: { tone?: Tone; wrap?: boolean; children: ReactNode; className?: string }) {
+export function Chip({
+  tone = 'neutral',
+  wrap = false,
+  compact = false,
+  children,
+  className = '',
+}: {
+  tone?: Tone;
+  wrap?: boolean;
+  compact?: boolean;
+  children: ReactNode;
+  className?: string;
+}) {
+  const sizing = compact ? 'gap-0.5 px-1.5 py-0.5 text-[11px] sm:gap-1 sm:px-2 sm:text-xs' : 'gap-1 px-2 py-0.5 text-xs';
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${wrap ? 'max-w-full' : 'whitespace-nowrap'} ${CHIP_TONES[tone]} ${className}`}>
+    <span className={`inline-flex items-center rounded-full font-medium ${sizing} ${wrap ? 'max-w-full' : 'whitespace-nowrap'} ${CHIP_TONES[tone]} ${className}`}>
       {children}
     </span>
   );

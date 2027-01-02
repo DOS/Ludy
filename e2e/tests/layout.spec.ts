@@ -56,12 +56,11 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   expect(topbarNotificationsX).toBeGreaterThan(quickCreateX);
   const railSettingsY = Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1);
 
-  // A deep link opens with its app selected in AppRail and its 224px contextual sidebar (#11740, #12674), keeping 0px chrome shift.
+  // A deep link opens with its app selected in AppRail and its 224px contextual sidebar (#11740, #12674, #14472), keeping 0px chrome shift and no desktop collapse toggle.
   await page.goto(`/${slug}/journal`);
   await expect(topBar.getByTestId('topbar-vy-btn')).toBeInViewport();
   await expect(appRail.getByRole('link', { name: 'Finance' })).toBeVisible();
-  await expect(toggleBtn).toBeVisible();
-  await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+  await expect(toggleBtn).toHaveCount(0);
   await expect.poll(sidebarWidth).toBe(224);
   expect(Math.round((await appRail.getByRole('link', { name: 'Finance' }).boundingBox())?.y ?? -1)).toBe(switcherY);
   expect(Math.round((await topBar.getByTestId('shell-quick-capture-btn').boundingBox())?.x ?? -1)).toBe(quickCreateX);
@@ -70,36 +69,51 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toBeVisible();
   await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
 
-  // Pressing `[` while focus sits inside the sidebar collapses to 0px and restores focus to sidebar-toggle-btn instead of dropping to body.
+  // Desktop secondary sidebar resizes via keyboard separator handle within bounds, persists, and resets on double-click (#14472).
+  const resizeHandle = desktopSidebar.getByTestId('sidebar-resize-handle-shell-secondary');
+  await expect(resizeHandle).toBeVisible();
+  await resizeHandle.focus();
+  await page.keyboard.press('Shift+ArrowRight');
+  await expect.poll(sidebarWidth).toBe(256);
+  await page.reload();
+  await expect.poll(sidebarWidth).toBe(256);
+  await resizeHandle.dblclick();
+  await expect.poll(sidebarWidth).toBe(224);
+
+  // Pressing `[` on non-Messenger routes does not collapse the desktop secondary sidebar (#14472).
   const ledgerLink = sidebar.getByRole('link', { name: 'Sổ sách', exact: true });
   await ledgerLink.focus();
-  await page.keyboard.press('[');
-  await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toHaveCount(0);
-  await expect.poll(sidebarWidth).toBe(0);
-  await expect(toggleBtn).toBeFocused();
   await page.keyboard.press('[');
   await expect(ledgerLink).toBeVisible();
   await expect.poll(sidebarWidth).toBe(224);
 
-  // Activating the collapse toggle keeps keyboard focus on the toggle button and persists across reload (#4519, #7972).
-  await toggleBtn.focus();
+  // Chat/Messenger is the only app keeping a desktop collapse toggle, `[` shortcut, and focus restoration (#14472).
+  await page.goto(`/${slug}/messenger`);
+  await page.waitForLoadState('networkidle');
+  const msgCollapseBtn = page.getByTestId('messenger-sidebar-collapse');
+  const msgExpandBtn = page.getByTestId('messenger-sidebar-expand');
+  const msgSidebar = page.getByTestId('messenger-channel-sidebar');
+  await expect(msgCollapseBtn).toBeVisible();
+  await msgCollapseBtn.focus();
   await page.keyboard.press('Enter');
-  await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toHaveCount(0);
-  await expect.poll(sidebarWidth).toBe(0);
-  await expect(toggleBtn).toBeFocused();
-  await page.reload();
-  await expect.poll(sidebarWidth).toBe(0);
-  // `[` inside an input field does not toggle the sidebar.
-  await page.goto(`/${slug}/my-work`);
-  const quickInput = page.getByRole('textbox', { name: 'Thêm việc, Enter để lưu' });
-  await quickInput.focus();
+  await expect(msgSidebar).toBeHidden();
+  await expect(msgExpandBtn).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(msgSidebar).toBeVisible();
+  await expect(msgCollapseBtn).toBeFocused();
   await page.keyboard.press('[');
-  await expect(quickInput).toHaveValue('[');
-  await expect.poll(sidebarWidth).toBe(0);
-  await quickInput.evaluate((el) => (el as HTMLElement).blur());
+  await expect(msgSidebar).toBeHidden();
+  await expect(msgExpandBtn).toBeFocused();
   await page.keyboard.press('[');
-  await expect(desktopSidebar.getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(224);
+  await expect(msgSidebar).toBeVisible();
+  await expect(msgCollapseBtn).toBeFocused();
+  const msgComposer = page.getByTestId('messenger-composer-input');
+  if ((await msgComposer.count()) > 0 && (await msgComposer.isVisible())) {
+    await msgComposer.focus();
+    await page.keyboard.press('[');
+    await expect(msgComposer).toHaveValue('[');
+    await expect(msgSidebar).toBeVisible();
+  }
   await page.goto(`/${slug}/journal`);
 
   // On a 1366x768 laptop no app's menu scrolls.

@@ -322,11 +322,11 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
   const shown = typeof safeOptions.shown === 'function' ? safeOptions.shown : (value: string): string => factFlat(value);
   const extra = Array.isArray(safeOptions.alsoHeld) ? safeOptions.alsoHeld : undefined;
   const separateSentences = safeOptions.separateSentences === true;
-  // Three runs of the same neighbour rules, plus a bounded post-union survivor pass when the union adds holds beyond `trimmed`. The floor (`raw`) is the guard as it was before #9138, so that a fact it held is never
-  // released. The glued joins of the floor are read from the facts as stored, so a space or control/invisible character at the end of a fact can change what it holds: `trimmed` reads glued joins from the facts without
-  // their edge characters (keeping sentence-starting facts separated so Vietnamese sentence boundaries like "Đã chốt xong." + " Ai phụ trách?" do not glue into false domains), and `spaced` reads only the join with a
-  // space (never glued). A fact held by a join is taken out of the neighbours in every run, as in the floor, so a fact is never held for a join with a fact that is held; if the union drops facts across different runs
-  // and makes two surviving facts newly adjacent, a bounded post-union `trimmed` pass checks those new neighbours too.
+  // Three runs of the same neighbour rules, plus a bounded post-union survivor loop when the union adds holds beyond `floor`, `trimmed`, or `spaced`. The floor (`raw`) is the guard as it was before #9138, so that a fact
+  // it held is never released. The glued joins of the floor are read from the facts as stored, so a space or control/invisible character at the end of a fact can change what it holds: `trimmed` reads glued joins from the
+  // facts without their edge characters (keeping sentence-starting facts separated so Vietnamese sentence boundaries like "Đã chốt xong." + " Ai phụ trách?" do not glue into false domains), and `spaced` reads only the
+  // join with a space (never glued). A fact held by a join is taken out of the neighbours in every run, as in the floor, so a fact is never held for a join with a fact that is held; if the union drops facts across
+  // different runs and makes two surviving facts newly adjacent, bounded post-union passes re-check those survivors under `raw`, `trimmed`, and `spaced` (#13349).
   const cache = new Map<string, boolean>();
   const contact = (value: string): boolean => {
     let found = cache.get(`c${value}`);
@@ -381,7 +381,7 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
   // The facts written, blank ones skipped, in order: the neighbours of the "@" and digit rules are the next fact written, held back or not.
   const order = reads.flatMap((read, index) => (read === '' ? [] : [index]));
 
-  const runVariant = (variant: ReadVariant, initialHeld: readonly boolean[]): boolean[] => {
+  const runVariant = (variant: ReadVariant, initialHeld: readonly boolean[], keepSentenceSpace = separateSentences): boolean[] => {
     const edges = variant === 'trimmed' ? trimmedTexts : safeTexts;
     const held = initialHeld.slice();
     // One pass of the neighbour rules. A fact a pair, a triple, an "@" or a digit boundary holds back takes itself out of the facts the model could be given, so the facts on either side of it become neighbours: the rules
@@ -395,9 +395,10 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
         if (!held[index] && read !== '') live.push(index);
       });
       const together = (from: number, to: number): boolean => {
-        // What the rules say of a run of facts depends only on which facts they are and the variant: cached per variant (`jr`, `jt`, `js`) while `contact` (`c`) and `linkOf` (`l`) share results across all variants.
+        // What the rules say of a run of facts depends only on which facts they are, the variant, and sentence-boundary spacing: cached per variant (`jr`, `jR`, `jt`, `js`) while `contact` (`c`) and `linkOf` (`l`) share results across all variants.
         const members = live.slice(from, to + 1);
-        const key = `j${variant === 'spaced' ? 's' : variant === 'trimmed' ? 't' : 'r'}${members.join(',')}`;
+        const variantKey = variant === 'spaced' ? 's' : variant === 'trimmed' ? 't' : keepSentenceSpace ? 'R' : 'r';
+        const key = `j${variantKey}${members.join(',')}`;
         const known = cache.get(key);
         if (known !== undefined) return known;
         const parts = members.map((index) => safeTexts[index] as string);
@@ -415,8 +416,8 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
           result = contact(spaced) || contact(trimmedGlued) || (link !== undefined && (linkOf(spaced) || linkOf(trimmedGlued)));
         } else {
           // Exact pre-#9138 floor (`raw`): read glued from stored parts so no fact `dev` held is ever released.
-          // When callers opt into `separateSentences`, keep real sentence boundaries ("Đã chốt xong." + "Ai phụ trách?") spaced.
-          const glued = separateSentences
+          // When callers opt into `separateSentences` or in post-union survivor passes (`keepSentenceSpace`), keep real sentence boundaries ("Đã chốt xong." + "Ai phụ trách?") spaced.
+          const glued = keepSentenceSpace
             ? members.reduce((joined, index, at) => {
                 const part = parts[at] as string;
                 if (at === 0) return part;
@@ -491,8 +492,26 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
   const trimmed = anyTrimmed ? runVariant('trimmed', alone) : floor;
   const spaced = runVariant('spaced', alone);
   const unionHeld = floor.map((value, index) => value || (trimmed[index] as boolean) || (spaced[index] as boolean));
-  // If the union holds facts that `trimmed` did not (dropped by `raw` or `spaced`), surviving facts on either side become newly adjacent: re-check those survivors with a bounded `trimmed` pass.
-  const held = unionHeld.some((value, index) => value && !trimmed[index]) ? runVariant('trimmed', unionHeld) : unionHeld;
+  let held = unionHeld;
+  const addsBeyond = (base: readonly boolean[]): boolean => held.some((value, index) => value && !base[index]);
+  // If the union (or a post-union round) holds facts that a variant did not, surviving facts on either side become newly adjacent: re-check them under `raw` (with sentence-boundary spacing so unpadded Vietnamese sentences stay unheld), `trimmed`, and `spaced` in a loop bounded by MAX_PASSES (#13349).
+  for (let round = 0; round < MAX_PASSES; round += 1) {
+    const needRaw = addsBeyond(floor);
+    const needTrimmed = addsBeyond(trimmed);
+    const needSpaced = addsBeyond(spaced);
+    if (!needRaw && !needTrimmed && !needSpaced) break;
+    const nextRaw = needRaw ? runVariant('raw', held, true) : held;
+    const nextTrimmed = needTrimmed ? runVariant('trimmed', held) : held;
+    const nextSpaced = needSpaced ? runVariant('spaced', held) : held;
+    let changed = false;
+    const nextHeld = held.map((value, index) => {
+      const merged = value || (nextRaw[index] as boolean) || (nextTrimmed[index] as boolean) || (nextSpaced[index] as boolean);
+      if (merged !== value) changed = true;
+      return merged;
+    });
+    held = nextHeld;
+    if (!changed) break;
+  }
 
   // The fail-closed option: a marked fact next to a marked fact that holds a contact detail alone.
   const marked = Array.isArray(safeOptions.failClosedNeighbours) ? safeOptions.failClosedNeighbours : undefined;

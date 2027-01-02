@@ -129,9 +129,6 @@ const topBar = (
   pathname: string,
   locale: 'vi' | 'en' = 'vi',
   extra?: {
-    hasSecondary?: boolean;
-    secondaryCollapsed?: boolean;
-    onToggleSecondary?: () => void;
     onOpenQuickCapture?: () => void;
     quickCreate?: typeof defaultQuickCreate;
     unreadNotices?: string | null;
@@ -139,15 +136,11 @@ const topBar = (
 ) => {
   state.pathname = pathname;
   state.links = [];
-  const hasSecondary = extra?.hasSecondary ?? Boolean(appOfPath(pathname) || pathname.startsWith('/acme/settings'));
   return render(
     locale,
     <GlobalTopBar
       slug="acme"
       pathname={pathname}
-      hasSecondary={hasSecondary}
-      secondaryCollapsed={extra?.secondaryCollapsed ?? false}
-      onToggleSecondary={extra?.onToggleSecondary}
       onOpenPalette={() => undefined}
       paletteKeys="Ctrl K"
       quickCreateItems={extra?.quickCreate ?? defaultQuickCreate}
@@ -196,8 +189,8 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
       expect(html).not.toContain('Việc nhóm');
       expect(html).not.toContain('Team tasks');
       expect(html).not.toContain('Cộng tác</p>');
-      expect(html).not.toContain('Thành viên và quyền');
-      expect(html).not.toContain('Members and roles');
+      expect(html).not.toContain('Thành viên &amp; quyền');
+      expect(html).not.toContain('Members &amp; roles');
       expect(html).not.toMatch(/<section[^>]*aria-label="[^"]*(Cộng tác|Tài chính|CRM|Marketing|Cài đặt|Settings)/);
       // And no app or Settings rail button is marked as active.
       expect(html).not.toContain('aria-current="true"');
@@ -218,7 +211,7 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
       const drawerHtml = shell('/acme/settings', locale, undefined, undefined, { mode: 'drawer' });
       const settingsLabel = locale === 'vi' ? 'Cài đặt' : 'Settings';
       const orgLabel = locale === 'vi' ? 'Tổ chức' : 'Organization';
-      const membersLabel = locale === 'vi' ? 'Thành viên và quyền' : 'Members and roles';
+      const membersLabel = locale === 'vi' ? 'Thành viên &amp; quyền' : 'Members &amp; roles';
       expect(drawerHtml).toContain(`aria-label="${settingsLabel}"`);
       expect(drawerHtml).toMatch(new RegExp(`href="/acme/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="min-w-0 flex-1 truncate">${settingsLabel}</span>`, 's'));
       expect(drawerHtml).toMatch(new RegExp(`href="/acme/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>${orgLabel}</span>`, 's'));
@@ -234,16 +227,16 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     expect(topBar('/acme/settings/members', 'vi')).not.toContain('data-testid="topbar-settings-link"');
     const membersDesktopHtml = shell('/acme/settings/members', 'vi');
     expect(membersDesktopHtml).not.toContain('data-testid="rail-settings-link"');
-    expect(membersDesktopHtml).toMatch(/href="\/acme\/settings\/members"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Thành viên và quyền<\/span>/s);
+    expect(membersDesktopHtml).toMatch(/href="\/acme\/settings\/members"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Thành viên &amp; quyền<\/span>/s);
     const onNavigate = vi.fn();
     const membersDrawerHtml = shell('/acme/settings/members', 'vi', undefined, onNavigate, { mode: 'drawer' });
     expect(membersDrawerHtml).toMatch(/href="\/acme\/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="min-w-0 flex-1 truncate">Cài đặt<\/span>/s);
-    expect(membersDrawerHtml).toMatch(/href="\/acme\/settings\/members"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Thành viên và quyền<\/span>/s);
+    expect(membersDrawerHtml).toMatch(/href="\/acme\/settings\/members"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Thành viên &amp; quyền<\/span>/s);
     expect(membersDrawerHtml).not.toMatch(/href="\/acme\/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>Tổ chức<\/span>/s);
     expect(membersDrawerHtml).toContain('min-h-11');
     // Every Settings sub-page link calls onNavigate to close the mobile drawer, while the Cài đặt rail anchor stays outside <Link> and keeps it open.
     const settingsLinks = state.links.filter((l) => l.to.startsWith('/$slug/settings'));
-    expect(settingsLinks).toHaveLength(8);
+    expect(settingsLinks).toHaveLength(10);
     for (const link of settingsLinks) {
       expect(typeof link.onClick).toBe('function');
       (link.onClick as (event: { defaultPrevented: boolean; button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }) => void)({
@@ -257,15 +250,19 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     }
     expect(onNavigate).toHaveBeenCalledTimes(settingsLinks.length);
 
-    // Filtered by installed modules: without finance, its Settings items are omitted; Bán hàng (with the booking cards) and Tài khoản của tôi are everyone's (lean nav F9, #4799).
+    // Filtered by installed modules: without finance, its Settings items are omitted; Personal tabs and Organization items stay (#14097).
     const kernelOnlyHtml = shell('/acme/settings', 'vi', ['kernel']);
+    expect(kernelOnlyHtml).toContain('Chung &amp; Giao diện');
+    expect(kernelOnlyHtml).toContain('Thông báo');
+    expect(kernelOnlyHtml).toContain('Bảo mật &amp; Thiết bị');
+    expect(kernelOnlyHtml).toContain('Phím tắt &amp; Giới thiệu');
     expect(kernelOnlyHtml).toContain('Tổ chức');
-    expect(kernelOnlyHtml).toContain('Thành viên và quyền');
+    expect(kernelOnlyHtml).toContain('Thành viên &amp; quyền');
     expect(kernelOnlyHtml).toContain('Bán hàng');
-    expect(kernelOnlyHtml).toContain('Tài khoản của tôi');
     expect(kernelOnlyHtml).not.toContain('Báo giá');
-    expect(kernelOnlyHtml).not.toContain('Kế toán và thuế');
+    expect(kernelOnlyHtml).not.toContain('Kế toán &amp; thuế');
     expect(kernelOnlyHtml).toContain('Kết nối');
+    expect(kernelOnlyHtml).toContain('Dữ liệu &amp; quyền riêng tư');
   });
 
   it('still shows the menu of the app a screen belongs to, and shows the active app in the App Switcher', () => {
@@ -510,6 +507,9 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
       'riskControl',
       'salesInvoices',
       'salesOrders',
+      'settingsAbout',
+      'settingsGeneral',
+      'settingsNotifications',
       'settingsSecurity',
       'signSettings',
       'signTemplates',
@@ -551,8 +551,8 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
       expect(desktopSidebar).not.toContain('href="/acme/notifications"');
       expect(desktopSidebar).not.toContain('data-testid="rail-settings-link"');
 
-      // Slim 40px Global Top Bar omits `[` toggle when hasSecondary is false, keeping Home logo, Cmd+K search, Vy, +, and Bell.
-      const barNoSecondary = topBar(path, 'vi', { hasSecondary: false, onToggleSecondary: () => undefined });
+      // Slim 40px Global Top Bar omits desktop sidebar collapse toggle across all routes (#14472), keeping Home logo, Cmd+K search, Vy, +, and Bell.
+      const barNoSecondary = topBar(path, 'vi');
       expect(barNoSecondary).toContain('data-testid="global-top-bar"');
       expect(barNoSecondary).toContain('h-10');
       expect(barNoSecondary).toContain('data-testid="topbar-home-link"');
@@ -569,15 +569,15 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
       expect(barNoSecondary).toContain('focus-visible:ring-3');
 
       // Viewer / no quick-create actions omits `+` cleanly without shifting Logo.
-      const barViewerEn = topBar(path, 'en', { hasSecondary: true, onToggleSecondary: () => undefined, quickCreate: [] });
-      expect(barViewerEn).toContain('data-testid="sidebar-toggle-btn"');
+      const barViewerEn = topBar(path, 'en', { quickCreate: [] });
+      expect(barViewerEn).not.toContain('data-testid="sidebar-toggle-btn"');
       expect(barViewerEn).not.toContain('data-testid="shell-quick-capture-btn"');
       expect(barViewerEn).toContain(`<span class="truncate">${enMessages.palette.open}</span><span class="sr-only"> (Ctrl K)</span>`);
       expect(desktopRail(path, 'en')).toContain(`<span class="sr-only">Account: chu.cong.ty@example.com · ${LONG_NAME}</span>`);
     },
   );
 
-  it('renders `[` collapse/expand toggle in GlobalTopBar on every desktop route and unmounts desktop sidebar content when collapsed', () => {
+  it('omits desktop sidebar collapse toggle in GlobalTopBar and keeps ShellNav expanded on desktop (#14472)', () => {
     for (const path of ['/acme/overview', '/acme/journal', '/acme/settings']) {
       const expandedSidebar = shell(path, 'vi', undefined, undefined, {
         mode: 'sidebar',
@@ -588,37 +588,9 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
       expect(expandedSidebar).not.toContain('data-testid="sidebar-toggle-btn"');
       expect(expandedSidebar).not.toContain('data-testid="account-menu-trigger"');
 
-      const expandedBar = topBar(path, 'vi', {
-        hasSecondary: true,
-        secondaryCollapsed: false,
-        onToggleSecondary: () => undefined,
-      });
-      expect(expandedBar).toContain('data-testid="sidebar-toggle-btn"');
-      expect(expandedBar).toContain('aria-expanded="true"');
-      expect(expandedBar).toContain(`aria-label="${viMessages.nav.collapseSidebar}"`);
-
-      const collapsedSidebar = shell(path, 'vi', undefined, undefined, {
-        mode: 'sidebar',
-        secondaryCollapsed: true,
-      });
-      expect(collapsedSidebar).toBe('');
-
-      const collapsedBar = topBar(path, 'vi', {
-        hasSecondary: true,
-        secondaryCollapsed: true,
-        onToggleSecondary: () => undefined,
-      });
-      expect(collapsedBar).toContain('data-testid="sidebar-toggle-btn"');
-      expect(collapsedBar).toContain('aria-expanded="false"');
-      expect(collapsedBar).toContain(`aria-label="${viMessages.nav.expandSidebar}"`);
+      const bar = topBar(path, 'vi');
+      expect(bar).not.toContain('data-testid="sidebar-toggle-btn"');
     }
-
-    const enCollapsedBar = topBar('/acme/settings', 'en', {
-      hasSecondary: true,
-      secondaryCollapsed: true,
-      onToggleSecondary: () => undefined,
-    });
-    expect(enCollapsedBar).toContain(`aria-label="${enMessages.nav.expandSidebar}"`);
   });
 
   it('keeps mobile NavDrawer expanded on Overview and even when desktop secondaryCollapsed is true', () => {
@@ -688,14 +660,15 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
     // Analytics desktop subsidebar is suppressed (rail-only full width).
     expect(shell('/acme/analytics', 'vi', undefined, undefined, { mode: 'sidebar' })).toBe('');
 
-    // Desktop sidebar width in org-layout uses unified 224px (w-56 via DESKTOP_SUB_SIDEBAR_WIDTH_CLASS) beside 76px AppRail (300px total), collapsing cleanly to w-0, inside the DingTalk-style rounded top-left inset workspace sheet, and mounts RouteTabStrip above Outlet (#11740, #12674, #13301, #13348).
+    // Desktop sidebar width in org-layout defaults to unified 224px (DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH) with bounded resize handle inside the DingTalk-style rounded top-left inset workspace sheet, and mounts RouteTabStrip above Outlet (#11740, #12674, #13301, #13348, #14472).
     const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
     expect(orgLayout).toContain('md:bg-sidebar');
     expect(orgLayout).toContain('data-testid="desktop-workspace-sheet"');
     expect(orgLayout).toContain('md:rounded-tl-2xl md:border-t md:border-l md:border-border/70 md:bg-background');
     expect(orgLayout).toContain('overflow-hidden');
-    expect(orgLayout).toContain('w-0 border-r-0');
-    expect(orgLayout).toContain('DESKTOP_SUB_SIDEBAR_WIDTH_CLASS');
+    expect(orgLayout).toContain('DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH');
+    expect(orgLayout).toContain('SidebarResizeHandle');
+    expect(orgLayout).toContain('md:w-[var(--ludy-sidebar-w)]');
     expect(orgLayout).toContain('border-r border-border/60');
     expect(orgLayout).toContain('<RouteTabStrip');
   });

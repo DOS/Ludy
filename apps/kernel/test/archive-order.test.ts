@@ -3,7 +3,7 @@
 // is the one filed.
 import { describe, expect, it } from 'vitest';
 import { archiveIngestOrder, type ArchiveEntryInput } from '@ludy/kernel';
-import { entryName, truncateText } from '../src/archive.ts';
+import { entryName, portalZipScope, truncateText } from '../src/archive.ts';
 
 const stored = (name: string, sha: string): ArchiveEntryInput => ({
   outcome: 'stored',
@@ -39,5 +39,42 @@ describe('archive entry names', () => {
     // A lone surrogate in the middle of a name, as an untrusted sandbox answer could carry.
     expect(entryName('hd-\ud800-1.xml')).toBe('hd-\ufffd-1.xml');
     expect(entryName('hd-\ud800-1.xml').isWellFormed()).toBe(true);
+  });
+});
+
+describe('portalZipScope', () => {
+  it('scopes only tax-portal invoice ZIPs by innermost segment, leaving non-portal and mixed archives null (#14157)', () => {
+    expect(portalZipScope('thang-10.zip', 'hd-0101234564-C26TAB-9101.zip/invoice.xml')).toBe('hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('thang-10.zip', './hd-0101234564-C26TAB-9101.zip/img/logo.png')).toBe('hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('thang-10.zip', 'thang-10\\HD-0101234564-C26TAB-9101.ZIP\\invoice.html')).toBe('thang-10/hd-0101234564-c26tab-9101.zip');
+    // Two inner ZIPs under an outer .zip segment never share a scope.
+    expect(portalZipScope('outer.zip', 'thang-10.zip/hd-0101234564-C26TAB-9101.zip/logo.png')).toBe('thang-10.zip/hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('outer.zip', 'thang-10.zip/photos.zip/receipt.jpg')).toBeNull();
+    // Non-portal inner ZIPs (mixed bulk folders) stay null so real receipt photos are never dropped.
+    expect(portalZipScope('thang-10.zip', 'batch-thang-10.zip/hd-1.xml')).toBeNull();
+    expect(portalZipScope('thang-10.zip', 'HD-1.ZIP/img/logo.png')).toBeNull();
+    expect(portalZipScope('thang-10.zip', 'photos.zip\\receipt-1.jpg')).toBeNull();
+    expect(portalZipScope('hd-0101234564-C26TAB-9101.zip', 'invoice.xml')).toBe('');
+    expect(portalZipScope('hd-0101234564-001-C26TAB-9101.zip', 'img/logo.png')).toBe('');
+    expect(portalZipScope('hd-001099012345-K26TBB-78.zip', 'invoice.html')).toBe('');
+    expect(portalZipScope('thang-10.zip', 'thang-10/hd-001.xml')).toBeNull();
+    expect(portalZipScope('anh-hoa-don.zip', 'receipt-1.jpg')).toBeNull();
+    expect(portalZipScope('hd-not-a-portal-zip.zip', 'receipt-1.png')).toBeNull();
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/nested.zip/receipt.jpg')).toBeNull();
+  });
+
+  it('normalizes ., .. and repeated separators before matching parent portal ZIP segments (#14222)', () => {
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/../other.png')).toBeNull();
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/..\\other.png')).toBeNull();
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/img/../../other.png')).toBeNull();
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/../nested.zip/receipt.jpg')).toBeNull();
+    expect(portalZipScope('outer.zip', '../hd-0101234564-C26TAB-9101.zip/logo.png')).toBeNull();
+    expect(portalZipScope('hd-0101234564-C26TAB-9101.zip', 'hd-0101234564-C26TAB-9101.zip/../../evil.png')).toBeNull();
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/')).toBeNull();
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/sub/../logo.png')).toBe('hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('outer.zip', 'a/./hd-0101234564-C26TAB-9101.zip/./img/../logo.png')).toBe('a/hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/nested.zip/../logo.png')).toBe('hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/../hd-0101234564-C26TAB-9101.zip/invoice.xml')).toBe('hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('hd-0101234564-C26TAB-9101.zip', 'dir/../invoice.xml')).toBe('');
   });
 });

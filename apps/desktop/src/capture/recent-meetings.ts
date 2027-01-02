@@ -427,6 +427,9 @@ export function createRecentMeetingsStore(options: {
   const now = options.now ?? (() => Date.now());
   const memory = new Map<string, RecentMeetingItem[]>();
   let loadedFromDisk = false;
+  let dirty = false;
+  // Last non-empty disk blob that failed decrypt/parse/envelope validation; quarantined only on record().
+  let lastUnreadableBlob: Uint8Array | null = null;
   // Deletions made before the first successful disk load; applied on merge so they are never resurrected.
   const pendingClearedAccounts = new Set<string>();
   const pendingRemovedByAccount = new Map<string, Set<string>>();
@@ -477,10 +480,16 @@ export function createRecentMeetingsStore(options: {
     }
   };
 
+  const hasPendingTombstones = (): boolean =>
+    pendingClearedAccounts.size > 0 || pendingRemovedByAccount.size > 0;
+
   const ensureLoaded = async (nowMs: number): Promise<void> => {
     if (!isValidNowMs(nowMs)) return;
     if (loadedFromDisk) {
       pruneAll(nowMs);
+      if (dirty || hasPendingTombstones()) {
+        await persist().catch(() => undefined);
+      }
       return;
     }
     if (!isBoxAvailable()) {
@@ -488,18 +497,22 @@ export function createRecentMeetingsStore(options: {
       return;
     }
     const hadInMemoryEntries = memory.size > 0;
-    const hadTombstones = pendingClearedAccounts.size > 0 || pendingRemovedByAccount.size > 0;
+    const hadTombstones = hasPendingTombstones();
     let blob: Uint8Array | null;
     try {
       blob = await io.read(file);
     } catch {
       // Transient read error: do not latch loadedFromDisk or overwrite disk with partial in-memory entries.
+      lastUnreadableBlob = null;
       pruneAll(nowMs);
       return;
     }
-    loadedFromDisk = true;
+    let staged: Map<string, RecentMeetingItem[]> | null = null;
+    let diskReadAndParsed = false;
     try {
-      if (blob !== null && blob.byteLength > 0) {
+      if (blob === null || blob.byteLength === 0) {
+        diskReadAndParsed = true;
+      } else {
         const decrypted: unknown = box.decrypt(blob);
         if (typeof decrypted === 'string' && decrypted.length > 0) {
           const parsed: unknown = JSON.parse(decrypted);
@@ -516,6 +529,7 @@ export function createRecentMeetingsStore(options: {
               !Array.isArray(accountsProp.value)
             ) {
               const accountsObj = accountsProp.value as Record<string, unknown>;
+              const parsedAccounts = new Map<string, RecentMeetingItem[]>();
               let scannedAccounts = 0;
               for (const key in accountsObj) {
                 if (!Object.hasOwn(accountsObj, key)) continue;
@@ -524,47 +538,85 @@ export function createRecentMeetingsStore(options: {
                 if (!isValidStoreAccountKey(key)) continue;
                 const valueProp = readOwnProp(accountsObj, key);
                 if (!valueProp.ok) continue;
-                let diskItems = normalizeAccountList(valueProp.value, nowMs);
-                if (pendingClearedAccounts.has(key)) {
-                  diskItems = [];
-                } else {
-                  const removedIds = pendingRemovedByAccount.get(key);
-                  if (removedIds) diskItems = diskItems.filter((entry) => !removedIds.has(entry.meetingId));
-                }
-                const existingItems = memory.get(key) ?? [];
-                const merged = normalizeAccountList([...diskItems, ...existingItems], nowMs);
-                if (merged.length > 0) memory.set(key, merged);
+                parsedAccounts.set(key, normalizeAccountList(valueProp.value, nowMs));
               }
+              staged = parsedAccounts;
+              diskReadAndParsed = true;
             }
           }
         }
       }
-      pruneAll(nowMs);
     } catch {
-      // Corrupt or rotated-key history file: preserve any in-memory entries without crashing.
-      pruneAll(nowMs);
+      // Corrupt, invalid, or rotated-key history file: preserve the disk file, in-memory entries, and tombstones.
     }
-    pendingClearedAccounts.clear();
-    pendingRemovedByAccount.clear();
-    if ((hadInMemoryEntries && memory.size > 0) || hadTombstones) {
+    if (!diskReadAndParsed) {
+      lastUnreadableBlob = blob !== null && blob.byteLength > 0 ? blob : null;
+      pruneAll(nowMs);
+      return;
+    }
+    lastUnreadableBlob = null;
+    if (staged !== null) {
+      for (const [key, rawDiskItems] of staged.entries()) {
+        let diskItems = rawDiskItems;
+        if (pendingClearedAccounts.has(key)) {
+          diskItems = [];
+        } else {
+          const removedIds = pendingRemovedByAccount.get(key);
+          if (removedIds) diskItems = diskItems.filter((entry) => !removedIds.has(entry.meetingId));
+        }
+        const existingItems = memory.get(key) ?? [];
+        const merged = normalizeAccountList([...diskItems, ...existingItems], nowMs);
+        if (merged.length > 0) memory.set(key, merged);
+      }
+    }
+    loadedFromDisk = true;
+    pruneAll(nowMs);
+    if ((hadInMemoryEntries && memory.size > 0) || (hadTombstones && blob !== null)) {
       await persist().catch(() => undefined);
+    } else if (hadTombstones && blob === null) {
+      pendingClearedAccounts.clear();
+      pendingRemovedByAccount.clear();
     }
   };
 
   const persist = async (): Promise<void> => {
     // Never write plaintext titles or overwrite unread disk history before ensureLoaded succeeds.
     if (!loadedFromDisk || !isBoxAvailable()) return;
+    dirty = true;
     const accounts = Object.create(null) as Record<string, RecentMeetingItem[]>;
     for (const [key, list] of memory.entries()) {
       if (list.length > 0 && isValidStoreAccountKey(key)) accounts[key] = list;
     }
     if (Object.keys(accounts).length === 0) {
-      await io.remove(file).catch(() => undefined);
+      await io.remove(file);
+    } else {
+      const payload: PersistedEnvelope = { v: VERSION, accounts };
+      const sealed = box.encrypt(JSON.stringify(payload));
+      await io.write(file, sealed);
+    }
+    dirty = false;
+    pendingClearedAccounts.clear();
+    pendingRemovedByAccount.clear();
+  };
+
+  const recoverAndPersistUnreadable = async (): Promise<void> => {
+    const unreadable = lastUnreadableBlob;
+    if (loadedFromDisk || unreadable === null || !isBoxAvailable()) return;
+    try {
+      await io.write(`${file}.corrupt`, unreadable);
+    } catch {
+      // Cannot quarantine unreadable blob: leave the original file untouched and keep loadedFromDisk false.
       return;
     }
-    const payload: PersistedEnvelope = { v: VERSION, accounts };
-    const sealed = box.encrypt(JSON.stringify(payload));
-    await io.write(file, sealed);
+    loadedFromDisk = true;
+    try {
+      await persist();
+      lastUnreadableBlob = null;
+    } catch {
+      // Keep original file unlatched and tombstones queued if sealing or writing the replacement fails.
+      loadedFromDisk = false;
+      dirty = false;
+    }
   };
 
   return {
@@ -598,7 +650,11 @@ export function createRecentMeetingsStore(options: {
         if (merged.length > 0) memory.set(accountKey, merged);
         else memory.delete(accountKey);
         pruneAll(nowMs);
-        await persist().catch(() => undefined);
+        if (!loadedFromDisk && lastUnreadableBlob !== null && isBoxAvailable()) {
+          await recoverAndPersistUnreadable();
+        } else {
+          await persist().catch(() => undefined);
+        }
         return (memory.get(accountKey) ?? []).map((entry) => ({ ...entry }));
       });
     },

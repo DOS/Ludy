@@ -139,10 +139,13 @@ export const zMeetingListLink = z.strictObject({
 });
 export type MeetingListLink = z.infer<typeof zMeetingListLink>;
 
-// A row of the meetings list (#4966, #8773): the summary, labels (at most five), optional RLS-resolved linked entities, and optional count of still-open published action items.
+// A row of the meetings list (#4966, #8773, #12554): the summary, labels (at most five), optional RLS-resolved linked entities (capped at 10 display badges),
+// optional aggregate link-kind presence flags across all authorized links, and optional count of still-open published action items.
 export const zMeetingListItem = zMeetingSummary.extend({
   labels: z.array(zLabelValue).max(MEETING_LABELS_MAX),
   links: z.array(zMeetingListLink).max(10).optional(),
+  hasCrmLink: z.boolean().optional(),
+  hasProjectLink: z.boolean().optional(),
   openActionCount: z.number().int().min(0).optional(),
 });
 export type MeetingListItem = z.infer<typeof zMeetingListItem>;

@@ -20,6 +20,7 @@ import {
   type EmailSegmentFilter,
   type EmailSegmentMatchMode,
   type EmailTopic,
+  type LoyaltyCampaignSuggestInput,
   type LoyaltyCampaignSuggestOutput,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -118,6 +119,37 @@ export const EMAIL_SEGMENT_PRESETS: readonly EmailSegmentPresetDefinition[] = [
     },
   },
 ];
+
+export function resolveGoldVipPresetFilter(
+  presetFilter: EmailSegmentFilter,
+  tiers: readonly { code: string }[] | undefined,
+  tiersLoaded: boolean,
+): EmailSegmentFilter | null {
+  if (!tiersLoaded || !tiers || tiers.length === 0) return null;
+  const nonBase = tiers.length > 1 ? tiers.slice(1) : tiers;
+  const topCodes = nonBase.slice(-2).map((tier) => tier.code);
+  return { ...presetFilter, loyaltyTiers: topCodes };
+}
+
+export function buildLoyaltyCampaignSuggestInput(args: {
+  matchMode: EmailSegmentMatchMode;
+  loyaltyTiers: readonly string[];
+  minLtv: string | undefined;
+  repeatBuyer: '' | 'yes' | 'no';
+  locale: string;
+}): LoyaltyCampaignSuggestInput {
+  return {
+    ...(args.matchMode === 'any' ? { matchMode: 'any' } : {}),
+    ...(args.loyaltyTiers.length > 0 ? { loyaltyTiers: [...args.loyaltyTiers] } : {}),
+    ...(args.minLtv !== undefined ? { minLtv: args.minLtv } : {}),
+    ...(args.repeatBuyer === 'yes'
+      ? { repeatBuyer: true }
+      : args.repeatBuyer === 'no'
+        ? { repeatBuyer: false }
+        : {}),
+    locale: args.locale.startsWith('en') ? 'en' : 'vi',
+  };
+}
 
 type TaxCodeChoice = '' | 'yes' | 'no';
 
@@ -854,34 +886,48 @@ export function EmailAudiencesPanel({
                             preset.key !== 'birthdayThisMonth' &&
                             preset.key !== 'reorderDue') ||
                           crmAvailable,
-                      ).map((preset) => (
-                        <Button
-                          key={preset.key}
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className={TOUCH_BUTTON}
-                          data-testid={`email-segment-preset-${preset.key}`}
-                          onClick={() => {
-                            let resolvedFilter = preset.filter;
-                            if (preset.key === 'goldVip') {
-                              const tiers = crmLoyaltyTiersQuery.data?.tiers ?? [];
-                              if (tiers.length > 0) {
-                                const nonBase = tiers.length > 1 ? tiers.slice(1) : tiers;
-                                const topCodes = nonBase.slice(-2).map((tier) => tier.code);
-                                resolvedFilter = { ...preset.filter, loyaltyTiers: topCodes };
+                      ).map((preset) => {
+                        const isGoldVip = preset.key === 'goldVip';
+                        const isGoldVipLoading = isGoldVip && crmAvailable && crmLoyaltyTiersQuery.isPending;
+                        const isGoldVipUnavailable =
+                          isGoldVip && crmAvailable && !crmLoyaltyTiersQuery.isPending && !crmLoyaltyTiersQuery.isSuccess;
+                        return (
+                          <Button
+                            key={preset.key}
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className={TOUCH_BUTTON}
+                            disabled={isGoldVipLoading}
+                            aria-busy={isGoldVipLoading || undefined}
+                            data-testid={`email-segment-preset-${preset.key}`}
+                            onClick={() => {
+                              let resolvedFilter: EmailSegmentFilter = preset.filter;
+                              if (isGoldVip) {
+                                const next = resolveGoldVipPresetFilter(
+                                  preset.filter,
+                                  crmLoyaltyTiersQuery.data?.tiers,
+                                  crmLoyaltyTiersQuery.isSuccess,
+                                );
+                                if (!next) {
+                                  if (isGoldVipUnavailable) {
+                                    toast(t('loadError'), 'error');
+                                  }
+                                  return;
+                                }
+                                resolvedFilter = next;
                               }
-                            }
-                            applyFilterState(resolvedFilter, true);
-                            setAiDraftApplied(false);
-                            if (!name.trim()) {
-                              setName(t(`presets.${preset.key}`));
-                            }
-                          }}
-                        >
-                          {t(`presets.${preset.key}`)}
-                        </Button>
-                      ))}
+                              applyFilterState(resolvedFilter, true);
+                              setAiDraftApplied(false);
+                              if (!name.trim()) {
+                                setName(t(`presets.${preset.key}`));
+                              }
+                            }}
+                          >
+                            {t(`presets.${preset.key}`)}
+                          </Button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -1261,18 +1307,17 @@ export function EmailAudiencesPanel({
                               disabled={loyaltyCampaignSuggestMutation.isPending || !draftFilterResult.minLtvParsed.ok}
                               data-testid="email-segment-loyalty-campaign-btn"
                               onClick={() =>
-                                loyaltyCampaignSuggestMutation.mutate({
-                                  ...(filterLoyaltyTiers.length > 0 ? { loyaltyTiers: filterLoyaltyTiers } : {}),
-                                  ...(draftFilterResult.minLtvParsed.ok && draftFilterResult.minLtvParsed.value !== undefined
-                                    ? { minLtv: draftFilterResult.minLtvParsed.value }
-                                    : {}),
-                                  ...(filterRepeatBuyer === 'yes'
-                                    ? { repeatBuyer: true }
-                                    : filterRepeatBuyer === 'no'
-                                      ? { repeatBuyer: false }
-                                      : {}),
-                                  locale: locale.startsWith('en') ? 'en' : 'vi',
-                                })
+                                loyaltyCampaignSuggestMutation.mutate(
+                                  buildLoyaltyCampaignSuggestInput({
+                                    matchMode,
+                                    loyaltyTiers: filterLoyaltyTiers,
+                                    minLtv: draftFilterResult.minLtvParsed.ok
+                                      ? draftFilterResult.minLtvParsed.value
+                                      : undefined,
+                                    repeatBuyer: filterRepeatBuyer,
+                                    locale,
+                                  }),
+                                )
                               }
                             >
                               {t('loyaltyCampaignSuggestAction')}
