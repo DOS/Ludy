@@ -27,6 +27,13 @@ export interface GeminiClientConfig {
   readonly fetchImpl?: typeof fetch;
 }
 
+export class TaintedModelOutputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TaintedModelOutputError';
+  }
+}
+
 export interface VertexEndpoint {
   readonly url: string;
   readonly headers: Readonly<Record<string, string>>;
@@ -238,13 +245,13 @@ function extractCandidateText(envelope: unknown): string {
   return combined;
 }
 
-export async function invokeGeminiCritic(
+export async function invokeGeminiJson(
   config: GeminiClientConfig,
   prompt: BuiltPrompt,
-  capture: ScreenCapture,
-): Promise<CriticResponse> {
+  screenshotBase64?: string,
+): Promise<unknown> {
   if (config.mode === 'dry-run') {
-    return buildDryRunCriticResponse(capture);
+    throw new Error('invokeGeminiJson cannot execute HTTP requests in dry-run mode');
   }
 
   const endpoint =
@@ -269,7 +276,7 @@ export async function invokeGeminiCritic(
     throw new Error('Gemini request skipped: attempt budget exhausted');
   }
   const body = JSON.stringify(
-    buildGenerateContentPayload(prompt, capture.screenshotBase64, config.maxOutputTokens ?? 16384),
+    buildGenerateContentPayload(prompt, screenshotBase64, config.maxOutputTokens ?? 16384),
   );
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -326,14 +333,26 @@ export async function invokeGeminiCritic(
     const text = extractCandidateText(envelope);
     const parsed = parseJsonFromModelText(text);
     if (!parsed.ok) {
-      throw new Error(`Tainted Gemini output rejected: ${parsed.error}`);
+      throw new TaintedModelOutputError(`Tainted Gemini output rejected: ${parsed.error}`);
     }
-    const validated = validateCriticResponse(parsed.data);
-    if (!validated.ok) {
-      throw new Error(`Tainted Gemini output failed schema validation: ${validated.error}`);
-    }
-    return validated.data;
+    return parsed.data;
   }
 
   throw new Error('Gemini request exhausted retry attempts');
+}
+
+export async function invokeGeminiCritic(
+  config: GeminiClientConfig,
+  prompt: BuiltPrompt,
+  capture: ScreenCapture,
+): Promise<CriticResponse> {
+  if (config.mode === 'dry-run') {
+    return buildDryRunCriticResponse(capture);
+  }
+  const raw = await invokeGeminiJson(config, prompt, capture.screenshotBase64);
+  const validated = validateCriticResponse(raw);
+  if (!validated.ok) {
+    throw new Error(`Tainted Gemini output failed schema validation: ${validated.error}`);
+  }
+  return validated.data;
 }
