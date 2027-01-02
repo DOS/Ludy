@@ -1254,7 +1254,6 @@ export function createBackgroundBrowserNotifier(
           }
           if (!supportsClick) {
             if (isAndroid && typeof notifyReg.update === 'function') {
-              const prevActive = notifyReg.active;
               try {
                 await Promise.resolve(notifyReg.update());
               } catch {
@@ -1292,11 +1291,9 @@ export function createBackgroundBrowserNotifier(
                 clearPendingTimer();
                 return;
               }
-              if (
-                candidateReg.active &&
-                candidateReg.active !== prevActive &&
-                typeof candidateReg.showNotification === 'function'
-              ) {
+              // Re-ping once even if candidateReg.active matches the prior worker so a slow cold-start
+              // worker that missed the first ping or a waiting/swapped registration can still deliver.
+              if (candidateReg.active && typeof candidateReg.showNotification === 'function') {
                 notifyReg = candidateReg;
                 supportsClick = await verifySwNotificationsCapability(notifyReg.active, pingTimeoutMs);
                 if (seq !== swDispatchSeq || disposed || !hasBaseline) return;
@@ -1334,8 +1331,13 @@ export function createBackgroundBrowserNotifier(
             return;
           }
           const tag = `ludy-unread-${latestTarget.orgSlug}`;
+          const showNotification = notifyReg.showNotification;
+          if (typeof showNotification !== 'function') {
+            fallbackFromAsync();
+            return;
+          }
           try {
-            await notifyReg.showNotification(GENERIC_NOTIFICATION_TITLE, {
+            await showNotification.call(notifyReg, GENERIC_NOTIFICATION_TITLE, {
               body: genericNotificationBody(latestTarget.locale),
               tag,
               icon: '/assets/icon-192.png',

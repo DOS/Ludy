@@ -2135,4 +2135,55 @@ describe('createBackgroundBrowserNotifier', () => {
       vi.useRealTimers();
     }
   });
+
+  it('re-pings the same Android active worker once after update() when the first ping times out', async () => {
+    vi.useFakeTimers();
+    try {
+      let pingAttempt = 0;
+      const worker = {
+        postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+          if (msg.type !== SW_CAPABILITY_PING_MESSAGE) return;
+          pingAttempt += 1;
+          if (pingAttempt === 2) {
+            const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+            port?.postMessage?.({ version: 2, notifications: true });
+          }
+        },
+      };
+      const showNotification = vi.fn(() => Promise.resolve());
+      const update = vi.fn(() => Promise.resolve());
+      const reg = { active: worker, showNotification, update };
+
+      class ThrowingNotification {
+        static permission: NotificationPermission = 'granted';
+        onclick: (() => unknown) | null = null;
+        constructor() {
+          throw new TypeError('Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead.');
+        }
+      }
+
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        isAndroid: () => true,
+        isEnabled: () => true,
+        getVisibilityState: () => 'hidden',
+        getNotificationApi: () => ThrowingNotification,
+        getServiceWorkerContainer: () => ({ getRegistration: async () => reg }),
+        ensureServiceWorker: async () => reg,
+        onNavigate: vi.fn(),
+        now: () => 1_000,
+      });
+
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'en', settled: true });
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
+      await vi.advanceTimersByTimeAsync(4_100);
+
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(pingAttempt).toBe(2);
+      expect(showNotification).toHaveBeenCalledTimes(1);
+      notifier.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
