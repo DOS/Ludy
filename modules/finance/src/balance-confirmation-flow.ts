@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // System-actor read-only query for Ludy Flows Wave 51-1 (#14410):
 // finance.flow.balance_confirmation_disputed_eval reuses ludy_finance.balance_confirmation_request
-// and the existing balance_confirmation_request_status_idx (org_id, legal_entity_id, status, created_at DESC)
-// to detect disputed or failed/stale-triage party balance confirmation requests grouped by escalation
-// bucket (triage_failed, disputed_unhandled_d8_plus, triage_pending_stale, disputed_unhandled_d4_7).
+// and the existing indexes balance_confirmation_request_status_idx (org_id, legal_entity_id, status,
+// created_at DESC) and balance_confirmation_request_party_idx (org_id, legal_entity_id, party_id,
+// created_at DESC, id DESC) to detect disputed or failed/stale-triage party balance confirmation
+// requests that have not been superseded by a newer confirmed request for the same party and direction.
 // Strictly emits non-PII aggregate counts by escalation bucket and direction (131/331) only:
 // zero entity/party names, zero tax codes, zero responder names, zero dispute notes,
 // zero claimed amounts, zero link token hashes, zero request/party UUIDs in outbound LLM context,
@@ -117,6 +118,26 @@ function staleTriageCutoffSql(asOfDate: string, useLiveCutoff: boolean): RawBuil
   return sql`COALESCE(r.responded_at, r.updated_at, r.created_at) <= (${asOfDate}::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')`;
 }
 
+// Exclude disputed requests superseded by a newer confirmed confirmation for the same
+// org, legal entity, party, and direction (covering the same or later as_of_date) whose
+// confirmation response did not precede the dispute itself (so a stale link disputed
+// after a replacement was confirmed is still flagged).
+// Uses balance_confirmation_request_party_idx.
+function notSupersededByConfirmedSql(): RawBuilder<unknown> {
+  return sql`NOT EXISTS (
+    SELECT 1
+    FROM ludy_finance.balance_confirmation_request n
+    WHERE n.org_id = r.org_id
+      AND n.legal_entity_id = r.legal_entity_id
+      AND n.party_id = r.party_id
+      AND n.direction = r.direction
+      AND n.status = 'confirmed'
+      AND n.as_of_date >= r.as_of_date
+      AND n.created_at > r.created_at
+      AND COALESCE(n.responded_at, n.created_at) >= COALESCE(r.responded_at, r.created_at)
+  )`;
+}
+
 function balanceConfirmationDisputedEntityExistsSql(
   orgExpr: RawBuilder<unknown>,
   entityExpr: RawBuilder<unknown> | null,
@@ -131,6 +152,7 @@ function balanceConfirmationDisputedEntityExistsSql(
     WHERE r.org_id = ${orgExpr}
       ${entityClause}
       AND r.status = 'disputed'
+      AND ${notSupersededByConfirmedSql()}
       AND (
         r.triage_status = 'failed'
         OR (
@@ -200,6 +222,7 @@ async function evaluateEntityBalanceConfirmationDisputed(
       WHERE r.org_id = ${ctx.orgId}::uuid
         AND r.legal_entity_id = ${entity}::uuid
         AND r.status = 'disputed'
+        AND ${notSupersededByConfirmedSql()}
     ) sub`.execute(ctx.trx);
 
   const agg = rows[0];

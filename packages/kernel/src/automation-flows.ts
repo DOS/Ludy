@@ -2572,13 +2572,16 @@ function flowBalanceConfirmationDisputedFallbackSummary(
   const triagePendingStaleCount = Number(
     triggerMap.get('balanceConfirmation.triagePendingStaleCount') ?? 0,
   );
+  const disputedD4to7Count = Number(triggerMap.get('balanceConfirmation.disputedD4to7Count') ?? 0);
+  const disputedD8PlusCount = Number(triggerMap.get('balanceConfirmation.disputedD8PlusCount') ?? 0);
+  const triageCompletedCount = Number(triggerMap.get('balanceConfirmation.triageCompletedCount') ?? 0);
   const direction131Count = Number(triggerMap.get('balanceConfirmation.direction131Count') ?? 0);
   const direction331Count = Number(triggerMap.get('balanceConfirmation.direction331Count') ?? 0);
   const maxDaysDisputed = Number(triggerMap.get('balanceConfirmation.maxDaysDisputed') ?? 0);
   if (language === 'en') {
-    return `Disputed balance confirmations ${period} (${bucketLabel}, as of ${asOfDate}): ${bucketRequestCount} in bucket (${disputedTotalCount} total disputed), TK 131: ${direction131Count}, TK 331: ${direction331Count}, triage failed: ${triageFailedCount}, triage pending >24h: ${triagePendingStaleCount}, max ${maxDaysDisputed} days disputed. Zero party names, tax codes, responder names, dispute notes, token hashes, or UUIDs; open Balance Confirmations to review and handle manually.`;
+    return `Disputed balance confirmations ${period} (${bucketLabel}, as of ${asOfDate}): ${bucketRequestCount} in bucket (${disputedTotalCount} total disputed), TK 131: ${direction131Count}, TK 331: ${direction331Count}, triage failed: ${triageFailedCount}, triage pending >24h: ${triagePendingStaleCount}, triage completed: ${triageCompletedCount}, aged 4-7d: ${disputedD4to7Count}, aged 8+d: ${disputedD8PlusCount}, max ${maxDaysDisputed} days disputed. Zero party names, tax codes, responder names, dispute notes, token hashes, or UUIDs; open Balance Confirmations to review and handle manually.`;
   }
-  return `Đối chiếu công nợ chênh lệch ${period} (${bucketLabel}, chốt ${asOfDate}): ${bucketRequestCount} yêu cầu trong nhóm (${disputedTotalCount} tổng chênh lệch), TK 131: ${direction131Count}, TK 331: ${direction331Count}, lỗi phân loại: ${triageFailedCount}, chờ phân loại quá 24h: ${triagePendingStaleCount}, tồn tối đa ${maxDaysDisputed} ngày. Không nêu tên đối tác, MST, người phản hồi, ghi chú chênh lệch hay mã UUID; mở Đối chiếu công nợ để rà soát và xử lý thủ công.`;
+  return `Đối chiếu công nợ chênh lệch ${period} (${bucketLabel}, chốt ${asOfDate}): ${bucketRequestCount} yêu cầu trong nhóm (${disputedTotalCount} tổng chênh lệch), TK 131: ${direction131Count}, TK 331: ${direction331Count}, lỗi phân loại: ${triageFailedCount}, chờ phân loại quá 24h: ${triagePendingStaleCount}, đã phân loại: ${triageCompletedCount}, tồn 4-7 ngày: ${disputedD4to7Count}, tồn 8+ ngày: ${disputedD8PlusCount}, tồn tối đa ${maxDaysDisputed} ngày. Không nêu tên đối tác, MST, người phản hồi, ghi chú chênh lệch hay mã UUID; mở Đối chiếu công nợ để rà soát và xử lý thủ công.`;
 }
 
 async function fetchBalanceConfirmationDisputedCandidateForDispatch(

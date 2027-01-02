@@ -110,6 +110,8 @@ suite('Ludy Flows Wave 51-1 finance.balance_confirmation.disputed_unhandled (#14
     direction?: '131' | '331';
     status?: 'draft' | 'sent' | 'viewed' | 'confirmed' | 'disputed' | 'cancelled';
     triageStatus?: 'none' | 'pending' | 'completed' | 'failed';
+    asOfDate?: string;
+    createdAtSql?: string;
     respondedAtSql?: string | null;
     entityName?: string;
     entityTaxCode?: string;
@@ -135,14 +137,14 @@ suite('Ludy Flows Wave 51-1 finance.balance_confirmation.disputed_unhandled (#14
            opening_balance, period_debit, period_credit, closing_balance, unlinked_balance,
            status, link_token_hash, link_expires_at,
            responded_at, responder_name, dispute_note, dispute_claimed_amount,
-           triage_status, note, created_by
+           triage_status, note, created_by, created_at
          ) VALUES (
            $1, $2, $3, $4, $5, $6::date, $7::date, 'VND',
            $8, $9, $10, $11,
            1000000, 500000, 200000, 1300000, 0,
            $12, $13, $14::timestamptz,
            ${opts.respondedAtSql ?? 'NULL'}, $15, $16, $17::numeric,
-           $18, $19, $20
+           $18, $19, $20, ${opts.createdAtSql ?? 'pg_catalog.now()'}
          )`,
         [
           opts.orgId,
@@ -150,8 +152,8 @@ suite('Ludy Flows Wave 51-1 finance.balance_confirmation.disputed_unhandled (#14
           opts.legalEntityId,
           opts.partyId,
           opts.direction ?? '131',
-          addIsoDays(todayIso, -30),
-          todayIso,
+          addIsoDays(opts.asOfDate ?? todayIso, -30),
+          opts.asOfDate ?? todayIso,
           opts.entityName ?? 'SECRET ENTITY CORP',
           opts.entityTaxCode ?? '0319999888',
           opts.partyName ?? 'SECRET PARTNER JSC',
@@ -328,6 +330,32 @@ suite('Ludy Flows Wave 51-1 finance.balance_confirmation.disputed_unhandled (#14
       respondedAtSql: "pg_catalog.now() - interval '2 hours'",
       createdBy: ownerA,
     });
+    // Superseded 10-day-old dispute followed by a newer confirmed replacement request for the same party/direction/asOfDate.
+    const partyA2Superseded = await seedParty(orgA, 'Superseded Partner A2', '0101010102');
+    await seedBalanceConfirmationRequest({
+      orgId: orgA,
+      legalEntityId: entityA2,
+      partyId: partyA2Superseded,
+      direction: '131',
+      status: 'disputed',
+      triageStatus: 'completed',
+      asOfDate: todayIso,
+      createdAtSql: "pg_catalog.now() - interval '12 days'",
+      respondedAtSql: `('${addIsoDays(todayIso, -10)}'::date::timestamp + interval '12 hours') AT TIME ZONE 'Asia/Ho_Chi_Minh'`,
+      createdBy: ownerA,
+    });
+    await seedBalanceConfirmationRequest({
+      orgId: orgA,
+      legalEntityId: entityA2,
+      partyId: partyA2Superseded,
+      direction: '131',
+      status: 'confirmed',
+      triageStatus: 'none',
+      asOfDate: todayIso,
+      createdAtSql: "pg_catalog.now() - interval '5 days'",
+      respondedAtSql: "pg_catalog.now() - interval '4 days'",
+      createdBy: ownerA,
+    });
 
     const a2Rows = await worker.query<FlowBalanceConfirmationDisputedCandidate[]>(
       'finance.flow.balance_confirmation_disputed_eval',
@@ -335,6 +363,31 @@ suite('Ludy Flows Wave 51-1 finance.balance_confirmation.disputed_unhandled (#14
       { orgId: orgA, actor: asSystem },
     );
     expect(a2Rows).toHaveLength(0);
+
+    // Stale link created before the replacement confirmation, but disputed AFTER the replacement was confirmed -> must NOT be suppressed.
+    await seedBalanceConfirmationRequest({
+      orgId: orgA,
+      legalEntityId: entityA2,
+      partyId: partyA2Superseded,
+      direction: '131',
+      status: 'disputed',
+      triageStatus: 'failed',
+      asOfDate: todayIso,
+      createdAtSql: "pg_catalog.now() - interval '15 days'",
+      respondedAtSql: "pg_catalog.now() - interval '2 hours'",
+      createdBy: ownerA,
+    });
+    const a2StaleRows = await worker.query<FlowBalanceConfirmationDisputedCandidate[]>(
+      'finance.flow.balance_confirmation_disputed_eval',
+      { legalEntityId: entityA2, asOfDate: todayIso },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(a2StaleRows).toHaveLength(1);
+    expect(a2StaleRows[0]!.bucket).toBe('triage_failed');
+    // 2 fresh disputes on partyA2 + 1 stale-link failed dispute on partyA2Superseded (superseded 10d dispute excluded).
+    expect(a2StaleRows[0]!.disputedTotalCount).toBe(3);
+    expect(a2StaleRows[0]!.triageFailedCount).toBe(1);
+    expect(a2StaleRows[0]!.disputedD8PlusCount).toBe(0);
 
     // Seed 4 disputed requests on entityA1 covering all 4 escalation buckets & both 131/331.
     const party1 = await seedParty(orgA, 'Secret Customer Alpha', '0311112222');
