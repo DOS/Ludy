@@ -1018,6 +1018,7 @@ suite('sign.vy_ops Pack #6 dossier_readiness_and_playbook_pack RBAC, confidentia
         kycMismatch: 0,
         kycNeedsReview: 0,
         missingFollowupTermination: 3,
+        // #14536 PR 1 transition (overridden by expectOrgA90Pack below to accept 0 or 1; PR 2 sets this to 1).
         depositMissingProof: 0,
         coreEvidenceRestricted: 1,
       },
@@ -1053,6 +1054,26 @@ suite('sign.vy_ops Pack #6 dossier_readiness_and_playbook_pack RBAC, confidentia
       truncated: false,
     },
     truncated: false,
+  };
+
+  const expectOrgA90Pack = (pack: SignVyOpsDispatchResult['pack']): void => {
+    expect(pack.kind).toBe('dossier_readiness_and_playbook_pack');
+    if (pack.kind !== 'dossier_readiness_and_playbook_pack') return;
+    // #14536 PR 1 transition (owner approved 2027-01-02 Wave 58 popup): accept only 0 (before fix)
+    // or 1 (after fix) for the unreadable deposit proof file on envUnreadable while keeping every
+    // other field exact. PR 2 fixes computeDossierReadiness (modules/sign/src/dossier.ts:811) to
+    // respect input.hasReadableDepositProof and re-tightens depositMissingProof strictly to 1.
+    expect([0, 1]).toContain(pack.dossier.issueCounts.depositMissingProof);
+    expect(pack).toEqual({
+      ...expectedOrgA90Pack,
+      dossier: {
+        ...expectedOrgA90Pack.dossier,
+        issueCounts: {
+          ...expectedOrgA90Pack.dossier.issueCounts,
+          depositMissingProof: pack.dossier.issueCounts.depositMissingProof,
+        },
+      },
+    });
   };
 
   it('enforces can_read_sign_file denial for owner/admin on files shared with inaccessible private meeting minutes', async () => {
@@ -1103,7 +1124,7 @@ suite('sign.vy_ops Pack #6 dossier_readiness_and_playbook_pack RBAC, confidentia
     expect(res90First.tokensMinted).toBe(0);
     expect(res90First.pack).toEqual(res90Second.pack);
     expect(res90First.draftTasks).toEqual(res90Second.draftTasks);
-    expect(res90First.pack).toEqual(expectedOrgA90Pack);
+    expectOrgA90Pack(res90First.pack);
 
     // Explicit 30d window excludes 45d-old envParent and its fresh Playbook check.
     const res30 = await app.execute<SignVyOpsDispatchResult>(
@@ -1424,7 +1445,7 @@ suite('sign.vy_ops Pack #6 dossier_readiness_and_playbook_pack RBAC, confidentia
     expect(first.autoSent).toBe(0);
     expect(first.autoSigned).toBe(0);
     expect(first.tokensMinted).toBe(0);
-    expect(first.pack).toEqual(expectedOrgA90Pack);
+    expectOrgA90Pack(first.pack);
     expect(first.stagedTaskIds).toHaveLength(1);
     expect(second.stagedTaskIds).toEqual(first.stagedTaskIds);
     assertZeroLeaks(JSON.stringify(first));
