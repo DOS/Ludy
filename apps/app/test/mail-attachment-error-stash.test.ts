@@ -160,7 +160,7 @@ describe('reduceAttachmentErrorStash', () => {
       },
     ]);
 
-    expect(state.parked.has('mailbox:mb-1')).toBe(false);
+    expect(state.parked.has('mailbox:mb-1:chain:77')).toBe(false);
     expect(state.parked.get('draft:draft-a')?.failures.map((e) => e.filename)).toEqual([
       'late-on-s3.pdf',
     ]);
@@ -210,7 +210,7 @@ describe('reduceAttachmentErrorStash', () => {
       },
     ]);
 
-    expect(state.parked.has('mailbox:mb-1')).toBe(false);
+    expect(state.parked.has('mailbox:mb-1:chain:10')).toBe(false);
     const promoted = state.parked.get('draft:draft-a');
     expect(promoted?.failures.map((e) => e.filename)).toEqual([
       'mailbox-only.pdf',
@@ -246,7 +246,9 @@ describe('reduceAttachmentErrorStash', () => {
     ]);
 
     expect(state.active).toBeNull();
-    expect(state.parked.get('mailbox:mb-1')?.failures.map((e) => e.filename)).toEqual(['contract.pdf']);
+    expect(state.parked.get('mailbox:mb-1:session:10')?.failures.map((e) => e.filename)).toEqual([
+      'contract.pdf',
+    ]);
 
     // First save resolves with draft-a; failure promotes to draft:draft-a without bleeding into draft-b.
     const promoted = reduceAttachmentErrorStash(state, {
@@ -262,7 +264,7 @@ describe('reduceAttachmentErrorStash', () => {
     });
 
     expect(promoted.active).toBeNull();
-    expect(promoted.parked.has('mailbox:mb-1')).toBe(false);
+    expect(promoted.parked.has('mailbox:mb-1:session:10')).toBe(false);
     expect(promoted.parked.get('draft:draft-a')?.failures.map((e) => e.filename)).toEqual([
       'contract.pdf',
     ]);
@@ -334,7 +336,7 @@ describe('reduceAttachmentErrorStash', () => {
       },
     ]);
 
-    expect(withLate.parked.has('mailbox:mb-1')).toBe(false);
+    expect(withLate.parked.has('mailbox:mb-1:chain:55')).toBe(false);
     expect(withLate.parked.has('draft:draft-a')).toBe(false);
     expect(withLate.active?.sessionId).toBe(3);
     expect(withLate.active?.failures.map((e) => e.filename)).toEqual([
@@ -365,9 +367,10 @@ describe('reduceAttachmentErrorStash', () => {
       originSessionId: 1,
       chainToken: null,
     });
-    expect(cleaned.parked.has('mailbox:mb-1')).toBe(false);
+    expect(cleaned.parked.has('mailbox:mb-1:session:1')).toBe(false);
 
-    // If session 2 replaced mailbox:mb-1, session 1 cleanup must not delete session 2's entry.
+    // Session 2 parking with a distinct chain keeps session 1's entry isolated, and session 1 cleanup
+    // removes only session 1 without touching session 2.
     const stateB = applyAll(stateA, [
       { type: 'record', sessionId: 2, activeSessionId: 2, file: fB, reason: 'Fail B' },
       {
@@ -386,7 +389,10 @@ describe('reduceAttachmentErrorStash', () => {
         chainToken: null,
       },
     ]);
-    expect(stateB.parked.get('mailbox:mb-1')?.failures.map((e) => e.filename)).toEqual(['b.pdf']);
+    expect(stateB.parked.has('mailbox:mb-1:session:1')).toBe(false);
+    expect(stateB.parked.get('mailbox:mb-1:chain:22')?.failures.map((e) => e.filename)).toEqual([
+      'b.pdf',
+    ]);
   });
 
   it('never resurrects failures for a discarded A->B->A lineage and never steals unrelated mailbox entries', () => {
@@ -435,9 +441,9 @@ describe('reduceAttachmentErrorStash', () => {
     ]);
 
     expect(afterDiscard.active).toBeNull();
-    expect(afterDiscard.parked.has('mailbox:mb-1')).toBe(false);
+    expect(afterDiscard.parked.has('mailbox:mb-1:chain:99')).toBe(false);
 
-    // Unrelated unsaved draft B (S5, chain 120) parks under mailbox:mb-1.
+    // Unrelated unsaved draft B (S5, chain 120) parks under mailbox:mb-1:chain:120.
     const withB = applyAll(afterDiscard, [
       { type: 'record', sessionId: 5, activeSessionId: 5, file: fB, reason: 'Fail B' },
       {
@@ -449,7 +455,7 @@ describe('reduceAttachmentErrorStash', () => {
         clearIfEmpty: true,
         allowMailboxFallback: true,
       },
-      // Discarded S1's first save resolves: must not promote or delete B's mailbox:mb-1 entry.
+      // Discarded S1's first save resolves: must not promote or delete B's mailbox:mb-1:chain:120 entry.
       {
         type: 'promote',
         mailboxId: 'mb-1',
@@ -461,7 +467,9 @@ describe('reduceAttachmentErrorStash', () => {
     ]);
 
     expect(withB.parked.has('draft:draft-a')).toBe(false);
-    expect(withB.parked.get('mailbox:mb-1')?.failures.map((e) => e.filename)).toEqual(['fresh-b.pdf']);
+    expect(withB.parked.get('mailbox:mb-1:chain:120')?.failures.map((e) => e.filename)).toEqual([
+      'fresh-b.pdf',
+    ]);
   });
 
   it('clears a retried file from parked draft stash and live reopened draft without touching unrelated mailbox entries', () => {
@@ -505,7 +513,7 @@ describe('reduceAttachmentErrorStash', () => {
     expect(state.parked.get('draft:draft-a')?.failures.map((e) => e.filename)).toEqual([
       'still-bad.pdf',
     ]);
-    expect(state.parked.get('mailbox:mb-1')?.failures.map((e) => e.filename)).toEqual([
+    expect(state.parked.get('mailbox:mb-1:chain:200')?.failures.map((e) => e.filename)).toEqual([
       'retry-ok.pdf',
     ]);
   });
@@ -655,7 +663,9 @@ describe('reduceAttachmentErrorStash', () => {
     ]);
 
     expect(state.active).toBeNull();
-    expect(state.parked.get('mailbox:mb-1')?.failures.map((e) => e.filename)).toEqual(['orphan.pdf']);
+    expect(state.parked.get('mailbox:mb-1:session:1')?.failures.map((e) => e.filename)).toEqual([
+      'orphan.pdf',
+    ]);
   });
 
   it('skips creating a mailbox fallback orphan when allowMailboxStash is false', () => {
@@ -894,10 +904,373 @@ describe('reduceAttachmentErrorStash', () => {
     ]);
 
     expect(state.parked.has('draft:draft-a')).toBe(false);
-    expect(state.parked.get('mailbox:mb-1')?.failures.map((e) => e.filename)).toEqual([
+    expect(state.parked.get('mailbox:mb-1:session:9')?.failures.map((e) => e.filename)).toEqual([
       'unrelated-orphan.pdf',
     ]);
     expect(state.active?.sessionId).toBe(3);
     expect(state.active?.failures.map((e) => e.filename)).toEqual(['on-draft-a.pdf']);
+  });
+
+  it('respects allowMailboxFallback: false when draftId is null so unrelated failed-send messages do not inherit closed unsaved draft errors', () => {
+    const fA = file('unsaved-a.pdf', 320, 11);
+    const parkedA = applyAll(createAttachmentErrorStashState(), [
+      { type: 'record', sessionId: 1, activeSessionId: 1, file: fA, reason: 'Upload failed A' },
+      {
+        type: 'park',
+        outgoingSessionId: 1,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: null,
+        clearIfEmpty: false,
+        allowMailboxFallback: true,
+      },
+    ]);
+
+    // Open an unrelated failed-send message B (draftId: null) via openMessageInComposer (allowMailboxFallback: false).
+    const openedB = reduceAttachmentErrorStash(parkedA, {
+      type: 'restore',
+      nextSessionId: 2,
+      draftId: null,
+      mailboxId: 'mb-1',
+      chainToken: null,
+      allowMailboxFallback: false,
+    });
+
+    expect(openedB.active).toBeNull();
+    expect(openedB.parked.get('mailbox:mb-1:session:1')?.failures.map((e) => e.filename)).toEqual([
+      'unsaved-a.pdf',
+    ]);
+
+    // When A's first save resolves, A's error promotes to draft:draft-a without bleeding into live B.
+    const promotedA = reduceAttachmentErrorStash(openedB, {
+      type: 'promote',
+      mailboxId: 'mb-1',
+      draftId: 'draft-a',
+      originSessionId: 1,
+      chainToken: null,
+      requireMatchingSession: true,
+      activeSessionId: 2,
+      activeDraftId: null,
+      activeChainToken: null,
+      activeHasLiveDraft: true,
+    });
+
+    expect(promotedA.active).toBeNull();
+    expect(promotedA.parked.has('mailbox:mb-1:session:1')).toBe(false);
+    expect(promotedA.parked.get('draft:draft-a')?.failures.map((e) => e.filename)).toEqual([
+      'unsaved-a.pdf',
+    ]);
+
+    // Defensive check: allowMailboxFallback: false also blocks claiming a matching chainToken when draftId is null.
+    const parkedChained = applyAll(createAttachmentErrorStashState(), [
+      { type: 'record', sessionId: 5, activeSessionId: 5, file: fA, reason: 'Chained fail' },
+      {
+        type: 'park',
+        outgoingSessionId: 5,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: 55,
+        clearIfEmpty: false,
+        allowMailboxFallback: true,
+      },
+      {
+        type: 'restore',
+        nextSessionId: 6,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: 55,
+        allowMailboxFallback: false,
+      },
+    ]);
+
+    expect(parkedChained.active).toBeNull();
+    expect(
+      parkedChained.parked.get('mailbox:mb-1:chain:55')?.failures.map((e) => e.filename),
+    ).toEqual(['unsaved-a.pdf']);
+  });
+
+  it('isolates multiple closed unsaved drafts without chain tokens in the same mailbox and promotes each warning to its own draft', () => {
+    const fA = file('draft-a.pdf', 100, 1);
+    const fB = file('draft-b.pdf', 200, 2);
+
+    const bothParked = applyAll(createAttachmentErrorStashState(), [
+      { type: 'record', sessionId: 1, activeSessionId: 1, file: fA, reason: 'Fail A' },
+      {
+        type: 'park',
+        outgoingSessionId: 1,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: null,
+        clearIfEmpty: false,
+        allowMailboxFallback: true,
+      },
+      { type: 'record', sessionId: 2, activeSessionId: 2, file: fB, reason: 'Fail B' },
+      {
+        type: 'park',
+        outgoingSessionId: 2,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: null,
+        clearIfEmpty: false,
+        allowMailboxFallback: true,
+      },
+    ]);
+
+    expect(
+      bothParked.parked.get('mailbox:mb-1:session:1')?.failures.map((e) => e.filename),
+    ).toEqual(['draft-a.pdf']);
+    expect(
+      bothParked.parked.get('mailbox:mb-1:session:2')?.failures.map((e) => e.filename),
+    ).toEqual(['draft-b.pdf']);
+
+    const afterPromoteA = reduceAttachmentErrorStash(bothParked, {
+      type: 'promote',
+      mailboxId: 'mb-1',
+      draftId: 'draft-a',
+      originSessionId: 1,
+      chainToken: null,
+      requireMatchingSession: true,
+    });
+    expect(afterPromoteA.parked.has('mailbox:mb-1:session:1')).toBe(false);
+    expect(afterPromoteA.parked.get('draft:draft-a')?.failures.map((e) => e.filename)).toEqual([
+      'draft-a.pdf',
+    ]);
+    expect(
+      afterPromoteA.parked.get('mailbox:mb-1:session:2')?.failures.map((e) => e.filename),
+    ).toEqual(['draft-b.pdf']);
+
+    const afterPromoteB = reduceAttachmentErrorStash(afterPromoteA, {
+      type: 'promote',
+      mailboxId: 'mb-1',
+      draftId: 'draft-b',
+      originSessionId: 2,
+      chainToken: null,
+      requireMatchingSession: true,
+    });
+    expect(afterPromoteB.parked.has('mailbox:mb-1:session:2')).toBe(false);
+    expect(afterPromoteB.parked.get('draft:draft-b')?.failures.map((e) => e.filename)).toEqual([
+      'draft-b.pdf',
+    ]);
+  });
+
+  it('isolates multiple chained unsaved drafts across late aborts, restore, and promote', () => {
+    const fA1 = file('a-first.pdf', 100, 1);
+    const fA2 = file('a-abort.pdf', 120, 2);
+    const fB1 = file('b-first.pdf', 200, 3);
+
+    const state = applyAll(createAttachmentErrorStashState(), [
+      { type: 'record', sessionId: 1, activeSessionId: 1, file: fA1, reason: 'Fail A1' },
+      {
+        type: 'park',
+        outgoingSessionId: 1,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: 101,
+        clearIfEmpty: false,
+        allowMailboxFallback: true,
+      },
+      { type: 'record', sessionId: 2, activeSessionId: 2, file: fB1, reason: 'Fail B1' },
+      {
+        type: 'park',
+        outgoingSessionId: 2,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: 202,
+        clearIfEmpty: false,
+        allowMailboxFallback: true,
+      },
+      // Late abort from draft A appends to chain 101 without overwriting chain 202.
+      {
+        type: 'stashUnattached',
+        files: [fA2],
+        startSessionId: 1,
+        activeSessionId: 9,
+        activeDraftId: null,
+        activeHasLiveDraft: false,
+        draftId: null,
+        mailboxId: 'mb-1',
+        reason: 'Aborted A2',
+      },
+    ]);
+
+    expect(state.parked.get('mailbox:mb-1:chain:101')?.failures.map((e) => e.filename)).toEqual([
+      'a-first.pdf',
+      'a-abort.pdf',
+    ]);
+    expect(state.parked.get('mailbox:mb-1:chain:202')?.failures.map((e) => e.filename)).toEqual([
+      'b-first.pdf',
+    ]);
+
+    const restoredA = reduceAttachmentErrorStash(state, {
+      type: 'restore',
+      nextSessionId: 3,
+      draftId: null,
+      mailboxId: 'mb-1',
+      chainToken: 101,
+      allowMailboxFallback: true,
+    });
+    expect(restoredA.active?.sessionId).toBe(3);
+    expect(restoredA.active?.failures.map((e) => e.filename)).toEqual([
+      'a-first.pdf',
+      'a-abort.pdf',
+    ]);
+    expect(restoredA.parked.has('mailbox:mb-1:chain:101')).toBe(false);
+    expect(
+      restoredA.parked.get('mailbox:mb-1:chain:202')?.failures.map((e) => e.filename),
+    ).toEqual(['b-first.pdf']);
+
+    const promotedB = reduceAttachmentErrorStash(restoredA, {
+      type: 'promote',
+      mailboxId: 'mb-1',
+      draftId: 'draft-b',
+      originSessionId: 2,
+      chainToken: 202,
+      requireMatchingSession: true,
+      activeSessionId: 3,
+      activeDraftId: null,
+      activeChainToken: 101,
+      activeHasLiveDraft: true,
+    });
+    expect(promotedB.active?.failures.map((e) => e.filename)).toEqual([
+      'a-first.pdf',
+      'a-abort.pdf',
+    ]);
+    expect(promotedB.parked.has('mailbox:mb-1:chain:202')).toBe(false);
+    expect(promotedB.parked.get('draft:draft-b')?.failures.map((e) => e.filename)).toEqual([
+      'b-first.pdf',
+    ]);
+  });
+
+  it('migrates a session-scoped entry to a chain-scoped key without duplicating or leaving stale keys', () => {
+    const f1 = file('shared-transition.pdf', 150, 1);
+    const f2 = file('later-transition.pdf', 250, 2);
+
+    const state = applyAll(createAttachmentErrorStashState(), [
+      { type: 'record', sessionId: 1, activeSessionId: 1, file: f1, reason: 'Initial error' },
+      {
+        type: 'park',
+        outgoingSessionId: 1,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: null,
+        clearIfEmpty: false,
+        allowMailboxFallback: true,
+      },
+      { type: 'record', sessionId: 1, activeSessionId: 1, file: f1, reason: 'Updated error' },
+      { type: 'record', sessionId: 1, activeSessionId: 1, file: f2, reason: 'Second error' },
+      {
+        type: 'park',
+        outgoingSessionId: 1,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: 77,
+        clearIfEmpty: false,
+        allowMailboxFallback: true,
+      },
+    ]);
+
+    expect(state.parked.has('mailbox:mb-1:session:1')).toBe(false);
+    const migrated = state.parked.get('mailbox:mb-1:chain:77');
+    expect(migrated?.failures.map((e) => e.filename)).toEqual([
+      'shared-transition.pdf',
+      'later-transition.pdf',
+    ]);
+    expect(migrated?.failures[0]?.reason).toBe('Updated error');
+  });
+
+  it('preserves active > existing targetKey > stale mailbox entry precedence on park collisions at the same sessionId', () => {
+    const fShared = file('collision.pdf', 100, 1);
+    const fOther = file('other-live.pdf', 200, 2);
+
+    const state = applyAll(createAttachmentErrorStashState(), [
+      // Older session-scoped mailbox entry at sessionId 1.
+      {
+        type: 'stashUnattached',
+        files: [fShared],
+        startSessionId: 1,
+        activeSessionId: 9,
+        activeDraftId: null,
+        activeHasLiveDraft: false,
+        draftId: null,
+        mailboxId: 'mb-1',
+        reason: 'Stale mailbox reason',
+      },
+      // Newer draft-scoped entry at the same sessionId 1.
+      {
+        type: 'stashUnattached',
+        files: [fShared],
+        startSessionId: 1,
+        activeSessionId: 9,
+        activeDraftId: null,
+        activeHasLiveDraft: false,
+        draftId: 'draft-a',
+        mailboxId: 'mb-1',
+        reason: 'Newer draft reason',
+      },
+      // Re-record a different file on active session 1 and park to draft-a.
+      { type: 'record', sessionId: 1, activeSessionId: 1, file: fOther, reason: 'Live error' },
+      {
+        type: 'park',
+        outgoingSessionId: 1,
+        draftId: 'draft-a',
+        mailboxId: 'mb-1',
+        chainToken: null,
+        clearIfEmpty: false,
+        allowMailboxFallback: true,
+      },
+    ]);
+
+    expect(state.parked.has('mailbox:mb-1:session:1')).toBe(false);
+    const parked = state.parked.get('draft:draft-a');
+    expect(parked?.failures.find((e) => e.filename === 'collision.pdf')?.reason).toBe(
+      'Newer draft reason',
+    );
+    expect(parked?.failures.find((e) => e.filename === 'other-live.pdf')?.reason).toBe(
+      'Live error',
+    );
+  });
+
+  it('does not sweep session-scoped mailbox entries on chainless restore even when allowMailboxFallback is true', () => {
+    const fA = file('session-a.pdf', 100, 1);
+    const fB = file('session-b.pdf', 200, 2);
+
+    const state = applyAll(createAttachmentErrorStashState(), [
+      { type: 'record', sessionId: 1, activeSessionId: 1, file: fA, reason: 'Fail A' },
+      {
+        type: 'park',
+        outgoingSessionId: 1,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: null,
+        clearIfEmpty: false,
+        allowMailboxFallback: true,
+      },
+      { type: 'record', sessionId: 2, activeSessionId: 2, file: fB, reason: 'Fail B' },
+      {
+        type: 'park',
+        outgoingSessionId: 2,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: null,
+        clearIfEmpty: false,
+        allowMailboxFallback: true,
+      },
+      {
+        type: 'restore',
+        nextSessionId: 3,
+        draftId: null,
+        mailboxId: 'mb-1',
+        chainToken: null,
+        allowMailboxFallback: true,
+      },
+    ]);
+
+    expect(state.active).toBeNull();
+    expect(state.parked.get('mailbox:mb-1:session:1')?.failures.map((e) => e.filename)).toEqual([
+      'session-a.pdf',
+    ]);
+    expect(state.parked.get('mailbox:mb-1:session:2')?.failures.map((e) => e.filename)).toEqual([
+      'session-b.pdf',
+    ]);
   });
 });
