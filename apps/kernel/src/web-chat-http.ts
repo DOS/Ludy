@@ -585,12 +585,13 @@ export function renderWebChatWidgetScript(): string {
       '.launcher { position: fixed; right: 20px; bottom: 20px; z-index: 2147483000; width: 56px; height: 56px; border-radius: 999px; border: 0; background: ' + palette.bg + '; color: ' + palette.fg + '; box-shadow: 0 8px 24px rgba(15,23,42,0.22); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 22px; }' +
       '.launcher:focus-visible, .send:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid ' + palette.bg + '; outline-offset: 2px; }' +
       '.close:focus-visible { outline: 2px solid ' + palette.fg + '; outline-offset: 2px; }' +
-      '.panel { position: fixed; right: 20px; bottom: 88px; z-index: 2147483000; width: min(360px, calc(100vw - 24px)); height: min(520px, calc(100vh - 110px)); background: #ffffff; color: #0f172a; border: 1px solid #e2e8f0; border-radius: 16px; box-shadow: 0 16px 40px rgba(15,23,42,0.18); display: none; flex-direction: column; overflow: hidden; }' +
+      '.panel { position: fixed; right: 20px; bottom: 88px; z-index: 2147483000; width: min(360px, calc(100vw - 24px)); height: min(520px, calc(100vh - 110px)); height: min(520px, calc(100dvh - 110px)); background: #ffffff; color: #0f172a; border: 1px solid #e2e8f0; border-radius: 16px; box-shadow: 0 16px 40px rgba(15,23,42,0.18); display: none; flex-direction: column; overflow: hidden; }' +
       '.panel.open { display: flex; }' +
       '.header { background: ' + palette.bg + '; color: ' + palette.fg + '; padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }' +
       '.title { font-size: 15px; font-weight: 700; margin: 0; line-height: 1.3; }' +
       '.status { font-size: 12px; opacity: 0.9; margin-top: 2px; }' +
-      '.close { min-width: 44px; min-height: 44px; border: 0; border-radius: 8px; background: transparent; color: ' + palette.fg + '; font-size: 20px; cursor: pointer; }' +
+      '.close { min-width: 44px; min-height: 44px; border: 0; border-radius: 8px; background: transparent; color: ' + palette.fg + '; font-size: 20px; cursor: pointer; flex-shrink: 0; }' +
+      '.body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }' +
       '.offline { background: ' + palette.soft + '; color: ' + palette.softFg + '; padding: 8px 12px; font-size: 12.5px; border-bottom: 1px solid #e2e8f0; flex-shrink: 0; }' +
       '.messages { flex: 1; min-height: 80px; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; background: #f8fafc; }' +
       '.bubble { max-width: 82%; padding: 9px 12px; border-radius: 12px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }' +
@@ -605,8 +606,16 @@ export function renderWebChatWidgetScript(): string {
       '.error { padding: 6px 12px; font-size: 12px; color: #991b1b; background: #fef2f2; border-top: 1px solid #fecaca; display: none; flex-shrink: 0; }' +
       '.composer { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid #e2e8f0; background: #ffffff; flex-shrink: 0; }' +
       '.composer textarea { flex: 1; min-height: 44px; max-height: 110px; resize: none; padding: 10px; border: 1px solid #cbd5e1; border-radius: 10px; font: inherit; font-size: 14px; line-height: 1.35; }' +
-      '.send { min-width: 64px; min-height: 44px; padding: 0 14px; border: 0; border-radius: 10px; background: ' + palette.bg + '; color: ' + palette.fg + '; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }' +
-      '.send:disabled { opacity: 0.6; cursor: not-allowed; }';
+      '.send { min-width: 64px; min-height: 44px; padding: 0 14px; border: 0; border-radius: 10px; background: ' + palette.bg + '; color: ' + palette.fg + '; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; flex-shrink: 0; }' +
+      '.send:disabled { opacity: 0.6; cursor: not-allowed; }' +
+      '@media (max-height: 520px) {' +
+      ' .panel { right: 12px; bottom: 12px; z-index: 2147483001; height: min(520px, calc(100vh - 24px)); height: min(520px, calc(100dvh - 24px)); }' +
+      ' .header { padding: 8px 12px; }' +
+      ' .body { overflow-y: auto; overscroll-behavior: contain; }' +
+      ' .messages { flex: 1 0 56px; min-height: 56px; }' +
+      ' .contact { max-height: none; overflow-y: visible; }' +
+      ' .composer { padding: 8px 12px; }' +
+      '}';
     shadow.appendChild(style);
 
     var launcher = document.createElement('button');
@@ -646,24 +655,35 @@ export function renderWebChatWidgetScript(): string {
     header.appendChild(closeBtn);
     panel.appendChild(header);
 
+    var bodyEl = document.createElement('div');
+    bodyEl.className = 'body';
+    panel.appendChild(bodyEl);
+
     if (!cfg.online && cfg.offlineMessage) {
       var offlineBar = document.createElement('div');
       offlineBar.className = 'offline';
       offlineBar.textContent = cfg.offlineMessage;
-      panel.appendChild(offlineBar);
+      bodyEl.appendChild(offlineBar);
     }
 
     var list = document.createElement('div');
     list.className = 'messages';
     list.setAttribute('role', 'log');
     list.setAttribute('aria-live', 'polite');
-    panel.appendChild(list);
+    bodyEl.appendChild(list);
 
     var session = loadSession();
     var renderedSeqs = {};
     var renderedClientIds = {};
     var pendingById = {};
     var lastSeq = 0;
+    var pendingReadSeq = 0;
+    var acknowledgedReadSeq = 0;
+    var nonRetryableReadSeq = 0;
+    var markReadInFlight = false;
+    var markReadRetryTimer = null;
+    var markReadRetryCount = 0;
+    var MAX_MARK_READ_RETRIES = 4;
     var lastActivityAt = Date.now();
     var isOpen = false;
     var pollTimer = null;
@@ -824,12 +844,25 @@ export function renderWebChatWidgetScript(): string {
       consentLabel.appendChild(consentInput);
       consentLabel.appendChild(consentSpan);
       contactWrap.appendChild(consentLabel);
-      panel.appendChild(contactWrap);
+      bodyEl.appendChild(contactWrap);
+    }
+
+    function clearMarkReadRetry() {
+      if (markReadRetryTimer) {
+        window.clearTimeout(markReadRetryTimer);
+        markReadRetryTimer = null;
+      }
     }
 
     function resetSessionState() {
       session = null;
       lastSeq = 0;
+      pendingReadSeq = 0;
+      acknowledgedReadSeq = 0;
+      nonRetryableReadSeq = 0;
+      markReadInFlight = false;
+      markReadRetryCount = 0;
+      clearMarkReadRetry();
       renderedSeqs = {};
       renderedClientIds = {};
       pendingById = {};
@@ -844,7 +877,7 @@ export function renderWebChatWidgetScript(): string {
     var errorEl = document.createElement('div');
     errorEl.className = 'error';
     errorEl.setAttribute('role', 'alert');
-    panel.appendChild(errorEl);
+    bodyEl.appendChild(errorEl);
 
     function showError(msg) {
       if (!msg) {
@@ -853,6 +886,9 @@ export function renderWebChatWidgetScript(): string {
       } else {
         errorEl.textContent = msg;
         errorEl.style.display = 'block';
+        if (typeof errorEl.scrollIntoView === 'function') {
+          errorEl.scrollIntoView({ block: 'nearest' });
+        }
       }
     }
 
@@ -882,23 +918,93 @@ export function renderWebChatWidgetScript(): string {
       pollTimer = window.setTimeout(pollMessages, idle ? 15000 : 5000);
     }
 
-    function markRead(seq) {
-      if (!session || seq <= 0) return;
+    function scheduleMarkReadRetry() {
+      clearMarkReadRetry();
+      if (!session || !isOpen || document.hidden) return;
+      if (pendingReadSeq <= acknowledgedReadSeq || pendingReadSeq <= nonRetryableReadSeq) return;
+      if (markReadRetryCount >= MAX_MARK_READ_RETRIES) return;
+      var delay = Math.min(30000, 2000 * Math.pow(2, markReadRetryCount));
+      markReadRetryCount += 1;
+      markReadRetryTimer = window.setTimeout(function () {
+        markReadRetryTimer = null;
+        flushMarkRead();
+      }, delay);
+    }
+
+    function flushMarkRead() {
+      if (!session || !isOpen || document.hidden) return;
+      if (markReadInFlight) return;
+      if (pendingReadSeq <= acknowledgedReadSeq || pendingReadSeq <= nonRetryableReadSeq) return;
+      clearMarkReadRetry();
+      var activeToken = session.token;
+      var targetSeq = pendingReadSeq;
+      var succeeded = false;
+      var retryable = false;
+      markReadInFlight = true;
       fetch(apiUrl('/api/web-chat/read'), {
         method: 'POST',
-        headers: Object.assign({ 'Content-Type': 'application/json' }, apiHeaders(session.token)),
-        body: JSON.stringify({ readSeq: seq })
-      }).catch(function () {});
+        headers: Object.assign({ 'Content-Type': 'application/json' }, apiHeaders(activeToken)),
+        body: JSON.stringify({ readSeq: targetSeq })
+      })
+        .then(function (res) {
+          if (!session || session.token !== activeToken) return null;
+          if (res.status === 404 || res.status === 401) {
+            resetSessionState();
+            return null;
+          }
+          if (res.ok) {
+            succeeded = true;
+            return res.json().catch(function () { return null; });
+          }
+          if (res.status === 429 || res.status >= 500) {
+            retryable = true;
+          }
+          return null;
+        })
+        .then(function (data) {
+          if (!session || session.token !== activeToken || !succeeded) return;
+          var serverSeq = data && typeof data.visitorReadSeq === 'number' ? data.visitorReadSeq : 0;
+          if (targetSeq > acknowledgedReadSeq) acknowledgedReadSeq = targetSeq;
+          if (serverSeq > acknowledgedReadSeq) acknowledgedReadSeq = serverSeq;
+          if (acknowledgedReadSeq >= pendingReadSeq) pendingReadSeq = acknowledgedReadSeq;
+          if (acknowledgedReadSeq > nonRetryableReadSeq) nonRetryableReadSeq = 0;
+          markReadRetryCount = 0;
+        })
+        .catch(function () {
+          if (!session || session.token !== activeToken) return;
+          retryable = true;
+        })
+        .finally(function () {
+          if (!session || session.token !== activeToken) return;
+          markReadInFlight = false;
+          if (succeeded) {
+            if (pendingReadSeq > acknowledgedReadSeq && pendingReadSeq > nonRetryableReadSeq) {
+              flushMarkRead();
+            }
+          } else if (retryable) {
+            if (pendingReadSeq > acknowledgedReadSeq && pendingReadSeq > nonRetryableReadSeq) {
+              scheduleMarkReadRetry();
+            }
+          } else {
+            if (targetSeq > nonRetryableReadSeq) nonRetryableReadSeq = targetSeq;
+            if (pendingReadSeq > nonRetryableReadSeq && pendingReadSeq > acknowledgedReadSeq) {
+              markReadRetryCount = 0;
+              flushMarkRead();
+            }
+          }
+        });
     }
 
     function pollMessages() {
       if (!session) return;
+      var activeToken = session.token;
       var path = '/api/web-chat/messages?afterSeq=' + encodeURIComponent(String(lastSeq));
       fetch(apiUrl(path), {
         method: 'GET',
-        headers: apiHeaders(session.token)
+        headers: apiHeaders(activeToken)
       })
         .then(function (res) {
+          if (!session || session.token !== activeToken) return null;
           if (res.status === 404 || res.status === 401) {
             resetSessionState();
             return null;
@@ -906,8 +1012,14 @@ export function renderWebChatWidgetScript(): string {
           return res.ok ? res.json() : null;
         })
         .then(function (data) {
-          if (data && Array.isArray(data.messages)) {
-            var newestOut = 0;
+          if (!session || session.token !== activeToken || !data) return;
+          if (typeof data.visitorReadSeq === 'number' && data.visitorReadSeq > acknowledgedReadSeq) {
+            acknowledgedReadSeq = data.visitorReadSeq;
+            if (acknowledgedReadSeq >= pendingReadSeq) pendingReadSeq = acknowledgedReadSeq;
+          }
+          var advancedUnread = false;
+          if (Array.isArray(data.messages)) {
+            var newestUnreadOut = 0;
             for (var i = 0; i < data.messages.length; i++) {
               var msg = data.messages[i];
               if (!msg || typeof msg.seq !== 'number' || renderedSeqs[msg.seq]) continue;
@@ -923,11 +1035,19 @@ export function renderWebChatWidgetScript(): string {
               }
               var meta = msg.direction === 'in' ? t.sent : (msg.deliveryState === 'read' ? t.read : null);
               addBubble(msg.direction, String(msg.body || ''), meta, msg.attachments);
-              if (msg.direction === 'out' && msg.seq > newestOut) newestOut = msg.seq;
+              if (msg.direction === 'out' && msg.deliveryState !== 'read' && msg.seq > newestUnreadOut) {
+                newestUnreadOut = msg.seq;
+              }
             }
-            if (newestOut > 0 && isOpen && !document.hidden) {
-              markRead(newestOut);
+            if (newestUnreadOut > pendingReadSeq && newestUnreadOut > acknowledgedReadSeq) {
+              pendingReadSeq = newestUnreadOut;
+              advancedUnread = true;
             }
+          }
+          if (advancedUnread) {
+            markReadRetryCount = 0;
+            clearMarkReadRetry();
+            flushMarkRead();
           }
         })
         .catch(function () {})
@@ -965,13 +1085,18 @@ export function renderWebChatWidgetScript(): string {
       panel.className = next ? 'panel open' : 'panel';
       launcher.setAttribute('aria-expanded', next ? 'true' : 'false');
       if (next) {
+        markReadRetryCount = 0;
         textarea.focus();
-        if (session) pollMessages();
+        if (session) {
+          flushMarkRead();
+          pollMessages();
+        }
       } else {
         if (pollTimer) {
           window.clearTimeout(pollTimer);
           pollTimer = null;
         }
+        clearMarkReadRetry();
         launcher.focus();
       }
     }
@@ -985,8 +1110,14 @@ export function renderWebChatWidgetScript(): string {
       }
     });
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden && isOpen && session) pollMessages();
-      else schedulePoll();
+      if (!document.hidden && isOpen && session) {
+        markReadRetryCount = 0;
+        flushMarkRead();
+        pollMessages();
+      } else {
+        clearMarkReadRetry();
+        schedulePoll();
+      }
     });
 
     textarea.addEventListener('keydown', function (ev) {
