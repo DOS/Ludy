@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // PostgreSQL 17 DB tests for Slice 1E monthly eSign, outbound email, and active storage quota hooks
 // (Issue #12738, docs/plan/ludy-cloud-billing-entitlements.md Section 4.4).
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { sql } from 'kysely';
@@ -1072,7 +1072,15 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     const resIdA = admitA.storageReservationId!;
     expect(await reservationCount(orgA)).toBe(1);
 
-    // Extension actor is rejected.
+    // Extension actor is rejected (real active token so the runtime reaches the 403 scope check).
+    const extTokenId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, client, created_at, expires_at, created_by)
+         VALUES ($1, $2, $3, $4, 'Test device', $5::text[], 'extension', now(), now() + interval '30 days', $3)`,
+        [orgA, extTokenId, owner.id, createHash('sha256').update(randomBytes(32)).digest(), ['meetings']],
+      ),
+    );
     await expect(
       runtime.execute(
         'kernel.file.upload.release_failed_reservation',
@@ -1082,7 +1090,8 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
             type: 'user',
             userId: owner.id,
             aal: 'aal1',
-            extension: { tokenId: randomUUID(), scopes: ['meetings'], client: 'extension' },
+            mfaAt: null,
+            extension: { tokenId: extTokenId, scopes: ['meetings'], client: 'extension' },
           },
           orgId: orgA,
         },

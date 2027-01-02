@@ -503,7 +503,7 @@ export const releaseFailedUploadStorageReservation = defineCommand({
     }
     const reservationId = input.reservationId.toLowerCase();
     const released = await releaseOrgStorageReservationById(ctx.trx, ctx.orgId, reservationId, input.sizeBytes);
-    ctx.audit({ reservationId, sizeBytes: input.sizeBytes, reason: input.reason, released });
+    ctx.audit({ reservationId, sizeBytes: input.sizeBytes, releaseCause: input.reason, released });
     return { released };
   },
 });
