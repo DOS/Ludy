@@ -819,6 +819,7 @@ function hasBareDottedHostDelimiter(value: string): boolean {
     if (portStart < end && end - portStart <= 5 && portStart > prevBreak + 1 && chars[portStart - 1] === ':') {
       end = portStart - 1;
     }
+    if (end > prevBreak + 1 && chars[end - 1] === '.') end -= 1;
     const tldEnd = end;
     let p = end;
     while (p > prevBreak + 1 && HOST_LABEL_CHAR_RE.test(chars[p - 1] as string)) {
