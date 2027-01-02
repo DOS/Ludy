@@ -59,7 +59,14 @@ import { MediaField, Thumb, type MediaItem } from '../components/social-media.ts
 import { ErrorText, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { buildUtmUrl, landingPageUrl, saveLandingPage, slugFromTitle } from '../lib/social-landing-pages.ts';
+import {
+  buildUtmUrl,
+  landingPageUrl,
+  saveAndPublishLandingPage,
+  saveLandingPage,
+  shouldSendCatalogItems,
+  slugFromTitle,
+} from '../lib/social-landing-pages.ts';
 
 type EditorTab = 'content' | 'catalog' | 'form' | 'share';
 
@@ -383,6 +390,7 @@ function LandingPageEditor({
   const [taintedByAi, setTaintedByAi] = useState<boolean>(Boolean(page?.tainted));
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const createdDraftIdRef = useRef<string | null>(null);
+  const publishFailedAfterSaveRef = useRef(false);
 
   // Uy draft brief state
   const [aiBrief, setAiBrief] = useState('');
@@ -608,7 +616,8 @@ function LandingPageEditor({
     });
 
   const saveMutation = useMutation({
-    mutationFn: () => savePage(buildPayload(), catalogDirty),
+    mutationFn: () =>
+      savePage(buildPayload(), shouldSendCatalogItems(catalogDirty, publishFailedAfterSaveRef.current)),
     onSuccess: (res) => {
       createdDraftIdRef.current = null;
       invalidateAll();
@@ -617,10 +626,20 @@ function LandingPageEditor({
   });
 
   const publishMutation = useMutation({
-    mutationFn: async () => {
-      const saved = await savePage({ ...buildPayload(), tainted: false }, catalogDirty);
-      return client.social.landingPages.publish({ id: saved.page.id, publish: true });
-    },
+    mutationFn: () =>
+      saveAndPublishLandingPage(client.social.landingPages, {
+        pageId: page?.id ?? createdDraftIdRef.current,
+        payload: { ...buildPayload(), tainted: false },
+        catalogItems: shouldSendCatalogItems(catalogDirty, publishFailedAfterSaveRef.current)
+          ? buildCatalogItemsPayload()
+          : null,
+        onDraftCreated: (id) => {
+          createdDraftIdRef.current = id;
+        },
+        onSavedBeforePublishFail: () => {
+          publishFailedAfterSaveRef.current = true;
+        },
+      }),
     onSuccess: (res) => {
       createdDraftIdRef.current = null;
       setTaintedByAi(false);

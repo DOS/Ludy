@@ -76,3 +76,37 @@ export async function saveLandingPage(
   onDraftCreated(created.page.id);
   return catalogItems ? api.catalogSave({ pageId: created.page.id, items: catalogItems }) : created;
 }
+
+export interface LandingPagePublishApi extends LandingPageSaveApi {
+  publish: (input: { id: string; publish: boolean }) => Promise<{ page: LandingPageDetail }>;
+}
+
+// When a save succeeded and publish failed, the loaded `page` prop is stale, so the next save always sends the
+// catalog instead of comparing only against the old prop (#12681).
+export function shouldSendCatalogItems(catalogDirty: boolean, publishFailedAfterSave: boolean): boolean {
+  return catalogDirty || publishFailedAfterSave;
+}
+
+export async function saveAndPublishLandingPage(
+  api: LandingPagePublishApi,
+  input: {
+    pageId: string | null;
+    payload: LandingPageCreateInput;
+    catalogItems: LandingPageCatalogItemInput[] | null;
+    onDraftCreated: (id: string) => void;
+    onSavedBeforePublishFail: () => void;
+  },
+): Promise<{ page: LandingPageDetail }> {
+  const saved = await saveLandingPage(api, {
+    pageId: input.pageId,
+    payload: input.payload,
+    catalogItems: input.catalogItems,
+    onDraftCreated: input.onDraftCreated,
+  });
+  try {
+    return await api.publish({ id: saved.page.id, publish: true });
+  } catch (err) {
+    input.onSavedBeforePublishFail();
+    throw err;
+  }
+}

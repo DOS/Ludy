@@ -776,5 +776,73 @@ suite('landing page mini-catalog end-to-end checkout, promo, VietQR, attribution
     expect(await conversions(late.partyId)).toEqual([{ status: 'pending', sales_order_id: late.id, rewarded: false }]);
     await pay(late);
     expect(await conversions(late.partyId)).toEqual([{ status: 'rewarded', sales_order_id: late.id, rewarded: true }]);
+
+    // Order paid, then a quote for the same customer is paid, then the worker runs: the later quote is not a prior
+    // purchase, so the referrer is rewarded once (#12681).
+    const stages = await rt.execute<Array<{ id: string; kind: string }>>('crm.pipeline.setup', {}, as);
+    const openStage = stages.find((s) => s.kind === 'open')!;
+    const wonStage = stages.find((s) => s.kind === 'won')!;
+    const withLaterQuote = await checkout('Khách trả báo giá sau', '0900000007');
+    await pay(withLaterQuote);
+    const quoteDeal = await rt.execute<{ id: string }>(
+      'crm.deal.create',
+      {
+        partyId: withLaterQuote.partyId,
+        title: 'Báo giá sau đơn hàng',
+        amount: '300000',
+        currency: 'VND',
+        expectedClose: null,
+        stageId: openStage.id,
+      },
+      as,
+    );
+    const quoteDraft = await rt.execute<{ id: string; version: number }>(
+      'crm.quote.save',
+      {
+        dealId: quoteDeal.id,
+        lines: [{ kind: 'item', description: 'Gói bổ sung', unit: 'gói', quantity: '1', unitPrice: '300000', vatRate: 'KCT' }],
+      },
+      as,
+    );
+    const quoteSent = await rt.execute<{ quote: { id: string; version: number } }>(
+      'crm.quote.send',
+      { quoteId: quoteDraft.id, version: quoteDraft.version, via: 'link' },
+      as,
+    );
+    await rt.execute(
+      'crm.quote.confirm_payment',
+      { quoteId: quoteSent.quote.id, version: quoteSent.quote.version, mode: 'manual' },
+      { ...as, idempotencyKey: randomUUID() },
+    );
+    await drain();
+    expect(await conversions(withLaterQuote.partyId)).toEqual([
+      { status: 'rewarded', sales_order_id: withLaterQuote.id, rewarded: true },
+    ]);
+
+    // Order paid, then a deal for the same customer is won, then the worker runs: the later won deal is not a prior
+    // purchase, so the referrer is rewarded once (#12681).
+    const withLaterWonDeal = await checkout('Khách chốt deal sau', '0900000009');
+    await pay(withLaterWonDeal);
+    const laterDeal = await rt.execute<{ id: string; version: number }>(
+      'crm.deal.create',
+      {
+        partyId: withLaterWonDeal.partyId,
+        title: 'Cơ hội chốt sau đơn hàng',
+        amount: '400000',
+        currency: 'VND',
+        expectedClose: null,
+        stageId: openStage.id,
+      },
+      as,
+    );
+    await rt.execute(
+      'crm.deal.move',
+      { dealId: laterDeal.id, stageId: wonStage.id, version: laterDeal.version },
+      as,
+    );
+    await drain();
+    expect(await conversions(withLaterWonDeal.partyId)).toEqual([
+      { status: 'rewarded', sales_order_id: withLaterWonDeal.id, rewarded: true },
+    ]);
   });
 });
