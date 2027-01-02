@@ -123,6 +123,18 @@ export async function runHrVyOpsDispatchRpc(
       ...(input.month !== undefined ? { explicitMonth: input.month } : {}),
     };
 
+    if (
+      input.horizonDays !== undefined &&
+      !isHrVyOpsCertHorizonBucket(input.horizonDays) &&
+      deterministicHrVyOpsPlanFallback(facts).kind === 'certificates_and_discipline_compliance_pack'
+    ) {
+      throw new DomainError(
+        'INVALID_INPUT',
+        400,
+        'Số ngày rà soát chứng chỉ và kỷ luật chỉ hỗ trợ mốc cố định 30, 60 hoặc 90 ngày',
+      );
+    }
+
     let planned: HrVyOpsPlanResponse;
     if (!ai.reader || !options.meter || readiness.aiStopped) {
       planned = {

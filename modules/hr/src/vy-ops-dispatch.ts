@@ -43,6 +43,7 @@ import {
   HR_PAYROLL_VARIANCE_REASONS,
   HR_VY_OPS_ALERTS_MAX,
   HR_VY_OPS_BUDGET_SCOPES_MAX,
+  HR_VY_OPS_CERT_HORIZON_BUCKETS,
   HR_VY_OPS_DISPATCH_KINDS,
   HR_VY_OPS_TIMESHEET_DEPARTMENTS_MAX,
   HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX,
@@ -5135,6 +5136,36 @@ export interface HrVyOpsCertsDiscAggregateInput {
   discRowCap?: number;
 }
 
+function makeHorizonBucketAccMap(): Map<HrVyOpsCertHorizonBucket, CertCounterAcc> {
+  const map = new Map<HrVyOpsCertHorizonBucket, CertCounterAcc>();
+  for (const days of HR_VY_OPS_CERT_HORIZON_BUCKETS) {
+    map.set(days, makeCertAcc());
+  }
+  return map;
+}
+
+function isOuterWindowDeltaSuppressed(
+  targetDays: HrVyOpsCertHorizonBucket,
+  accByDays: ReadonlyMap<HrVyOpsCertHorizonBucket, CertCounterAcc>,
+  daysEntries: ReadonlyArray<{ employeeId: string; days: number }>,
+): boolean {
+  const outerAcc = accByDays.get(targetDays)!;
+  for (const innerDays of HR_VY_OPS_CERT_HORIZON_BUCKETS) {
+    if (innerDays >= targetDays) continue;
+    const innerAcc = accByDays.get(innerDays)!;
+    const deltaEmployees = new Set<string>();
+    for (const item of daysEntries) {
+      if (item.days > innerDays && item.days <= targetDays) {
+        deltaEmployees.add(item.employeeId);
+      }
+    }
+    if (deltaEmployees.size === 1 || outerAcc.employeeIds.size - innerAcc.employeeIds.size === 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Pure aggregator for Pack #12 (`certificates_and_discipline_compliance_pack`).
  *
@@ -5222,6 +5253,8 @@ export function aggregateCertificatesDisciplinePack(
         expired: CertCounterAcc;
         expiredComplement: CertCounterAcc;
         expiringHorizon: CertCounterAcc;
+        expiringByDays: Map<HrVyOpsCertHorizonBucket, CertCounterAcc>;
+        expiringDaysEntries: Array<{ employeeId: string; days: number }>;
         expiringHorizonComplement: CertCounterAcc;
         outsideExpAndHorizon: CertCounterAcc;
         missingEvidence: CertCounterAcc;
@@ -5234,6 +5267,8 @@ export function aggregateCertificatesDisciplinePack(
         expired: makeCertAcc(),
         expiredComplement: makeCertAcc(),
         expiringHorizon: makeCertAcc(),
+        expiringByDays: makeHorizonBucketAccMap(),
+        expiringDaysEntries: [],
         expiringHorizonComplement: makeCertAcc(),
         outsideExpAndHorizon: makeCertAcc(),
         missingEvidence: makeCertAcc(),
@@ -5263,6 +5298,7 @@ export function aggregateCertificatesDisciplinePack(
         effectiveDays = daysRemaining;
         if (daysRemaining !== null && daysRemaining >= 0) {
           expiringDaysEntries.push({ employeeId: row.employee_id, daysRemaining });
+          bucket.expiringDaysEntries.push({ employeeId: row.employee_id, days: daysRemaining });
         }
         if (expiryState === 'expired') {
           isExpired = true;
@@ -5284,10 +5320,16 @@ export function aggregateCertificatesDisciplinePack(
           const s30 = computeCertificateExpiryState('valid', expiresOn, asOf, 30);
           if (s30.expiryState === 'expiring_soon') {
             bumpCertAcc(expiring30dAcc, row.employee_id);
+            bumpCertAcc(bucket.expiringByDays.get(30)!, row.employee_id);
           }
           const s60 = computeCertificateExpiryState('valid', expiresOn, asOf, 60);
           if (s60.expiryState === 'expiring_soon') {
             bumpCertAcc(expiring60dAcc, row.employee_id);
+            bumpCertAcc(bucket.expiringByDays.get(60)!, row.employee_id);
+          }
+          const s90 = computeCertificateExpiryState('valid', expiresOn, asOf, 90);
+          if (s90.expiryState === 'expiring_soon') {
+            bumpCertAcc(bucket.expiringByDays.get(90)!, row.employee_id);
           }
         }
       }
@@ -5483,7 +5525,8 @@ export function aggregateCertificatesDisciplinePack(
       let soonSup =
         bucket.expiringHorizon.employeeIds.size === 1 ||
         (bucket.expiringHorizon.employeeIds.size > 0 &&
-          bucket.expiringHorizonComplement.employeeIds.size === 1);
+          bucket.expiringHorizonComplement.employeeIds.size === 1) ||
+        isOuterWindowDeltaSuppressed(horizonDays, bucket.expiringByDays, bucket.expiringDaysEntries);
       // 3-way union complement inside each category (valid - expired - expiringWithinHorizon).
       if (!expSup && !soonSup && bucket.outsideExpAndHorizon.employeeIds.size === 1) {
         if (bucket.expiringHorizon.recordCount > 0) soonSup = true;
@@ -5620,6 +5663,8 @@ export function aggregateCertificatesDisciplinePack(
     const activeDiscAcc = makeCertAcc();
     const expDueNowAcc = makeCertAcc();
     const expUpcomingAcc = makeCertAcc();
+    const expUpcomingByDays = makeHorizonBucketAccMap();
+    const expUpcomingDaysEntries: Array<{ employeeId: string; days: number }> = [];
     const expDueNowComplementAcc = makeCertAcc();
     const expUpcomingComplementAcc = makeCertAcc();
     const expNeitherAcc = makeCertAcc();
@@ -5633,6 +5678,8 @@ export function aggregateCertificatesDisciplinePack(
         active: CertCounterAcc;
         dueNow: CertCounterAcc;
         upcoming: CertCounterAcc;
+        upcomingByDays: Map<HrVyOpsCertHorizonBucket, CertCounterAcc>;
+        upcomingDaysEntries: Array<{ employeeId: string; days: number }>;
         dueNowComplement: CertCounterAcc;
         upcomingComplement: CertCounterAcc;
         neither: CertCounterAcc;
@@ -5643,6 +5690,8 @@ export function aggregateCertificatesDisciplinePack(
         active: makeCertAcc(),
         dueNow: makeCertAcc(),
         upcoming: makeCertAcc(),
+        upcomingByDays: makeHorizonBucketAccMap(),
+        upcomingDaysEntries: [],
         dueNowComplement: makeCertAcc(),
         upcomingComplement: makeCertAcc(),
         neither: makeCertAcc(),
@@ -5680,10 +5729,22 @@ export function aggregateCertificatesDisciplinePack(
             isDueNow = true;
             bumpCertAcc(expDueNowAcc, row.employee_id);
             if (formBucket) bumpCertAcc(formBucket.dueNow, row.employee_id);
-          } else if (daysUntil <= horizonDays) {
-            isUpcoming = true;
-            bumpCertAcc(expUpcomingAcc, row.employee_id);
-            if (formBucket) bumpCertAcc(formBucket.upcoming, row.employee_id);
+          } else {
+            expUpcomingDaysEntries.push({ employeeId: row.employee_id, days: daysUntil });
+            if (formBucket) {
+              formBucket.upcomingDaysEntries.push({ employeeId: row.employee_id, days: daysUntil });
+            }
+            for (const bucketDays of HR_VY_OPS_CERT_HORIZON_BUCKETS) {
+              if (daysUntil <= bucketDays) {
+                bumpCertAcc(expUpcomingByDays.get(bucketDays)!, row.employee_id);
+                if (formBucket) bumpCertAcc(formBucket.upcomingByDays.get(bucketDays)!, row.employee_id);
+              }
+            }
+            if (daysUntil <= horizonDays) {
+              isUpcoming = true;
+              bumpCertAcc(expUpcomingAcc, row.employee_id);
+              if (formBucket) bumpCertAcc(formBucket.upcoming, row.employee_id);
+            }
           }
         }
       }
@@ -5732,7 +5793,8 @@ export function aggregateCertificatesDisciplinePack(
         (fb.dueNow.employeeIds.size > 0 && fb.dueNowComplement.employeeIds.size === 1);
       let upcomingSup =
         fb.upcoming.employeeIds.size === 1 ||
-        (fb.upcoming.employeeIds.size > 0 && fb.upcomingComplement.employeeIds.size === 1);
+        (fb.upcoming.employeeIds.size > 0 && fb.upcomingComplement.employeeIds.size === 1) ||
+        isOuterWindowDeltaSuppressed(horizonDays, fb.upcomingByDays, fb.upcomingDaysEntries);
       // Disjoint union complement inside each form (active - dueNow - upcoming).
       if (!dueNowSup && !upcomingSup && fb.neither.employeeIds.size === 1) {
         if (fb.upcoming.recordCount > 0) upcomingSup = true;
@@ -5788,7 +5850,11 @@ export function aggregateCertificatesDisciplinePack(
     };
 
     expungementDueNowCell = toDisciplineSubsetCell(expDueNowAcc, expDueNowComplementAcc);
-    expungementUpcomingCell = toDisciplineSubsetCell(expUpcomingAcc, expUpcomingComplementAcc);
+    expungementUpcomingCell =
+      !disciplineSuppressed &&
+      isOuterWindowDeltaSuppressed(horizonDays, expUpcomingByDays, expUpcomingDaysEntries)
+        ? suppressedCertCountCell()
+        : toDisciplineSubsetCell(expUpcomingAcc, expUpcomingComplementAcc);
     // Disjoint union complement globally (active - dueNow - upcoming) for BOTH record and employee counts.
     const unionDueUpcomingEmps = new Set<string>([
       ...expDueNowAcc.employeeIds,

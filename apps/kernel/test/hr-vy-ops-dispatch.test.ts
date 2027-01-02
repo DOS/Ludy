@@ -1262,11 +1262,13 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
     >(async () => dispatchOk);
     const budget = { take: vi.fn() } as unknown as DraftBudget;
+    const planHrVyOpsDispatchMock = vi.fn();
 
-    // Explicit non-bucket horizonDays passed alongside free-text routing to Pack #12 is rejected (400).
+    // Explicit non-bucket horizonDays passed alongside free-text routing to Pack #12 is rejected (400)
+    // before spending DraftBudget or calling the AI planner.
     await expect(
       runHrVyOpsDispatchRpc(
-        hrVyOpsAi(null, budget),
+        hrVyOpsAi({ planHrVyOpsDispatch: planHrVyOpsDispatchMock }, budget),
         { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
         {
           taskText: 'Kiểm tra chứng chỉ sắp hết hạn',
@@ -1277,6 +1279,8 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       ),
     ).rejects.toMatchObject({ status: 400, code: 'INVALID_INPUT' });
     expect(execute).not.toHaveBeenCalled();
+    expect(budget.take).not.toHaveBeenCalled();
+    expect(planHrVyOpsDispatchMock).not.toHaveBeenCalled();
 
     // Free-text adjacent horizons (31 vs 32) without explicit horizonDays both snap to bucket 60.
     await runHrVyOpsDispatchRpc(
