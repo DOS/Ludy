@@ -1806,4 +1806,129 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(overridden.plan.month).toBe('2026-03');
     expect(overridden.plan.baselineMonth).toBe('2026-01');
   });
+
+  it('routes certificates_and_discipline_compliance_pack deterministically with horizonDays and zero PII (#14414)', async () => {
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra chứng chỉ sắp hết hạn trong 60 ngày tới',
+      }),
+    ).toMatchObject({
+      kind: 'certificates_and_discipline_compliance_pack',
+      month: null,
+      horizonDays: 60,
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát chứng chỉ thiếu tệp minh chứng và kỷ luật đến hạn xóa án tích Điều 126',
+      }),
+    ).toMatchObject({
+      kind: 'certificates_and_discipline_compliance_pack',
+      month: null,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check expiring certificates and Art. 126 discipline expungement due in 45 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'certificates_and_discipline_compliance_pack',
+      month: null,
+      horizonDays: 45,
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Review missing evidence files for mandatory training and certificates',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'certificates_and_discipline_compliance_pack',
+      month: null,
+      horizonDays: 30,
+    });
+    // Genuine dual-intent stays ambiguous (kind: null).
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra thử việc và chứng chỉ hết hạn',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Gia hạn hợp đồng và kỷ luật lao động',
+      }).kind,
+    ).toBeNull();
+    // Existing probation/contract routing remains intact.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra hợp đồng sắp hết hạn trong 30 ngày',
+      }),
+    ).toMatchObject({
+      kind: 'probation_contract_renewal_pack',
+      horizonDays: 30,
+    });
+
+    // Zero PII in outbound prompt.
+    const built = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Kiểm tra chứng chỉ của Private Worker Name, nơi cấp Secret Issuer Org, biên bản kỷ luật lý do mật',
+    });
+    expect(built.prompt).not.toContain('Private Worker Name');
+    expect(built.prompt).not.toContain('Secret Issuer Org');
+    expect(built.prompt).not.toContain('lý do mật');
+    expect(built.prompt).toContain('certificates_and_discipline_compliance_pack');
+
+    // AI plan preserves extracted horizonDays = 60 and refuses model override to 30.
+    const accepted = await planHrVyOpsDispatch(
+      {
+        generator: async () => ({
+          output: {
+            kind: 'certificates_and_discipline_compliance_pack',
+            month: null,
+            baselineMonth: null,
+            horizonDays: 60,
+            journeyFilter: 'all',
+            rationale: 'Tổng hợp chứng chỉ và kỷ luật an toàn PDPL trong 60 ngày tới.',
+          },
+          usage: { inputTokens: 30, outputTokens: 15 },
+        }),
+      },
+      {
+        ...FACTS,
+        taskText: 'Kiểm tra chứng chỉ sắp hết hạn trong 60 ngày',
+      },
+    );
+    expect(accepted.ai).toBe('used');
+    expect(accepted.plan.kind).toBe('certificates_and_discipline_compliance_pack');
+    expect(accepted.plan.horizonDays).toBe(60);
+
+    const rejectedOverride = await planHrVyOpsDispatch(
+      {
+        generator: async () => ({
+          output: {
+            kind: 'certificates_and_discipline_compliance_pack',
+            month: null,
+            baselineMonth: null,
+            horizonDays: 15,
+            journeyFilter: 'all',
+            rationale: 'Tổng hợp chứng chỉ và kỷ luật an toàn PDPL trong 15 ngày tới.',
+          },
+          usage: { inputTokens: 30, outputTokens: 15 },
+        }),
+      },
+      {
+        ...FACTS,
+        taskText: 'Kiểm tra chứng chỉ sắp hết hạn trong 60 ngày',
+      },
+    );
+    expect(rejectedOverride.ai).toBe('failed');
+    expect(rejectedOverride.fallback).toBe(true);
+    expect(rejectedOverride.plan.horizonDays).toBe(60);
+  });
 });

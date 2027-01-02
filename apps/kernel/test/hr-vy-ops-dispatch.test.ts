@@ -1143,4 +1143,86 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
     );
     expect(triageRes.rationale).toBe('Valid triage rationale');
   });
+
+  it('routes natural-language certificates and discipline prompt to Pack #12 with horizonDays and taintedAiInput (#14414)', async () => {
+    const certDiscResult: HrVyOpsDispatchResult = {
+      ...dispatchOk,
+      kind: 'certificates_and_discipline_compliance_pack',
+      pack: {
+        kind: 'certificates_and_discipline_compliance_pack',
+        horizonDays: 60,
+        isGlobalPack: false,
+        certificates: {
+          activeEmployeeCount: 4,
+          erasedExcludedCount: 1,
+          validSuppressed: false,
+          validCount: 5,
+          expired: { suppressed: true, recordCount: null, employeeCount: null },
+          expiredMandatory: { suppressed: true, recordCount: null, employeeCount: null },
+          expiringWithinHorizon: { suppressed: false, recordCount: 2, employeeCount: 2 },
+          expiring30d: { suppressed: false, recordCount: 0, employeeCount: 0 },
+          expiring60d: { suppressed: false, recordCount: 2, employeeCount: 2 },
+          missingEvidence: { suppressed: false, recordCount: 3, employeeCount: 2 },
+          missingEvidenceMandatory: { suppressed: false, recordCount: 2, employeeCount: 2 },
+          employeesWithoutValidCert: { suppressed: false, recordCount: 0, employeeCount: 0 },
+          categories: [],
+          suppressedCategoryCount: 2,
+        },
+        discipline: {
+          erasedExcludedCount: 1,
+          suppressed: true,
+          active: { suppressed: true, recordCount: null, employeeCount: null },
+          expungementDueNow: { suppressed: true, recordCount: null, employeeCount: null },
+          expungementUpcoming: { suppressed: true, recordCount: null, employeeCount: null },
+          missingHearingMetadata: { suppressed: true, recordCount: null, employeeCount: null },
+          expunged: { suppressed: false, recordCount: 0, employeeCount: 0 },
+          byForm: [],
+          suppressedFormCount: 1,
+        },
+        truncated: false,
+      },
+      summaryVi: 'Chứng chỉ & kỷ luật (60 ngày)',
+      summaryEn: 'Certificates & discipline (60d)',
+    };
+    const query = vi.fn(async () => ({
+      ...readinessOk,
+      supportedPacks: [
+        ...readinessOk.supportedPacks,
+        'certificates_and_discipline_compliance_pack' as const,
+      ],
+    }));
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => certDiscResult);
+    const budget = { take: vi.fn() } as unknown as DraftBudget;
+    const idempotencyKey = 'hr-vy-cert-60d';
+
+    const res = await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'Kiểm tra chứng chỉ sắp hết hạn trong 60 ngày và xóa án tích Điều 126',
+        stageTasks: true,
+        language: 'vi',
+        idempotencyKey,
+      },
+      { actor, orgId },
+    );
+
+    expect(res.kind).toBe('certificates_and_discipline_compliance_pack');
+    expect(execute).toHaveBeenCalledWith(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      expect.objectContaining({
+        kind: 'certificates_and_discipline_compliance_pack',
+        horizonDays: 60,
+        stageTasks: true,
+        taintedAiInput: true,
+        idempotencyKey,
+      }),
+      expect.objectContaining({
+        orgId,
+        idempotencyKey,
+      }),
+    );
+  });
 });

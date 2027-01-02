@@ -9,6 +9,7 @@ import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   zHrVyOpsDispatchKey,
+  type HrVyOpsCertificatesDisciplinePack,
   type HrVyOpsContractorsRecruitingPack,
   type HrVyOpsDispatchResult,
   type HrVyOpsOffboardingExpensesCommissionPack,
@@ -106,6 +107,8 @@ vi.mock('../src/lib/api.ts', async () => {
                       'pit_annual_reconcile_pack',
                       'payroll_budget_and_dept_cost_pack',
                       'contractors_and_recruiting_pipeline_pack',
+                      'offboarding_expenses_and_commission_pack',
+                      'certificates_and_discipline_compliance_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -1419,5 +1422,128 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(unsuppressedBadges!.textContent).toContain('Chi phí đang mở: 4 (35.50 USD)');
     expect(unsuppressedBadges!.textContent).toContain('Hạn mức mềm: 1 cảnh báo / 1 vượt');
     expect(unsuppressedBadges!.textContent).toContain('Hoa hồng đã duyệt: 4 (11000000 VND)');
+  });
+
+  it('selects and renders PDPL-safe badges for certificates_and_discipline_compliance_pack with suppression and zero Hoi <name> buttons (#14414)', async () => {
+    const cdSuppressedPack: HrVyOpsCertificatesDisciplinePack = {
+      kind: 'certificates_and_discipline_compliance_pack',
+      horizonDays: 60,
+      isGlobalPack: false,
+      certificates: {
+        activeEmployeeCount: 3,
+        erasedExcludedCount: 1,
+        validSuppressed: false,
+        validCount: 3,
+        expired: { suppressed: true, recordCount: null, employeeCount: null },
+        expiredMandatory: { suppressed: true, recordCount: null, employeeCount: null },
+        expiringWithinHorizon: { suppressed: true, recordCount: null, employeeCount: null },
+        expiring30d: { suppressed: true, recordCount: null, employeeCount: null },
+        expiring60d: { suppressed: true, recordCount: null, employeeCount: null },
+        missingEvidence: { suppressed: false, recordCount: 3, employeeCount: 2 },
+        missingEvidenceMandatory: { suppressed: true, recordCount: null, employeeCount: null },
+        employeesWithoutValidCert: { suppressed: true, recordCount: null, employeeCount: null },
+        categories: [],
+        suppressedCategoryCount: 2,
+      },
+      discipline: {
+        erasedExcludedCount: 1,
+        suppressed: true,
+        active: { suppressed: true, recordCount: null, employeeCount: null },
+        expungementDueNow: { suppressed: true, recordCount: null, employeeCount: null },
+        expungementUpcoming: { suppressed: true, recordCount: null, employeeCount: null },
+        missingHearingMetadata: { suppressed: true, recordCount: null, employeeCount: null },
+        expunged: { suppressed: false, recordCount: 0, employeeCount: 0 },
+        byForm: [],
+        suppressedFormCount: 1,
+      },
+      truncated: false,
+    };
+    const cdSuppressedResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'certificates_and_discipline_compliance_pack',
+      pack: cdSuppressedPack,
+      summaryVi: 'Chứng chỉ & kỷ luật (60 ngày): ẩn (PDPL)',
+      summaryEn: 'Certificates & discipline (60d): suppressed (PDPL)',
+    };
+    const cdUnsuppressedResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'certificates_and_discipline_compliance_pack',
+      pack: {
+        ...cdSuppressedPack,
+        certificates: {
+          ...cdSuppressedPack.certificates,
+          expired: { suppressed: false, recordCount: 2, employeeCount: 2 },
+          expiredMandatory: { suppressed: false, recordCount: 2, employeeCount: 2 },
+          expiringWithinHorizon: { suppressed: false, recordCount: 3, employeeCount: 2 },
+          employeesWithoutValidCert: { suppressed: false, recordCount: 2, employeeCount: 2 },
+          suppressedCategoryCount: 0,
+        },
+        discipline: {
+          ...cdSuppressedPack.discipline,
+          suppressed: false,
+          active: { suppressed: false, recordCount: 2, employeeCount: 2 },
+          expungementDueNow: { suppressed: false, recordCount: 2, employeeCount: 2 },
+          expungementUpcoming: { suppressed: false, recordCount: 0, employeeCount: 0 },
+          missingHearingMetadata: { suppressed: false, recordCount: 2, employeeCount: 2 },
+          suppressedFormCount: 0,
+        },
+      },
+      summaryVi: 'Chứng chỉ & kỷ luật (60 ngày)',
+      summaryEn: 'Certificates & discipline (60d)',
+    };
+    mockState.dispatchHandler
+      .mockResolvedValueOnce(cdSuppressedResult)
+      .mockResolvedValueOnce(cdUnsuppressedResult);
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VyHrOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector('[data-testid="vy-hr-ops-pack-certificates_and_discipline_compliance_pack"]')!;
+    const runBtn = container.querySelector('[data-testid="vy-hr-ops-run-selected"]')!;
+
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls).toHaveLength(1);
+    expect(mockState.dispatchCalls[0]!.kind).toBe('certificates_and_discipline_compliance_pack');
+    const suppressedBadges = container.querySelector('[data-testid="vy-hr-ops-certs-discipline-badges"]');
+    expect(suppressedBadges).not.toBeNull();
+    expect(suppressedBadges!.textContent).toContain('Chứng chỉ hết hạn: ẩn (PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Chứng chỉ sắp hết hạn: ẩn (PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Thiếu tệp minh chứng: 3');
+    expect(suppressedBadges!.textContent).toContain('Nhóm chứng chỉ ẩn (PDPL): 2');
+    expect(suppressedBadges!.textContent).toContain('Đến hạn xóa án tích Điều 126: ẩn (PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Hình thức kỷ luật ẩn (PDPL): 1');
+    expect(container.textContent).not.toContain('Hỏi Ly');
+    expect(container.textContent).not.toContain('Hỏi Uy');
+
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+    const unsuppressedBadges = container.querySelector('[data-testid="vy-hr-ops-certs-discipline-badges"]');
+    expect(unsuppressedBadges!.textContent).toContain('Chứng chỉ hết hạn: 2');
+    expect(unsuppressedBadges!.textContent).toContain('Sắp hết hạn (60 ngày): 3');
+    expect(unsuppressedBadges!.textContent).toContain('Nhân sự chưa có chứng chỉ: 2');
+    expect(unsuppressedBadges!.textContent).toContain('Đến hạn xóa án tích Điều 126: 2');
+    expect(unsuppressedBadges!.textContent).toContain('Thiếu biên bản họp kỷ luật: 2');
   });
 });
