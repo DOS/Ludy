@@ -134,67 +134,87 @@ suite('finance.disbursement_batch.attention_needed security invariants (#14500)'
     status: 'ambiguous' | 'failed';
   }): Promise<{ batchId: string; proposalId: string }> {
     const documentId = randomUUID();
+    const entryId = randomUUID();
     const paymentId = randomUUID();
     const payProposalId = randomUUID();
     const batchId = randomUUID();
     const batchProposalId = randomUUID();
     await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_finance.purchase_document
-          (org_id, id, legal_entity_id, party_id, invoice_number, invoice_date, due_date, subtotal, vat_amount, total)
-         VALUES ($1, $2, $3, $4, $5, $6::date, $6::date, $7::numeric(19, 4), 0, $7::numeric(19, 4))`,
-        [opts.orgId, documentId, opts.legalEntityId, opts.supplierId, `AP-${randomUUID().slice(0, 8)}`, todayIso, opts.amount],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.supplier_payment
-          (org_id, id, legal_entity_id, party_id, purchase_document_id, bank_account_id, number_hash, hash_key_id,
-           proposal_id, amount, currency, status, approved_by, approver_step_up_at, approved_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-           $9, $10::numeric(19, 4), 'VND', 'approved', $11, pg_catalog.now() - interval '2 days', pg_catalog.now() - interval '2 days')`,
-        [
-          opts.orgId,
-          paymentId,
-          opts.legalEntityId,
-          opts.supplierId,
-          documentId,
-          opts.bankAccountId,
-          opts.numberHash,
-          hashKeyId,
-          payProposalId,
-          opts.amount,
-          opts.ownerId,
-        ],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.disbursement_batch (
-           org_id, id, legal_entity_id, provider, proposal_id, approved_by, approver_step_up_at,
-           total_amount, currency, status, created_at, updated_at
-         ) VALUES (
-           $1, $2, $3, 'disbursement_tingee', $4, $5, pg_catalog.now() - interval '4 hours',
-           $6::numeric(19, 4), 'VND', $7, pg_catalog.now() - interval '4 hours', pg_catalog.now() - interval '2 hours'
-         )`,
-        [opts.orgId, batchId, opts.legalEntityId, batchProposalId, opts.ownerId, opts.amount, opts.status],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.disbursement_batch_item (
-           org_id, id, legal_entity_id, batch_id, supplier_payment_id, purchase_document_id,
-           idempotency_key, amount, status, created_at, updated_at
-         ) VALUES (
-           $1, $2, $3, $4, $5, $6,
-           $7, $8::numeric(19, 4), $9, pg_catalog.now() - interval '4 hours', pg_catalog.now() - interval '2 hours'
-         )`,
-        [
-          opts.orgId,
-          randomUUID(),
-          opts.legalEntityId,
-          batchId,
-          paymentId,
-          documentId,
-          `LUDY-${randomBytes(12).toString('hex')}`,
-          opts.amount,
-          opts.status,
-        ],
-      );
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document
+            (org_id, id, legal_entity_id, party_id, invoice_number, invoice_date, due_date, subtotal, vat_amount, total)
+           VALUES ($1, $2, $3, $4, $5, $6::date, $6::date, $7::numeric(19, 4), 0, $7::numeric(19, 4))`,
+          [opts.orgId, documentId, opts.legalEntityId, opts.supplierId, `AP-${randomUUID().slice(0, 8)}`, todayIso, opts.amount],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry
+            (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+           VALUES ($1, $2, $3, $4::date, 'AP bill for disbursement invariant test', 'finance.purchase_document', $5)`,
+          [opts.orgId, entryId, opts.legalEntityId, todayIso, documentId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line
+            (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '6422', $3::numeric(19, 4), 0, NULL, $5), ($1, $2, 2, '331', 0, $3::numeric(19, 4), $4, $5)`,
+          [opts.orgId, entryId, opts.amount, opts.supplierId, opts.legalEntityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.supplier_payment
+            (org_id, id, legal_entity_id, party_id, purchase_document_id, bank_account_id, number_hash, hash_key_id,
+             proposal_id, amount, currency, status, approved_by, approver_step_up_at, approved_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+             $9, $10::numeric(19, 4), 'VND', 'approved', $11, pg_catalog.now() - interval '2 days', pg_catalog.now() - interval '2 days')`,
+          [
+            opts.orgId,
+            paymentId,
+            opts.legalEntityId,
+            opts.supplierId,
+            documentId,
+            opts.bankAccountId,
+            opts.numberHash,
+            hashKeyId,
+            payProposalId,
+            opts.amount,
+            opts.ownerId,
+          ],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.disbursement_batch (
+             org_id, id, legal_entity_id, provider, proposal_id, approved_by, approver_step_up_at,
+             total_amount, currency, status, created_at, updated_at
+           ) VALUES (
+             $1, $2, $3, 'disbursement_tingee', $4, $5, pg_catalog.now() - interval '4 hours',
+             $6::numeric(19, 4), 'VND', $7, pg_catalog.now() - interval '4 hours', pg_catalog.now() - interval '2 hours'
+           )`,
+          [opts.orgId, batchId, opts.legalEntityId, batchProposalId, opts.ownerId, opts.amount, opts.status],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.disbursement_batch_item (
+             org_id, id, legal_entity_id, batch_id, supplier_payment_id, purchase_document_id,
+             idempotency_key, amount, status, created_at, updated_at
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6,
+             $7, $8::numeric(19, 4), $9, pg_catalog.now() - interval '4 hours', pg_catalog.now() - interval '2 hours'
+           )`,
+          [
+            opts.orgId,
+            randomUUID(),
+            opts.legalEntityId,
+            batchId,
+            paymentId,
+            documentId,
+            `LUDY-${randomBytes(12).toString('hex')}`,
+            opts.amount,
+            opts.status,
+          ],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
     });
     return { batchId, proposalId: batchProposalId };
   }
@@ -211,14 +231,15 @@ suite('finance.disbursement_batch.attention_needed security invariants (#14500)'
 
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, dbIds, {
-      app: 'test-app-pw',
-      worker: 'test-worker-pw',
-    });
+    await setActiveRolePasswords(
+      adminUrl,
+      { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' },
+      dbIds,
+    );
 
     const login = (user: string, password: string) => {
       const url = new URL(adminUrl);
-      url.username = user;
+      url.username = dbIds ? dbIds.roleName(user) : user;
       url.password = password;
       return url.toString();
     };
@@ -234,8 +255,8 @@ suite('finance.disbursement_batch.attention_needed security invariants (#14500)'
       return { rt, db };
     };
 
-    const appBuilt = buildRuntime(login(dbIds.appRole, 'test-app-pw'));
-    const workerBuilt = buildRuntime(login(dbIds.workerRole, 'test-worker-pw'));
+    const appBuilt = buildRuntime(login('ludy_app', 'test-app-pw'));
+    const workerBuilt = buildRuntime(login('ludy_worker', 'test-worker-pw'));
     app = appBuilt.rt;
     worker = workerBuilt.rt;
 

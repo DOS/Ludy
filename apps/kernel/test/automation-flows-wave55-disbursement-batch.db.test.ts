@@ -136,39 +136,59 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
     numberHash: string;
     ownerId: string;
     amount: string;
-  }): Promise<{ documentId: string; paymentId: string }> {
+  }): Promise<{ documentId: string; paymentId: string; entryId: string }> {
     const documentId = randomUUID();
+    const entryId = randomUUID();
     const paymentId = randomUUID();
     const proposalId = randomUUID();
     await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_finance.purchase_document
-          (org_id, id, legal_entity_id, party_id, invoice_number, invoice_date, due_date, subtotal, vat_amount, total)
-         VALUES ($1, $2, $3, $4, $5, $6::date, $6::date, $7::numeric(19, 4), 0, $7::numeric(19, 4))`,
-        [opts.orgId, documentId, opts.legalEntityId, opts.supplierId, `AP-${randomUUID().slice(0, 8)}`, todayIso, opts.amount],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.supplier_payment
-          (org_id, id, legal_entity_id, party_id, purchase_document_id, bank_account_id, number_hash, hash_key_id,
-           proposal_id, amount, currency, status, approved_by, approver_step_up_at, approved_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-           $9, $10::numeric(19, 4), 'VND', 'approved', $11, pg_catalog.now() - interval '2 days', pg_catalog.now() - interval '2 days')`,
-        [
-          opts.orgId,
-          paymentId,
-          opts.legalEntityId,
-          opts.supplierId,
-          documentId,
-          opts.bankAccountId,
-          opts.numberHash,
-          hashKeyId,
-          proposalId,
-          opts.amount,
-          opts.ownerId,
-        ],
-      );
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document
+            (org_id, id, legal_entity_id, party_id, invoice_number, invoice_date, due_date, subtotal, vat_amount, total)
+           VALUES ($1, $2, $3, $4, $5, $6::date, $6::date, $7::numeric(19, 4), 0, $7::numeric(19, 4))`,
+          [opts.orgId, documentId, opts.legalEntityId, opts.supplierId, `AP-${randomUUID().slice(0, 8)}`, todayIso, opts.amount],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry
+            (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+           VALUES ($1, $2, $3, $4::date, 'AP bill for disbursement flow test', 'finance.purchase_document', $5)`,
+          [opts.orgId, entryId, opts.legalEntityId, todayIso, documentId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line
+            (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '6422', $3::numeric(19, 4), 0, NULL, $5), ($1, $2, 2, '331', 0, $3::numeric(19, 4), $4, $5)`,
+          [opts.orgId, entryId, opts.amount, opts.supplierId, opts.legalEntityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.supplier_payment
+            (org_id, id, legal_entity_id, party_id, purchase_document_id, bank_account_id, number_hash, hash_key_id,
+             proposal_id, amount, currency, status, approved_by, approver_step_up_at, approved_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+             $9, $10::numeric(19, 4), 'VND', 'approved', $11, pg_catalog.now() - interval '2 days', pg_catalog.now() - interval '2 days')`,
+          [
+            opts.orgId,
+            paymentId,
+            opts.legalEntityId,
+            opts.supplierId,
+            documentId,
+            opts.bankAccountId,
+            opts.numberHash,
+            hashKeyId,
+            proposalId,
+            opts.amount,
+            opts.ownerId,
+          ],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
     });
-    return { documentId, paymentId };
+    return { documentId, paymentId, entryId };
   }
 
   async function seedBatchWithItems(opts: {
@@ -613,23 +633,11 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
-        const orig = await c.query<{ id: string }>(
-          `INSERT INTO ludy_finance.journal_entry (
-             org_id, entry_date, description, source_type, source_id, legal_entity_id
-           ) VALUES ($1, $2::date, 'AP doc for void test', 'finance.purchase_document', $3, $4) RETURNING id`,
-          [orgA, todayIso, payVoided.documentId, entityA1],
-        );
-        const origId = orig.rows[0]!.id;
-        await c.query(
-          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-           VALUES ($1, $2, 1, '6422', 450000, 0, NULL, $4), ($1, $2, 2, '331', 0, 450000, $3, $4)`,
-          [orgA, origId, supplierA, entityA1],
-        );
         const rev = await c.query<{ id: string }>(
           `INSERT INTO ludy_finance.journal_entry (
              org_id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id
            ) VALUES ($1, $2::date, 'Void AP doc', 'finance.reversal', $3, $4, $5) RETURNING id`,
-          [orgA, todayIso, randomUUID(), origId, entityA1],
+          [orgA, todayIso, randomUUID(), payVoided.entryId, entityA1],
         );
         const revId = rev.rows[0]!.id;
         await c.query(
