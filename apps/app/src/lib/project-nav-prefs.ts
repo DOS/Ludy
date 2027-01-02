@@ -225,6 +225,21 @@ export function isFullBleedWorkspacePath(pathname: string): boolean {
   );
 }
 
+// Full-bleed workspace routes that manage their own vertical scroll panes from md: (768px) upward
+// (#14471). Keeping [data-app-shell-scroller] overflow-hidden and overlaying the floating Vy dock
+// on these routes prevents competing outer/inner vertical scrollbars on desktop windows.
+// Note: /social/inbox only switches to self-scrolling panes at xl: (1280px), and /notes still
+// relies on the shell scroller, so both stay on the shell scroller to preserve scrolling.
+export function isSelfScrollingFullBleedPath(pathname: string): boolean {
+  if (isVyWorkspacePath(pathname)) return true;
+  const clean = (pathname.split(/[?#]/, 1)[0] ?? '').replace(/\/+$/, '');
+  return (
+    /^(?:\/o)?\/[^/]+\/calendar$/i.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/messenger(?:\/.*)?$/i.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/mail(?:\/.*)?$/i.test(clean)
+  );
+}
+
 // Three-tier workspace content width matrix (docs/plan/navigation-shell-v2.md §4.2, #13300):
 // - 'full-bleed': edge-to-edge multi-pane canvases and self-padded workspace routes (`max-w-none px-0 py-0`).
 // - 'readable': narrow forms, single-column settings, and single-document editors (`max-w-5xl`, with SettingsFrame `max-w-4xl`).

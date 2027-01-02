@@ -75,7 +75,7 @@ export function MailFolderRail({
         </Button>
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto px-2 pb-3">
+      <div className="flex-1 space-y-4 overflow-y-auto px-2 pb-3 group-data-[vy-dock-floating=true]/main:pb-20">
         <section aria-label="Danh sách hộp thư">
           <div className="flex items-center justify-between gap-1 px-2 pb-1.5">
             <span className="text-xs font-medium text-muted-foreground">Hộp thư</span>

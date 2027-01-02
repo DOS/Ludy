@@ -3863,7 +3863,7 @@ export function MailPage() {
 
   if (mailboxesQuery.isPending && rawMailboxes.length === 0) {
     return (
-      <div className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] flex-col bg-background p-6">
+      <div className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] flex-col bg-background p-6 md:h-auto md:min-h-0 md:flex-1">
         <ScreenTitle name={t('pageTitle')} />
         <PageSkeleton />
       </div>
@@ -3872,7 +3872,7 @@ export function MailPage() {
 
   return (
     <div
-      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 w-full flex-col overflow-hidden bg-background text-foreground"
+      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 w-full flex-col overflow-hidden bg-background text-foreground md:h-auto md:flex-1"
       data-testid="mail-route-shell"
     >
       <ScreenTitle name={t('pageTitle')} />
@@ -3993,7 +3993,7 @@ export function MailPage() {
         <section
           aria-label={t('pageTitle')}
           data-testid="mail-empty-onboarding"
-          className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6"
+          className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6 group-data-[vy-dock-floating=true]/main:pb-20"
         >
           <Card className="w-full max-w-lg space-y-5 p-6">
             <div className="space-y-2">

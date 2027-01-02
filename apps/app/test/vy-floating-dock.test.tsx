@@ -470,6 +470,28 @@ describe('VyFloatingDock and background streaming DOM behavior (#10345)', () => 
     await renderDock({ hidden: true });
     expect(findByTestId(container, 'vy-floating-dock')).toBeUndefined();
     expect(findByTestId(container, 'vy-floating-dock-running')).toBeUndefined();
+
+    // Overlay mode (self-scrolling full-bleed routes, #14471) floats absolutely without consuming flex height.
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <VyFloatingDock
+            hidden={false}
+            overlay
+            gmName="Vy"
+            suggestions={suggestions}
+            running={false}
+            runningLabel={null}
+            onSubmitPrompt={() => undefined}
+            onOpenVy={() => undefined}
+          />
+        </I18nProvider>,
+      );
+    });
+    const overlayRegion = findAll(container, (n) => n.attrs.get('data-vy-dock-mode') === 'overlay')[0];
+    expect(overlayRegion).toBeDefined();
+    expect(overlayRegion!.className).toContain('absolute inset-x-0 bottom-4');
+    expect(overlayRegion!.className).not.toContain('sticky');
   });
 
   it('renders a compact bottom-right trigger on CRM Customer Inbox that expands with CRM suggestions without touching global minimized storage (#13287)', async () => {
