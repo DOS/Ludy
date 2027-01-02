@@ -929,7 +929,7 @@ suite('Ludy Flows Wave 50-3 sign.scheduled_send.missed (#14386)', () => {
       userId: ownerA,
       title: 'STUCK-190H-DRAFT',
       status: 'draft',
-      sourceKind: 'project_acceptance',
+      sourceKind: 'standalone',
       file: fileA,
       scheduledSendAt: hoursAgo(190),
       scheduledBy: ownerA,
