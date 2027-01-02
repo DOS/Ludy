@@ -213,11 +213,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13753 (Wave 37-3, graduated from Step 0b #13771): all 4 PDPL-safe read-only HR definers graduated to EXEMPT below.
   // #13812 (graduated from Step 0b #13859): all 3 ludy_kernel.conversation_outbound_* sealed-context definers graduated to EXEMPT below.
   // #14249 (Step 2 follow-up to #13946, graduated from Step 0 #14233 / Step 1 #14239): ludy_mail.mailbox_credential_open_for_reconnect(uuid) graduated to EXEMPT below.
-  [
-    'ludy_notes.file_has_link(uuid)',
-    'sealed-context keeping-duty boolean definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, active tenant_member, and target owned un-erased user_avatar row in ludy_kernel.file); returns only EXISTS on ludy_notes.link (no note/todo IDs, titles, bodies, or authors) so avatar reclaim preserves legacy note/todo links including private ones even when notes app is off (#14406)',
-    { reason: '#14406 (Step 0 pre-register ludy_notes.file_has_link before Step 1 migration)', expires: '2027-07-31' },
-  ],
+  // #14507 (Step 2 follow-up to #14406, graduated from Step 0 #14438 / Step 1 #14444): ludy_notes.file_has_link(uuid) graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -902,6 +898,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.summary_mail_preview_erase_for(text,text,uuid[],boolean,uuid[])', 'ADR-0053 keeping duty erasing scoped ludy_meetings.summary_mail_preview rows on owner PDPL erasure (requires ctx_org_id, ctx_user_id, owner); returns integer count only (#13619, graduated from Step 0 #13629)'],
   ['ludy_meetings.summary_mail_preview_upsert(uuid,uuid,uuid,uuid,text,boolean,text,jsonb,jsonb,timestamp with time zone)', 'sealed-context definer writing bounded 36h post-meeting summary preview rows for active org/meetings app and active non-viewer meeting recorder (refuses member_briefing/member_vy/agent; requires worker system actor or recorder user actor); returns boolean (#13619, graduated from Step 0 #13629)'],
   ['ludy_meetings.transcript_publish(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_notes.file_has_link(uuid)', 'ADR-0053 sealed-context keeping-duty boolean definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, tenant_member row, and target caller-owned un-erased user_avatar row in ludy_kernel.file; fails closed on NULL); EXECUTE granted to ludy_tenant only, returns only EXISTS on ludy_notes.link (no note/todo IDs, titles, bodies, or authors) so avatar reclaim preserves legacy note/todo links including private ones even when notes app is off (#14406, graduated #14507 from Step 0 #14438 / Step 1 #14444)'],
   ['ludy_notes.personal_erase_note_share_machinery(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_notes.personal_erase_notebook_share_machinery(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_notes.private_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
