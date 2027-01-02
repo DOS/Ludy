@@ -625,6 +625,30 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'documentRequest.hasData': { kind: 'boolean' },
     },
   },
+  'finance.balance_confirmation.disputed_unhandled': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'balanceConfirmation.legalEntityId': { kind: 'string' },
+      'balanceConfirmation.asOfDate': { kind: 'string' },
+      'balanceConfirmation.period': { kind: 'string' },
+      'balanceConfirmation.bucket': { kind: 'string' },
+      'balanceConfirmation.bucketLabel': { kind: 'string' },
+      'balanceConfirmation.bucketRequestCount': { kind: 'number' },
+      'balanceConfirmation.disputedTotalCount': { kind: 'number' },
+      'balanceConfirmation.triageFailedCount': { kind: 'number' },
+      'balanceConfirmation.triagePendingStaleCount': { kind: 'number' },
+      'balanceConfirmation.disputedD4to7Count': { kind: 'number' },
+      'balanceConfirmation.disputedD8PlusCount': { kind: 'number' },
+      'balanceConfirmation.triageCompletedCount': { kind: 'number' },
+      'balanceConfirmation.direction131Count': { kind: 'number' },
+      'balanceConfirmation.direction331Count': { kind: 'number' },
+      'balanceConfirmation.maxDaysDisputed': { kind: 'number' },
+      'balanceConfirmation.oldestRespondedDate': { kind: 'string' },
+      'balanceConfirmation.needsReview': { kind: 'boolean' },
+      'balanceConfirmation.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -1790,6 +1814,40 @@ export function normalizeTriggerEvent(
         rawBucket === 'overdue_d8_plus' ||
         rawBucket === 'overdue_d4_7' ||
         rawBucket === 'overdue_d1_3'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.balance_confirmation.disputed_unhandled': {
+      // Strictly exclude caller-supplied counts, party/entity names, tax codes, responder names,
+      // dispute notes, claimed amounts, request IDs, or token hashes.
+      // Aggregate disputed facts are always hydrated authoritatively via finance.flow.balance_confirmation_disputed_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'triage_failed' ||
+        rawBucket === 'disputed_unhandled_d8_plus' ||
+        rawBucket === 'triage_pending_stale' ||
+        rawBucket === 'disputed_unhandled_d4_7'
           ? rawBucket
           : null;
       return {

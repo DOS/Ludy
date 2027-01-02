@@ -2488,6 +2488,166 @@ async function fetchDocumentRequestOverdueCandidateForDispatch(
   return row;
 }
 
+interface FlowBalanceConfirmationDisputedEntryShape {
+  readonly period: string;
+  readonly bucket:
+    | 'triage_failed'
+    | 'disputed_unhandled_d8_plus'
+    | 'triage_pending_stale'
+    | 'disputed_unhandled_d4_7';
+  readonly bucketRequestCount: number;
+  readonly disputedTotalCount: number;
+  readonly triageFailedCount: number;
+  readonly triagePendingStaleCount: number;
+  readonly disputedD4to7Count: number;
+  readonly disputedD8PlusCount: number;
+  readonly triageCompletedCount: number;
+  readonly direction131Count: number;
+  readonly direction331Count: number;
+  readonly maxDaysDisputed: number;
+  readonly oldestRespondedDate: string;
+  readonly runKey: string;
+}
+
+interface FlowBalanceConfirmationDisputedCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly bucket:
+    | 'triage_failed'
+    | 'disputed_unhandled_d8_plus'
+    | 'triage_pending_stale'
+    | 'disputed_unhandled_d4_7';
+  readonly matchingBuckets?: readonly (
+    | 'triage_failed'
+    | 'disputed_unhandled_d8_plus'
+    | 'triage_pending_stale'
+    | 'disputed_unhandled_d4_7'
+  )[];
+  readonly matchingEntries?: readonly FlowBalanceConfirmationDisputedEntryShape[];
+  readonly bucketRequestCount: number;
+  readonly disputedTotalCount: number;
+  readonly triageFailedCount: number;
+  readonly triagePendingStaleCount: number;
+  readonly disputedD4to7Count: number;
+  readonly disputedD8PlusCount: number;
+  readonly triageCompletedCount: number;
+  readonly direction131Count: number;
+  readonly direction331Count: number;
+  readonly maxDaysDisputed: number;
+  readonly oldestRespondedDate: string;
+  readonly needsReview: boolean;
+  readonly runKey: string;
+}
+
+function flowBalanceConfirmationDisputedBucketLabel(
+  bucket: string,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    if (bucket === 'triage_failed') return 'Triage failed';
+    if (bucket === 'disputed_unhandled_d8_plus') return 'Disputed 8+ days unhandled';
+    if (bucket === 'triage_pending_stale') return 'Triage pending >24h';
+    return 'Disputed 4-7 days unhandled';
+  }
+  if (bucket === 'triage_failed') return 'Lỗi phân loại tranh chấp';
+  if (bucket === 'disputed_unhandled_d8_plus') return 'Chênh lệch 8+ ngày chưa xử lý';
+  if (bucket === 'triage_pending_stale') return 'Chờ phân loại quá 24 giờ';
+  return 'Chênh lệch 4-7 ngày chưa xử lý';
+}
+
+function flowBalanceConfirmationDisputedFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const period = String(triggerMap.get('balanceConfirmation.period') ?? '');
+  const asOfDate = String(triggerMap.get('balanceConfirmation.asOfDate') ?? '');
+  const bucket = String(triggerMap.get('balanceConfirmation.bucket') ?? 'disputed_unhandled_d4_7');
+  const bucketLabel = flowBalanceConfirmationDisputedBucketLabel(bucket, language);
+  const bucketRequestCount = Number(triggerMap.get('balanceConfirmation.bucketRequestCount') ?? 0);
+  const disputedTotalCount = Number(triggerMap.get('balanceConfirmation.disputedTotalCount') ?? 0);
+  const triageFailedCount = Number(triggerMap.get('balanceConfirmation.triageFailedCount') ?? 0);
+  const triagePendingStaleCount = Number(
+    triggerMap.get('balanceConfirmation.triagePendingStaleCount') ?? 0,
+  );
+  const direction131Count = Number(triggerMap.get('balanceConfirmation.direction131Count') ?? 0);
+  const direction331Count = Number(triggerMap.get('balanceConfirmation.direction331Count') ?? 0);
+  const maxDaysDisputed = Number(triggerMap.get('balanceConfirmation.maxDaysDisputed') ?? 0);
+  if (language === 'en') {
+    return `Disputed balance confirmations ${period} (${bucketLabel}, as of ${asOfDate}): ${bucketRequestCount} in bucket (${disputedTotalCount} total disputed), TK 131: ${direction131Count}, TK 331: ${direction331Count}, triage failed: ${triageFailedCount}, triage pending >24h: ${triagePendingStaleCount}, max ${maxDaysDisputed} days disputed. Zero party names, tax codes, responder names, dispute notes, token hashes, or UUIDs; open Balance Confirmations to review and handle manually.`;
+  }
+  return `Đối chiếu công nợ chênh lệch ${period} (${bucketLabel}, chốt ${asOfDate}): ${bucketRequestCount} yêu cầu trong nhóm (${disputedTotalCount} tổng chênh lệch), TK 131: ${direction131Count}, TK 331: ${direction331Count}, lỗi phân loại: ${triageFailedCount}, chờ phân loại quá 24h: ${triagePendingStaleCount}, tồn tối đa ${maxDaysDisputed} ngày. Không nêu tên đối tác, MST, người phản hồi, ghi chú chênh lệch hay mã UUID; mở Đối chiếu công nợ để rà soát và xử lý thủ công.`;
+}
+
+async function fetchBalanceConfirmationDisputedCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowBalanceConfirmationDisputedCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('finance')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+      ? rawPeriod
+      : null;
+  const rawAsOfDate = typeof ref.scalars.asOfDate === 'string' ? ref.scalars.asOfDate : null;
+  let asOfDate: string | null = null;
+  if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+    const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+    const parsed = new Date(Date.UTC(y, m - 1, d));
+    if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+      asOfDate = rawAsOfDate;
+    }
+  }
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const preferredBucket =
+    rawBucket === 'triage_failed' ||
+    rawBucket === 'disputed_unhandled_d8_plus' ||
+    rawBucket === 'triage_pending_stale' ||
+    rawBucket === 'disputed_unhandled_d4_7'
+      ? rawBucket
+      : null;
+  const lookup = await ctx.query<FlowBalanceConfirmationDisputedCandidateShape[]>(
+    'finance.flow.balance_confirmation_disputed_eval',
+    {
+      legalEntityId,
+      ...(period ? { period } : {}),
+      ...(asOfDate ? { asOfDate } : {}),
+      ...(preferredBucket ? { preferredBucket } : {}),
+      limit: 1,
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const row = lookup.value[0];
+  if (!row || !row.hasData) return null;
+  return row;
+}
+
 interface FlowSealCertExpiringCandidateShape {
   readonly hasData: boolean;
   readonly status: 'active';
@@ -4985,6 +5145,7 @@ async function hydrateTriggerSnapshot(
     readonly fctUnassessedCandidate?: FlowFctUnassessedDueCandidateShape | null | 'module_disabled';
     readonly missingInvoicesCandidate?: FlowMissingInvoicesCandidateShape | null | 'module_disabled';
     readonly documentRequestOverdueCandidate?: FlowDocumentRequestOverdueCandidateShape | null | 'module_disabled';
+    readonly balanceConfirmationDisputedCandidate?: FlowBalanceConfirmationDisputedCandidateShape | null | 'module_disabled';
     readonly sealCertExpiringCandidate?: FlowSealCertExpiringCandidateShape | null | 'module_disabled';
     readonly scheduledSendMissedCandidate?: FlowScheduledSendMissedCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
@@ -6762,6 +6923,57 @@ async function hydrateTriggerSnapshot(
       values['documentRequest.oldestDueDate'] = candidate.oldestDueDate;
       values['documentRequest.needsReview'] = candidate.needsReview;
       values['documentRequest.hasData'] = candidate.hasData;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.balance_confirmation.disputed_unhandled': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.balanceConfirmationDisputedCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly aggregate counts by escalation bucket and direction 131/331 (zero party names,
+      // tax codes, responder names, dispute notes, claimed amounts, token hashes, or request IDs).
+      values['balanceConfirmation.legalEntityId'] = candidate.legalEntityId;
+      values['balanceConfirmation.asOfDate'] = candidate.asOfDate;
+      values['balanceConfirmation.period'] = candidate.period;
+      values['balanceConfirmation.bucket'] = candidate.bucket;
+      values['balanceConfirmation.bucketLabel'] = flowBalanceConfirmationDisputedBucketLabel(
+        candidate.bucket,
+        'vi',
+      );
+      values['balanceConfirmation.bucketRequestCount'] = candidate.bucketRequestCount;
+      values['balanceConfirmation.disputedTotalCount'] = candidate.disputedTotalCount;
+      values['balanceConfirmation.triageFailedCount'] = candidate.triageFailedCount;
+      values['balanceConfirmation.triagePendingStaleCount'] = candidate.triagePendingStaleCount;
+      values['balanceConfirmation.disputedD4to7Count'] = candidate.disputedD4to7Count;
+      values['balanceConfirmation.disputedD8PlusCount'] = candidate.disputedD8PlusCount;
+      values['balanceConfirmation.triageCompletedCount'] = candidate.triageCompletedCount;
+      values['balanceConfirmation.direction131Count'] = candidate.direction131Count;
+      values['balanceConfirmation.direction331Count'] = candidate.direction331Count;
+      values['balanceConfirmation.maxDaysDisputed'] = candidate.maxDaysDisputed;
+      values['balanceConfirmation.oldestRespondedDate'] = candidate.oldestRespondedDate;
+      values['balanceConfirmation.needsReview'] = candidate.needsReview;
+      values['balanceConfirmation.hasData'] = candidate.hasData;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -9035,6 +9247,15 @@ export const flowDispatch = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const balanceConfirmationDisputedCandidate =
+      input.triggerEventType === 'finance.balance_confirmation.disputed_unhandled'
+        ? await fetchBalanceConfirmationDisputedCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const sealCertExpiringCandidate =
       input.triggerEventType === 'sign.seal_cert.expiring_soon'
         ? await fetchSealCertExpiringCandidateForDispatch(
@@ -9077,6 +9298,7 @@ export const flowDispatch = defineCommand({
         ...(fctUnassessedCandidate !== undefined ? { fctUnassessedCandidate } : {}),
         ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
         ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
+        ...(balanceConfirmationDisputedCandidate !== undefined ? { balanceConfirmationDisputedCandidate } : {}),
         ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
         ...(scheduledSendMissedCandidate !== undefined ? { scheduledSendMissedCandidate } : {}),
       },
@@ -9489,6 +9711,9 @@ export const flowDispatch = defineCommand({
           const isDocumentRequestOverdueReview =
             input.triggerEventType === 'finance.document_request.overdue' &&
             step.actionType === 'ai.summarize';
+          const isBalanceConfirmationDisputedReview =
+            input.triggerEventType === 'finance.balance_confirmation.disputed_unhandled' &&
+            step.actionType === 'ai.summarize';
           const isSealCertExpiringReview =
             input.triggerEventType === 'sign.seal_cert.expiring_soon' &&
             step.actionType === 'ai.summarize';
@@ -9549,7 +9774,9 @@ export const flowDispatch = defineCommand({
                                       ? flowMissingInvoicesFallbackSummary(triggerMap, fallbackLang)
                                       : isDocumentRequestOverdueReview
                                         ? flowDocumentRequestOverdueFallbackSummary(triggerMap, fallbackLang)
-                                        : isSealCertExpiringReview
+                                        : isBalanceConfirmationDisputedReview
+                                          ? flowBalanceConfirmationDisputedFallbackSummary(triggerMap, fallbackLang)
+                                          : isSealCertExpiringReview
                                           ? flowSealCertExpiringFallbackSummary(triggerMap, fallbackLang)
                                           : isScheduledSendMissedReview
                                             ? flowScheduledSendMissedFallbackSummary(triggerMap, fallbackLang)
@@ -9578,6 +9805,7 @@ export const flowDispatch = defineCommand({
             isFctUnassessedReview ||
             isMissingInvoicesReview ||
             isDocumentRequestOverdueReview ||
+            isBalanceConfirmationDisputedReview ||
             isSealCertExpiringReview ||
             isScheduledSendMissedReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
@@ -13687,6 +13915,35 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `Overdue bank-line document requests review (period=${String(hydratedValues['documentRequest.period'] ?? '')}, asOfDate=${String(hydratedValues['documentRequest.asOfDate'] ?? '')}, bucket=${String(hydratedValues['documentRequest.bucket'] ?? '')}): bucketRequestCount=${String(hydratedValues['documentRequest.bucketRequestCount'] ?? 0)}, overdueRequestCount=${String(hydratedValues['documentRequest.overdueRequestCount'] ?? 0)}, openItemCount=${String(hydratedValues['documentRequest.openItemCount'] ?? 0)}, receivedPendingReviewCount=${String(hydratedValues['documentRequest.receivedPendingReviewCount'] ?? 0)}, reminderDueCount=${String(hydratedValues['documentRequest.reminderDueCount'] ?? 0)}, maxDaysOverdue=${String(hydratedValues['documentRequest.maxDaysOverdue'] ?? 0)}. Zero recipient names/emails, bank line notes, link tokens, or UUIDs provided. Human reviews and manually approves reminders (finance.document_request.remind); zero auto-send.`;
+  } else if (triggerEvent === 'finance.balance_confirmation.disputed_unhandled') {
+    // Strict allowlist: keep only non-PII aggregate counts by escalation bucket and direction 131/331
+    // (excludes legalEntityId UUID, runKey, entity/party names, tax codes, responder names, dispute notes,
+    // claimed amounts, and link token hashes).
+    const allowedBalanceConfirmationKeys = new Set([
+      'balanceConfirmation.asOfDate',
+      'balanceConfirmation.period',
+      'balanceConfirmation.bucket',
+      'balanceConfirmation.bucketLabel',
+      'balanceConfirmation.bucketRequestCount',
+      'balanceConfirmation.disputedTotalCount',
+      'balanceConfirmation.triageFailedCount',
+      'balanceConfirmation.triagePendingStaleCount',
+      'balanceConfirmation.disputedD4to7Count',
+      'balanceConfirmation.disputedD8PlusCount',
+      'balanceConfirmation.triageCompletedCount',
+      'balanceConfirmation.direction131Count',
+      'balanceConfirmation.direction331Count',
+      'balanceConfirmation.maxDaysDisputed',
+      'balanceConfirmation.oldestRespondedDate',
+      'balanceConfirmation.needsReview',
+      'balanceConfirmation.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedBalanceConfirmationKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `Disputed balance confirmation review (period=${String(hydratedValues['balanceConfirmation.period'] ?? '')}, asOfDate=${String(hydratedValues['balanceConfirmation.asOfDate'] ?? '')}, bucket=${String(hydratedValues['balanceConfirmation.bucket'] ?? '')}): bucketRequestCount=${String(hydratedValues['balanceConfirmation.bucketRequestCount'] ?? 0)}, disputedTotalCount=${String(hydratedValues['balanceConfirmation.disputedTotalCount'] ?? 0)}, triageFailedCount=${String(hydratedValues['balanceConfirmation.triageFailedCount'] ?? 0)}, triagePendingStaleCount=${String(hydratedValues['balanceConfirmation.triagePendingStaleCount'] ?? 0)}, disputedD4to7Count=${String(hydratedValues['balanceConfirmation.disputedD4to7Count'] ?? 0)}, disputedD8PlusCount=${String(hydratedValues['balanceConfirmation.disputedD8PlusCount'] ?? 0)}, triageCompletedCount=${String(hydratedValues['balanceConfirmation.triageCompletedCount'] ?? 0)}, direction131Count=${String(hydratedValues['balanceConfirmation.direction131Count'] ?? 0)}, direction331Count=${String(hydratedValues['balanceConfirmation.direction331Count'] ?? 0)}, maxDaysDisputed=${String(hydratedValues['balanceConfirmation.maxDaysDisputed'] ?? 0)}. Zero party names, tax codes, responder names, dispute notes, claimed amounts, token hashes, or UUIDs provided. Human reviews and resolves manually in Ludy Finance; zero auto-send or auto-posting.`;
   } else if (triggerEvent === 'sign.seal_cert.expiring_soon') {
     // Strict allowlist: keep only non-secret status, days remaining, and bucket counts
     // (excludes runKey, serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, and ciphertext).
@@ -14188,6 +14445,15 @@ export const flowAiPreflight = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const balanceConfirmationDisputedCandidate =
+      triggerEvent === 'finance.balance_confirmation.disputed_unhandled'
+        ? await fetchBalanceConfirmationDisputedCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const sealCertExpiringCandidate =
       triggerEvent === 'sign.seal_cert.expiring_soon'
         ? await fetchSealCertExpiringCandidateForDispatch(
@@ -14230,6 +14496,7 @@ export const flowAiPreflight = defineCommand({
         ...(fctUnassessedCandidate !== undefined ? { fctUnassessedCandidate } : {}),
         ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
         ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
+        ...(balanceConfirmationDisputedCandidate !== undefined ? { balanceConfirmationDisputedCandidate } : {}),
         ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
         ...(scheduledSendMissedCandidate !== undefined ? { scheduledSendMissedCandidate } : {}),
       },
@@ -14293,6 +14560,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.fct.unassessed_due' &&
       triggerEvent !== 'finance.missing_invoices.detected' &&
       triggerEvent !== 'finance.document_request.overdue' &&
+      triggerEvent !== 'finance.balance_confirmation.disputed_unhandled' &&
       triggerEvent !== 'sign.seal_cert.expiring_soon' &&
       triggerEvent !== 'sign.scheduled_send.missed' &&
       typeof step.config.sourceText === 'string' &&
@@ -14374,7 +14642,9 @@ export const flowAiPreflight = defineCommand({
                                   ? flowMissingInvoicesFallbackSummary(snapshot.trigger, language)
                                   : triggerEvent === 'finance.document_request.overdue'
                                     ? flowDocumentRequestOverdueFallbackSummary(snapshot.trigger, language)
-                                    : triggerEvent === 'sign.seal_cert.expiring_soon'
+                                    : triggerEvent === 'finance.balance_confirmation.disputed_unhandled'
+                                      ? flowBalanceConfirmationDisputedFallbackSummary(snapshot.trigger, language)
+                                      : triggerEvent === 'sign.seal_cert.expiring_soon'
                                       ? flowSealCertExpiringFallbackSummary(snapshot.trigger, language)
                                       : triggerEvent === 'sign.scheduled_send.missed'
                                         ? flowScheduledSendMissedFallbackSummary(snapshot.trigger, language)
@@ -14392,6 +14662,7 @@ export const flowAiPreflight = defineCommand({
           triggerEvent === 'finance.fct.unassessed_due' ||
           triggerEvent === 'finance.missing_invoices.detected' ||
           triggerEvent === 'finance.document_request.overdue' ||
+          triggerEvent === 'finance.balance_confirmation.disputed_unhandled' ||
           triggerEvent === 'sign.seal_cert.expiring_soon' ||
           triggerEvent === 'sign.scheduled_send.missed'
             ? Boolean(resolvedFallback?.tainted)
@@ -16941,6 +17212,169 @@ async function evaluateFlowScheduleCandidates(
 
           if (docReqRows.length < pageSize) break;
           const last: FlowDocumentRequestOverdueCandidateShape = docReqRows[docReqRows.length - 1]!;
+          afterLegalEntityId = last.legalEntityId;
+        }
+        break;
+      }
+
+      case 'finance.balance_confirmation.disputed_unhandled': {
+        if (!ctx.installed('finance')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const keyPrefix = `sched:${flow.id}:balconf:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let afterLegalEntityId: string | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const curEntityId: string | null = afterLegalEntityId;
+          const lookup: Lookup<FlowBalanceConfirmationDisputedCandidateShape[]> =
+            await ctx.query<FlowBalanceConfirmationDisputedCandidateShape[]>(
+              'finance.flow.balance_confirmation_disputed_eval',
+              {
+                ...(flow.legal_entity_id !== null
+                  ? { legalEntityId: flow.legal_entity_id }
+                  : targetEntityIds
+                    ? { legalEntityIds: targetEntityIds }
+                    : {}),
+                limit: pageSize,
+                excludeRunKeys,
+                ...(curEntityId ? { afterLegalEntityId: curEntityId } : {}),
+              },
+            );
+          if (lookup.status !== 'ok') {
+            break;
+          }
+          const balConfRows: FlowBalanceConfirmationDisputedCandidateShape[] = lookup.value;
+          if (balConfRows.length === 0) break;
+
+          for (const row of balConfRows) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            // Evaluate flow conditions per active, non-excluded bucket in priority order
+            // so a rejected higher-priority bucket never masks a lower-priority match
+            // and CONDITIONS_NOT_MET never burns dedup keys (#14219, #14410).
+            const candidateEntries: readonly FlowBalanceConfirmationDisputedEntryShape[] =
+              row.matchingEntries && row.matchingEntries.length > 0
+                ? row.matchingEntries
+                : [
+                    {
+                      period: row.period,
+                      bucket: row.bucket,
+                      bucketRequestCount: row.bucketRequestCount,
+                      disputedTotalCount: row.disputedTotalCount,
+                      triageFailedCount: row.triageFailedCount,
+                      triagePendingStaleCount: row.triagePendingStaleCount,
+                      disputedD4to7Count: row.disputedD4to7Count,
+                      disputedD8PlusCount: row.disputedD8PlusCount,
+                      triageCompletedCount: row.triageCompletedCount,
+                      direction131Count: row.direction131Count,
+                      direction331Count: row.direction331Count,
+                      maxDaysDisputed: row.maxDaysDisputed,
+                      oldestRespondedDate: row.oldestRespondedDate,
+                      runKey: row.runKey,
+                    },
+                  ];
+            for (const entry of candidateEntries) {
+              const triggerMap = new Map<string, unknown>([
+                ['balanceConfirmation.legalEntityId', row.legalEntityId],
+                ['balanceConfirmation.asOfDate', row.asOfDate],
+                ['balanceConfirmation.period', entry.period],
+                ['balanceConfirmation.bucket', entry.bucket],
+                [
+                  'balanceConfirmation.bucketLabel',
+                  flowBalanceConfirmationDisputedBucketLabel(entry.bucket, 'vi'),
+                ],
+                ['balanceConfirmation.bucketRequestCount', entry.bucketRequestCount],
+                ['balanceConfirmation.disputedTotalCount', entry.disputedTotalCount],
+                ['balanceConfirmation.triageFailedCount', entry.triageFailedCount],
+                ['balanceConfirmation.triagePendingStaleCount', entry.triagePendingStaleCount],
+                ['balanceConfirmation.disputedD4to7Count', entry.disputedD4to7Count],
+                ['balanceConfirmation.disputedD8PlusCount', entry.disputedD8PlusCount],
+                ['balanceConfirmation.triageCompletedCount', entry.triageCompletedCount],
+                ['balanceConfirmation.direction131Count', entry.direction131Count],
+                ['balanceConfirmation.direction331Count', entry.direction331Count],
+                ['balanceConfirmation.maxDaysDisputed', entry.maxDaysDisputed],
+                ['balanceConfirmation.oldestRespondedDate', entry.oldestRespondedDate],
+                ['balanceConfirmation.needsReview', row.needsReview],
+                ['balanceConfirmation.hasData', row.hasData],
+              ]);
+              if (
+                !evaluateFlowConditions(
+                  flowConditions,
+                  triggerMap,
+                  FLOW_TRIGGER_SPECS['finance.balance_confirmation.disputed_unhandled'].fields,
+                )
+              ) {
+                continue;
+              }
+              const bucketRunKey = entry.runKey;
+              const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
+              if (await alreadyHasRun(idempotencyKey)) continue;
+              candidates.push({
+                triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+                triggerEventType: 'finance.balance_confirmation.disputed_unhandled',
+                idempotencyKey,
+                rawPayload: {
+                  legalEntityId: row.legalEntityId,
+                  asOfDate: row.asOfDate,
+                  period: entry.period,
+                  bucket: entry.bucket,
+                },
+              });
+              break;
+            }
+          }
+
+          if (balConfRows.length < pageSize) break;
+          const last: FlowBalanceConfirmationDisputedCandidateShape =
+            balConfRows[balConfRows.length - 1]!;
           afterLegalEntityId = last.legalEntityId;
         }
         break;
