@@ -111,7 +111,7 @@ suite('invariant: ludy_notes.file_has_link(uuid) security boundaries (#14406)', 
     adminPool = createPool({ connectionString: adminUrl, max: 4 });
     appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
     workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 });
-    dbIds = await resolveDbIdentifiers(adminPool);
+    dbIds = await resolveDbIdentifiers(adminUrl);
 
     rt = new Runtime(createDb(appPool), {
       manifests: TEST_MANIFESTS,
