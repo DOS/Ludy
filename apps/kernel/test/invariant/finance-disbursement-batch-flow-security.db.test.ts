@@ -633,8 +633,19 @@ suite('finance.disbursement_batch.attention_needed security invariants (#14500)'
       },
       { orgId: orgA, actor: asSystem },
     );
-    expect(fallbackLeakRes.status).toBe('failed');
+    expect(fallbackLeakRes.status).toBe('partial');
     expect(fallbackLeakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
+    const leakedFallbackTasks = await admin(async (c) =>
+      Number(
+        (
+          await c.query<{ n: string }>(
+            `SELECT pg_catalog.count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1 AND title = 'Disbursement review'`,
+            [orgA],
+          )
+        ).rows[0]!.n,
+      ),
+    );
+    expect(leakedFallbackTasks).toBe(0);
 
     // 7. Demoted member actor cannot sweep or dispatch manager-only disbursement batches.
     const demotedCreated = await app.execute<FlowView>(

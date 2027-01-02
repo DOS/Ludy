@@ -11614,6 +11614,13 @@ export const flowDispatch = defineCommand({
         }
 
         case 'projects.flow.create_task': {
+          if (input.triggerEventType === 'finance.disbursement_batch.attention_needed') {
+            const derivedSteps = computeTriggerDerivedStepIds(steps, stepIndex, priorStepModes, true);
+            if (valueReferencesTriggerOrDerived([step.config.title, step.config.description], derivedSteps)) {
+              autoResult = { ok: false, errorCode: 'PRIVATE_SOURCE_VISIBILITY_LEAK' };
+              break;
+            }
+          }
           const projectId = resolveStepString(step.config.projectId, snapshot, taintedStepIds, 64);
           const title = resolveStepString(step.config.title, snapshot, taintedStepIds, 200);
           const desc =
@@ -11977,6 +11984,13 @@ export const flowDispatch = defineCommand({
         }
 
         case 'messenger.message.system_post': {
+          if (input.triggerEventType === 'finance.disbursement_batch.attention_needed') {
+            const derivedSteps = computeTriggerDerivedStepIds(steps, stepIndex, priorStepModes, true);
+            if (valueReferencesTriggerOrDerived(step.config.body, derivedSteps)) {
+              autoResult = { ok: false, errorCode: 'PRIVATE_SOURCE_VISIBILITY_LEAK' };
+              break;
+            }
+          }
           const channelId = resolveStepString(step.config.channelId, snapshot, taintedStepIds, 64);
           const body = resolveStepString(step.config.body, snapshot, taintedStepIds, 2000);
           const tainted = channelId.tainted || body.tainted;
