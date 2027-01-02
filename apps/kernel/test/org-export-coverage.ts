@@ -85,6 +85,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_email.webhook_endpoint': 'outbound External Email API webhook endpoints with broker-sealed HMAC secrets (secret_envelope): definer-only credentials (#10370)',
   'ludy_social.calendar_feed': "a calendar feed's token (hash): a credential, the row says nothing without it",
   'ludy_social.chat_alert_target': 'the sealed address of a chat alert: a credential',
+  'ludy_social.landing_page_slug_tombstone': 'permanent tombstones reserving once-published landing page slugs across deletion, rename, and purge (#12258): definer-only machinery',
   'ludy_social.listening_source_secret': 'the sealed webhook signing secret of a BYO social listening source: a credential, definer-only (#9894)',
   'ludy_meetings.chat_channel_target': 'the sealed address of a meeting chat channel: a credential',
   'ludy_meetings.media_key': "the wrapped keys of a meeting's recording: key material",

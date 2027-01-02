@@ -9934,7 +9934,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
     // One-page campaign landing pages (/p/<slug>, /p/<slug>/submit, /p/<slug>/img/:file, #12123):
-    // pre-body slug validation -> per-IP / per-slug / per-(IP, slug) hourly rate limit -> 8 KB body cap ->
+    // pre-body slug validation -> per-IP / per-slug / per-(IP, slug) hourly rate limit -> 24 KB body cap ->
     // optional Turnstile verification -> opaque 404 when unpublished or social app disabled.
     const landingViews = deps.landingPageLimits?.views ?? new RateLimiter({ perMinute: LANDING_PAGE_VIEWS_PER_MINUTE });
     const landingSubmits = deps.landingPageLimits?.submits ?? new RateLimiter({ perMinute: LANDING_PAGE_SUBMITS_PER_MINUTE });

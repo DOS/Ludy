@@ -21,6 +21,7 @@ export const KEPT: Readonly<Record<string, string>> = {
   'ludy_kernel.org_storage_reservation': 'short-TTL upload byte reservations; no personal data, pruned automatically on expiry (#12738)',
   'ludy_kernel.external_call': 'the ledger of calls to social platforms; no personal data',
   'ludy_kernel.inbound_address': 'inbound addresses are permanent tombstones (#37)',
+  'ludy_social.landing_page_slug_tombstone': 'once-published landing page slugs are permanent tombstones preventing cross-tenant URL reclaim (#12258)',
   'ludy_kernel.number_series': 'gapless voucher numbering (#1401), kept with the ledger',
   'ludy_kernel.number_allocation': 'gapless voucher numbering (#1401), append-only, kept with the ledger',
   'ludy_kernel.number_void': 'gapless voucher numbering (#1401), append-only, kept with the ledger',

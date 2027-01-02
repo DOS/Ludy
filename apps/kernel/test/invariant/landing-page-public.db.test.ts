@@ -3,7 +3,7 @@
 //   - pg_proc SECURITY DEFINER, search_path = pg_catalog, pg_temp, and ludy_app-only EXECUTE on landing_page_{view,file,submit};
 //   - cross-org RLS isolation on ludy_social.landing_page and ludy_social.landing_page_submission;
 //   - draft, archived, unknown, social-app-off, and unentitled org -> uniform opaque 404;
-//   - pre-body guard order: slug validation -> per-IP/per-slug rate limit -> 8 KB body cap -> Cache-Control: no-store;
+//   - pre-body guard order: slug validation -> per-IP/per-slug rate limit -> 24 KB body cap -> Cache-Control: no-store;
 //   - pageId/pageUpdatedAt binding prevents stale/cross-org slug hijacking (409 LANDING_PAGE_STALE);
 //   - strict CSP, XSS escaping, honeypot silent drop, optional Turnstile refusal, required PDPL consent;
 //   - server-side AI taint gate: published pages refuse tainted=true updates without explicit Publish approval;
@@ -31,6 +31,7 @@ import { LANDING_PAGE_SUBMIT_BODY_MAX, landingPageCsp } from '../../src/landing-
 import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
 import { WindowRateLimiter } from '../../src/public-edge.ts';
 import { RateLimiter } from '../../src/rate-limit.ts';
+import { contextToken } from './fixtures/context-token.ts';
 import {
   auditRoleFunctionExecute,
   createDbClient,
@@ -676,5 +677,124 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
       expect(res.status).toBe(422);
       expect((await res.json()) as { code?: string }).toMatchObject({ code: 'VALIDATION' });
     }
+  });
+
+  it('preserves actually-published slugs against cross-tenant reclaim while freeing unpublished draft renames (#12258)', async () => {
+    const orgA = await makeOrg('slug-tomb-a');
+    const orgB = await makeOrg('slug-tomb-b');
+
+    // 1. Deleting a zero-submission previously-published page keeps its slug reserved against other orgs.
+    const reservedSlug = `inv-res-${randomUUID().slice(0, 6)}`;
+    const pubDeletePage = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      { slug: reservedSlug, title: 'Published then deleted', headline: 'Headline', ctaLabel: 'Submit' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    await rt.execute('social.landing_page.publish', { id: pubDeletePage.id, publish: true }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    await rt.execute('social.landing_page.publish', { id: pubDeletePage.id, publish: false }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    await rt.execute('social.landing_page.delete', { id: pubDeletePage.id }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+
+    await expect(
+      rt.execute(
+        'social.landing_page.create',
+        { slug: reservedSlug, title: 'Hijack', headline: 'Blocked', ctaLabel: 'Submit' },
+        { actor: asUser(orgB.owner), orgId: orgB.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LANDING_PAGE_SLUG_TAKEN', status: 409 });
+
+    const orgBDraft = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      { slug: `inv-orgb-${randomUUID().slice(0, 6)}`, title: 'Org B draft', headline: 'Own', ctaLabel: 'Submit' },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId },
+    );
+    await expect(
+      rt.execute(
+        'social.landing_page.update',
+        { id: orgBDraft.id, slug: reservedSlug },
+        { actor: asUser(orgB.owner), orgId: orgB.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'LANDING_PAGE_SLUG_TAKEN', status: 409 });
+
+    // 2. Renaming a published page reserves oldSlug, while renaming AFTER unpublishing must NOT reserve the unpublished slug.
+    const oldPublishedSlug = `inv-old-${randomUUID().slice(0, 6)}`;
+    const renamedPage = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      { slug: oldPublishedSlug, title: 'Renamed published', headline: 'V1', ctaLabel: 'Submit' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    await rt.execute('social.landing_page.publish', { id: renamedPage.id, publish: true }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    const midPublishedSlug = `inv-mid-${randomUUID().slice(0, 6)}`;
+    await rt.execute('social.landing_page.update', { id: renamedPage.id, slug: midPublishedSlug }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    await rt.execute('social.landing_page.publish', { id: renamedPage.id, publish: false }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    const neverPubAfterUnpubSlug = `inv-unpub-${randomUUID().slice(0, 6)}`;
+    await rt.execute('social.landing_page.update', { id: renamedPage.id, slug: neverPubAfterUnpubSlug }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    await rt.execute('social.landing_page.delete', { id: renamedPage.id }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+
+    for (const blockedSlug of [oldPublishedSlug, midPublishedSlug]) {
+      await expect(
+        rt.execute(
+          'social.landing_page.create',
+          { slug: blockedSlug, title: 'Hijack', headline: 'Blocked', ctaLabel: 'Submit' },
+          { actor: asUser(orgB.owner), orgId: orgB.orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'LANDING_PAGE_SLUG_TAKEN', status: 409 });
+    }
+    const orgBClaimedUnpub = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      { slug: neverPubAfterUnpubSlug, title: 'Unpublished slug is free', headline: 'Allowed', ctaLabel: 'Submit' },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId },
+    );
+    expect(orgBClaimedUnpub.slug).toBe(neverPubAfterUnpubSlug);
+
+    // 3. Deleting a never-published draft does not reserve its slug.
+    const neverPubSlug = `inv-draft-${randomUUID().slice(0, 6)}`;
+    const neverPubDraft = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      { slug: neverPubSlug, title: 'Never published', headline: 'Free', ctaLabel: 'Submit' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    await rt.execute('social.landing_page.delete', { id: neverPubDraft.id }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    const orgBReused = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      { slug: neverPubSlug, title: 'Reused draft slug', headline: 'Allowed', ctaLabel: 'Submit' },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId },
+    );
+    expect(orgBReused.slug).toBe(neverPubSlug);
+
+    // 4. Owning org A may reuse its own previously-published slug.
+    const orgAReused = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      { slug: reservedSlug, title: 'Org A reused', headline: 'Owner', ctaLabel: 'Submit' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(orgAReused.slug).toBe(reservedSlug);
+
+    // 5. Forged cross-org INSERT under org B's context targeting org A's org_id and reserved slug
+    //    must fail with RLS WITH CHECK (42501) rather than 23505 (no cross-tenant slug ownership oracle).
+    const forgedClient = await appPool.connect();
+    try {
+      await forgedClient.query('BEGIN');
+      await forgedClient.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+        orgB.orgId,
+        contextToken(orgB.owner, orgB.orgId),
+      ]);
+      await expect(
+        forgedClient.query(
+          `INSERT INTO ludy_social.landing_page (org_id, id, slug, title, headline, status, created_by)
+           VALUES ($1::uuid, $2::uuid, $3, 'Forged Org', 'Blocked by RLS', 'draft', $4::uuid)`,
+          [orgA.orgId, randomUUID(), reservedSlug, orgB.owner],
+        ),
+      ).rejects.toMatchObject({
+        code: '42501',
+        message: expect.stringMatching(/new row violates row-level security policy/i),
+      });
+    } finally {
+      await forgedClient.query('ROLLBACK').catch(() => {});
+      forgedClient.release();
+    }
+
+    // 6. Definer-only MACHINERY table refuses direct runtime role access.
+    await expect(appPool.query(`SELECT * FROM ludy_social.landing_page_slug_tombstone LIMIT 1`)).rejects.toThrow(/permission denied/);
+    await expect(workerPool.query(`SELECT * FROM ludy_social.landing_page_slug_tombstone LIMIT 1`)).rejects.toThrow(/permission denied/);
   });
 });

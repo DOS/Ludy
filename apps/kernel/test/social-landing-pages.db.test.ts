@@ -929,4 +929,535 @@ suite('campaign landing pages end-to-end CRM + Email DOI + Dy wake (#12123)', ()
     const fallbackAssignees = fallbackRows.map((r) => r.assignee_user_id).sort();
     expect(fallbackAssignees).toEqual([o.owner, agentB].sort());
   });
+
+  it('omits dangling offer aria-labelledby, ignores followup suppressions on DOI opt-in, reserves once-published slugs across orgs, and requires DOI before re-enrolling already-subscribed contacts (#12258)', async () => {
+    const orgA = await makeOrg('p2-a');
+    const { topic, sequence } = await createApprovedSequence(orgA, 'Polish12258');
+
+    // 1. Offer section omits aria-labelledby when offerTitle is empty, and includes it when offerTitle is set.
+    const slugNoTitle = `offer-notitle-${randomUUID().slice(0, 6)}`;
+    const pageNoTitle = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      {
+        slug: slugNoTitle,
+        title: 'Ưu đãi không tiêu đề',
+        headline: 'Kiểm thử ARIA',
+        offerHighlight: 'Giảm 15%',
+        ctaLabel: 'Đăng ký',
+        emailSequenceId: sequence.id,
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const pubNoTitle = await rt.execute<LandingPageDetail>(
+      'social.landing_page.publish',
+      { id: pageNoTitle.id, publish: true },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+
+    const app = makeApp();
+    const htmlNoTitle = await (await app.request(`/p/${slugNoTitle}`)).text();
+    expect(htmlNoTitle).toContain('<section class="card offer">');
+    expect(htmlNoTitle).not.toContain('aria-labelledby="offer-heading"');
+    expect(htmlNoTitle).not.toContain('id="offer-heading"');
+
+    const slugWithTitle = `offer-title-${randomUUID().slice(0, 6)}`;
+    const pageWithTitle = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      {
+        slug: slugWithTitle,
+        title: 'Ưu đãi có tiêu đề',
+        headline: 'Kiểm thử ARIA có tiêu đề',
+        offerTitle: 'Ưu đãi giới hạn',
+        offerHighlight: 'Giảm 20%',
+        ctaLabel: 'Đăng ký',
+        emailSequenceId: sequence.id,
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    await rt.execute<LandingPageDetail>(
+      'social.landing_page.publish',
+      { id: pageWithTitle.id, publish: true },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const htmlWithTitle = await (await app.request(`/p/${slugWithTitle}`)).text();
+    expect(htmlWithTitle).toContain('<section class="card offer" aria-labelledby="offer-heading">');
+    expect(htmlWithTitle).toContain('<h2 id="offer-heading">Ưu đãi giới hạn</h2>');
+
+    // 2. Active scope = 'followup' suppression (reason 'manual', matching kernel.mail.reply_stop) must NOT block
+    //    landing-page DOI mail or sequence enrollment, while marketing/all suppressions remain blocked.
+    const followupEmail = 'followup-only@example.com';
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+         VALUES ($1, ludy_kernel.mail_address_hash($2), 'followup', 'manual')`,
+        [orgA.orgId, followupEmail],
+      );
+    });
+    const resFollowup = await app.request(`/p/${slugNoTitle}/submit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        pageId: pageNoTitle.id,
+        pageUpdatedAt: pubNoTitle.updatedAt,
+        name: 'Khách Followup',
+        phone: '0900000000',
+        email: followupEmail,
+        consent: true,
+        consentVersion: LANDING_PAGE_CONSENT_VERSION,
+        emailMarketingConsent: true,
+      }),
+    });
+    expect(resFollowup.status).toBe(202);
+    const intakeFollowup = await runConversationIntake({ workerDb, runtime: workerRt, log: () => {} });
+    expect(intakeFollowup.dropped).toBe(0);
+
+    const followupMail = await admin(async (c) => {
+      const sub = await c.query<{ contact_point_id: string; status: string }>(
+        `SELECT s.contact_point_id, s.status
+         FROM ludy_email.subscription s
+         JOIN ludy_kernel.contact_point cp ON cp.org_id = s.org_id AND cp.id = s.contact_point_id
+         WHERE s.org_id = $1 AND s.topic_id = $2 AND cp.value_norm = $3`,
+        [orgA.orgId, topic.id, followupEmail],
+      );
+      const mail = await c.query<{ id: string; status: string }>(
+        `SELECT id, status FROM ludy_kernel.mail_message
+         WHERE org_id = $1 AND source = 'email.landing_page.doi'
+           AND to_hash = ludy_kernel.mail_address_hash($2)
+         ORDER BY created_at DESC LIMIT 1`,
+        [orgA.orgId, followupEmail],
+      );
+      return { sub: sub.rows[0], mail: mail.rows[0] };
+    });
+    expect(followupMail.sub?.status).toBe('pending');
+    expect(followupMail.mail?.status).toBe('queued');
+
+    const wrapKey1 = generateEphemeralOptInWrapKey();
+    const issued1 = await workerRt.execute<{ sealedToken: string }>(
+      'email.opt_in_token.issue',
+      {
+        contactPointId: followupMail.sub!.contact_point_id,
+        topicId: topic.id,
+        messageId: followupMail.mail!.id,
+        wrapKey: wrapKey1,
+      },
+      { actor: { type: 'system', component: 'mail.worker' }, orgId: orgA.orgId },
+    );
+    const rawToken1 = openEphemeralOptInToken(
+      issued1.sealedToken,
+      wrapKey1,
+      `email.opt_in_token:${followupMail.sub!.contact_point_id}:${topic.id}`,
+    );
+    expect((await emailSignupConfirmCommit(rt, rawToken1))?.confirmed).toBe(true);
+
+    const enrolledAfterFollowupConfirm = await admin(async (c) => {
+      const r = await c.query<{ id: string; status: string }>(
+        `SELECT id, status FROM ludy_email.sequence_enrollment
+         WHERE org_id = $1 AND sequence_id = $2 AND contact_point_id = $3 AND status = 'active'`,
+        [orgA.orgId, sequence.id, followupMail.sub!.contact_point_id],
+      );
+      return r.rows;
+    });
+    expect(enrolledAfterFollowupConfirm).toHaveLength(1);
+
+    // 3. Repeat submission while enrollment is still 'active' -> returns already_enrolled without form consent or extra DOI mail.
+    const resActiveRepeat = await app.request(`/p/${slugNoTitle}/submit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        pageId: pageNoTitle.id,
+        pageUpdatedAt: pubNoTitle.updatedAt,
+        name: 'Khách Đang Học',
+        phone: '0900000000',
+        email: followupEmail,
+        consent: true,
+        consentVersion: LANDING_PAGE_CONSENT_VERSION,
+        emailMarketingConsent: true,
+      }),
+    });
+    expect(resActiveRepeat.status).toBe(202);
+    await runConversationIntake({ workerDb, runtime: workerRt, log: () => {} });
+    const afterActiveRepeat = await admin(async (c) => {
+      const formEvents = await c.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM ludy_email.consent_event
+         WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3 AND basis = 'form'`,
+        [orgA.orgId, followupMail.sub!.contact_point_id, topic.id],
+      );
+      const doiMails = await c.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM ludy_kernel.mail_message
+         WHERE org_id = $1 AND source = 'email.landing_page.doi'
+           AND to_hash = ludy_kernel.mail_address_hash($2)`,
+        [orgA.orgId, followupEmail],
+      );
+      return { formEvents: formEvents.rows[0]?.c, doiMails: doiMails.rows[0]?.c };
+    });
+    expect(afterActiveRepeat).toEqual({ formEvents: '0', doiMails: '1' });
+
+    // 4. Repeat submission AFTER prior enrollment completed -> requires DOI proof, keeps subscription 'subscribed',
+    //    records zero 'form' consent events, and enrolls only after DOI confirmation fires zz_landing_page_subscription_sync.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_email.sequence_enrollment
+         SET status = 'completed', completed_at = now(), next_send_at = NULL
+         WHERE org_id = $1 AND id = $2`,
+        [orgA.orgId, enrolledAfterFollowupConfirm[0]!.id],
+      );
+    });
+    const resAfterComplete = await app.request(`/p/${slugNoTitle}/submit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        pageId: pageNoTitle.id,
+        pageUpdatedAt: pubNoTitle.updatedAt,
+        name: 'Khách Quay Lại',
+        phone: '0900000000',
+        email: followupEmail,
+        consent: true,
+        consentVersion: LANDING_PAGE_CONSENT_VERSION,
+        emailMarketingConsent: true,
+      }),
+    });
+    expect(resAfterComplete.status).toBe(202);
+    await runConversationIntake({ workerDb, runtime: workerRt, log: () => {} });
+
+    const beforeSecondDoi = await admin(async (c) => {
+      const sub = await c.query<{ status: string }>(
+        `SELECT status FROM ludy_email.subscription
+         WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3`,
+        [orgA.orgId, followupMail.sub!.contact_point_id, topic.id],
+      );
+      const formEvents = await c.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM ludy_email.consent_event
+         WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3 AND basis = 'form'`,
+        [orgA.orgId, followupMail.sub!.contact_point_id, topic.id],
+      );
+      const activeEnrs = await c.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM ludy_email.sequence_enrollment
+         WHERE org_id = $1 AND sequence_id = $2 AND contact_point_id = $3 AND status = 'active'`,
+        [orgA.orgId, sequence.id, followupMail.sub!.contact_point_id],
+      );
+      const mail = await c.query<{ id: string; status: string }>(
+        `SELECT id, status FROM ludy_kernel.mail_message
+         WHERE org_id = $1 AND source = 'email.landing_page.doi'
+           AND to_hash = ludy_kernel.mail_address_hash($2)
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [orgA.orgId, followupEmail],
+      );
+      return {
+        subStatus: sub.rows[0]?.status,
+        formEvents: formEvents.rows[0]?.c,
+        activeEnrs: activeEnrs.rows[0]?.c,
+        latestMail: mail.rows[0],
+      };
+    });
+    expect(beforeSecondDoi.subStatus).toBe('subscribed');
+    expect(beforeSecondDoi.formEvents).toBe('0');
+    expect(beforeSecondDoi.activeEnrs).toBe('0');
+    expect(beforeSecondDoi.latestMail?.id).not.toBe(followupMail.mail!.id);
+    expect(beforeSecondDoi.latestMail?.status).toBe('queued');
+
+    const wrapKey2 = generateEphemeralOptInWrapKey();
+    const issued2 = await workerRt.execute<{ sealedToken: string }>(
+      'email.opt_in_token.issue',
+      {
+        contactPointId: followupMail.sub!.contact_point_id,
+        topicId: topic.id,
+        messageId: beforeSecondDoi.latestMail!.id,
+        wrapKey: wrapKey2,
+      },
+      { actor: { type: 'system', component: 'mail.worker' }, orgId: orgA.orgId },
+    );
+    const rawToken2 = openEphemeralOptInToken(
+      issued2.sealedToken,
+      wrapKey2,
+      `email.opt_in_token:${followupMail.sub!.contact_point_id}:${topic.id}`,
+    );
+    expect((await emailSignupConfirmCommit(rt, rawToken2))?.confirmed).toBe(true);
+
+    const afterSecondDoi = await admin(async (c) => {
+      const activeEnrs = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_email.sequence_enrollment
+         WHERE org_id = $1 AND sequence_id = $2 AND contact_point_id = $3 AND status = 'active'`,
+        [orgA.orgId, sequence.id, followupMail.sub!.contact_point_id],
+      );
+      const latestSub = await c.query<{ email_enrollment_id: string | null }>(
+        `SELECT email_enrollment_id FROM ludy_social.landing_page_submission
+         WHERE org_id = $1 AND page_id = $2 AND email_contact_point_id = $3
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [orgA.orgId, pageNoTitle.id, followupMail.sub!.contact_point_id],
+      );
+      return { activeEnrs: activeEnrs.rows, linkedEnrollmentId: latestSub.rows[0]?.email_enrollment_id };
+    });
+    expect(afterSecondDoi.activeEnrs).toHaveLength(1);
+    expect(afterSecondDoi.linkedEnrollmentId).toBe(afterSecondDoi.activeEnrs[0]!.id);
+
+    // 5. Already-subscribed contact with NO prior enrollment in a manual sequence also requires DOI (keeps 'subscribed'),
+    //    unrelated subscription updates (welcome_sent_at) succeed while DOI is pending, and confirming DOI for sequence B
+    //    enrolls ONLY sequence B (never sequence A on the same topic).
+    const manualSeqBCreated = await rt.execute<EmailSequenceDetail>(
+      'email.sequence.create',
+      {
+        name: 'Chuỗi Manual B',
+        topicId: topic.id,
+        triggerKind: 'manual',
+        stopOnReply: true,
+        stopOnUnsubscribe: true,
+        steps: [
+          { stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'Chào B', preheader: 'B1', blocks: [{ type: 'text', text: 'B' }] },
+        ],
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const manualSeqBSub = await rt.execute<EmailSequenceDetail>(
+      'email.sequence.submit',
+      { id: manualSeqBCreated.id },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const manualSeqB = await rt.execute<EmailSequenceDetail>(
+      'email.sequence.decide',
+      { id: manualSeqBCreated.id, decision: 'approve', expectedContentHash: manualSeqBSub.currentContentHash },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+
+    const slugSeqB = `manual-b-${randomUUID().slice(0, 6)}`;
+    const pageSeqB = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      { slug: slugSeqB, title: 'Trang Manual B', headline: 'Ưu đãi B', ctaLabel: 'Đăng ký', emailSequenceId: manualSeqB.id },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const pubSeqB = await rt.execute<LandingPageDetail>(
+      'social.landing_page.publish',
+      { id: pageSeqB.id, publish: true },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+
+    const manualSeqCCreated = await rt.execute<EmailSequenceDetail>(
+      'email.sequence.create',
+      {
+        name: 'Chuỗi Manual C',
+        topicId: topic.id,
+        triggerKind: 'manual',
+        stopOnReply: true,
+        stopOnUnsubscribe: true,
+        steps: [
+          { stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'Chào C', preheader: 'C1', blocks: [{ type: 'text', text: 'C' }] },
+        ],
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const manualSeqCSub = await rt.execute<EmailSequenceDetail>(
+      'email.sequence.submit',
+      { id: manualSeqCCreated.id },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const manualSeqC = await rt.execute<EmailSequenceDetail>(
+      'email.sequence.decide',
+      { id: manualSeqCCreated.id, decision: 'approve', expectedContentHash: manualSeqCSub.currentContentHash },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+
+    const slugSeqC = `manual-c-${randomUUID().slice(0, 6)}`;
+    const pageSeqC = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      { slug: slugSeqC, title: 'Trang Manual C', headline: 'Ưu đãi C', ctaLabel: 'Đăng ký', emailSequenceId: manualSeqC.id },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const pubSeqC = await rt.execute<LandingPageDetail>(
+      'social.landing_page.publish',
+      { id: pageSeqC.id, publish: true },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+
+    const unEnrolledEmail = 'subscribed-no-enr@example.com';
+    const partyRes = await rt.execute<{ id: string }>(
+      'kernel.party.create',
+      { name: 'Khách Đã Subscribed', kind: 'person', phone: '0999999999', email: unEnrolledEmail },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const seededCpId = await admin(async (c) => {
+      const cp = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.contact_point WHERE org_id = $1 AND kind = 'email' AND value_norm = $2 LIMIT 1`,
+        [orgA.orgId, unEnrolledEmail],
+      );
+      const ev = await c.query<{ id: string }>(
+        `INSERT INTO ludy_email.consent_event (org_id, contact_point_id, topic_id, action, basis, source, evidence, occurred_at)
+         VALUES ($1, $2, $3, 'opt_in', 'form', 'origin:web_form', '{"origin":"web_form"}'::jsonb, now()) RETURNING id`,
+        [orgA.orgId, cp.rows[0]!.id, topic.id],
+      );
+      await c.query(
+        `INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status, latest_event_id, created_at, updated_at)
+         VALUES ($1, $2, $3, 'subscribed', $4, now(), now())`,
+        [orgA.orgId, cp.rows[0]!.id, topic.id, ev.rows[0]!.id],
+      );
+      return cp.rows[0]!.id;
+    });
+
+    // Submit form B (pending DOI), then form C (pending DOI).
+    for (const [slug, pgRow] of [[slugSeqB, pubSeqB], [slugSeqC, pubSeqC]] as const) {
+      const r = await app.request(`/p/${slug}/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          pageId: pgRow.id,
+          pageUpdatedAt: pgRow.updatedAt,
+          name: 'Khách Đã Subscribed',
+          phone: '0999999999',
+          email: unEnrolledEmail,
+          consent: true,
+          consentVersion: LANDING_PAGE_CONSENT_VERSION,
+          emailMarketingConsent: true,
+        }),
+      });
+      expect(r.status).toBe(202);
+      await runConversationIntake({ workerDb, runtime: workerRt, log: () => {} });
+    }
+
+    const noPriorCheck = await admin(async (c) => {
+      // Unrelated subscription update (welcome_sent_at) must succeed while DOI opt_in events are pending.
+      await c.query(
+        `UPDATE ludy_email.subscription SET welcome_sent_at = now(), updated_at = now()
+         WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3`,
+        [orgA.orgId, seededCpId, topic.id],
+      );
+      const sub = await c.query<{ status: string }>(
+        `SELECT status FROM ludy_email.subscription WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3`,
+        [orgA.orgId, seededCpId, topic.id],
+      );
+      const activeEnrs = await c.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM ludy_email.sequence_enrollment
+         WHERE org_id = $1 AND contact_point_id = $2 AND sequence_id = ANY($3::uuid[])`,
+        [orgA.orgId, seededCpId, [manualSeqB.id, manualSeqC.id]],
+      );
+      const latestMail = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message
+         WHERE org_id = $1 AND source = 'email.landing_page.doi'
+           AND to_hash = ludy_kernel.mail_address_hash($2)
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [orgA.orgId, unEnrolledEmail],
+      );
+      return { status: sub.rows[0]?.status, activeEnrs: activeEnrs.rows[0]?.c, latestMailId: latestMail.rows[0]!.id };
+    });
+    expect(noPriorCheck.status).toBe('subscribed');
+    expect(noPriorCheck.activeEnrs).toBe('0');
+
+    // Confirm ONLY form C's DOI token -> ONLY manualSeqC enrolls (manualSeqB stays unenrolled).
+    const wrapKeyC = generateEphemeralOptInWrapKey();
+    const issuedC = await workerRt.execute<{ sealedToken: string }>(
+      'email.opt_in_token.issue',
+      { contactPointId: seededCpId, topicId: topic.id, messageId: noPriorCheck.latestMailId, wrapKey: wrapKeyC },
+      { actor: { type: 'system', component: 'mail.worker' }, orgId: orgA.orgId },
+    );
+    const rawTokenC = openEphemeralOptInToken(issuedC.sealedToken, wrapKeyC, `email.opt_in_token:${seededCpId}:${topic.id}`);
+    expect((await emailSignupConfirmCommit(rt, rawTokenC))?.confirmed).toBe(true);
+
+    const exactEnrollCheck = await admin(async (c) => {
+      const r = await c.query<{ sequence_id: string }>(
+        `SELECT sequence_id FROM ludy_email.sequence_enrollment
+         WHERE org_id = $1 AND contact_point_id = $2 AND sequence_id = ANY($3::uuid[])`,
+        [orgA.orgId, seededCpId, [manualSeqB.id, manualSeqC.id]],
+      );
+      return r.rows.map((x) => x.sequence_id);
+    });
+    expect(exactEnrollCheck).toEqual([manualSeqC.id]);
+
+    // 6. Confirm-before-link recovery: reconcileOnly: true enrolls an already-subscribed contact whose DOI was confirmed
+    //    before social.landing_page.submission_link persisted email_contact_point_id.
+    const raceSubId = randomUUID();
+    const raceArgs = {
+      submissionId: raceSubId,
+      sequenceId: manualSeqB.id,
+      partyId: partyRes.id,
+      email: unEnrolledEmail,
+      name: 'Race Lead',
+      consentVersion: LANDING_PAGE_CONSENT_VERSION,
+      emailConsentTextVersion: null,
+      consentedAt: new Date().toISOString(),
+      pageSlug: slugSeqB,
+      pageTitle: 'Trang Manual B',
+    };
+    const raceQueued = await workerRt.execute<{ enrolled: boolean; pendingConfirmation: boolean; contactPointId: string | null; enrollmentId: string | null }>(
+      'email.sequence.enroll_from_landing_page',
+      raceArgs,
+      { actor: { type: 'system', component: 'mail.worker' }, orgId: orgA.orgId },
+    );
+    expect(raceQueued.enrolled).toBe(false);
+    expect(raceQueued.pendingConfirmation).toBe(true);
+    const raceMailId = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message
+         WHERE org_id = $1 AND source = 'email.landing_page.doi'
+           AND to_hash = ludy_kernel.mail_address_hash($2)
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [orgA.orgId, unEnrolledEmail],
+      );
+      return r.rows[0]!.id;
+    });
+    const wrapKeyRace = generateEphemeralOptInWrapKey();
+    const issuedRace = await workerRt.execute<{ sealedToken: string }>(
+      'email.opt_in_token.issue',
+      { contactPointId: seededCpId, topicId: topic.id, messageId: raceMailId, wrapKey: wrapKeyRace },
+      { actor: { type: 'system', component: 'mail.worker' }, orgId: orgA.orgId },
+    );
+    const rawTokenRace = openEphemeralOptInToken(issuedRace.sealedToken, wrapKeyRace, `email.opt_in_token:${seededCpId}:${topic.id}`);
+    expect((await emailSignupConfirmCommit(rt, rawTokenRace))?.confirmed).toBe(true);
+
+    const reconciled = await workerRt.execute<{ enrolled: boolean; pendingConfirmation: boolean; enrollmentId: string | null }>(
+      'email.sequence.enroll_from_landing_page',
+      { ...raceArgs, reconcileOnly: true },
+      { actor: { type: 'system', component: 'mail.worker' }, orgId: orgA.orgId },
+    );
+    expect(reconciled.enrolled).toBe(true);
+    expect(reconciled.pendingConfirmation).toBe(false);
+    expect(reconciled.enrollmentId).toBeTruthy();
+
+    // 7. Confirm-dedupe idempotency when consent_event.created_at (clock_timestamp()) > enrollment.enrolled_at (now()):
+    //    once that enrollment is completed, retrying enroll_from_landing_page must return already_enrolled without re-enrolling.
+    //    ludy_email.consent_event is append-only (UPDATE blocked), so read the real confirm event created by signup_form_confirm
+    //    (where created_at = clock_timestamp() > occurred_at = now()) and align enrolled_at = occurred_at.
+    const confirmTimes = await admin(async (c) => {
+      const ev = await c.query<{ occurred_at: Date; created_at: Date }>(
+        `SELECT occurred_at, created_at
+           FROM ludy_email.consent_event
+          WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3
+            AND action = 'confirm' AND basis = 'double_opt_in'
+          ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [orgA.orgId, seededCpId, topic.id],
+      );
+      await c.query(
+        `UPDATE ludy_email.sequence_enrollment
+            SET status = 'completed',
+                completed_at = now(),
+                next_send_at = NULL,
+                enrolled_at = $2
+          WHERE org_id = $1 AND id = $3`,
+        [orgA.orgId, ev.rows[0]!.occurred_at, reconciled.enrollmentId],
+      );
+      return ev.rows[0]!;
+    });
+    expect(confirmTimes.created_at.getTime()).toBeGreaterThanOrEqual(confirmTimes.occurred_at.getTime());
+    const retriedAfterComplete = await workerRt.execute<{
+      enrolled: boolean;
+      pendingConfirmation: boolean;
+      enrollmentId: string | null;
+      skippedReason: string | null;
+    }>(
+      'email.sequence.enroll_from_landing_page',
+      raceArgs,
+      { actor: { type: 'system', component: 'mail.worker' }, orgId: orgA.orgId },
+    );
+    expect(retriedAfterComplete).toMatchObject({
+      enrolled: true,
+      pendingConfirmation: false,
+      enrollmentId: reconciled.enrollmentId,
+      skippedReason: 'already_enrolled',
+    });
+    const activeCountAfterRetry = await admin(async (c) => {
+      const r = await c.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM ludy_email.sequence_enrollment
+          WHERE org_id = $1 AND sequence_id = $2 AND contact_point_id = $3 AND status = 'active'`,
+        [orgA.orgId, manualSeqB.id, seededCpId],
+      );
+      return r.rows[0]?.c;
+    });
+    expect(activeCountAfterRetry).toBe('0');
+  });
 });
