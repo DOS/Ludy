@@ -391,10 +391,16 @@ function extractMonthsFromText(
 function resolveMonthBeforeTarget(candidateYm: string, targetYm: string): string {
   const [targetY, targetM] = targetYm.split('-').map(Number);
   const candM = Number(candidateYm.slice(5, 7));
-  if (!Number.isInteger(targetY) || !Number.isInteger(targetM) || !Number.isInteger(candM)) {
+  if (
+    targetY === undefined ||
+    targetM === undefined ||
+    !Number.isInteger(targetY) ||
+    !Number.isInteger(targetM) ||
+    !Number.isInteger(candM)
+  ) {
     return candidateYm;
   }
-  return formatYm(candM < targetM ? targetY! : targetY! - 1, candM);
+  return formatYm(candM < targetM ? targetY : targetY - 1, candM);
 }
 
 function extractHorizonDays(text: string): number | null {

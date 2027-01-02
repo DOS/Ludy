@@ -1730,7 +1730,7 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         {
           kind: fb.kind,
           month: fb.month,
-          baselineMonth: fb.baselineMonth,
+          baselineMonth: fb.baselineMonth ?? null,
           horizonDays: fb.horizonDays,
           journeyFilter: fb.journeyFilter,
           rationale: fb.rationale,
