@@ -46,6 +46,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Runtime, memberVyRuntime, type UserActor } from '@ludy/kernel-runtime';
 import { signCommands, signQueries } from '@ludy/mod-sign';
+import { enterUser } from './fixtures/context-token.ts';
 import {
   createDbPool,
   createRawPool,
@@ -304,20 +305,14 @@ suite('sign.vy_ops Pack #6 dossier_readiness_and_playbook_pack RBAC, confidentia
     const client = await appPool!.connect();
     try {
       await client.query('BEGIN');
-      await client.query(
-        `SELECT ${ids.schema('kernel')}.enter_context($1::uuid, 'user', $2::uuid, NULL, 'aal1', NULL, NULL, NULL, NULL, NULL, NULL)`,
-        [targetOrgId, userId],
-      );
+      await enterUser(client, userId, targetOrgId);
       const res = await client.query<{ ok: boolean }>(
         `SELECT ${ids.schema('sign')}.can_read_sign_file($1::uuid) AS ok`,
         [fileId],
       );
-      await client.query('COMMIT');
       return Boolean(res.rows[0]?.ok);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
     } finally {
+      await client.query('ROLLBACK').catch(() => {});
       client.release();
     }
   }
@@ -485,6 +480,14 @@ suite('sign.vy_ops Pack #6 dossier_readiness_and_playbook_pack RBAC, confidentia
       unreadableCoreFileA.id,
       unreadableProofFileA.id,
       unreadableKycFileA.id,
+      unreadableCoreFileA.sha256,
+      unreadableProofFileA.sha256,
+      unreadableKycFileA.sha256,
+      'inv-p6-unreadable-core-a.pdf',
+      'inv-p6-unreadable-proof-a.pdf',
+      'inv-p6-unreadable-kyc-a.pdf',
+      'minutes-secret.pdf',
+      'dkkd-unreadable.pdf',
       fileHrA.id,
       fileMinA.id,
     );
@@ -756,6 +759,34 @@ suite('sign.vy_ops Pack #6 dossier_readiness_and_playbook_pack RBAC, confidentia
        ) VALUES ($1, $2, $3, $4, $5, 'mismatch', 'deterministic', '{}'::jsonb, $6, now())`,
       [orgA, envUnreadable, unreadKycField, unreadableKycFileA.id, unreadableKycFileA.sha256, ownerA],
     );
+    // Matching source_sha256 but STALE rule set (only 1 of 2 active rules): proves
+    // isCheckStaleByRules excludes it even after passing the SHA equality check.
+    await adminPool.query(
+      `INSERT INTO ${ids.schema('sign')}.playbook_check (org_id, envelope_id, source_sha256, mode, findings_json, created_by)
+       VALUES ($1, $2, $3, 'deterministic', $4::jsonb, $5)`,
+      [
+        orgA,
+        envUnreadable,
+        unreadableCoreFileA.sha256,
+        JSON.stringify([
+          {
+            ruleId: ruleCritA,
+            ruleTitle: 'SECRET-RULE-CRITICAL-14529',
+            severity: 'critical',
+            verdict: 'fail',
+            rationale: 'STALE-RULE-SET-SHOULD-NOT-COUNT-14529',
+            pageNumber: 1,
+            quoteExcerpt: null,
+            suggestedRedline: null,
+            proposedByAi: false,
+            manualNote: null,
+            overriddenBy: null,
+            overriddenAt: null,
+          },
+        ]),
+        ownerA,
+      ],
+    );
     orgASecrets.push(
       envUnreadable,
       unreadSigner,
@@ -764,6 +795,7 @@ suite('sign.vy_ops Pack #6 dossier_readiness_and_playbook_pack RBAC, confidentia
       'SECRET-SIGNER-UNREAD-14529',
       '12000000',
       'CK-UNREAD14529',
+      'STALE-RULE-SET-SHOULD-NOT-COUNT-14529',
     );
 
     // 5. Additional confidential rows in Org A (hr_contract + meeting_minutes false & true with ownerA/adminA readers).
@@ -960,6 +992,69 @@ suite('sign.vy_ops Pack #6 dossier_readiness_and_playbook_pack RBAC, confidentia
     }
   });
 
+  const expectedOrgA90Pack = {
+    kind: 'dossier_readiness_and_playbook_pack' as const,
+    windowDays: 90 as const,
+    dossier: {
+      scannedCount: 3,
+      readyCount: 0,
+      incompleteCount: 3,
+      attentionCount: 0,
+      taxMatrixApplicableCount: 3,
+      taxMatrixCompleteCount: 0,
+      missingPieceCounts: {
+        contract: 2,
+        acceptance: 3,
+        invoice: 3,
+        bankProof: 2,
+      },
+      issueCounts: {
+        notCompleted: 1,
+        notSealed: 0,
+        missingContractValue: 2,
+        formulaValueMismatch: 0,
+        kycMissing: 3,
+        kycPending: 0,
+        kycMismatch: 0,
+        kycNeedsReview: 0,
+        missingFollowupTermination: 3,
+        depositMissingProof: 0,
+        coreEvidenceRestricted: 1,
+      },
+      attentionAliases: [
+        {
+          alias: 'S1',
+          readinessStatus: 'incomplete' as const,
+          missingPieces: ['acceptance', 'invoice'],
+          highestPlaybookSeverity: 'critical' as const,
+        },
+        {
+          alias: 'S2',
+          readinessStatus: 'incomplete' as const,
+          missingPieces: ['contract', 'acceptance', 'invoice', 'bank_proof'],
+          highestPlaybookSeverity: 'none' as const,
+        },
+        {
+          alias: 'S3',
+          readinessStatus: 'incomplete' as const,
+          missingPieces: ['contract', 'acceptance', 'invoice', 'bank_proof'],
+          highestPlaybookSeverity: 'none' as const,
+        },
+      ],
+      truncated: false,
+    },
+    playbook: {
+      checkedFreshEnvelopesCount: 1,
+      envelopesWithRiskFindingsCount: 1,
+      riskFindingCounts: { critical: 1, warn: 0, info: 0 },
+      failFindingCount: 1,
+      warnFindingCount: 0,
+      unknownFindingCount: 0,
+      truncated: false,
+    },
+    truncated: false,
+  };
+
   it('enforces can_read_sign_file denial for owner/admin on files shared with inaccessible private meeting minutes', async () => {
     expect(await checkCanReadSignFileAsUser(orgA, ownerA, readableFileA.id)).toBe(true);
     expect(await checkCanReadSignFileAsUser(orgA, ownerA, readableProofFileA.id)).toBe(true);
@@ -1008,68 +1103,7 @@ suite('sign.vy_ops Pack #6 dossier_readiness_and_playbook_pack RBAC, confidentia
     expect(res90First.tokensMinted).toBe(0);
     expect(res90First.pack).toEqual(res90Second.pack);
     expect(res90First.draftTasks).toEqual(res90Second.draftTasks);
-    expect(res90First.pack.kind).toBe('dossier_readiness_and_playbook_pack');
-    if (res90First.pack.kind === 'dossier_readiness_and_playbook_pack') {
-      expect(res90First.pack.windowDays).toBe(90);
-      expect(res90First.pack.dossier).toEqual({
-        scannedCount: 3,
-        readyCount: 0,
-        incompleteCount: 3,
-        attentionCount: 0,
-        taxMatrixApplicableCount: 3,
-        taxMatrixCompleteCount: 0,
-        missingPieceCounts: {
-          contract: 2,
-          acceptance: 3,
-          invoice: 3,
-          bankProof: 2,
-        },
-        issueCounts: {
-          notCompleted: 1,
-          notSealed: 0,
-          missingContractValue: 2,
-          formulaValueMismatch: 0,
-          kycMissing: 3,
-          kycPending: 0,
-          kycMismatch: 0,
-          kycNeedsReview: 0,
-          missingFollowupTermination: 3,
-          depositMissingProof: 0,
-          coreEvidenceRestricted: 1,
-        },
-        attentionAliases: [
-          {
-            alias: 'S1',
-            readinessStatus: 'incomplete',
-            missingPieces: ['acceptance', 'invoice'],
-            highestPlaybookSeverity: 'critical',
-          },
-          {
-            alias: 'S2',
-            readinessStatus: 'incomplete',
-            missingPieces: ['contract', 'acceptance', 'invoice', 'bank_proof'],
-            highestPlaybookSeverity: 'none',
-          },
-          {
-            alias: 'S3',
-            readinessStatus: 'incomplete',
-            missingPieces: ['contract', 'acceptance', 'invoice', 'bank_proof'],
-            highestPlaybookSeverity: 'none',
-          },
-        ],
-        truncated: false,
-      });
-      expect(res90First.pack.playbook).toEqual({
-        checkedFreshEnvelopesCount: 1,
-        envelopesWithRiskFindingsCount: 1,
-        riskFindingCounts: { critical: 1, warn: 0, info: 0 },
-        failFindingCount: 1,
-        warnFindingCount: 0,
-        unknownFindingCount: 0,
-        truncated: false,
-      });
-      expect(res90First.pack.truncated).toBe(false);
-    }
+    expect(res90First.pack).toEqual(expectedOrgA90Pack);
 
     // Explicit 30d window excludes 45d-old envParent and its fresh Playbook check.
     const res30 = await app.execute<SignVyOpsDispatchResult>(
@@ -1390,6 +1424,7 @@ suite('sign.vy_ops Pack #6 dossier_readiness_and_playbook_pack RBAC, confidentia
     expect(first.autoSent).toBe(0);
     expect(first.autoSigned).toBe(0);
     expect(first.tokensMinted).toBe(0);
+    expect(first.pack).toEqual(expectedOrgA90Pack);
     expect(first.stagedTaskIds).toHaveLength(1);
     expect(second.stagedTaskIds).toEqual(first.stagedTaskIds);
     assertZeroLeaks(JSON.stringify(first));
