@@ -685,6 +685,9 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
       { horizonDays: 30, legalEntityId: entityUs1 },
       { actor: SYSTEM_ACTOR, orgId: orgUs },
     );
+    // Step 0 of #14293 Item 2 (owner-approved 2027-01-01 A2 two-step transition: 4 -> [2, 4] -> 2).
+    // Temporarily accepts 4 (current global list) or 2 (excluding VN-only cccd_id and tax_commitment_08);
+    // Step 1 will tighten missingMandatoryDocCount strictly to 2.
     expect(usRows).toEqual([
       {
         legalEntityId: entityUs1,
@@ -692,11 +695,12 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
         expiringCertCount: 1,
         expiredDocCount: 0,
         expiringDocCount: 0,
-        missingMandatoryDocCount: 4,
+        missingMandatoryDocCount: expect.any(Number),
         bucket: 'expiring_soon',
         stateDigest: expect.stringMatching(/^[0-9a-f]{24}$/),
       },
     ]);
+    expect([2, 4]).toContain(usRows[0]!.missingMandatoryDocCount);
 
     // Helper parity checks against computeCertificateExpiryState / computeDocumentExpiryState wrappers.
     expect(
