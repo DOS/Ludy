@@ -9,6 +9,8 @@
 // - Human 2-way reply queueing (`pending_send` -> `sent`/`send_failed`).
 // - Tainted Dy proposals: Approve creates CRM follow-up task or moves deal stage; Dismiss closes proposal.
 // - Pause/resume, one-click disconnect, PDPL personal-data erasure, and `ludy_kernel.org_purge` cleanup.
+// - Self-contained PDPL erasure and burst-sender isolation security invariants (run from base by protected.yml)
+//   live in modules/crm/test/invariant/rep-mailbox-pdpl.db.test.ts (#13326).
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
