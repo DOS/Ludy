@@ -487,6 +487,7 @@ export function OrgLayout() {
     minWidth: 180,
     defaultWidth: DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH,
     maxWidth: 360,
+    reservedViewportWidth: 76 + 360,
   });
   const isVyWorkspace = isVyWorkspacePath(pathname);
   const isVyWorkspaceRef = useRef(isVyWorkspace);

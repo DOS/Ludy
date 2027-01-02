@@ -980,6 +980,7 @@ export function MailWorkspace({
     minWidth: 180,
     defaultWidth: 232,
     maxWidth: 360,
+    reservedViewportWidth: 200 + 340 + 300,
   });
 
   return (

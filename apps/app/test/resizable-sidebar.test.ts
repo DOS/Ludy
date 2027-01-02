@@ -7,6 +7,7 @@ import {
   SIDEBAR_RESIZE_LARGE_STEP_PX,
   SIDEBAR_RESIZE_STEP_PX,
   clampSidebarWidth,
+  computeMaxSidebarWidth,
   nextSidebarWidthForKey,
   parseStoredSidebarWidth,
   readStoredSidebarWidth,
@@ -319,5 +320,56 @@ describe('messenger desktop collapse state & storage sync (#14472)', () => {
     emit('blur', {} as Event);
     expect(store.getItem(mod.sidebarWidthStorageKey('messenger-channels'))).toBe('290');
     expect(bodyStyle.cursor).toBe('');
+
+    // Modifier keys (Alt/Ctrl/Meta) on separator do not hijack browser navigation shortcuts.
+    const preventDefault = vi.fn();
+    for (const modifier of [{ altKey: true }, { ctrlKey: true }, { metaKey: true }] as const) {
+      captured!.onKeyDown({
+        key: 'ArrowLeft',
+        shiftKey: false,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        defaultPrevented: false,
+        preventDefault,
+        ...modifier,
+      } as unknown as import('react').KeyboardEvent<HTMLElement>);
+    }
+    expect(preventDefault).not.toHaveBeenCalled();
+
+    // No-move click on handle does not clobber a saved width larger than a temporary narrow cap.
+    store.setItem(mod.sidebarWidthStorageKey('vy-threads'), '360');
+    let capped: ReturnType<typeof mod.useResizableSidebar> | null = null;
+    function CaptureCapped() {
+      capped = mod.useResizableSidebar({
+        id: 'vy-threads',
+        minWidth: 200,
+        defaultWidth: 244,
+        maxWidth: 244,
+      });
+      return null;
+    }
+    renderToString(createElement(CaptureCapped));
+    expect(capped!.width).toBe(244);
+    const removeSpy = vi.spyOn(store, 'removeItem');
+    setItemSpy.mockClear();
+    capped!.onPointerDown({
+      button: 0,
+      isPrimary: true,
+      pointerId: 5,
+      clientX: 244,
+      preventDefault: vi.fn(),
+      currentTarget: { setPointerCapture, releasePointerCapture, hasPointerCapture: () => true },
+    } as unknown as import('react').PointerEvent<HTMLElement>);
+    emit('pointerup', { pointerId: 5, clientX: 244 } as unknown as Event);
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(removeSpy).not.toHaveBeenCalled();
+    expect(store.getItem(mod.sidebarWidthStorageKey('vy-threads'))).toBe('360');
+
+    // Viewport cap helper protects main content width on compact screens.
+    expect(computeMaxSidebarWidth(1024, 200 + 340 + 300, 180, 360)).toBe(184);
+    expect(computeMaxSidebarWidth(768, 76 + 360, 180, 360)).toBe(332);
+    expect(computeMaxSidebarWidth(600, 200 + 340 + 300, 180, 360)).toBe(180);
+    expect(computeMaxSidebarWidth(1440, 200 + 340 + 300, 180, 360)).toBe(360);
   });
 });

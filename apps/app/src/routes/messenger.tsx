@@ -120,6 +120,7 @@ export function MessengerPage() {
     minWidth: 180,
     defaultWidth: DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH,
     maxWidth: 360,
+    reservedViewportWidth: 200 + 360,
   });
 
   const expandDesktopSidebar = useCallback(() => {

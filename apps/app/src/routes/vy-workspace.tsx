@@ -269,10 +269,14 @@ export function VyWorkspacePage() {
   const availableAfterRail = viewportWidth - (appRailCollapsed ? APP_RAIL_COLLAPSED_WIDTH_PX : appRailExpandedWidth);
   const isWideViewport =
     viewportWidth >= VY_DESKTOP_WIDE_MIN_PX && availableAfterRail >= VY_WIDE_AVAILABLE_MIN_PX;
-  // Cap left sidebar drag width when right rail is open in wide mode so resizing never flips
-  // into compact-desktop and unmounts the sidebar mid-drag (#14472).
-  const vyLeftMaxWidth =
-    isWideViewport && rightPrefOpen
+  // Cap left sidebar drag width so center conversation stream stays >= 520px in both wide mode
+  // (when right rail is open) and compact-desktop mode (#14472).
+  const vyLeftMaxWidth = !isWideViewport
+    ? Math.max(
+        VY_LEFT_SIDEBAR_MIN_WIDTH_PX,
+        Math.min(VY_LEFT_SIDEBAR_MAX_WIDTH_PX, availableAfterRail - VY_CENTER_MIN_WIDTH_PX),
+      )
+    : rightPrefOpen
       ? Math.max(
           VY_LEFT_SIDEBAR_MIN_WIDTH_PX,
           Math.min(VY_LEFT_SIDEBAR_MAX_WIDTH_PX, availableAfterRail - VY_RIGHT_RAIL_WIDTH_PX - VY_CENTER_MIN_WIDTH_PX),
@@ -1332,6 +1336,20 @@ export function VyWorkspacePage() {
           collapsed={briefCollapsed}
           onToggleCollapsed={handleToggleBrief}
           variant="strip"
+          leadingSlot={
+            layoutState.mode === 'compact-desktop' && !layoutState.showDesktopLeft ? (
+              <button
+                type="button"
+                onClick={() => setCompactPreferredSide('left')}
+                aria-label={t('sidebar.expand')}
+                data-testid="vy-compact-conversations-btn"
+                className="hidden items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:inline-flex"
+              >
+                <NavIcon name="messenger" className="size-3.5" />
+                <span>{t('sidebar.title')}</span>
+              </button>
+            ) : null
+          }
           trailingSlot={
             layoutState.mode !== 'mobile' && !layoutState.showDesktopRight ? (
               <button

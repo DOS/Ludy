@@ -106,6 +106,19 @@ export function clampSidebarWidth(value: number, minWidth: number, maxWidth: num
   return Math.max(safeMin, Math.min(safeMax, Math.round(value)));
 }
 
+export function computeMaxSidebarWidth(
+  viewportWidth: number,
+  reservedWidth: number,
+  minWidth: number = DEFAULT_SIDEBAR_MIN_WIDTH,
+  hardMaxWidth: number = DEFAULT_SIDEBAR_MAX_WIDTH,
+): number {
+  const safeMin = Math.max(0, Math.round(minWidth));
+  const safeHardMax = Math.max(safeMin, Math.round(hardMaxWidth));
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return safeHardMax;
+  const safeReserved = Number.isFinite(reservedWidth) ? Math.max(0, reservedWidth) : 0;
+  return Math.max(safeMin, Math.min(safeHardMax, Math.floor(viewportWidth - safeReserved)));
+}
+
 export function parseStoredSidebarWidth(raw: string | null | undefined, bounds: SidebarWidthBounds): number {
   const fallback = clampSidebarWidth(bounds.defaultWidth, bounds.minWidth, bounds.maxWidth, bounds.defaultWidth);
   if (typeof raw !== 'string') return fallback;
@@ -287,6 +300,8 @@ export interface UseResizableSidebarOptions {
   minWidth?: number | undefined;
   defaultWidth?: number | undefined;
   maxWidth?: number | undefined;
+  /** Optional width reserved for the rest of the workspace so maxWidth adapts to narrow viewports. */
+  reservedViewportWidth?: number | undefined;
   side?: SidebarResizeSide | undefined;
 }
 
@@ -306,10 +321,33 @@ export interface ResizableSidebarController {
   cssVarStyle: CSSProperties;
 }
 
+function readCurrentViewportWidth(): number {
+  if (typeof window === 'undefined') return 1440;
+  return typeof window.innerWidth === 'number' && window.innerWidth > 0 ? window.innerWidth : 1440;
+}
+
+function subscribeViewportWidth(listener: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    return () => undefined;
+  }
+  window.addEventListener('resize', listener);
+  return () => window.removeEventListener('resize', listener);
+}
+
 export function useResizableSidebar(options: UseResizableSidebarOptions): ResizableSidebarController {
   const id = options.id;
   const minWidth = options.minWidth ?? DEFAULT_SIDEBAR_MIN_WIDTH;
-  const maxWidth = options.maxWidth ?? DEFAULT_SIDEBAR_MAX_WIDTH;
+  const hardMaxWidth = options.maxWidth ?? DEFAULT_SIDEBAR_MAX_WIDTH;
+  const reservedViewportWidth = options.reservedViewportWidth;
+  const viewportWidth = useSyncExternalStore(
+    subscribeViewportWidth,
+    readCurrentViewportWidth,
+    () => 1440,
+  );
+  const maxWidth =
+    reservedViewportWidth !== undefined
+      ? computeMaxSidebarWidth(viewportWidth, reservedViewportWidth, minWidth, hardMaxWidth)
+      : hardMaxWidth;
   const defaultWidth = clampSidebarWidth(
     options.defaultWidth ?? DEFAULT_SIDEBAR_DEFAULT_WIDTH,
     minWidth,
@@ -391,6 +429,9 @@ export function useResizableSidebar(options: UseResizableSidebarOptions): Resiza
       setDragging(id, true);
 
       const entry = getEntry(id);
+      const prevMemoryWidth = entry.memoryWidth;
+      const prevStorageWriteFailed = entry.storageWriteFailed;
+      let didMove = false;
       const setMemoryWidth = (next: number) => {
         const clamped = clampSidebarWidth(
           next,
@@ -399,6 +440,7 @@ export function useResizableSidebar(options: UseResizableSidebarOptions): Resiza
           boundsRef.current.defaultWidth,
         );
         if (clamped === latestWidth) return;
+        didMove = true;
         latestWidth = clamped;
         entry.memoryWidth = clamped;
         entry.storageWriteFailed = true;
@@ -435,9 +477,12 @@ export function useResizableSidebar(options: UseResizableSidebarOptions): Resiza
         setMemoryWidth(startWidth + delta);
       };
 
-      const restoreStartWidth = () => {
-        writeStoredSidebarWidth(id, startWidth, boundsRef.current);
+      const restorePreDragState = () => {
+        const changed = didMove && latestWidth !== startWidth;
+        entry.memoryWidth = prevMemoryWidth;
+        entry.storageWriteFailed = prevStorageWriteFailed;
         cleanup();
+        if (changed) notifyEntry(id);
       };
 
       const onPointerMove = (moveEvent: PointerEvent) => {
@@ -448,24 +493,34 @@ export function useResizableSidebar(options: UseResizableSidebarOptions): Resiza
       const onPointerUp = (upEvent: PointerEvent) => {
         if (upEvent.pointerId !== pointerId) return;
         const delta = (upEvent.clientX - startX) * dir;
-        writeStoredSidebarWidth(id, startWidth + delta, boundsRef.current);
-        cleanup();
+        const nextWidth = clampSidebarWidth(
+          startWidth + delta,
+          boundsRef.current.minWidth,
+          boundsRef.current.maxWidth,
+          boundsRef.current.defaultWidth,
+        );
+        if (didMove || nextWidth !== startWidth) {
+          writeStoredSidebarWidth(id, nextWidth, boundsRef.current);
+          cleanup();
+        } else {
+          restorePreDragState();
+        }
       };
 
       const onPointerCancel = (cancelEvent: PointerEvent) => {
         if (cancelEvent.pointerId !== pointerId) return;
-        restoreStartWidth();
+        restorePreDragState();
       };
 
       const onWindowBlur = () => {
-        restoreStartWidth();
+        restorePreDragState();
       };
 
       const onEscapeKey = (keyEvent: globalThis.KeyboardEvent) => {
         if (keyEvent.key !== 'Escape') return;
         keyEvent.preventDefault();
         keyEvent.stopPropagation();
-        restoreStartWidth();
+        restorePreDragState();
       };
 
       cleanupRef.current = cleanup;
@@ -484,6 +539,7 @@ export function useResizableSidebar(options: UseResizableSidebarOptions): Resiza
 
   const onKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
       const current = readStoredSidebarWidth(id, boundsRef.current);
       const next = nextSidebarWidthForKey(event.key, event.shiftKey, current, boundsRef.current, side);
       if (next === null) return;

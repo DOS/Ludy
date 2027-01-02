@@ -812,6 +812,16 @@ describe('VyWorkspacePage', () => {
     expect(mobileContainer.querySelector('[data-testid="vy-left-sidebar"]')).toBeNull();
     expect(mobileContainer.querySelector('[data-testid="vy-left-sidebar-expand"]')).toBeNull();
     expect(mobileContainer.querySelector('[data-testid="vy-right-panel-expand"]')).toBeNull();
+
+    // Compact desktop (1180px) defaults to right rail open with a conversations switcher to reach the left sidebar (#14472).
+    const compactContainer = await mountPage('vi', 1180);
+    expect(compactContainer.querySelector('[data-testid="vy-left-sidebar"]')).toBeNull();
+    const compactSwitchBtn = compactContainer.querySelector('[data-testid="vy-compact-conversations-btn"]');
+    expect(compactSwitchBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(compactSwitchBtn!);
+    });
+    expect(compactContainer.querySelector('[data-testid="vy-left-sidebar"]')).not.toBeNull();
   });
 
   it('renders Option B simplified sidebar order with top search and only 2 daily shortcuts even when empty (#13950)', async () => {

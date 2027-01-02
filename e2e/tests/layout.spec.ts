@@ -86,6 +86,34 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await page.keyboard.press('[');
   await expect(ledgerLink).toBeVisible();
   await expect.poll(sidebarWidth).toBe(224);
+
+  // Chat/Messenger is the only app keeping a desktop collapse toggle, `[` shortcut, and focus restoration (#14472).
+  await page.goto(`/${slug}/messenger`);
+  await page.waitForLoadState('networkidle');
+  const msgCollapseBtn = page.getByTestId('messenger-sidebar-collapse');
+  const msgExpandBtn = page.getByTestId('messenger-sidebar-expand');
+  const msgSidebar = page.getByTestId('messenger-channel-sidebar');
+  await expect(msgCollapseBtn).toBeVisible();
+  await msgCollapseBtn.focus();
+  await page.keyboard.press('Enter');
+  await expect(msgSidebar).toBeHidden();
+  await expect(msgExpandBtn).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(msgSidebar).toBeVisible();
+  await expect(msgCollapseBtn).toBeFocused();
+  await page.keyboard.press('[');
+  await expect(msgSidebar).toBeHidden();
+  await expect(msgExpandBtn).toBeFocused();
+  await page.keyboard.press('[');
+  await expect(msgSidebar).toBeVisible();
+  await expect(msgCollapseBtn).toBeFocused();
+  const msgComposer = page.getByTestId('messenger-composer-input');
+  if ((await msgComposer.count()) > 0 && (await msgComposer.isVisible())) {
+    await msgComposer.focus();
+    await page.keyboard.press('[');
+    await expect(msgComposer).toHaveValue('[');
+    await expect(msgSidebar).toBeVisible();
+  }
   await page.goto(`/${slug}/journal`);
 
   // On a 1366x768 laptop no app's menu scrolls.

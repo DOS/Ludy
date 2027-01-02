@@ -158,6 +158,7 @@ export function CalendarPage() {
     minWidth: 200,
     defaultWidth: 240,
     maxWidth: 360,
+    reservedViewportWidth: 76 + 400,
   });
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [finderOpen, setFinderOpen] = useState(false);
