@@ -1249,13 +1249,14 @@ export function buildDryRunExplorerDecision(
 
 const HTTP_REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const MAX_NAVIGATION_REDIRECT_HOPS = 5;
+const MAX_PENDING_REDIRECT_RESPONSES = 16;
+const PENDING_REDIRECT_RESPONSE_TTL_MS = 30_000;
 const REDIRECT_DROPPED_BODY_HEADERS = new Set([
   'content-encoding',
   'content-language',
   'content-length',
   'content-location',
   'content-type',
-  'cookie',
 ]);
 
 type RedirectLocationResult =
@@ -1412,6 +1413,7 @@ function buildRedirectHeaders(
   if (!sourceHeaders) return undefined;
   const next: Record<string, string> = {};
   for (const [key, value] of Object.entries(sourceHeaders)) {
+    if (key.startsWith(':')) continue;
     const lower = key.toLowerCase();
     if (lower === 'cookie' || lower === 'host') continue;
     if (dropBodyHeaders && REDIRECT_DROPPED_BODY_HEADERS.has(lower)) continue;
@@ -1420,15 +1422,54 @@ function buildRedirectHeaders(
   return next;
 }
 
+function stripUrlHash(resolvedUrl: string): string {
+  const parsed = new URL(resolvedUrl);
+  parsed.hash = '';
+  return parsed.toString();
+}
+
+function buildPendingRedirectCacheKey(isMainFrame: boolean, resolvedUrl: string): string {
+  return `${isMainFrame ? 'main' : 'sub'}:${stripUrlHash(resolvedUrl)}`;
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+function serializeJsStringSafe(value: string): string {
+  return JSON.stringify(value)
+    .replaceAll('<', '\\u003c')
+    .replaceAll('>', '\\u003e')
+    .replaceAll('&', '\\u0026')
+    .replaceAll('\u2028', '\\u2028')
+    .replaceAll('\u2029', '\\u2029');
+}
+
+function buildSameOriginRedirectStubHtml(validatedTargetUrl: string): string {
+  const jsUrl = serializeJsStringSafe(validatedTargetUrl);
+  const metaAttr = escapeHtmlAttr(`0;url=${validatedTargetUrl}`);
+  return (
+    '<!doctype html><html data-ludy-qa-redirect-stub="1"><head><meta charset="utf-8">' +
+    `<noscript><meta http-equiv="refresh" content="${metaAttr}"></noscript>` +
+    `<script>window.location.replace(${jsUrl});</script>` +
+    '</head><body></body></html>'
+  );
+}
+
 async function waitForPageReadyWithRetry(page: PlaywrightPageLike, scenarioId: string): Promise<void> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const ready = await page.evaluate<{ ready: boolean; textLen: number }>(`${WAIT_FOR_READY_FN_SOURCE}(15000)`);
       assertCaptureReady(ready, scenarioId);
       return;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (attempt === 0 && /execution context was destroyed|navigating/i.test(msg)) {
+      if (attempt < 2 && /execution context was destroyed|navigating/i.test(msg)) {
         await page.waitForTimeout(300);
         continue;
       }
@@ -1467,6 +1508,32 @@ export async function createPlaywrightExplorerDriver(options: {
   const failedRequests: string[] = [];
   const popupErrors: string[] = [];
   const guardAbortedUrls = new Set<string>();
+  const pendingRedirectResponses = new Map<
+    string,
+    { readonly response: PlaywrightApiResponseLike; readonly createdAt: number }
+  >();
+  const disposePendingRedirectResponses = async (): Promise<void> => {
+    const entries = [...pendingRedirectResponses.values()];
+    pendingRedirectResponses.clear();
+    await Promise.all(entries.map((entry) => entry.response.dispose?.().catch(() => {})));
+  };
+  const prunePendingRedirectResponses = async (nowMs: number): Promise<void> => {
+    const expired: PlaywrightApiResponseLike[] = [];
+    for (const [key, entry] of pendingRedirectResponses.entries()) {
+      if (nowMs - entry.createdAt >= PENDING_REDIRECT_RESPONSE_TTL_MS) {
+        pendingRedirectResponses.delete(key);
+        expired.push(entry.response);
+      }
+    }
+    while (pendingRedirectResponses.size >= MAX_PENDING_REDIRECT_RESPONSES) {
+      const oldestKey = pendingRedirectResponses.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = pendingRedirectResponses.get(oldestKey);
+      pendingRedirectResponses.delete(oldestKey);
+      if (oldest) expired.push(oldest.response);
+    }
+    await Promise.all(expired.map((res) => res.dispose?.().catch(() => {})));
+  };
 
   let page: PlaywrightPageLike;
   try {
@@ -1530,11 +1597,32 @@ export async function createPlaywrightExplorerDriver(options: {
               return;
             }
 
+            // Consume one-shot cached destination response produced by an already-validated
+            // in-scope redirect stub (which always triggers a GET navigation) so the browser
+            // commits the destination URL without a second network fetch or TOCTOU window.
+            const initialMethod = (req.method?.() ?? 'GET').toUpperCase();
+            if (initialMethod === 'GET') {
+              const pendingKey = buildPendingRedirectCacheKey(isMainFrame, initialCheck.resolvedUrl);
+              const cachedEntry = pendingRedirectResponses.get(pendingKey);
+              if (cachedEntry) {
+                pendingRedirectResponses.delete(pendingKey);
+                if (Date.now() - cachedEntry.createdAt < PENDING_REDIRECT_RESPONSE_TTL_MS) {
+                  try {
+                    await route.fulfill({ response: cachedEntry.response }).catch(() => {});
+                  } finally {
+                    await cachedEntry.response.dispose?.().catch(() => {});
+                  }
+                  return;
+                }
+                await cachedEntry.response.dispose?.().catch(() => {});
+              }
+            }
+
             // Inspect HTTP 3xx redirect chains hop-by-hop before fulfilling so out-of-scope
             // redirect targets (login, another org, external origin, disallowed schemes) are
             // never fetched or loaded by the browser.
             let currentUrl = initialCheck.resolvedUrl;
-            let currentMethod = (req.method?.() ?? 'GET').toUpperCase();
+            let currentMethod = initialMethod;
             let bodyDropped = false;
             const originalHeaders = req.headers?.();
 
@@ -1543,17 +1631,25 @@ export async function createPlaywrightExplorerDriver(options: {
               try {
                 if (hop === 0) {
                   response = await route.fetch({ maxRedirects: 0 });
-                } else if (bodyDropped && context.request?.fetch) {
+                } else if (bodyDropped) {
+                  if (!context.request?.fetch) {
+                    recordBlockedNav(
+                      rawReqUrl,
+                      `Aborted HTTP redirect (${stripUrlQuery(currentUrl)}): context.request.fetch unavailable for body-stripped ${currentMethod} hop`,
+                    );
+                    await route.abort('blockedbyclient').catch(() => {});
+                    return;
+                  }
                   const headers = buildRedirectHeaders(originalHeaders, true);
-                  response = await context.request.fetch(currentUrl, {
+                  response = await context.request.fetch(stripUrlHash(currentUrl), {
                     method: currentMethod,
                     ...(headers !== undefined ? { headers } : {}),
                     maxRedirects: 0,
                   });
                 } else {
-                  const headers = buildRedirectHeaders(originalHeaders, bodyDropped);
+                  const headers = buildRedirectHeaders(originalHeaders, false);
                   response = await route.fetch({
-                    url: currentUrl,
+                    url: stripUrlHash(currentUrl),
                     method: currentMethod,
                     ...(headers !== undefined ? { headers } : {}),
                     maxRedirects: 0,
@@ -1564,79 +1660,106 @@ export async function createPlaywrightExplorerDriver(options: {
                 return;
               }
 
-              const status = response.status();
-              if (HTTP_REDIRECT_STATUS_CODES.has(status)) {
-                const locResult = extractRedirectLocation(response);
-                await response.dispose?.().catch(() => {});
-
-                if (!locResult.ok) {
-                  recordBlockedNav(
-                    rawReqUrl,
-                    `Aborted HTTP ${status} redirect from ${stripUrlQuery(currentUrl)}: ${locResult.reason}`,
-                  );
-                  await route.abort('blockedbyclient').catch(() => {});
-                  return;
-                }
-
-                const nextCheck = validateTarget(locResult.location, currentUrl);
-                if (!nextCheck.allowed) {
-                  const scopeLabel = isMainFrame ? '' : 'subframe ';
-                  recordBlockedNav(
-                    rawReqUrl,
-                    `Aborted out-of-scope ${scopeLabel}HTTP ${status} redirect from ${stripUrlQuery(currentUrl)}: ${nextCheck.reason}`,
-                  );
-                  await route.abort('blockedbyclient').catch(() => {});
-                  return;
-                }
-
-                if (hop >= MAX_NAVIGATION_REDIRECT_HOPS) {
-                  recordBlockedNav(
-                    rawReqUrl,
-                    `Aborted HTTP redirect loop exceeding ${MAX_NAVIGATION_REDIRECT_HOPS} hops from ${stripUrlQuery(rawReqUrl)}`,
-                  );
-                  await route.abort('blockedbyclient').catch(() => {});
-                  return;
-                }
-
-                if (
-                  ((status === 301 || status === 302) && currentMethod === 'POST') ||
-                  (status === 303 && currentMethod !== 'GET' && currentMethod !== 'HEAD')
-                ) {
-                  currentMethod = 'GET';
-                  bodyDropped = true;
-                }
-                currentUrl = nextCheck.resolvedUrl;
-                continue;
-              }
-
-              // Defense-in-depth: also verify the final response URL stayed within allowed scope.
-              const finalResponseUrl = response.url?.();
-              if (finalResponseUrl) {
-                const finalCheck = validateTarget(finalResponseUrl, currentUrl);
-                if (!finalCheck.allowed) {
-                  await response.dispose?.().catch(() => {});
-                  recordBlockedNav(
-                    rawReqUrl,
-                    `Aborted navigation response outside allowed scope: ${finalCheck.reason}`,
-                  );
-                  await route.abort('blockedbyclient').catch(() => {});
-                  return;
-                }
-              }
-
+              let keepResponseCached = false;
               try {
-                await route.fulfill({ response }).catch(() => {});
-              } finally {
-                await response.dispose?.().catch(() => {});
-              }
-              return;
-            }
+                const status = response.status();
+                if (HTTP_REDIRECT_STATUS_CODES.has(status)) {
+                  const locResult = extractRedirectLocation(response);
 
-            recordBlockedNav(
-              rawReqUrl,
-              `Aborted HTTP redirect loop exceeding ${MAX_NAVIGATION_REDIRECT_HOPS} hops from ${stripUrlQuery(rawReqUrl)}`,
-            );
-            await route.abort('blockedbyclient').catch(() => {});
+                  if (!locResult.ok) {
+                    recordBlockedNav(
+                      rawReqUrl,
+                      `Aborted HTTP ${status} redirect from ${stripUrlQuery(currentUrl)}: ${locResult.reason}`,
+                    );
+                    await route.abort('blockedbyclient').catch(() => {});
+                    return;
+                  }
+
+                  const nextCheck = validateTarget(locResult.location, currentUrl);
+                  if (!nextCheck.allowed) {
+                    const scopeLabel = isMainFrame ? '' : 'subframe ';
+                    recordBlockedNav(
+                      rawReqUrl,
+                      `Aborted out-of-scope ${scopeLabel}HTTP ${status} redirect from ${stripUrlQuery(currentUrl)}: ${nextCheck.reason}`,
+                    );
+                    await route.abort('blockedbyclient').catch(() => {});
+                    return;
+                  }
+
+                  if (hop >= MAX_NAVIGATION_REDIRECT_HOPS) {
+                    recordBlockedNav(
+                      rawReqUrl,
+                      `Aborted HTTP redirect loop exceeding ${MAX_NAVIGATION_REDIRECT_HOPS} hops from ${stripUrlQuery(rawReqUrl)}`,
+                    );
+                    await route.abort('blockedbyclient').catch(() => {});
+                    return;
+                  }
+
+                  if (
+                    ((status === 301 || status === 302) && currentMethod === 'POST') ||
+                    (status === 303 && currentMethod !== 'GET' && currentMethod !== 'HEAD')
+                  ) {
+                    currentMethod = 'GET';
+                    bodyDropped = true;
+                  }
+                  currentUrl = nextCheck.resolvedUrl;
+                  continue;
+                }
+
+                // Defense-in-depth: also verify the final response URL stayed within allowed scope.
+                const finalResponseUrl = response.url?.();
+                if (finalResponseUrl) {
+                  const finalCheck = validateTarget(finalResponseUrl, currentUrl);
+                  if (!finalCheck.allowed) {
+                    recordBlockedNav(
+                      rawReqUrl,
+                      `Aborted navigation response outside allowed scope: ${finalCheck.reason}`,
+                    );
+                    await route.abort('blockedbyclient').catch(() => {});
+                    return;
+                  }
+                }
+
+                // If an allowed redirect changed the HTTP URL (path or query), commit the
+                // destination URL in the browser via a minimal same-origin location.replace()
+                // stub and serve the already-fetched response from the one-shot cache so
+                // page.url(), SPA routing, and relative URLs match the destination without a
+                // second network request or TOCTOU window.
+                if (hop > 0 && stripUrlHash(currentUrl) !== stripUrlHash(initialCheck.resolvedUrl)) {
+                  const nowMs = Date.now();
+                  await prunePendingRedirectResponses(nowMs);
+                  const destKey = buildPendingRedirectCacheKey(isMainFrame, currentUrl);
+                  const overwritten = pendingRedirectResponses.get(destKey);
+                  if (overwritten) {
+                    pendingRedirectResponses.delete(destKey);
+                    await overwritten.response.dispose?.().catch(() => {});
+                  }
+                  const entry = { response, createdAt: nowMs };
+                  pendingRedirectResponses.set(destKey, entry);
+                  keepResponseCached = true;
+                  try {
+                    await route.fulfill({
+                      status: 200,
+                      contentType: 'text/html; charset=utf-8',
+                      body: buildSameOriginRedirectStubHtml(currentUrl),
+                    });
+                  } catch {
+                    if (pendingRedirectResponses.get(destKey) === entry) {
+                      pendingRedirectResponses.delete(destKey);
+                    }
+                    keepResponseCached = false;
+                  }
+                  return;
+                }
+
+                await route.fulfill({ response }).catch(() => {});
+                return;
+              } finally {
+                if (!keepResponseCached) {
+                  await response.dispose?.().catch(() => {});
+                }
+              }
+            }
             return;
           }
           await route.continue().catch(() => {});
@@ -1700,6 +1823,7 @@ export async function createPlaywrightExplorerDriver(options: {
     await waitForPageReadyWithRetry(page, options.scenario.id);
     await page.waitForTimeout(250);
   } catch (err) {
+    await disposePendingRedirectResponses();
     await context.close();
     throw err;
   }
@@ -1843,6 +1967,7 @@ export async function createPlaywrightExplorerDriver(options: {
       await page.waitForTimeout(250);
     },
     async close(): Promise<void> {
+      await disposePendingRedirectResponses();
       await context.close();
     },
   };

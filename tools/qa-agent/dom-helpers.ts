@@ -48,6 +48,14 @@ export interface PlaywrightRouteFetchOptions {
   maxRedirects?: number;
 }
 
+export interface PlaywrightRouteFulfillOptions {
+  response?: PlaywrightApiResponseLike;
+  status?: number;
+  contentType?: string;
+  headers?: Record<string, string>;
+  body?: string;
+}
+
 export interface PlaywrightRouteLike {
   request(): {
     url(): string;
@@ -60,7 +68,7 @@ export interface PlaywrightRouteLike {
   abort(errorCode?: string): Promise<void>;
   continue(): Promise<void>;
   fetch?(options?: PlaywrightRouteFetchOptions): Promise<PlaywrightApiResponseLike>;
-  fulfill?(options?: { response?: PlaywrightApiResponseLike }): Promise<void>;
+  fulfill?(options?: PlaywrightRouteFulfillOptions): Promise<void>;
 }
 
 export interface PlaywrightPopupPageLike {

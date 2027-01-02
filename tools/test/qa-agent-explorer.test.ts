@@ -40,6 +40,7 @@ import type {
   PlaywrightPageLike,
   PlaywrightPopupPageLike,
   PlaywrightRouteFetchOptions,
+  PlaywrightRouteFulfillOptions,
   PlaywrightRouteLike,
 } from '../qa-agent/dom-helpers.ts';
 import { TaintedModelOutputError } from '../qa-agent/vertex-gemini.ts';
@@ -1182,8 +1183,7 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
       const fetchCalls: Array<{ targetUrl: string; opts: PlaywrightRouteFetchOptions | undefined }> = [];
       let abortedWith: string | undefined;
       let continued = false;
-      let fulfilledWith: PlaywrightApiResponseLike | undefined;
-      let fulfilledBeforeDispose = false;
+      let fulfilledOpts: PlaywrightRouteFulfillOptions | undefined;
       const parentFrameObj = opts.isMainFrame === false ? { id: 'main' } : null;
       await redirectRouteHandler?.({
         request: () => ({
@@ -1205,12 +1205,17 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
           fetchCalls.push({ targetUrl, opts: fetchOpts });
           return opts.onFetch(fetchOpts, targetUrl);
         },
-        async fulfill(fulfillOpts?: { response?: PlaywrightApiResponseLike }) {
-          fulfilledWith = fulfillOpts?.response;
-          fulfilledBeforeDispose = true;
+        async fulfill(fulfillOpts?: PlaywrightRouteFulfillOptions) {
+          fulfilledOpts = fulfillOpts;
         },
       });
-      return { fetchCalls, abortedWith, continued, fulfilledWith, fulfilledBeforeDispose };
+      return {
+        fetchCalls,
+        abortedWith,
+        continued,
+        fulfilledWith: fulfilledOpts?.response,
+        fulfilledOpts,
+      };
     };
 
     // Case 1: Allowed org URL returning 302 to external origin is aborted BEFORE loading external target
@@ -1225,6 +1230,7 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     });
     expect(extRes.abortedWith).toBe('blockedbyclient');
     expect(extRes.fulfilledWith).toBeUndefined();
+    expect(extRes.fulfilledOpts).toBeUndefined();
     expect(extRes.continued).toBe(false);
     expect(extRes.fetchCalls).toHaveLength(1);
     expect(extRes.fetchCalls[0]?.targetUrl).toBe(`${BASE_URL}/${ORG_SLUG}/calendar`);
@@ -1238,8 +1244,14 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
       failure: () => ({ errorText: 'net::ERR_BLOCKED_BY_CLIENT' }),
     });
 
-    // Case 2: Allowed org URL returning 302 to another org (/other-org/...) or /login is aborted BEFORE loading target
-    for (const badTarget of ['/other-org/deals', '/login?next=%2Fdemo%2Fcalendar', '/demo/logout']) {
+    // Case 2: Allowed org URL returning 302 to another org (/other-org/...), /login, /demo/logout, protocol-relative, or CRLF is aborted BEFORE loading target
+    for (const badTarget of [
+      '/other-org/deals',
+      '/login?next=%2Fdemo%2Fcalendar',
+      '/demo/logout',
+      '//evil.example/demo/calendar',
+      '/demo/calendar\r\nX-Injected: 1',
+    ]) {
       const hop = makeMockApiResponse({
         status: 302,
         url: `${BASE_URL}/${ORG_SLUG}/overview`,
@@ -1250,54 +1262,88 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
         onFetch: () => hop.response,
       });
       expect(res.abortedWith, badTarget).toBe('blockedbyclient');
-      expect(res.fulfilledWith, badTarget).toBeUndefined();
+      expect(res.fulfilledOpts, badTarget).toBeUndefined();
       expect(res.fetchCalls, badTarget).toHaveLength(1);
       expect(hop.isDisposed(), badTarget).toBe(true);
       const blockedNotices = redirectPwDriver.drainPopupErrors?.() ?? [];
       expect(blockedNotices.some((n) => n.includes('HTTP 302 redirect')), badTarget).toBe(true);
     }
 
-    // Case 3: Allowed org URL returning 302 to another allowed URL inside the same org is followed & fulfilled cleanly
+    // Case 3: Allowed org URL returning 302 to another allowed URL inside the same org commits the destination URL via a same-origin redirect stub and fulfills the follow-up navigation from the one-shot cache without re-fetching
     const sameOrgHop0 = makeMockApiResponse({
       status: 302,
       url: `${BASE_URL}/${ORG_SLUG}/calendar`,
-      headers: { location: '/demo/calendar?view=week', 'set-cookie': 'ludy_view=week; Path=/' },
+      headers: { location: '?view=week#grid', 'set-cookie': 'ludy_view=week; Path=/' },
     });
     const sameOrgFinal = makeMockApiResponse({
       status: 200,
       url: `${BASE_URL}/${ORG_SLUG}/calendar?view=week`,
       headers: { 'content-type': 'text/html; charset=utf-8' },
     });
+    const step1Res = await invokeNavRoute({
+      url: `${BASE_URL}/${ORG_SLUG}/calendar`,
+      onFetch: (fetchOpts) => {
+        expect(fetchOpts?.maxRedirects).toBe(0);
+        if (!fetchOpts?.url) return sameOrgHop0.response;
+        expect(fetchOpts.url).toBe(`${BASE_URL}/${ORG_SLUG}/calendar?view=week`);
+        return sameOrgFinal.response;
+      },
+    });
+    expect(step1Res.abortedWith).toBeUndefined();
+    expect(sameOrgHop0.isDisposed()).toBe(true);
+    // Destination response stays cached (undisposed) until the browser follows the redirect stub
+    expect(sameOrgFinal.isDisposed()).toBe(false);
+    expect(step1Res.fulfilledOpts?.status).toBe(200);
+    expect(step1Res.fulfilledOpts?.contentType).toBe('text/html; charset=utf-8');
+    expect(step1Res.fulfilledOpts?.body).toContain(
+      `window.location.replace("${BASE_URL}/${ORG_SLUG}/calendar?view=week#grid")`,
+    );
+
+    // Browser follows location.replace() to /demo/calendar?view=week (HTTP request strips #grid);
+    // route handler serves cached response without issuing a second network fetch and disposes it AFTER fulfill
     let sameOrgDisposedAtFulfill = false;
+    let secondNavFetched = false;
     await redirectRouteHandler?.({
       request: () => ({
-        url: () => `${BASE_URL}/${ORG_SLUG}/calendar`,
+        url: () => `${BASE_URL}/${ORG_SLUG}/calendar?view=week`,
         method: () => 'GET',
         isNavigationRequest: () => true,
         resourceType: () => 'document',
         frame: () => ({ parentFrame: () => null }),
       }),
       async abort() {
-        throw new Error('Allowed same-org redirect must not abort');
+        throw new Error('Cached redirect destination must not abort');
       },
       async continue() {
-        throw new Error('Allowed same-org redirect must fulfill, not continue');
+        throw new Error('Cached redirect destination must fulfill, not continue');
       },
-      async fetch(fetchOpts?: PlaywrightRouteFetchOptions) {
-        expect(fetchOpts?.maxRedirects).toBe(0);
-        if (!fetchOpts?.url) return sameOrgHop0.response;
-        expect(fetchOpts.url).toBe(`${BASE_URL}/${ORG_SLUG}/calendar?view=week`);
-        return sameOrgFinal.response;
+      async fetch() {
+        secondNavFetched = true;
+        throw new Error('Cached redirect destination must not fetch again');
       },
-      async fulfill(fulfillOpts?: { response?: PlaywrightApiResponseLike }) {
+      async fulfill(fulfillOpts?: PlaywrightRouteFulfillOptions) {
         expect(fulfillOpts?.response).toBe(sameOrgFinal.response);
         sameOrgDisposedAtFulfill = sameOrgFinal.isDisposed();
       },
     });
-    expect(sameOrgHop0.isDisposed()).toBe(true);
+    expect(secondNavFetched).toBe(false);
     expect(sameOrgDisposedAtFulfill).toBe(false);
     expect(sameOrgFinal.isDisposed()).toBe(true);
     expect(redirectPwDriver.drainPopupErrors?.() ?? []).toEqual([]);
+
+    // Case 3b: Non-redirect (hop 0 -> 200 OK) fulfills directly without stub and disposes after fulfill
+    const directResp = makeMockApiResponse({
+      status: 200,
+      url: `${BASE_URL}/${ORG_SLUG}/overview`,
+      headers: { 'content-type': 'text/html' },
+    });
+    const directRes = await invokeNavRoute({
+      url: `${BASE_URL}/${ORG_SLUG}/overview`,
+      onFetch: () => directResp.response,
+    });
+    expect(directRes.abortedWith).toBeUndefined();
+    expect(directRes.fulfilledWith).toBe(directResp.response);
+    expect(directResp.isDisposed()).toBe(true);
 
     // Case 4a: Redirect loop (> 5 hops) aborts cleanly and disposes every intermediate hop response
     const loopHops: MockResponseHandle[] = [];
@@ -1315,7 +1361,7 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
       },
     });
     expect(loopRes.abortedWith).toBe('blockedbyclient');
-    expect(loopRes.fulfilledWith).toBeUndefined();
+    expect(loopRes.fulfilledOpts).toBeUndefined();
     expect(loopHops).toHaveLength(6);
     expect(loopHops.every((h) => h.isDisposed())).toBe(true);
     expect((redirectPwDriver.drainPopupErrors?.() ?? []).some((n) => n.includes('exceeding 5 hops'))).toBe(true);
@@ -1360,61 +1406,183 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     expect(jsSchemeHop.isDisposed()).toBe(true);
     expect((redirectPwDriver.drainPopupErrors?.() ?? []).some((n) => n.includes('javascript:'))).toBe(true);
 
-    // Case 5: POST navigation returning 303 See Other downgrades to GET via context.request.fetch without leaking POST body headers
-    const postHop0 = makeMockApiResponse({
-      status: 303,
-      url: `${BASE_URL}/${ORG_SLUG}/forms`,
-      headers: { location: `/${ORG_SLUG}/calendar` },
-    });
-    const postFinal = makeMockApiResponse({
-      status: 200,
-      url: `${BASE_URL}/${ORG_SLUG}/calendar`,
-      headers: { 'content-type': 'text/html' },
-    });
-    contextRequestFetches.length = 0;
-    contextRequestResponder = () => postFinal.response;
-    const postRes = await invokeNavRoute({
-      url: `${BASE_URL}/${ORG_SLUG}/forms`,
-      method: 'POST',
-      headers: {
-        accept: 'text/html',
-        'content-type': 'application/x-www-form-urlencoded',
-        'content-length': '12',
-        cookie: 'old=1',
-        host: 'staging.example.test',
-      },
-      onFetch: () => postHop0.response,
-    });
-    expect(postRes.abortedWith).toBeUndefined();
-    expect(postRes.fulfilledWith).toBe(postFinal.response);
-    expect(postHop0.isDisposed()).toBe(true);
-    expect(postFinal.isDisposed()).toBe(true);
-    expect(contextRequestFetches).toHaveLength(1);
-    expect(contextRequestFetches[0]).toEqual({
-      url: `${BASE_URL}/${ORG_SLUG}/calendar`,
-      method: 'GET',
-      headers: { accept: 'text/html' },
-      maxRedirects: 0,
-    });
+    // Case 5a: POST navigation returning 303 See Other (and 302) downgrades to GET via context.request.fetch without leaking POST body or HTTP/2 pseudo-headers
+    for (const redirectCode of [303, 302] as const) {
+      const postHop0 = makeMockApiResponse({
+        status: redirectCode,
+        url: `${BASE_URL}/${ORG_SLUG}/forms`,
+        headers: { location: `/${ORG_SLUG}/calendar` },
+      });
+      const postFinal = makeMockApiResponse({
+        status: 200,
+        url: `${BASE_URL}/${ORG_SLUG}/calendar`,
+        headers: { 'content-type': 'text/html' },
+      });
+      contextRequestFetches.length = 0;
+      contextRequestResponder = () => postFinal.response;
+      const postRes = await invokeNavRoute({
+        url: `${BASE_URL}/${ORG_SLUG}/forms`,
+        method: 'POST',
+        headers: {
+          ':method': 'POST',
+          accept: 'text/html',
+          'content-type': 'application/x-www-form-urlencoded',
+          'content-length': '12',
+          cookie: 'old=1',
+          host: 'staging.example.test',
+        },
+        onFetch: () => postHop0.response,
+      });
+      expect(postRes.abortedWith, String(redirectCode)).toBeUndefined();
+      expect(postRes.fulfilledOpts?.body, String(redirectCode)).toContain(
+        `window.location.replace("${BASE_URL}/${ORG_SLUG}/calendar")`,
+      );
+      expect(postHop0.isDisposed(), String(redirectCode)).toBe(true);
+      expect(contextRequestFetches, String(redirectCode)).toEqual([
+        {
+          url: `${BASE_URL}/${ORG_SLUG}/calendar`,
+          method: 'GET',
+          headers: { accept: 'text/html' },
+          maxRedirects: 0,
+        },
+      ]);
+      // Consume the cached destination response via follow-up navigation
+      const followUp = await invokeNavRoute({
+        url: `${BASE_URL}/${ORG_SLUG}/calendar`,
+        onFetch: () => {
+          throw new Error('Follow-up must hit one-shot redirect cache');
+        },
+      });
+      expect(followUp.fulfilledWith, String(redirectCode)).toBe(postFinal.response);
+      expect(postFinal.isDisposed(), String(redirectCode)).toBe(true);
+    }
     contextRequestResponder = undefined;
 
-    // Case 6: Subframe same-origin URL returning 302 to external origin is aborted BEFORE loading target
-    const subHop = makeMockApiResponse({
-      status: 302,
-      url: `${BASE_URL}/preview/doc-1`,
-      headers: { location: 'https://evil.example/iframe' },
+    // Case 5b: POST navigation returning 307 preserves POST method & body headers; HEAD returning 303 preserves HEAD
+    const post307Hop0 = makeMockApiResponse({
+      status: 307,
+      url: `${BASE_URL}/${ORG_SLUG}/forms`,
+      headers: { location: `/${ORG_SLUG}/forms-v2` },
     });
-    const subRes = await invokeNavRoute({
-      url: `${BASE_URL}/preview/doc-1`,
-      isMainFrame: false,
-      onFetch: () => subHop.response,
+    const post307Final = makeMockApiResponse({
+      status: 200,
+      url: `${BASE_URL}/${ORG_SLUG}/forms-v2`,
+      headers: { 'content-type': 'text/html' },
     });
-    expect(subRes.abortedWith).toBe('blockedbyclient');
-    expect(subRes.fetchCalls).toHaveLength(1);
-    expect(subHop.isDisposed()).toBe(true);
-    expect((redirectPwDriver.drainPopupErrors?.() ?? []).some((n) => n.includes('subframe HTTP 302 redirect'))).toBe(true);
+    const post307Res = await invokeNavRoute({
+      url: `${BASE_URL}/${ORG_SLUG}/forms`,
+      method: 'POST',
+      headers: { accept: 'text/html', 'content-type': 'application/json', cookie: 'old=1' },
+      onFetch: (fetchOpts) => {
+        if (!fetchOpts?.url) return post307Hop0.response;
+        expect(fetchOpts.method).toBe('POST');
+        expect(fetchOpts.headers).toEqual({ accept: 'text/html', 'content-type': 'application/json' });
+        return post307Final.response;
+      },
+    });
+    expect(post307Res.abortedWith).toBeUndefined();
+    expect(post307Hop0.isDisposed()).toBe(true);
+    // Intentionally leave post307Final unconsumed to verify redirectPwDriver.close() disposes pending cache entries
 
-    // Case 7: Non-navigation subresources still pass straight through route.continue() without route.fetch()
+    const head303Hop0 = makeMockApiResponse({
+      status: 303,
+      url: `${BASE_URL}/${ORG_SLUG}/ping`,
+      headers: { location: `/${ORG_SLUG}/ping` },
+    });
+    const head303Final = makeMockApiResponse({
+      status: 200,
+      url: `${BASE_URL}/${ORG_SLUG}/ping`,
+      headers: {},
+    });
+    const head303Res = await invokeNavRoute({
+      url: `${BASE_URL}/${ORG_SLUG}/ping`,
+      method: 'HEAD',
+      onFetch: (fetchOpts) => {
+        if (!fetchOpts?.url) return head303Hop0.response;
+        expect(fetchOpts.method).toBe('HEAD');
+        return head303Final.response;
+      },
+    });
+    expect(head303Res.abortedWith).toBeUndefined();
+    expect(head303Res.fulfilledWith).toBe(head303Final.response);
+    expect(head303Hop0.isDisposed()).toBe(true);
+    expect(head303Final.isDisposed()).toBe(true);
+
+    // Case 6: Subframe same-origin URL returning 302 to external origin or /login is aborted BEFORE loading target
+    for (const badSubLoc of ['https://evil.example/iframe', '/login']) {
+      const subHop = makeMockApiResponse({
+        status: 302,
+        url: `${BASE_URL}/preview/doc-1`,
+        headers: { location: badSubLoc },
+      });
+      const subRes = await invokeNavRoute({
+        url: `${BASE_URL}/preview/doc-1`,
+        isMainFrame: false,
+        onFetch: () => subHop.response,
+      });
+      expect(subRes.abortedWith, badSubLoc).toBe('blockedbyclient');
+      expect(subRes.fetchCalls, badSubLoc).toHaveLength(1);
+      expect(subHop.isDisposed(), badSubLoc).toBe(true);
+      expect((redirectPwDriver.drainPopupErrors?.() ?? []).some((n) => n.includes('subframe HTTP 302 redirect')), badSubLoc).toBe(true);
+    }
+
+    // Case 7: Defense-in-depth final response.url() out-of-scope check, exception-safe dispose, network fetch error -> 'failed', and missing fetch/fulfill fail-closed
+    const sneakyFinal = makeMockApiResponse({
+      status: 200,
+      url: 'https://evil.example/sneaky',
+      headers: { 'content-type': 'text/html' },
+    });
+    const sneakyRes = await invokeNavRoute({
+      url: `${BASE_URL}/${ORG_SLUG}/overview`,
+      onFetch: () => sneakyFinal.response,
+    });
+    expect(sneakyRes.abortedWith).toBe('blockedbyclient');
+    expect(sneakyRes.fulfilledOpts).toBeUndefined();
+    expect(sneakyFinal.isDisposed()).toBe(true);
+    expect((redirectPwDriver.drainPopupErrors?.() ?? []).some((n) => n.includes('outside allowed scope'))).toBe(true);
+
+    let throwingDisposed = false;
+    const throwingResp: PlaywrightApiResponseLike = {
+      status: () => 302,
+      headers() {
+        throw new Error('corrupt headers');
+      },
+      async dispose() {
+        throwingDisposed = true;
+      },
+    };
+    const throwingRes = await invokeNavRoute({
+      url: `${BASE_URL}/${ORG_SLUG}/overview`,
+      onFetch: () => throwingResp,
+    });
+    expect(throwingRes.abortedWith).toBe('blockedbyclient');
+    expect(throwingDisposed).toBe(true);
+
+    const netErrRes = await invokeNavRoute({
+      url: `${BASE_URL}/${ORG_SLUG}/overview`,
+      onFetch: () => {
+        throw new Error('ECONNREFUSED');
+      },
+    });
+    expect(netErrRes.abortedWith).toBe('failed');
+
+    let missingApiAborted: string | undefined;
+    await redirectRouteHandler?.({
+      request: () => ({
+        url: () => `${BASE_URL}/${ORG_SLUG}/overview`,
+        isNavigationRequest: () => true,
+        resourceType: () => 'document',
+        frame: () => ({ parentFrame: () => null }),
+      }),
+      async abort(code?: string) {
+        missingApiAborted = code ?? 'failed';
+      },
+      async continue() {},
+    });
+    expect(missingApiAborted).toBe('blockedbyclient');
+    expect((redirectPwDriver.drainPopupErrors?.() ?? []).some((n) => n.includes('unavailable for redirect inspection'))).toBe(true);
+
+    // Case 8: Non-navigation subresources still pass straight through route.continue() without route.fetch()
     const subresourceRes = await invokeNavRoute({
       url: `${BASE_URL}/assets/app.js`,
       isNavigationRequest: false,
@@ -1427,7 +1595,68 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     expect(subresourceRes.abortedWith).toBeUndefined();
     expect(subresourceRes.fetchCalls).toHaveLength(0);
 
+    // Closing driver disposes any unconsumed cached redirect responses (e.g. post307Final)
+    expect(post307Final.isDisposed()).toBe(false);
     await redirectPwDriver.close();
+    expect(post307Final.isDisposed()).toBe(true);
+
+    // Case 9: Body-stripped POST->GET redirect without context.request.fetch fails closed instead of leaking POST body via route.fetch
+    let noReqRouteHandler: ((r: PlaywrightRouteLike) => Promise<void> | void) | undefined;
+    const noReqDriver = await createPlaywrightExplorerDriver({
+      browser: {
+        async newContext() {
+          return {
+            async addInitScript() {},
+            async route(_pattern, handler) {
+              noReqRouteHandler = handler;
+            },
+            on() {},
+            async newPage() {
+              return fakeRedirectPage;
+            },
+            async close() {},
+          };
+        },
+        async close() {},
+      },
+      scenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      locale: 'vi',
+      screenshotsDir: join(tmpdir(), 'ludy-qa-fake-noreq-shots'),
+    });
+    const noReqHop0 = makeMockApiResponse({
+      status: 303,
+      url: `${BASE_URL}/${ORG_SLUG}/forms`,
+      headers: { location: `/${ORG_SLUG}/calendar` },
+    });
+    let noReqAborted: string | undefined;
+    let noReqFetchCount = 0;
+    await noReqRouteHandler?.({
+      request: () => ({
+        url: () => `${BASE_URL}/${ORG_SLUG}/forms`,
+        method: () => 'POST',
+        isNavigationRequest: () => true,
+        resourceType: () => 'document',
+        frame: () => ({ parentFrame: () => null }),
+      }),
+      async abort(code?: string) {
+        noReqAborted = code ?? 'failed';
+      },
+      async continue() {},
+      async fetch() {
+        noReqFetchCount += 1;
+        return noReqHop0.response;
+      },
+      async fulfill() {
+        throw new Error('Must fail closed without fulfilling');
+      },
+    });
+    expect(noReqFetchCount).toBe(1);
+    expect(noReqAborted).toBe('blockedbyclient');
+    expect(noReqHop0.isDisposed()).toBe(true);
+    expect((noReqDriver.drainPopupErrors?.() ?? []).some((n) => n.includes('context.request.fetch unavailable'))).toBe(true);
+    await noReqDriver.close();
 
     // 10b. Three consecutive wrong-route assertions hit blocked_limit in exactly 3 steps
     const wrongRouteRes = await runExplorerScenario({
