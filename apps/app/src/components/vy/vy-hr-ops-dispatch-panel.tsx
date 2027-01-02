@@ -9,6 +9,7 @@ import { useTranslations } from 'use-intl';
 import {
   HR_VY_OPS_DISPATCH_KINDS,
   type HrVyOpsBhxhGlReconcilePack,
+  type HrVyOpsCertificatesDisciplinePack,
   type HrVyOpsContractorsRecruitingPack,
   type HrVyOpsDispatchKind,
   type HrVyOpsDispatchResult,
@@ -46,6 +47,7 @@ const PACK_LINKS: Readonly<Record<HrVyOpsDispatchKind, string>> = {
   payroll_budget_and_dept_cost_pack: '/$slug/hr/payroll',
   contractors_and_recruiting_pipeline_pack: '/$slug/hr/recruiting',
   offboarding_expenses_and_commission_pack: '/$slug/hr/payroll',
+  certificates_and_discipline_compliance_pack: '/$slug/hr/employees',
 };
 
 function BhxhGlBadges({ pack }: { pack: HrVyOpsBhxhGlReconcilePack }) {
@@ -726,6 +728,114 @@ function OffboardingExpensesCommissionBadges({
   );
 }
 
+function CertificatesDisciplineBadges({ pack }: { pack: HrVyOpsCertificatesDisciplinePack }) {
+  const t = useTranslations('vyWorkspace.hrOpsDispatch');
+  const { certificates, discipline } = pack;
+  return (
+    <div
+      role="group"
+      aria-label={t('certificatesDiscipline.badgesLabel')}
+      data-testid="vy-hr-ops-certs-discipline-badges"
+      className="flex flex-wrap gap-1.5"
+    >
+      {certificates.expired.suppressed ? (
+        <Badge variant="warning">{t('certificatesDiscipline.expiredSuppressed')}</Badge>
+      ) : (
+        <Badge
+          variant={(certificates.expired.recordCount ?? 0) > 0 ? 'destructive' : 'outline'}
+          className="tabular-nums"
+        >
+          {t('certificatesDiscipline.expiredBadge', {
+            count: String(certificates.expired.recordCount ?? 0),
+          })}
+        </Badge>
+      )}
+      {certificates.expiringWithinHorizon.suppressed ? (
+        <Badge variant="warning">{t('certificatesDiscipline.expiringSuppressed')}</Badge>
+      ) : (
+        <Badge
+          variant={(certificates.expiringWithinHorizon.recordCount ?? 0) > 0 ? 'warning' : 'outline'}
+          className="tabular-nums"
+        >
+          {t('certificatesDiscipline.expiringBadge', {
+            days: String(pack.horizonDays),
+            count: String(certificates.expiringWithinHorizon.recordCount ?? 0),
+          })}
+        </Badge>
+      )}
+      {certificates.missingEvidence.suppressed ? (
+        <Badge variant="warning">{t('certificatesDiscipline.missingEvidenceSuppressed')}</Badge>
+      ) : (
+        <Badge
+          variant={(certificates.missingEvidence.recordCount ?? 0) > 0 ? 'warning' : 'outline'}
+          className="tabular-nums"
+        >
+          {t('certificatesDiscipline.missingEvidenceBadge', {
+            count: String(certificates.missingEvidence.recordCount ?? 0),
+          })}
+        </Badge>
+      )}
+      {certificates.employeesWithoutValidCert.suppressed ? (
+        <Badge variant="secondary">{t('certificatesDiscipline.noCertEmployeesSuppressed')}</Badge>
+      ) : (certificates.employeesWithoutValidCert.recordCount ?? 0) > 0 ? (
+        <Badge variant="outline" className="tabular-nums">
+          {t('certificatesDiscipline.noCertEmployeesBadge', {
+            count: String(certificates.employeesWithoutValidCert.recordCount ?? 0),
+          })}
+        </Badge>
+      ) : null}
+      {certificates.suppressedCategoryCount > 0 ? (
+        <Badge variant="secondary" className="tabular-nums">
+          {t('certificatesDiscipline.suppressedCategoriesBadge', {
+            count: String(certificates.suppressedCategoryCount),
+          })}
+        </Badge>
+      ) : null}
+      {discipline.suppressed || discipline.expungementDueNow.suppressed ? (
+        <Badge variant="warning">{t('certificatesDiscipline.expungementDueSuppressed')}</Badge>
+      ) : (
+        <Badge
+          variant={(discipline.expungementDueNow.recordCount ?? 0) > 0 ? 'warning' : 'outline'}
+          className="tabular-nums"
+        >
+          {t('certificatesDiscipline.expungementDueBadge', {
+            count: String(discipline.expungementDueNow.recordCount ?? 0),
+          })}
+        </Badge>
+      )}
+      {!discipline.suppressed && discipline.expungementUpcoming.suppressed ? (
+        <Badge variant="secondary">{t('certificatesDiscipline.expungementUpcomingSuppressed')}</Badge>
+      ) : !discipline.suppressed && (discipline.expungementUpcoming.recordCount ?? 0) > 0 ? (
+        <Badge variant="outline" className="tabular-nums">
+          {t('certificatesDiscipline.expungementUpcomingBadge', {
+            days: String(pack.horizonDays),
+            count: String(discipline.expungementUpcoming.recordCount ?? 0),
+          })}
+        </Badge>
+      ) : null}
+      {!discipline.suppressed && discipline.missingHearingMetadata.suppressed ? (
+        <Badge variant="secondary">{t('certificatesDiscipline.missingHearingSuppressed')}</Badge>
+      ) : !discipline.suppressed && (discipline.missingHearingMetadata.recordCount ?? 0) > 0 ? (
+        <Badge variant="warning" className="tabular-nums">
+          {t('certificatesDiscipline.missingHearingBadge', {
+            count: String(discipline.missingHearingMetadata.recordCount ?? 0),
+          })}
+        </Badge>
+      ) : null}
+      {discipline.suppressedFormCount > 0 ? (
+        <Badge variant="secondary" className="tabular-nums">
+          {t('certificatesDiscipline.suppressedFormsBadge', {
+            count: String(discipline.suppressedFormCount),
+          })}
+        </Badge>
+      ) : null}
+      {pack.truncated ? (
+        <Badge variant="secondary">{t('certificatesDiscipline.truncatedBadge')}</Badge>
+      ) : null}
+    </div>
+  );
+}
+
 export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatchPanelProps) {
   const t = useTranslations('vyWorkspace.hrOpsDispatch');
   const { locale } = useLocaleSetting();
@@ -985,6 +1095,10 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
 
               {lastResult.pack.kind === 'offboarding_expenses_and_commission_pack' ? (
                 <OffboardingExpensesCommissionBadges pack={lastResult.pack} />
+              ) : null}
+
+              {lastResult.pack.kind === 'certificates_and_discipline_compliance_pack' ? (
+                <CertificatesDisciplineBadges pack={lastResult.pack} />
               ) : null}
 
               {lastResult.draftTasks.length > 0 ? (

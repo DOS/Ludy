@@ -4,16 +4,18 @@
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface.
 // - No separate HR chat drawer or "Hoi Ly" buttons exist anywhere.
 // - Strictly owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed respected).
-// - All 11 SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
+// - All 12 SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
 //   account/fund aggregate totals, department variance deltas, timesheet/exception buckets, annual PIT (05/QTT-TNCN)
 //   reconciliation totals/statuses, payroll budget vs actual / TT133-TT99 cost-function allocations
 //   (with headcount = 1 and complementary suppression), contractor compliance/payout totals (with k-anonymity
 //   and complementary suppression), recruiting pipeline SLA/funnel counts, offboarding settlement readiness,
 //   staff expense claim soft-cap/duplicate flags, sales commission approval/clawback totals (with k-anonymity
-//   and complementary suppression), and day buckets.
+//   and complementary suppression), certificate expiry/missing-evidence counts and Art. 126 discipline
+//   expungement-due counts (with k-anonymity and complementary suppression), and day buckets.
 //   Zero salaries (individual or single-person), zero individual contractor payouts/expenses/commissions, zero CCCDs,
 //   zero names, zero employee/candidate/contractor UUIDs, zero insurance_number_sealed values, zero hr_contract text,
-//   zero dispute_reason/resolution_note, candidate notes, or receipt notes/vendor/invoice free text,
+//   zero dispute_reason/resolution_note, candidate notes, certificate titles/issuers/numbers/notes,
+//   discipline titles/summaries/hearing references/revoke reasons, or receipt notes/vendor/invoice free text,
 //   zero individual tax rows, zero sensitive journey items, and zero undisclosed exit journey items (#13735).
 // - Zero auto-approve, zero auto-terminate, zero auto-payout, zero auto-reject, zero outbound Email/Zalo/SMS sends.
 import { z } from 'zod';
@@ -21,6 +23,8 @@ import {
   HR_BHXH_FUND_CODES,
   HR_BHXH_FUND_STATUSES,
 } from './hr-bhxh-reconcile.ts';
+import { HR_CERTIFICATE_CATEGORIES } from './hr-certificates.ts';
+import { HR_DISCIPLINE_FORMS } from './hr-recognition-discipline.ts';
 import {
   HR_GL_RECONCILE_ACCOUNT_KINDS,
   HR_GL_RECONCILE_ACCOUNT_STATUSES,
@@ -63,6 +67,7 @@ export const HR_VY_OPS_DISPATCH_KINDS = [
   'payroll_budget_and_dept_cost_pack',
   'contractors_and_recruiting_pipeline_pack',
   'offboarding_expenses_and_commission_pack',
+  'certificates_and_discipline_compliance_pack',
 ] as const;
 export type HrVyOpsDispatchKind = (typeof HR_VY_OPS_DISPATCH_KINDS)[number];
 export const zHrVyOpsDispatchKind = z.enum(HR_VY_OPS_DISPATCH_KINDS);
@@ -112,7 +117,7 @@ export const zHrVyOpsReadinessResult = z.strictObject({
   appEnabled: z.boolean(),
   aiStopped: z.boolean(),
   aiBudgetSpent: z.boolean(),
-  supportedPacks: z.array(zHrVyOpsDispatchKind).min(1).max(11),
+  supportedPacks: z.array(zHrVyOpsDispatchKind).min(1).max(12),
   actionHintVi: z.string().min(1).max(300),
   actionHintEn: z.string().min(1).max(300),
 });
@@ -782,6 +787,69 @@ export type HrVyOpsOffboardingExpensesCommissionPack = z.infer<
   typeof zHrVyOpsOffboardingExpensesCommissionPack
 >;
 
+export const zHrVyOpsCertCountCell = z.strictObject({
+  suppressed: z.boolean(),
+  recordCount: z.number().int().nonnegative().nullable(),
+  employeeCount: z.number().int().nonnegative().nullable(),
+});
+export type HrVyOpsCertCountCell = z.infer<typeof zHrVyOpsCertCountCell>;
+
+export const zHrVyOpsCertCategorySummary = z.strictObject({
+  category: z.enum(HR_CERTIFICATE_CATEGORIES),
+  suppressed: z.boolean(),
+  validCount: z.number().int().nonnegative().nullable(),
+  expiredCount: z.number().int().nonnegative().nullable(),
+  expiringWithinHorizonCount: z.number().int().nonnegative().nullable(),
+  missingEvidenceCount: z.number().int().nonnegative().nullable(),
+});
+export type HrVyOpsCertCategorySummary = z.infer<typeof zHrVyOpsCertCategorySummary>;
+
+export const zHrVyOpsDisciplineFormSummary = z.strictObject({
+  form: z.enum(HR_DISCIPLINE_FORMS),
+  suppressed: z.boolean(),
+  activeCount: z.number().int().nonnegative().nullable(),
+  expungementDueNowCount: z.number().int().nonnegative().nullable(),
+  expungementUpcomingCount: z.number().int().nonnegative().nullable(),
+});
+export type HrVyOpsDisciplineFormSummary = z.infer<typeof zHrVyOpsDisciplineFormSummary>;
+
+export const zHrVyOpsCertificatesDisciplinePack = z.strictObject({
+  kind: z.literal('certificates_and_discipline_compliance_pack'),
+  horizonDays: z.number().int().min(1).max(HR_VY_OPS_HORIZON_MAX),
+  isGlobalPack: z.boolean(),
+  certificates: z.strictObject({
+    activeEmployeeCount: z.number().int().nonnegative(),
+    erasedExcludedCount: z.number().int().nonnegative(),
+    validSuppressed: z.boolean(),
+    validCount: z.number().int().nonnegative().nullable(),
+    expired: zHrVyOpsCertCountCell,
+    expiredMandatory: zHrVyOpsCertCountCell,
+    expiringWithinHorizon: zHrVyOpsCertCountCell,
+    expiring30d: zHrVyOpsCertCountCell,
+    expiring60d: zHrVyOpsCertCountCell,
+    missingEvidence: zHrVyOpsCertCountCell,
+    missingEvidenceMandatory: zHrVyOpsCertCountCell,
+    employeesWithoutValidCert: zHrVyOpsCertCountCell,
+    categories: z.array(zHrVyOpsCertCategorySummary).max(16),
+    suppressedCategoryCount: z.number().int().nonnegative(),
+  }),
+  discipline: z.strictObject({
+    erasedExcludedCount: z.number().int().nonnegative(),
+    suppressed: z.boolean(),
+    active: zHrVyOpsCertCountCell,
+    expungementDueNow: zHrVyOpsCertCountCell,
+    expungementUpcoming: zHrVyOpsCertCountCell,
+    missingHearingMetadata: zHrVyOpsCertCountCell,
+    expunged: zHrVyOpsCertCountCell,
+    byForm: z.array(zHrVyOpsDisciplineFormSummary).max(8),
+    suppressedFormCount: z.number().int().nonnegative(),
+  }),
+  truncated: z.boolean(),
+});
+export type HrVyOpsCertificatesDisciplinePack = z.infer<
+  typeof zHrVyOpsCertificatesDisciplinePack
+>;
+
 export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsPayrollClosePack,
   zHrVyOpsProbationContractPack,
@@ -794,6 +862,7 @@ export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsPayrollBudgetDeptCostPack,
   zHrVyOpsContractorsRecruitingPack,
   zHrVyOpsOffboardingExpensesCommissionPack,
+  zHrVyOpsCertificatesDisciplinePack,
 ]);
 export type HrVyOpsPackPayload = z.infer<typeof zHrVyOpsPackPayload>;
 

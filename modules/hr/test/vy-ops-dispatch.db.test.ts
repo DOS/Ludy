@@ -15,6 +15,7 @@ import {
   HR_VY_OPS_ALERTS_MAX,
   HR_VY_OPS_DISPATCH_COMMAND,
   HR_VY_OPS_READINESS_QUERY,
+  vietnamToday,
   zHouseholdS1aGet,
   type HrVyOpsDispatchResult,
   type HrVyOpsReadinessResult,
@@ -1888,7 +1889,8 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     expect(readiness.supportedPacks).toContain('payroll_budget_and_dept_cost_pack');
     expect(readiness.supportedPacks).toContain('contractors_and_recruiting_pipeline_pack');
     expect(readiness.supportedPacks).toContain('offboarding_expenses_and_commission_pack');
-    expect(readiness.supportedPacks).toHaveLength(11);
+    expect(readiness.supportedPacks).toContain('certificates_and_discipline_compliance_pack');
+    expect(readiness.supportedPacks).toHaveLength(12);
 
     const taxYear = 2026;
     const month = `${taxYear}-12`;
@@ -3267,7 +3269,8 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     expect(readiness.supportedPacks).toContain('payroll_budget_and_dept_cost_pack');
     expect(readiness.supportedPacks).toContain('contractors_and_recruiting_pipeline_pack');
     expect(readiness.supportedPacks).toContain('offboarding_expenses_and_commission_pack');
-    expect(readiness.supportedPacks).toHaveLength(11);
+    expect(readiness.supportedPacks).toContain('certificates_and_discipline_compliance_pack');
+    expect(readiness.supportedPacks).toHaveLength(12);
 
     const safeRes = await rt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
@@ -4894,6 +4897,827 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
         HR_VY_OPS_DISPATCH_COMMAND,
         { kind: 'offboarding_expenses_and_commission_pack', month, legalEntityId: otherEntityId },
         { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-oec-xorg-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('runs certificates_and_discipline_compliance_pack (#12) with PDPL k-anonymity, erased exclusion, RBAC, and zero PII (#14414)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-cd',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const admin = await upsertIdentity(db, {
+      issuer: 'hr-vy-cd',
+      subject: `admin-${randomUUID()}`,
+      email: `admin-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const member = await upsertIdentity(db, {
+      issuer: 'hr-vy-cd',
+      subject: `member-${randomUUID()}`,
+      email: `member-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const otherOwner = await upsertIdentity(db, {
+      issuer: 'hr-vy-cd',
+      subject: `other-${randomUUID()}`,
+      email: `other-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy Pack12 Suppressed Org');
+    const { orgId: org2Id } = await createOrg(rt, asUser(otherOwner), 'Vy Pack12 Aggregate Org');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const entity2Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org2Id],
+      )
+    ).rows[0]!.id;
+
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+      [orgId, admin, member],
+    );
+
+    const todayVn = vietnamToday(new Date());
+    const e1 = randomUUID();
+    const e2 = randomUUID();
+    const e3 = randomUUID();
+    const eErased = randomUUID();
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, display_name, status, ended_on, erased_at, created_by)
+       VALUES
+         ($1, $2, $6, 'Secret Cert Emp One', 'active', NULL, NULL, $7),
+         ($1, $3, $6, 'Secret Cert Emp Two', 'active', NULL, NULL, $7),
+         ($1, $4, $6, 'Secret Cert Emp Three', 'active', NULL, NULL, $7),
+         ($1, $5, $6, 'Erased Cert Emp', 'ended', '2010-01-01'::date, NULL, $7)`,
+      [orgId, e1, e2, e3, eErased, entityId, owner],
+    );
+
+    const secretIssuer = 'Secret Issuer Agency XYZ';
+    const secretCertNo = 'CERT-NO-998877';
+    const secretCertNote = 'Private cert memo ABC';
+    const secretDiscTitle = 'Private Discipline Title';
+    const secretDiscSummary = 'Confidential Art 122 reason';
+    const secretHearingRef = 'HEARING-REF-SECRET-42';
+
+    // Org 1 (PDPL suppression test):
+    // - e1: 1 expired mandatory safety_atld certificate (solo expired & solo safety_atld -> suppressed!)
+    // - e2: 1 expiring in 15d fire_pccc certificate (solo expiring30d -> suppressed!)
+    // - e3: 1 expiring in 45d fire_pccc certificate (expiring60d has 2 emps, expiring30d has 1 -> complementary suppressed!)
+    // - e2: 1 in_progress training (must NOT be counted as expired/expiring)
+    // - eErased: 1 valid cert -> excluded, counted in erasedExcludedCount
+    // - e1: 1 renewed cert (excluded)
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issuer, certificate_no, issued_on, expires_on, note, status, created_by)
+       VALUES
+         ($1, $2, $8, $9, 'safety_atld', 'certificate', 'completed', true, 'Secret ATLD', $13, $14, $16::date, $17::date, $15, 'valid', $20),
+         ($1, $3, $8, $10, 'fire_pccc', 'certificate', 'completed', false, 'Secret PCCC 1', $13, NULL, $16::date, $18::date, NULL, 'valid', $20),
+         ($1, $4, $8, $11, 'fire_pccc', 'certificate', 'completed', false, 'Secret PCCC 2', $13, NULL, $16::date, $19::date, NULL, 'valid', $20),
+         ($1, $5, $8, $10, 'training_course', 'training', 'in_progress', false, 'In Progress Course', NULL, NULL, $16::date, $17::date, NULL, 'valid', $20),
+         ($1, $6, $8, $12, 'training_course', 'training', 'completed', false, 'Erased Training', NULL, NULL, $16::date, $17::date, NULL, 'valid', $20),
+         ($1, $7, $8, $9, 'safety_atld', 'certificate', 'completed', true, 'Old Renewed', NULL, NULL, $16::date, $17::date, NULL, 'renewed', $20)`,
+      [
+        orgId,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entityId,
+        e1,
+        e2,
+        e3,
+        eErased,
+        secretIssuer,
+        secretCertNo,
+        secretCertNote,
+        addDaysIso(todayVn, -400),
+        addDaysIso(todayVn, -10),
+        addDaysIso(todayVn, 15),
+        addDaysIso(todayVn, 45),
+        owner,
+      ],
+    );
+
+    // Org 1 discipline:
+    // - e1: 1 active khien_trach with expunged_after_on = NULL issued 120d ago (computeDisciplineExpungedAfterOn -> overdue!)
+    //   and missing hearing_held_on/hearing_reference -> solo active employee so ALL discipline counts suppressed & byForm empty!
+    // - eErased: 1 active discipline -> inserted before setting erased_at (insert guard), excluded & counted in erasedExcludedCount
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_recognition_discipline
+         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, summary, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
+       VALUES
+         ($1, $2, $4, $5, 'discipline', 'khien_trach', $7, $8, $10::date, NULL, $9, NULL, 'active', $11),
+         ($1, $3, $4, $6, 'discipline', 'khien_trach', 'Erased disc', NULL, $10::date, NULL, NULL, NULL, 'active', $11)`,
+      [
+        orgId,
+        randomUUID(),
+        randomUUID(),
+        entityId,
+        e1,
+        eErased,
+        secretDiscTitle,
+        secretDiscSummary,
+        secretHearingRef,
+        addDaysIso(todayVn, -120),
+        owner,
+      ],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET erased_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`,
+      [orgId, eErased],
+    );
+
+    const res = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      {
+        kind: 'certificates_and_discipline_compliance_pack',
+        legalEntityId: entityId,
+        horizonDays: 60,
+        stageTasks: true,
+        language: 'vi',
+      },
+      { actor: asUser(admin), orgId, idempotencyKey: `hr-vy-cd-sup-${randomUUID().slice(0, 8)}` },
+    );
+
+    expect(res.pack.kind).toBe('certificates_and_discipline_compliance_pack');
+    expect(res.autoApproved).toBe(0);
+    expect(res.autoTerminated).toBe(0);
+    expect(res.outboundSendsCreated).toBe(0);
+    expect(res.requiresHumanApproval).toBe(true);
+    expect(res.stagedTaskIds).toHaveLength(1);
+
+    const json = JSON.stringify(res);
+    for (const forbidden of [
+      'Secret Cert Emp One',
+      'Secret Cert Emp Two',
+      'Secret Cert Emp Three',
+      'Erased Cert Emp',
+      secretIssuer,
+      secretCertNo,
+      secretCertNote,
+      'Secret ATLD',
+      'Secret PCCC 1',
+      secretDiscTitle,
+      secretDiscSummary,
+      secretHearingRef,
+      e1,
+      e2,
+      e3,
+      eErased,
+    ]) {
+      expect(json).not.toContain(forbidden);
+    }
+
+    const taskRow = (
+      await adminPool.query<{ title: string; description: string }>(
+        `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [orgId, res.stagedTaskIds[0]],
+      )
+    ).rows[0]!;
+    expect(taskRow.title).not.toMatch(/\d/);
+    expect(taskRow.description).not.toMatch(/\d/);
+
+    if (res.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res.pack.certificates.activeEmployeeCount).toBe(3);
+      expect(res.pack.certificates.erasedExcludedCount).toBe(1);
+      expect(res.pack.certificates.validSuppressed).toBe(false);
+      // 3 completed certs + 1 in_progress training (in_progress must not count as expired/expiring).
+      expect(res.pack.certificates.validCount).toBe(4);
+      expect(res.pack.certificates.expired.suppressed).toBe(true);
+      expect(res.pack.certificates.expired.recordCount).toBeNull();
+      expect(res.pack.certificates.expiredMandatory.suppressed).toBe(true);
+      expect(res.pack.certificates.expiring30d.suppressed).toBe(true);
+      // Complementary suppression: expiring60d (2 emps) minus expiring30d (1 emp) would reveal 1 emp in 31..60d.
+      expect(res.pack.certificates.expiring60d.suppressed).toBe(true);
+      expect(res.pack.certificates.expiringWithinHorizon.suppressed).toBe(true);
+      // e2 owns the sole non-missing-evidence record (in_progress training) -> missingEvidence suppressed.
+      expect(res.pack.certificates.missingEvidence.suppressed).toBe(true);
+      expect(res.pack.certificates.missingEvidence.recordCount).toBeNull();
+      // e1 only has an expired cert -> employeesWithoutValidCert = 1 -> suppressed!
+      expect(res.pack.certificates.employeesWithoutValidCert.suppressed).toBe(true);
+      // safety_atld & training_course are solo (omitted), fire_pccc stays visible with sub-column complementary suppression.
+      expect(res.pack.certificates.suppressedCategoryCount).toBe(2);
+      expect(res.pack.certificates.categories.every((c) => c.category !== 'safety_atld')).toBe(true);
+      const fireCat = res.pack.certificates.categories.find((c) => c.category === 'fire_pccc');
+      expect(fireCat?.suppressed).toBe(true);
+      expect(fireCat?.missingEvidenceCount).toBeNull();
+      // Codex P1: suppressed top-level expiringWithinHorizon must also null category sub-cells.
+      expect(fireCat?.expiringWithinHorizonCount).toBeNull();
+
+      // Discipline: solo active employee -> suppressed & byForm empty (no form name leaked).
+      expect(res.pack.discipline.erasedExcludedCount).toBe(1);
+      expect(res.pack.discipline.suppressed).toBe(true);
+      expect(res.pack.discipline.active.recordCount).toBeNull();
+      expect(res.pack.discipline.expungementDueNow.recordCount).toBeNull();
+      expect(res.pack.discipline.expungementUpcoming.recordCount).toBeNull();
+      expect(res.pack.discipline.byForm).toEqual([]);
+      expect(res.pack.discipline.suppressedFormCount).toBe(1);
+      expect(res.summaryVi).toContain('ẩn (PDPL)');
+    }
+
+    // Org 2 (unsuppressed aggregate test with k >= 2 employees per visible cell).
+    const a1 = randomUUID();
+    const a2 = randomUUID();
+    const a3 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $5, 'Agg Emp 1', 'active', $6),
+         ($1, $3, $5, 'Agg Emp 2', 'active', $6),
+         ($1, $4, $5, 'Agg Emp 3', 'active', $6)`,
+      [org2Id, a1, a2, a3, entity2Id, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES
+         ($1, $2, $6, $7, 'ehs_safety', 'certificate', true, 'EHS 1', $9::date, $10::date, 'valid', $12),
+         ($1, $3, $6, $8, 'ehs_safety', 'certificate', true, 'EHS 2', $9::date, $11::date, 'valid', $12),
+         ($1, $4, $6, $7, 'training_course', 'training', false, 'Optional Course 1', $9::date, NULL, 'valid', $12),
+         ($1, $5, $6, $8, 'training_course', 'training', false, 'Optional Course 2', $9::date, NULL, 'valid', $12)`,
+      [
+        org2Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity2Id,
+        a1,
+        a2,
+        addDaysIso(todayVn, -200),
+        addDaysIso(todayVn, 10),
+        addDaysIso(todayVn, 20),
+        otherOwner,
+      ],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_recognition_discipline
+         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
+       VALUES
+         ($1, $2, $4, $5, 'discipline', 'khien_trach', 'Disc 1', $7::date, $7::date, 'REF-1', NULL, 'active', $8),
+         ($1, $3, $4, $6, 'discipline', 'khien_trach', 'Disc 2', $7::date, $7::date, 'REF-2', NULL, 'active', $8)`,
+      [
+        org2Id,
+        randomUUID(),
+        randomUUID(),
+        entity2Id,
+        a1,
+        a2,
+        addDaysIso(todayVn, -120),
+        otherOwner,
+      ],
+    );
+
+    const res2 = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org2Id, idempotencyKey: `hr-vy-cd-agg-${randomUUID().slice(0, 8)}` },
+    );
+    if (res2.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res2.pack.certificates.validCount).toBe(4);
+      expect(res2.pack.certificates.expiringWithinHorizon.recordCount).toBe(2);
+      expect(res2.pack.certificates.expiring30d.recordCount).toBe(2);
+      // Optional training courses without file_id are NOT counted as missingEvidence.
+      expect(res2.pack.certificates.missingEvidence.recordCount).toBe(2);
+      expect(res2.pack.certificates.missingEvidenceMandatory.recordCount).toBe(2);
+      // a3 has zero valid certificates (count = 1 -> suppressed!).
+      expect(res2.pack.certificates.employeesWithoutValidCert.suppressed).toBe(true);
+      expect(res2.pack.certificates.categories).toHaveLength(2);
+      expect(res2.pack.certificates.suppressedCategoryCount).toBe(0);
+
+      // Discipline: k = 2 khien_trach overdue via computeDisciplineExpungedAfterOn fallback.
+      expect(res2.pack.discipline.suppressed).toBe(false);
+      expect(res2.pack.discipline.active.recordCount).toBe(2);
+      expect(res2.pack.discipline.expungementDueNow.recordCount).toBe(2);
+      expect(res2.pack.discipline.expungementUpcoming.recordCount).toBe(0);
+      expect(res2.pack.discipline.missingHearingMetadata.recordCount).toBe(0);
+      expect(res2.pack.discipline.byForm).toEqual([
+        {
+          form: 'khien_trach',
+          suppressed: false,
+          activeCount: 2,
+          expungementDueNowCount: 2,
+          expungementUpcomingCount: 0,
+        },
+      ]);
+      expect(res2.pack.discipline.suppressedFormCount).toBe(0);
+    }
+
+    // Discipline direct complement-of-one check (Codex P1): in an isolated org, d1 holds
+    // 1 missing-hearing record + 1 complete record, and d2 holds 1 missing-hearing record.
+    // Both active and missingHearingMetadata have 2 distinct employees, yet the single
+    // complete record belongs only to d1 so missingHearingMetadata MUST be suppressed.
+    const { orgId: org3Id } = await createOrg(rt, asUser(otherOwner), 'Vy Pack12 Disc Complement Org');
+    const entity3Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org3Id],
+      )
+    ).rows[0]!.id;
+    const d1 = randomUUID();
+    const d2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $4, 'Disc Comp Emp 1', 'active', $5),
+         ($1, $3, $4, 'Disc Comp Emp 2', 'active', $5)`,
+      [org3Id, d1, d2, entity3Id, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_recognition_discipline
+         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
+       VALUES
+         ($1, $2, $5, $6, 'discipline', 'khien_trach', 'Disc Missing 1', $8::date, NULL, NULL, NULL, 'active', $9),
+         ($1, $3, $5, $7, 'discipline', 'khien_trach', 'Disc Missing 2', $8::date, NULL, NULL, NULL, 'active', $9),
+         ($1, $4, $5, $6, 'discipline', 'khien_trach', 'Disc Complete Only d1', $8::date, $8::date, 'REF-D1-ONLY', NULL, 'active', $9)`,
+      [
+        org3Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity3Id,
+        d1,
+        d2,
+        addDaysIso(todayVn, -120),
+        otherOwner,
+      ],
+    );
+    const res3Comp = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org3Id, idempotencyKey: `hr-vy-cd-dcomp-${randomUUID().slice(0, 8)}` },
+    );
+    if (res3Comp.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res3Comp.pack.discipline.suppressed).toBe(false);
+      expect(res3Comp.pack.discipline.active.employeeCount).toBe(2);
+      expect(res3Comp.pack.discipline.missingHearingMetadata.suppressed).toBe(true);
+      expect(res3Comp.pack.discipline.missingHearingMetadata.recordCount).toBeNull();
+    }
+
+    // Per-form complement-of-one check (Codex P1): multiple forms both have not-due records
+    // globally (so global dueNow stays visible), while khien_trach's not-due complement belongs
+    // solely to d1 -> khien_trach.expungementDueNowCount must be suppressed.
+    const { orgId: org4Id } = await createOrg(rt, asUser(otherOwner), 'Vy Pack12 Form Comp Org');
+    const entity4Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org4Id],
+      )
+    ).rows[0]!.id;
+    const f1 = randomUUID();
+    const f2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $4, 'Form Comp Emp 1', 'active', $5),
+         ($1, $3, $4, 'Form Comp Emp 2', 'active', $5)`,
+      [org4Id, f1, f2, entity4Id, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_recognition_discipline
+         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
+       VALUES
+         ($1, $2, $8, $9, 'discipline', 'khien_trach', 'KT Due 1', $11::date, $11::date, 'R1', NULL, 'active', $14),
+         ($1, $3, $8, $10, 'discipline', 'khien_trach', 'KT Due 2', $11::date, $11::date, 'R2', NULL, 'active', $14),
+         ($1, $4, $8, $9, 'discipline', 'khien_trach', 'KT Not Due Only f1', $13::date, $13::date, 'R3', NULL, 'active', $14),
+         ($1, $5, $8, $9, 'discipline', 'keo_dai_nang_luong', 'KDNL Due 1', $12::date, $12::date, 'R4', NULL, 'active', $14),
+         ($1, $6, $8, $10, 'discipline', 'keo_dai_nang_luong', 'KDNL Due 2', $12::date, $12::date, 'R5', NULL, 'active', $14),
+         ($1, $7, $8, $10, 'discipline', 'keo_dai_nang_luong', 'KDNL Not Due f2', $13::date, $13::date, 'R6', NULL, 'active', $14)`,
+      [
+        org4Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity4Id,
+        f1,
+        f2,
+        addDaysIso(todayVn, -120),
+        addDaysIso(todayVn, -210),
+        addDaysIso(todayVn, -10),
+        otherOwner,
+      ],
+    );
+    const res4Form = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org4Id, idempotencyKey: `hr-vy-cd-fcomp-${randomUUID().slice(0, 8)}` },
+    );
+    if (res4Form.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res4Form.pack.discipline.suppressed).toBe(false);
+      expect(res4Form.pack.discipline.expungementDueNow.suppressed).toBe(false);
+      expect(
+        res4Form.pack.discipline.byForm.every((f) => f.expungementDueNowCount === null),
+      ).toBe(true);
+    }
+
+    // Holistic certificate binary complement & discipline union complement checks (Codex P1):
+    // - Org 5A: c1 and c2 both have expired certs in safety_atld; c1 also has 1 non-expired cert
+    //   (validCount=3, expiredCount=2 -> reveals 1 non-expired cert held solely by c1 -> expired suppressed!).
+    // - Org 5B: c1 and c2 each have 1 dueNow + 1 upcoming record; c1 also has 1 record outside both
+    //   windows (active=5, dueNow=2, upcoming=2 -> reveals 1 residual record held solely by c1 -> upcoming suppressed!).
+    const { orgId: org5Id } = await createOrg(rt, asUser(otherOwner), 'Vy Pack12 Disjoint Partitions Org');
+    const entity5Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org5Id],
+      )
+    ).rows[0]!.id;
+    const c1 = randomUUID();
+    const c2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $4, 'Part Emp 1', 'active', $5),
+         ($1, $3, $4, 'Part Emp 2', 'active', $5)`,
+      [org5Id, c1, c2, entity5Id, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES
+         ($1, $2, $5, $6, 'safety_atld', 'certificate', 'completed', true, 'Exp 1', $8::date, $9::date, 'valid', $11),
+         ($1, $3, $5, $7, 'safety_atld', 'certificate', 'completed', true, 'Exp 2', $8::date, $9::date, 'valid', $11),
+         ($1, $4, $5, $6, 'safety_atld', 'certificate', 'completed', true, 'Still Valid c1', $8::date, $10::date, 'valid', $11)`,
+      [
+        org5Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity5Id,
+        c1,
+        c2,
+        addDaysIso(todayVn, -400),
+        addDaysIso(todayVn, -5),
+        addDaysIso(todayVn, 120),
+        otherOwner,
+      ],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_recognition_discipline
+         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
+       VALUES
+         ($1, $2, $7, $8, 'discipline', 'khien_trach', 'Due 1', $10::date, $10::date, 'H1', $11::date, 'active', $14),
+         ($1, $3, $7, $9, 'discipline', 'khien_trach', 'Due 2', $10::date, $10::date, 'H2', $11::date, 'active', $14),
+         ($1, $4, $7, $8, 'discipline', 'khien_trach', 'Up 1', $10::date, $10::date, 'H3', $12::date, 'active', $14),
+         ($1, $5, $7, $9, 'discipline', 'khien_trach', 'Up 2', $10::date, $10::date, 'H4', $12::date, 'active', $14),
+         ($1, $6, $7, $8, 'discipline', 'khien_trach', 'Neither c1', $10::date, $10::date, 'H5', $13::date, 'active', $14)`,
+      [
+        org5Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity5Id,
+        c1,
+        c2,
+        addDaysIso(todayVn, -120),
+        addDaysIso(todayVn, -1),
+        addDaysIso(todayVn, 15),
+        addDaysIso(todayVn, 90),
+        otherOwner,
+      ],
+    );
+    const res5Part = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org5Id, idempotencyKey: `hr-vy-cd-part-${randomUUID().slice(0, 8)}` },
+    );
+    if (res5Part.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      // Certificate binary complement: validCount=3, expiredCount=2 -> non-expired belongs solely to c1.
+      expect(res5Part.pack.certificates.validCount).toBe(3);
+      expect(res5Part.pack.certificates.expired.suppressed).toBe(true);
+      expect(res5Part.pack.certificates.expired.recordCount).toBeNull();
+      expect(
+        res5Part.pack.certificates.categories.every((c) => c.expiredCount === null),
+      ).toBe(true);
+      // Mandatory complement against validCount (valid=3, expiredMandatory=2 -> residual belongs solely to c1).
+      expect(res5Part.pack.certificates.expiredMandatory.suppressed).toBe(true);
+      expect(res5Part.pack.certificates.expiredMandatory.recordCount).toBeNull();
+      // Discipline union complement: active=5, dueNow=2, upcoming=2 -> residual belongs solely to c1.
+      expect(res5Part.pack.discipline.active.recordCount).toBe(5);
+      expect(res5Part.pack.discipline.expungementDueNow.suppressed).toBe(false);
+      expect(res5Part.pack.discipline.expungementUpcoming.suppressed).toBe(true);
+      expect(res5Part.pack.discipline.expungementUpcoming.recordCount).toBeNull();
+      expect(
+        res5Part.pack.discipline.byForm.every((f) => f.expungementUpcomingCount === null),
+      ).toBe(true);
+    }
+
+    // Fixed-window binary complement check (Codex P1): horizonDays=30, w1 and w2 both expire in 15d,
+    // w1 also holds 1 expired cert -> valid=3, expiring30d/expiring60d/expiringWithinHorizon all suppressed
+    // and synchronized across equal-window fields and category sub-columns.
+    const { orgId: org6Id } = await createOrg(rt, asUser(otherOwner), 'Vy Pack12 Fixed Window Comp Org');
+    const entity6Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org6Id],
+      )
+    ).rows[0]!.id;
+    const w1 = randomUUID();
+    const w2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $4, 'Win Emp 1', 'active', $5),
+         ($1, $3, $4, 'Win Emp 2', 'active', $5)`,
+      [org6Id, w1, w2, entity6Id, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES
+         ($1, $2, $5, $6, 'fire_pccc', 'certificate', 'completed', true, 'Soon 1', $8::date, $9::date, 'valid', $11),
+         ($1, $3, $5, $7, 'fire_pccc', 'certificate', 'completed', true, 'Soon 2', $8::date, $9::date, 'valid', $11),
+         ($1, $4, $5, $6, 'fire_pccc', 'certificate', 'completed', true, 'Expired w1', $8::date, $10::date, 'valid', $11)`,
+      [
+        org6Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity6Id,
+        w1,
+        w2,
+        addDaysIso(todayVn, -400),
+        addDaysIso(todayVn, 15),
+        addDaysIso(todayVn, -5),
+        otherOwner,
+      ],
+    );
+    const res6Win = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org6Id, idempotencyKey: `hr-vy-cd-win-${randomUUID().slice(0, 8)}` },
+    );
+    if (res6Win.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res6Win.pack.certificates.validCount).toBe(3);
+      expect(res6Win.pack.certificates.expired.suppressed).toBe(true);
+      expect(res6Win.pack.certificates.expiringWithinHorizon.suppressed).toBe(true);
+      expect(res6Win.pack.certificates.expiring30d.suppressed).toBe(true);
+      expect(res6Win.pack.certificates.expiring60d.suppressed).toBe(true);
+      expect(
+        res6Win.pack.certificates.categories.every((c) => c.expiringWithinHorizonCount === null),
+      ).toBe(true);
+    }
+
+    // Hidden-employee union check across multiple suppressed categories/forms (Codex P1):
+    // u1 is the sole owner of 2 solo categories (safety_atld, food_hygiene) and 2 solo forms
+    // (khien_trach, cach_chuc) alongside visible 2-employee partners (fire_pccc, keo_dai_nang_luong).
+    // Both partner rows must be suppressed so validCount/active minus sum(visible) cannot isolate u1.
+    const extraOwner = await upsertIdentity(db, {
+      issuer: 'hr-vy-cd',
+      subject: `extra-${randomUUID()}`,
+      email: `extra-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const { orgId: org7Id } = await createOrg(rt, asUser(extraOwner), 'Vy Pack12 Union Hide Org');
+    const entity7Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org7Id],
+      )
+    ).rows[0]!.id;
+    const u1 = randomUUID();
+    const u2 = randomUUID();
+    const u3 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $5, 'Union Emp 1', 'active', $6),
+         ($1, $3, $5, 'Union Emp 2', 'active', $6),
+         ($1, $4, $5, 'Union Emp 3', 'active', $6)`,
+      [org7Id, u1, u2, u3, entity7Id, extraOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES
+         ($1, $2, $6, $7, 'safety_atld', 'certificate', 'completed', true, 'Solo ATLD u1', $10::date, NULL, 'valid', $11),
+         ($1, $3, $6, $7, 'food_hygiene', 'certificate', 'completed', true, 'Solo Food u1', $10::date, NULL, 'valid', $11),
+         ($1, $4, $6, $8, 'fire_pccc', 'certificate', 'completed', true, 'Partner PCCC u2', $10::date, NULL, 'valid', $11),
+         ($1, $5, $6, $9, 'fire_pccc', 'certificate', 'completed', true, 'Partner PCCC u3', $10::date, NULL, 'valid', $11)`,
+      [
+        org7Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity7Id,
+        u1,
+        u2,
+        u3,
+        addDaysIso(todayVn, -100),
+        extraOwner,
+      ],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_recognition_discipline
+         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
+       VALUES
+         ($1, $2, $6, $7, 'discipline', 'khien_trach', 'Solo KT u1', $10::date, $10::date, 'U1', NULL, 'active', $11),
+         ($1, $3, $6, $7, 'discipline', 'cach_chuc', 'Solo CC u1', $10::date, $10::date, 'U2', NULL, 'active', $11),
+         ($1, $4, $6, $8, 'discipline', 'keo_dai_nang_luong', 'Partner KDNL u2', $10::date, $10::date, 'U3', NULL, 'active', $11),
+         ($1, $5, $6, $9, 'discipline', 'keo_dai_nang_luong', 'Partner KDNL u3', $10::date, $10::date, 'U4', NULL, 'active', $11)`,
+      [
+        org7Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity7Id,
+        u1,
+        u2,
+        u3,
+        addDaysIso(todayVn, -120),
+        extraOwner,
+      ],
+    );
+    const res7Union = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(extraOwner), orgId: org7Id, idempotencyKey: `hr-vy-cd-union-${randomUUID().slice(0, 8)}` },
+    );
+    if (res7Union.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res7Union.pack.certificates.categories).toEqual([]);
+      expect(res7Union.pack.certificates.suppressedCategoryCount).toBe(3);
+      expect(res7Union.pack.discipline.byForm).toEqual([]);
+      expect(res7Union.pack.discipline.suppressedFormCount).toBe(3);
+    }
+
+    // Window employeeCount difference check (Codex P1 PRRT_kwDOT_fCws7LSW1f):
+    // A and B expire in 30d (employeeCount=2); A and C expire in 31-60d (deltaEmployees={A,C}, size=2,
+    // yet 60d employeeCount=3 -> 3 - 2 = 1 reveals solo new employee C -> expiring60d MUST be suppressed).
+    const { orgId: org8Id } = await createOrg(rt, asUser(extraOwner), 'Vy Pack12 EmpCount Diff Org');
+    const entity8Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org8Id],
+      )
+    ).rows[0]!.id;
+    const edA = randomUUID();
+    const edB = randomUUID();
+    const edC = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $5, 'EmpDiff A', 'active', $6),
+         ($1, $3, $5, 'EmpDiff B', 'active', $6),
+         ($1, $4, $5, 'EmpDiff C', 'active', $6)`,
+      [org8Id, edA, edB, edC, entity8Id, extraOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES
+         ($1, $2, $6, $7, 'fire_pccc', 'certificate', 'completed', true, '30d A', $10::date, $11::date, 'valid', $13),
+         ($1, $3, $6, $8, 'fire_pccc', 'certificate', 'completed', true, '30d B', $10::date, $11::date, 'valid', $13),
+         ($1, $4, $6, $7, 'fire_pccc', 'certificate', 'completed', true, '45d A', $10::date, $12::date, 'valid', $13),
+         ($1, $5, $6, $9, 'fire_pccc', 'certificate', 'completed', true, '45d C', $10::date, $12::date, 'valid', $13)`,
+      [
+        org8Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity8Id,
+        edA,
+        edB,
+        edC,
+        addDaysIso(todayVn, -200),
+        addDaysIso(todayVn, 15),
+        addDaysIso(todayVn, 45),
+        extraOwner,
+      ],
+    );
+    const res8EmpDiff = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 60, language: 'en' },
+      { actor: asUser(extraOwner), orgId: org8Id, idempotencyKey: `hr-vy-cd-ediff-${randomUUID().slice(0, 8)}` },
+    );
+    if (res8EmpDiff.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res8EmpDiff.pack.certificates.expiring30d.suppressed).toBe(false);
+      expect(res8EmpDiff.pack.certificates.expiring30d.employeeCount).toBe(2);
+      expect(res8EmpDiff.pack.certificates.expiring60d.suppressed).toBe(true);
+      expect(res8EmpDiff.pack.certificates.expiringWithinHorizon.suppressed).toBe(true);
+    }
+
+    // Multi-cert delta contributor check (Codex P1): both a1 and a2 already expire in 30d;
+    // adding one extra cert for a1 only at +45d must suppress expiring60d and expiringWithinHorizon(60).
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES ($1, $2, $3, $4, 'ehs_safety', 'certificate', 'completed', true, 'EHS Extra 45d', $5::date, $6::date, 'valid', $7)`,
+      [
+        org2Id,
+        randomUUID(),
+        entity2Id,
+        a1,
+        addDaysIso(todayVn, -200),
+        addDaysIso(todayVn, 45),
+        otherOwner,
+      ],
+    );
+    const res2Delta = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 60, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org2Id, idempotencyKey: `hr-vy-cd-delta-${randomUUID().slice(0, 8)}` },
+    );
+    if (res2Delta.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res2Delta.pack.certificates.expiring30d.suppressed).toBe(false);
+      expect(res2Delta.pack.certificates.expiring60d.suppressed).toBe(true);
+      expect(res2Delta.pack.certificates.expiringWithinHorizon.suppressed).toBe(true);
+      expect(
+        res2Delta.pack.certificates.categories.every((c) => c.expiringWithinHorizonCount === null),
+      ).toBe(true);
+    }
+
+    // Non-mandatory complement contributor check (Codex P1): both a1 and a2 already hold mandatory
+    // certs missing evidence; adding one non-mandatory certificate for a1 only must suppress
+    // missingEvidenceMandatory even though distinct employee counts match.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES ($1, $2, $3, $4, 'ehs_safety', 'certificate', 'completed', false, 'Optional Cert Missing File', $5::date, NULL, 'valid', $6)`,
+      [
+        org2Id,
+        randomUUID(),
+        entity2Id,
+        a1,
+        addDaysIso(todayVn, -100),
+        otherOwner,
+      ],
+    );
+    const res2NonMand = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org2Id, idempotencyKey: `hr-vy-cd-nm-${randomUUID().slice(0, 8)}` },
+    );
+    if (res2NonMand.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res2NonMand.pack.certificates.missingEvidence.suppressed).toBe(false);
+      expect(res2NonMand.pack.certificates.missingEvidenceMandatory.suppressed).toBe(true);
+      expect(res2NonMand.pack.certificates.missingEvidenceMandatory.recordCount).toBeNull();
+    }
+
+    // RBAC: member 403, MCP 403, cross-org legal entity 404.
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30 },
+        { actor: asUser(member), orgId, idempotencyKey: `hr-vy-cd-mem-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const companyGrantId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+       VALUES ($1, $2, $3, $4, 'Vy MCP', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'company')`,
+      [orgId, companyGrantId, owner, `client-${companyGrantId}`, `oauth-${companyGrantId}`],
+    );
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30 },
+        {
+          actor: {
+            ...asUser(owner),
+            mcp: {
+              grantId: companyGrantId,
+              clientId: `client-${companyGrantId}`,
+              clientName: 'Vy MCP',
+              scopes: ['ludy.read'],
+              kind: 'company' as const,
+            },
+          },
+          orgId,
+          idempotencyKey: `hr-vy-cd-mcp-${randomUUID().slice(0, 8)}`,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'certificates_and_discipline_compliance_pack', legalEntityId: entity2Id, horizonDays: 30 },
+        { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-cd-xorg-${randomUUID().slice(0, 8)}` },
       ),
     ).rejects.toMatchObject({ status: 404 });
   });
