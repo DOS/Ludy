@@ -5288,6 +5288,33 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       ).toBe(true);
     }
 
+    // Non-mandatory complement contributor check (Codex P1): both a1 and a2 already hold mandatory
+    // certs missing evidence; adding one non-mandatory certificate for a1 only must suppress
+    // missingEvidenceMandatory even though distinct employee counts match.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES ($1, $2, $3, $4, 'ehs_safety', 'certificate', 'completed', false, 'Optional Cert Missing File', $5::date, NULL, 'valid', $6)`,
+      [
+        org2Id,
+        randomUUID(),
+        entity2Id,
+        a1,
+        addDaysIso(todayVn, -100),
+        otherOwner,
+      ],
+    );
+    const res2NonMand = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org2Id, idempotencyKey: `hr-vy-cd-nm-${randomUUID().slice(0, 8)}` },
+    );
+    if (res2NonMand.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res2NonMand.pack.certificates.missingEvidence.suppressed).toBe(false);
+      expect(res2NonMand.pack.certificates.missingEvidenceMandatory.suppressed).toBe(true);
+      expect(res2NonMand.pack.certificates.missingEvidenceMandatory.recordCount).toBeNull();
+    }
+
     // RBAC: member 403, MCP 403, cross-org legal entity 404.
     await expect(
       rt.execute(

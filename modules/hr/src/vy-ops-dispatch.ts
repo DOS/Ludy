@@ -5247,11 +5247,13 @@ async function buildCertificatesDisciplinePack(
   const validAcc = makeCertAcc();
   const expiredAcc = makeCertAcc();
   const expiredMandatoryAcc = makeCertAcc();
+  const expiredNonMandatoryAcc = makeCertAcc();
   const expiringHorizonAcc = makeCertAcc();
   const expiring30dAcc = makeCertAcc();
   const expiring60dAcc = makeCertAcc();
   const missingEvidenceAcc = makeCertAcc();
   const missingEvidenceMandatoryAcc = makeCertAcc();
+  const missingEvidenceNonMandatoryAcc = makeCertAcc();
 
   const catAccs = new Map<
     HrCertificateCategory,
@@ -5291,6 +5293,7 @@ async function buildCertificatesDisciplinePack(
         bumpCertAcc(expiredAcc, row.employee_id);
         bumpCertAcc(bucket.expired, row.employee_id);
         if (row.is_mandatory) bumpCertAcc(expiredMandatoryAcc, row.employee_id);
+        else bumpCertAcc(expiredNonMandatoryAcc, row.employee_id);
       } else if (expiryState === 'expiring_soon') {
         bumpCertAcc(expiringHorizonAcc, row.employee_id);
         bumpCertAcc(bucket.expiringHorizon, row.employee_id);
@@ -5312,6 +5315,7 @@ async function buildCertificatesDisciplinePack(
       bumpCertAcc(missingEvidenceAcc, row.employee_id);
       bumpCertAcc(bucket.missingEvidence, row.employee_id);
       if (row.is_mandatory) bumpCertAcc(missingEvidenceMandatoryAcc, row.employee_id);
+      else bumpCertAcc(missingEvidenceNonMandatoryAcc, row.employee_id);
     }
   }
 
@@ -5354,12 +5358,12 @@ async function buildCertificatesDisciplinePack(
   const expiring30dCell = windowCellFor(30);
   const expiring60dCell = windowCellFor(60);
 
-  // Guard paired subset/superset cells (all vs mandatory) against complement size = 1.
+  // Guard paired subset/superset cells (all vs mandatory) by counting distinct employees owning
+  // non-mandatory records directly so multi-cert employees cannot mask a solo non-mandatory contributor.
   const expiredCellBase = toCertCountCell(expiredAcc);
   const expiredMandatorySup =
     expiredMandatoryAcc.employeeIds.size === 1 ||
-    (expiredMandatoryAcc.employeeIds.size > 0 &&
-      expiredAcc.employeeIds.size - expiredMandatoryAcc.employeeIds.size === 1);
+    (expiredMandatoryAcc.employeeIds.size > 0 && expiredNonMandatoryAcc.employeeIds.size === 1);
   const expiredMandatoryCell = expiredMandatorySup
     ? suppressedCertCountCell()
     : toCertCountCell(expiredMandatoryAcc);
@@ -5367,8 +5371,7 @@ async function buildCertificatesDisciplinePack(
   const missingEvidenceCellBase = toCertCountCell(missingEvidenceAcc);
   const missingEvidenceMandatorySup =
     missingEvidenceMandatoryAcc.employeeIds.size === 1 ||
-    (missingEvidenceMandatoryAcc.employeeIds.size > 0 &&
-      missingEvidenceAcc.employeeIds.size - missingEvidenceMandatoryAcc.employeeIds.size === 1);
+    (missingEvidenceMandatoryAcc.employeeIds.size > 0 && missingEvidenceNonMandatoryAcc.employeeIds.size === 1);
   const missingEvidenceMandatoryCell = missingEvidenceMandatorySup
     ? suppressedCertCountCell()
     : toCertCountCell(missingEvidenceMandatoryAcc);
