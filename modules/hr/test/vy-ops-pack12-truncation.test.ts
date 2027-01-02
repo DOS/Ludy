@@ -2,6 +2,7 @@
 // Unit tests for Pack #12 (`certificates_and_discipline_compliance_pack`) truncation suppression
 // and deliberate `validCount` vs `employeesWithoutValidCert` semantics (#14448).
 import { describe, expect, it } from 'vitest';
+import type { HrVyOpsCertHorizonBucket } from '@ludy/kernel-contract';
 import {
   aggregateCertificatesDisciplinePack,
   draftTasksForPack,
@@ -376,5 +377,61 @@ describe('aggregateCertificatesDisciplinePack (#14448)', () => {
     const tasks = draftTasksForPack(pack);
     expect(tasks.find((t) => t.key === 'discipline.expungement_review')?.count).toBe(0);
     expect(tasks.find((t) => t.key === 'discipline.hearing_metadata_review')).toBeUndefined();
+  });
+
+  it('rejects non-bucket horizonDays values and enforces pairwise (60, 90] delta suppression (#14443)', () => {
+    for (const invalidHorizon of [15, 31, 32, 45, 91]) {
+      expect(() =>
+        aggregateCertificatesDisciplinePack({
+          horizonDays: invalidHorizon as HrVyOpsCertHorizonBucket,
+          isGlobalPack: false,
+          asOf: AS_OF,
+          activeEmployeeCount: 5,
+          erasedCertExcludedCount: 0,
+          employeesWithoutValidCertCount: 0,
+          certRows: [],
+          certsTruncated: false,
+          erasedDiscExcludedCount: 0,
+          discRows: [],
+          discTruncated: false,
+        }),
+      ).toThrow(/30, 60 hoặc 90/);
+    }
+
+    const pack90 = aggregateCertificatesDisciplinePack({
+      horizonDays: 90,
+      isGlobalPack: false,
+      asOf: AS_OF,
+      activeEmployeeCount: 5,
+      erasedCertExcludedCount: 0,
+      employeesWithoutValidCertCount: 0,
+      certRows: [
+        // 2 employees expiring within 30d (also in 60d and 90d).
+        certRow({ employee_id: 'emp-1', expires_on: '2026-10-25', has_evidence_file: true }),
+        certRow({ employee_id: 'emp-2', expires_on: '2026-10-26', has_evidence_file: true }),
+        // 1 additional employee expiring in (60, 90] -> must suppress 90d expiringWithinHorizon.
+        certRow({ employee_id: 'emp-3', expires_on: '2026-12-29', has_evidence_file: true }),
+        // 2 safe employees with no expiry so binary/3-way complements stay >= 2.
+        certRow({ employee_id: 'emp-4', expires_on: null, has_evidence_file: true }),
+        certRow({ employee_id: 'emp-5', expires_on: null, has_evidence_file: true }),
+      ],
+      certsTruncated: false,
+      erasedDiscExcludedCount: 0,
+      discRows: [],
+      discTruncated: false,
+    });
+
+    expect(pack90.horizonDays).toBe(90);
+    expect(pack90.certificates.expiring30d).toEqual({
+      suppressed: false,
+      recordCount: 2,
+      employeeCount: 2,
+    });
+    expect(pack90.certificates.expiring60d).toEqual({
+      suppressed: false,
+      recordCount: 2,
+      employeeCount: 2,
+    });
+    expect(pack90.certificates.expiringWithinHorizon).toEqual(SUPPRESSED_CELL);
   });
 });

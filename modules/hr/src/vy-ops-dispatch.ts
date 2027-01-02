@@ -46,6 +46,7 @@ import {
   HR_VY_OPS_DISPATCH_KINDS,
   HR_VY_OPS_TIMESHEET_DEPARTMENTS_MAX,
   HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX,
+  isHrVyOpsCertHorizonBucket,
   vietnamToday,
   zHrVyOpsDispatchInput,
   zHrVyOpsDispatchResult,
@@ -78,6 +79,7 @@ import {
   type HrVyOpsBudgetScopeSummary,
   type HrVyOpsCertCategorySummary,
   type HrVyOpsCertCountCell,
+  type HrVyOpsCertHorizonBucket,
   type HrVyOpsCertificatesDisciplinePack,
   type HrVyOpsCommissionBucket,
   type HrVyOpsContractorPayoutBucket,
@@ -5116,7 +5118,7 @@ export interface HrVyOpsDiscAggregateRow {
 }
 
 export interface HrVyOpsCertsDiscAggregateInput {
-  horizonDays: number;
+  horizonDays: HrVyOpsCertHorizonBucket;
   isGlobalPack: boolean;
   asOf: string;
   activeEmployeeCount: number;
@@ -5154,6 +5156,13 @@ export function aggregateCertificatesDisciplinePack(
   input: HrVyOpsCertsDiscAggregateInput,
 ): HrVyOpsCertificatesDisciplinePack {
   const { horizonDays, isGlobalPack, asOf } = input;
+  if (!isHrVyOpsCertHorizonBucket(horizonDays)) {
+    throw new DomainError(
+      'INVALID_INPUT',
+      400,
+      'Số ngày rà soát chứng chỉ và kỷ luật chỉ hỗ trợ mốc cố định 30, 60 hoặc 90 ngày',
+    );
+  }
   const effectiveCertRowCap = input.certRowCap ?? HR_VY_OPS_CERTS_DISCIPLINE_ROW_CAP;
   const certsTruncated = input.certsTruncated || input.certRows.length > effectiveCertRowCap;
   const certRows = certsTruncated ? [] : input.certRows;
@@ -5323,8 +5332,9 @@ export function aggregateCertificatesDisciplinePack(
     validCount = validSuppressed ? null : certRows.length;
 
     // Apply direct k-anonymity, any-pair delta suppression, and 3-way residual suppression
-    // across all nested expiring windows ({horizonDays, 30, 60}) so no single-employee cohort
-    // can be reconstructed from window differences or from valid - expired - window.
+    // across all nested fixed expiring buckets ({30, 60, horizonDays}, where horizonDays is
+    // 30 | 60 | 90) so no single-employee cohort can be reconstructed from bucket differences
+    // or from valid - expired - window.
     const windowAccByDays = new Map<number, CertCounterAcc>();
     windowAccByDays.set(30, expiring30dAcc);
     windowAccByDays.set(60, expiring60dAcc);
@@ -5908,7 +5918,7 @@ export function aggregateCertificatesDisciplinePack(
 async function buildCertificatesDisciplinePack(
   ctx: CommandContext,
   legalEntityId: string,
-  horizonDays: number,
+  horizonDays: HrVyOpsCertHorizonBucket,
 ): Promise<HrVyOpsCertificatesDisciplinePack> {
   // Match hr.certificates.* org-timezone calendar date so Global orgs never drift by 1 day vs VN.
   const orgCtx = await loadCertificateOrgContext(ctx, new Date());
@@ -6970,6 +6980,13 @@ export const hrVyOpsDispatch = defineCommand({
         break;
       }
       case 'certificates_and_discipline_compliance_pack': {
+        if (!isHrVyOpsCertHorizonBucket(input.horizonDays)) {
+          throw new DomainError(
+            'INVALID_INPUT',
+            400,
+            'Số ngày rà soát chứng chỉ và kỷ luật chỉ hỗ trợ mốc cố định 30, 60 hoặc 90 ngày',
+          );
+        }
         const entity = await resolveScopedEntity(ctx, legalEntityId ?? undefined);
         effectiveLegalEntityId = entity.id;
         pack = await buildCertificatesDisciplinePack(ctx, entity.id, input.horizonDays);

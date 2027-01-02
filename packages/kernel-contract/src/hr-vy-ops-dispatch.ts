@@ -93,6 +93,17 @@ export const HR_VY_OPS_TASK_MAX_CHARS = 600;
 export const HR_VY_OPS_ALERTS_MAX = 50;
 export const HR_VY_OPS_HORIZON_DEFAULT = 30;
 export const HR_VY_OPS_HORIZON_MAX = 90;
+export const HR_VY_OPS_CERT_HORIZON_BUCKETS = [30, 60, 90] as const;
+export type HrVyOpsCertHorizonBucket = (typeof HR_VY_OPS_CERT_HORIZON_BUCKETS)[number];
+export const zHrVyOpsCertHorizonBucket = z.union([
+  z.literal(30),
+  z.literal(60),
+  z.literal(90),
+]);
+
+export function isHrVyOpsCertHorizonBucket(days: number): days is HrVyOpsCertHorizonBucket {
+  return days === 30 || days === 60 || days === 90;
+}
 export const HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX = 100;
 export const HR_VY_OPS_TIMESHEET_DEPARTMENTS_MAX = 100;
 export const HR_VY_OPS_BUDGET_SCOPES_MAX = 100;
@@ -815,7 +826,7 @@ export type HrVyOpsDisciplineFormSummary = z.infer<typeof zHrVyOpsDisciplineForm
 
 export const zHrVyOpsCertificatesDisciplinePack = z.strictObject({
   kind: z.literal('certificates_and_discipline_compliance_pack'),
-  horizonDays: z.number().int().min(1).max(HR_VY_OPS_HORIZON_MAX),
+  horizonDays: zHrVyOpsCertHorizonBucket,
   isGlobalPack: z.boolean(),
   certificates: z.strictObject({
     activeEmployeeCount: z.number().int().nonnegative(),
@@ -880,6 +891,17 @@ export const zHrVyOpsDispatchInput = z.strictObject({
   idempotencyKey: zHrVyOpsDispatchKey.optional(),
   expectedOwnerUserId: zId.nullable().optional(),
   taintedAiInput: z.boolean().default(false),
+}).superRefine((input, ctx) => {
+  if (
+    input.kind === 'certificates_and_discipline_compliance_pack' &&
+    !isHrVyOpsCertHorizonBucket(input.horizonDays)
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['horizonDays'],
+      message: 'Pack #12 horizonDays must be one of 30, 60, or 90',
+    });
+  }
 });
 export type HrVyOpsDispatchInput = z.input<typeof zHrVyOpsDispatchInput>;
 
@@ -896,6 +918,18 @@ export const zHrVyOpsDispatchRpcInput = z.strictObject({
   language: z.enum(['vi', 'en']).default('vi'),
   idempotencyKey: zHrVyOpsDispatchKey.optional(),
   expectedOwnerUserId: zId.nullable().optional(),
+}).superRefine((input, ctx) => {
+  if (
+    input.kind === 'certificates_and_discipline_compliance_pack' &&
+    input.horizonDays !== undefined &&
+    !isHrVyOpsCertHorizonBucket(input.horizonDays)
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['horizonDays'],
+      message: 'Pack #12 horizonDays must be one of 30, 60, or 90',
+    });
+  }
 });
 export type HrVyOpsDispatchRpcInput = z.input<typeof zHrVyOpsDispatchRpcInput>;
 

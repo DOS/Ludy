@@ -1828,6 +1828,7 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
       month: null,
       horizonDays: 30,
     });
+    // Non-bucket horizon requests snap UP to fixed buckets (30 | 60 | 90) so adjacent requests cannot be differenced (#14443).
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
@@ -1837,6 +1838,63 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     ).toMatchObject({
       kind: 'certificates_and_discipline_compliance_pack',
       month: null,
+      horizonDays: 60,
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check expiring certificates in 15 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'certificates_and_discipline_compliance_pack',
+      month: null,
+      horizonDays: 30,
+    });
+    const plan31 = deterministicHrVyOpsPlanFallback({
+      ...FACTS,
+      taskText: 'Check expiring certificates in 31 days',
+      language: 'en',
+    });
+    const plan32 = deterministicHrVyOpsPlanFallback({
+      ...FACTS,
+      taskText: 'Check expiring certificates in 32 days',
+      language: 'en',
+    });
+    expect(plan31.horizonDays).toBe(60);
+    expect(plan32.horizonDays).toBe(60);
+    expect(plan31.rationale).toContain('60 days');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check expiring certificates in 61 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'certificates_and_discipline_compliance_pack',
+      month: null,
+      horizonDays: 90,
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check expiring certificates in 90 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'certificates_and_discipline_compliance_pack',
+      month: null,
+      horizonDays: 90,
+    });
+    // Pack #2 (probation/contract) continues to preserve arbitrary 1..90 horizons.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check expiring contracts in 45 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'probation_contract_renewal_pack',
       horizonDays: 45,
     });
     expect(
@@ -1944,7 +2002,15 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(built.prompt).not.toContain('lý do mật');
     expect(built.prompt).toContain('certificates_and_discipline_compliance_pack');
 
-    // AI plan preserves extracted horizonDays = 60 and refuses model override to 30.
+    // Outbound prompt emits snapped fixed bucket (60) rather than raw adjacent horizon (31).
+    const bucketPrompt = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Kiểm tra chứng chỉ sắp hết hạn trong 31 ngày',
+    });
+    expect(bucketPrompt.prompt).toContain('ExtractedHorizonDays: 60');
+    expect(bucketPrompt.prompt).not.toContain('ExtractedHorizonDays: 31');
+
+    // AI plan preserves extracted horizonDays = 60 and refuses model override to 30 or non-bucket 45.
     const meter: AiMeter = { admit: async () => {}, record: async () => {} };
     const accepted = await withAiScope({ orgId: 'org-test', meter }, () =>
       planHrVyOpsDispatch(
@@ -1995,5 +2061,30 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(rejectedOverride.ai).toBe('failed');
     expect(rejectedOverride.fallback).toBe(true);
     expect(rejectedOverride.plan.horizonDays).toBe(60);
+
+    const rejectedNonBucket = await withAiScope({ orgId: 'org-test', meter }, () =>
+      planHrVyOpsDispatch(
+        {
+          generator: async () => ({
+            output: {
+              kind: 'certificates_and_discipline_compliance_pack',
+              month: null,
+              baselineMonth: null,
+              horizonDays: 45,
+              journeyFilter: 'all',
+              rationale: 'Tổng hợp chứng chỉ và kỷ luật an toàn PDPL trong 45 ngày tới.',
+            },
+            usage: { inputTokens: 30, outputTokens: 15 },
+          }),
+        },
+        {
+          ...FACTS,
+          taskText: 'Kiểm tra chứng chỉ sắp hết hạn trong 45 ngày',
+        },
+      ),
+    );
+    expect(rejectedNonBucket.ai).toBe('failed');
+    expect(rejectedNonBucket.fallback).toBe(true);
+    expect(rejectedNonBucket.plan.horizonDays).toBe(60);
   });
 });
