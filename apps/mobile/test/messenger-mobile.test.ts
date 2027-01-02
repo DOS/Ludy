@@ -4,17 +4,30 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  MESSENGER_MESSAGES_EN,
+  MESSENGER_MESSAGES_VI,
+} from '../src/screens/messenger/i18n-messenger.ts';
+import {
+  MESSENGER_MESSAGE_PAGE_LIMIT,
+  buildMessengerThreadScopeKey,
+  createInitialMessengerOlderPagesState,
   formatMessengerBadgeCount,
   formatMessengerChannelPrefix,
+  mergeMessengerMessages,
+  mergeOlderMessengerPage,
   mergeSentMessage,
   orderMessengerMessages,
   partitionMessengerChannels,
   resolveMessengerSenderLabel,
+  resolveMessengerThreadTimeline,
+  resolveNextMessengerCursor,
   totalMessengerUnread,
   validateMessengerDraft,
   type MessengerChannelView,
+  type MessengerMessageListResult,
   type MessengerMessageView,
 } from '../src/screens/messenger/model.ts';
+import { createMessengerPaginationController } from '../src/screens/messenger/pagination.ts';
 import { wipeVyAndMessengerQueries } from '../src/screens/vy/model.ts';
 
 function makeChannel(overrides: Partial<MessengerChannelView> = {}): MessengerChannelView {
@@ -189,5 +202,399 @@ describe('mobile Messenger messages ordering, sending, and sender labels', () =>
     const keys: Array<readonly unknown[]> = [];
     wipeVyAndMessengerQueries((filter) => keys.push(filter.queryKey));
     expect(keys).toContainEqual(['messenger']);
+  });
+});
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('mobile Messenger older-message pagination (#11124)', () => {
+  it('resolves nextCursor safely and guards against empty pages and cursor loops', () => {
+    const m1 = makeMessage({ id: 'm-1' });
+    expect(resolveNextMessengerCursor(undefined)).toBeNull();
+    expect(resolveNextMessengerCursor({ items: [m1], hasMore: false, nextCursor: 'm-1' })).toBeNull();
+    expect(resolveNextMessengerCursor({ items: [], hasMore: true, nextCursor: 'm-1' })).toBeNull();
+    expect(resolveNextMessengerCursor({ items: [m1], hasMore: true, nextCursor: null })).toBeNull();
+    expect(resolveNextMessengerCursor({ items: [m1], hasMore: true, nextCursor: '   ' })).toBeNull();
+    expect(resolveNextMessengerCursor({ items: [m1], hasMore: true, nextCursor: ' m-1 ' })).toBe('m-1');
+    // Server repeating the same cursor stops pagination to prevent an infinite loop.
+    expect(resolveNextMessengerCursor({ items: [m1], hasMore: true, nextCursor: 'm-1' }, 'm-1')).toBeNull();
+  });
+
+  it('deduplicates overlapping pages by ID so newer edits and sent messages win', () => {
+    const m1Old = makeMessage({ id: 'm-1', createdAt: '2026-12-21T08:01:00Z', body: 'Old 1' });
+    const m2Old = makeMessage({ id: 'm-2', createdAt: '2026-12-21T08:02:00Z', body: 'Old 2' });
+    const m2Edited = makeMessage({
+      id: 'm-2',
+      createdAt: '2026-12-21T08:02:00Z',
+      body: 'Edited 2',
+      editedAt: '2026-12-21T08:04:00Z',
+    });
+    const m3New = makeMessage({ id: 'm-3', createdAt: '2026-12-21T08:05:00Z', body: 'New 3' });
+
+    const merged = mergeMessengerMessages([m2Old, m1Old], [m3New, m2Edited]);
+    expect(merged.map((m) => m.id)).toEqual(['m-1', 'm-2', 'm-3']);
+    expect(merged[1]?.body).toBe('Edited 2');
+    expect(merged[1]?.editedAt).toBe('2026-12-21T08:04:00Z');
+
+    const withOlder = mergeOlderMessengerPage([m2Edited, m3New], [m2Old, m1Old]);
+    expect(withOlder.map((m) => m.id)).toEqual(['m-1', 'm-2', 'm-3']);
+    expect(withOlder[1]?.body).toBe('Edited 2');
+  });
+
+  it('paginates multiple older pages via beforeId / nextCursor and guards against double-tap', async () => {
+    const scopeKey = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-1',
+    });
+
+    const m1 = makeMessage({ id: 'm-001', channelId: 'ch-1', createdAt: '2026-12-21T08:01:00Z', body: 'First' });
+    const m2 = makeMessage({ id: 'm-002', channelId: 'ch-1', createdAt: '2026-12-21T08:02:00Z', body: 'Second' });
+    const m3 = makeMessage({ id: 'm-003', channelId: 'ch-1', createdAt: '2026-12-21T08:03:00Z', body: 'Third' });
+    const m4 = makeMessage({ id: 'm-004', channelId: 'ch-1', createdAt: '2026-12-21T08:04:00Z', body: 'Fourth' });
+    const m5 = makeMessage({ id: 'm-005', channelId: 'ch-1', createdAt: '2026-12-21T08:05:00Z', body: 'Fifth' });
+    const foreign = makeMessage({ id: 'm-foreign', channelId: 'ch-other', createdAt: '2026-12-21T08:00:00Z', body: 'Wrong channel' });
+
+    const latestPage: MessengerMessageListResult = {
+      items: [m5, m4],
+      nextCursor: 'm-004',
+      hasMore: true,
+    };
+
+    const requests: Array<{ channelId: string; beforeId: string; limit: number }> = [];
+    const firstOlderDeferred = createDeferred<MessengerMessageListResult>();
+
+    const controller = createMessengerPaginationController({
+      initialScopeKey: scopeKey,
+      fetchPage: async (input) => {
+        requests.push(input);
+        if (input.beforeId === 'm-004') {
+          return firstOlderDeferred.promise;
+        }
+        return {
+          items: [m1, foreign],
+          nextCursor: null,
+          hasMore: false,
+        };
+      },
+    });
+
+    // Initial state derives nextCursor from latestPage.
+    const initialTimeline = resolveMessengerThreadTimeline(latestPage, controller.getState(), scopeKey);
+    expect(initialTimeline.messages.map((m) => m.id)).toEqual(['m-004', 'm-005']);
+    expect(initialTimeline.hasMoreOlder).toBe(true);
+    expect(initialTimeline.nextCursor).toBe('m-004');
+    expect(initialTimeline.hasLoadedOlder).toBe(false);
+
+    // Concurrent double-tap only fires one RPC.
+    const load1 = controller.loadOlder({ scopeKey, channelId: 'ch-1', latestPage });
+    const duplicateLoad = controller.loadOlder({ scopeKey, channelId: 'ch-1', latestPage });
+    expect(await duplicateLoad).toBe('skipped');
+    expect(requests).toEqual([{ channelId: 'ch-1', beforeId: 'm-004', limit: MESSENGER_MESSAGE_PAGE_LIMIT }]);
+    expect(controller.getState().loading).toBe(true);
+
+    // Resolve page 2 (intentionally includes overlapping m4 to verify deduplication).
+    firstOlderDeferred.resolve({
+      items: [m4, m3, m2],
+      nextCursor: 'm-002',
+      hasMore: true,
+    });
+    expect(await load1).toBe('loaded');
+
+    const afterPage2 = resolveMessengerThreadTimeline(latestPage, controller.getState(), scopeKey);
+    expect(afterPage2.messages.map((m) => m.id)).toEqual(['m-002', 'm-003', 'm-004', 'm-005']);
+    expect(afterPage2.hasMoreOlder).toBe(true);
+    expect(afterPage2.nextCursor).toBe('m-002');
+    expect(afterPage2.hasLoadedOlder).toBe(true);
+
+    // Load final page 3 (foreign channel item must be filtered out).
+    expect(await controller.loadOlder({ scopeKey, channelId: 'ch-1', latestPage })).toBe('loaded');
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual({ channelId: 'ch-1', beforeId: 'm-002', limit: MESSENGER_MESSAGE_PAGE_LIMIT });
+
+    const afterPage3 = resolveMessengerThreadTimeline(latestPage, controller.getState(), scopeKey);
+    expect(afterPage3.messages.map((m) => m.id)).toEqual(['m-001', 'm-002', 'm-003', 'm-004', 'm-005']);
+    expect(afterPage3.hasMoreOlder).toBe(false);
+    expect(afterPage3.nextCursor).toBeNull();
+    expect(afterPage3.hasLoadedOlder).toBe(true);
+
+    // Further loadOlder calls are skipped once history is exhausted.
+    expect(await controller.loadOlder({ scopeKey, channelId: 'ch-1', latestPage })).toBe('skipped');
+    expect(requests).toHaveLength(2);
+  });
+
+  it('preserves boundary and newly arrived/sent messages when latestPage advances while loading older', async () => {
+    const scopeKey = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-1',
+    });
+
+    const m1 = makeMessage({ id: 'm-1', channelId: 'ch-1', createdAt: '2026-12-21T08:01:00Z' });
+    const m2 = makeMessage({ id: 'm-2', channelId: 'ch-1', createdAt: '2026-12-21T08:02:00Z' });
+    const m3 = makeMessage({ id: 'm-3', channelId: 'ch-1', createdAt: '2026-12-21T08:03:00Z' });
+    const m4 = makeMessage({ id: 'm-4', channelId: 'ch-1', createdAt: '2026-12-21T08:04:00Z' });
+    const m5 = makeMessage({ id: 'm-5', channelId: 'ch-1', createdAt: '2026-12-21T08:05:00Z' });
+
+    const pageAtRequest: MessengerMessageListResult = {
+      items: [m4, m3],
+      nextCursor: 'm-3',
+      hasMore: true,
+    };
+    const deferred = createDeferred<MessengerMessageListResult>();
+    const controller = createMessengerPaginationController({
+      initialScopeKey: scopeKey,
+      fetchPage: () => deferred.promise,
+    });
+
+    const pending = controller.loadOlder({ scopeKey, channelId: 'ch-1', latestPage: pageAtRequest });
+
+    // While older fetch is in flight, a new message m5 arrives and pushes m3 off the latest page window.
+    const newerLatestPage: MessengerMessageListResult = {
+      items: [m5, { ...m4, body: 'Edited while loading older' }],
+      nextCursor: 'm-4',
+      hasMore: true,
+    };
+
+    deferred.resolve({
+      items: [m2, m1],
+      nextCursor: null,
+      hasMore: false,
+    });
+    expect(await pending).toBe('loaded');
+
+    const timeline = resolveMessengerThreadTimeline(newerLatestPage, controller.getState(), scopeKey);
+    // Zero gap: m3 is retained from pre-request snapshot, m4 reflects latest edit, m5 is appended at bottom.
+    expect(timeline.messages.map((m) => m.id)).toEqual(['m-1', 'm-2', 'm-3', 'm-4', 'm-5']);
+    expect(timeline.messages[3]?.body).toBe('Edited while loading older');
+    expect(timeline.hasMoreOlder).toBe(false);
+  });
+
+  it('aborts and discards stale responses on channel switch and switching back', async () => {
+    const scopeA = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-a',
+    });
+    const scopeB = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-b',
+    });
+
+    const aLatest: MessengerMessageListResult = {
+      items: [makeMessage({ id: 'a-2', channelId: 'ch-a', createdAt: '2026-12-21T08:02:00Z' })],
+      nextCursor: 'a-2',
+      hasMore: true,
+    };
+    const bLatest: MessengerMessageListResult = {
+      items: [makeMessage({ id: 'b-2', channelId: 'ch-b', createdAt: '2026-12-21T08:02:00Z' })],
+      nextCursor: 'b-2',
+      hasMore: true,
+    };
+
+    const deferredA = createDeferred<MessengerMessageListResult>();
+    const signals: AbortSignal[] = [];
+
+    const controller = createMessengerPaginationController({
+      initialScopeKey: scopeA,
+      fetchPage: (_input, opts) => {
+        signals.push(opts.signal);
+        return deferredA.promise;
+      },
+    });
+
+    const loadA = controller.loadOlder({ scopeKey: scopeA, channelId: 'ch-a', latestPage: aLatest });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    // Switching to Channel B aborts Channel A's in-flight request and resets state immediately.
+    controller.setScope(scopeB);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(controller.getState()).toEqual(createInitialMessengerOlderPagesState(scopeB));
+
+    // Even if user switches back to Channel A before the slow response resolves, stale response is ignored.
+    controller.setScope(scopeA);
+    deferredA.resolve({
+      items: [makeMessage({ id: 'a-1', channelId: 'ch-a', createdAt: '2026-12-21T08:01:00Z' })],
+      nextCursor: null,
+      hasMore: false,
+    });
+    expect(await loadA).toBe('aborted');
+    expect(controller.getState().initialized).toBe(false);
+    expect(controller.getState().items).toEqual([]);
+
+    // Synchronous scope guard in resolveMessengerThreadTimeline ignores mismatched scope state.
+    const timelineB = resolveMessengerThreadTimeline(bLatest, controller.getState(), scopeB);
+    expect(timelineB.messages.map((m) => m.id)).toEqual(['b-2']);
+    expect(timelineB.hasMoreOlder).toBe(true);
+  });
+
+  it('discards stale rejections on channel switch without setting error on the new channel', async () => {
+    const scopeA = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-a',
+    });
+    const scopeB = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-b',
+    });
+
+    const deferredA = createDeferred<MessengerMessageListResult>();
+    const controller = createMessengerPaginationController({
+      initialScopeKey: scopeA,
+      fetchPage: () => deferredA.promise,
+    });
+
+    const loadA = controller.loadOlder({
+      scopeKey: scopeA,
+      channelId: 'ch-a',
+      latestPage: {
+        items: [makeMessage({ id: 'a-2', channelId: 'ch-a' })],
+        nextCursor: 'a-2',
+        hasMore: true,
+      },
+    });
+
+    controller.setScope(scopeB);
+    deferredA.reject(new Error('network reset'));
+    expect(await loadA).toBe('aborted');
+    expect(controller.getState().scopeKey).toBe(scopeB);
+    expect(controller.getState().error).toBe(false);
+    expect(controller.getState().loading).toBe(false);
+  });
+
+  it('preserves loaded messages and cursor on error and retries with the same beforeId', async () => {
+    const scopeKey = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-1',
+    });
+
+    const m1 = makeMessage({ id: 'm-1', channelId: 'ch-1', createdAt: '2026-12-21T08:01:00Z' });
+    const m2 = makeMessage({ id: 'm-2', channelId: 'ch-1', createdAt: '2026-12-21T08:02:00Z' });
+    const m3 = makeMessage({ id: 'm-3', channelId: 'ch-1', createdAt: '2026-12-21T08:03:00Z' });
+
+    const latestPage: MessengerMessageListResult = {
+      items: [m3],
+      nextCursor: 'm-3',
+      hasMore: true,
+    };
+
+    const cursorsRequested: string[] = [];
+    let attempt = 0;
+
+    const controller = createMessengerPaginationController({
+      initialScopeKey: scopeKey,
+      fetchPage: async (input) => {
+        cursorsRequested.push(input.beforeId);
+        attempt += 1;
+        if (attempt === 1) {
+          return { items: [m2], nextCursor: 'm-2', hasMore: true };
+        }
+        if (attempt === 2) {
+          throw new Error('temporary network failure');
+        }
+        return { items: [m1], nextCursor: null, hasMore: false };
+      },
+    });
+
+    // First older page succeeds.
+    expect(await controller.loadOlder({ scopeKey, channelId: 'ch-1', latestPage })).toBe('loaded');
+    expect(resolveMessengerThreadTimeline(latestPage, controller.getState(), scopeKey).messages.map((m) => m.id)).toEqual([
+      'm-2',
+      'm-3',
+    ]);
+
+    // Second older page fails: previously loaded messages and nextCursor remain intact.
+    expect(await controller.loadOlder({ scopeKey, channelId: 'ch-1', latestPage })).toBe('error');
+    const failedTimeline = resolveMessengerThreadTimeline(latestPage, controller.getState(), scopeKey);
+    expect(failedTimeline.messages.map((m) => m.id)).toEqual(['m-2', 'm-3']);
+    expect(failedTimeline.hasOlderError).toBe(true);
+    expect(failedTimeline.hasMoreOlder).toBe(true);
+    expect(failedTimeline.nextCursor).toBe('m-2');
+
+    // Retry reuses the exact same beforeId ('m-2') and clears the error on success.
+    expect(await controller.loadOlder({ scopeKey, channelId: 'ch-1', latestPage })).toBe('loaded');
+    expect(cursorsRequested).toEqual(['m-3', 'm-2', 'm-2']);
+
+    const recoveredTimeline = resolveMessengerThreadTimeline(latestPage, controller.getState(), scopeKey);
+    expect(recoveredTimeline.messages.map((m) => m.id)).toEqual(['m-1', 'm-2', 'm-3']);
+    expect(recoveredTimeline.hasOlderError).toBe(false);
+    expect(recoveredTimeline.hasMoreOlder).toBe(false);
+  });
+
+  it('blocks pagination in read-only mode and clears loaded history on reset', async () => {
+    const scopeKey = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-1',
+    });
+    const latestPage: MessengerMessageListResult = {
+      items: [makeMessage({ id: 'm-2', channelId: 'ch-1', createdAt: '2026-12-21T08:02:00Z' })],
+      nextCursor: 'm-2',
+      hasMore: true,
+    };
+
+    let fetchCount = 0;
+    const controller = createMessengerPaginationController({
+      initialScopeKey: scopeKey,
+      fetchPage: async () => {
+        fetchCount += 1;
+        return {
+          items: [makeMessage({ id: 'm-1', channelId: 'ch-1', createdAt: '2026-12-21T08:01:00Z' })],
+          nextCursor: null,
+          hasMore: false,
+        };
+      },
+    });
+
+    expect(
+      await controller.loadOlder({ scopeKey, channelId: 'ch-1', latestPage, isReadOnly: true }),
+    ).toBe('skipped');
+    expect(fetchCount).toBe(0);
+
+    expect(await controller.loadOlder({ scopeKey, channelId: 'ch-1', latestPage })).toBe('loaded');
+    expect(controller.getState().items).toHaveLength(2);
+
+    controller.reset(scopeKey);
+    expect(controller.getState()).toEqual(createInitialMessengerOlderPagesState(scopeKey));
+  });
+
+  it('ships complete bilingual vi/en pagination copy without em or en dashes', () => {
+    const paginationKeys = [
+      'messenger.thread.loadOlder',
+      'messenger.thread.loadOlderA11y',
+      'messenger.thread.loadingOlder',
+      'messenger.thread.loadOlderError',
+      'messenger.thread.retryLoadOlder',
+      'messenger.thread.retryLoadOlderA11y',
+      'messenger.thread.historyStart',
+    ] as const;
+
+    for (const key of paginationKeys) {
+      expect(MESSENGER_MESSAGES_VI[key].trim().length).toBeGreaterThan(0);
+      expect(MESSENGER_MESSAGES_EN[key].trim().length).toBeGreaterThan(0);
+      expect(MESSENGER_MESSAGES_VI[key]).not.toMatch(/[—–]/);
+      expect(MESSENGER_MESSAGES_EN[key]).not.toMatch(/[—–]/);
+    }
   });
 });

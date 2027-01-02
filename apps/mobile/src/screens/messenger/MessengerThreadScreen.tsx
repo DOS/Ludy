@@ -26,14 +26,19 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import { createIdempotencyKey, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import { isAccessRefusalError } from '../conversations/model.ts';
 import {
+  MESSENGER_MESSAGE_PAGE_LIMIT,
+  buildMessengerThreadScopeKey,
+  createInitialMessengerOlderPagesState,
   formatMessengerChannelPrefix,
   mergeSentMessage,
-  orderMessengerMessages,
   resolveMessengerSenderLabel,
+  resolveMessengerThreadTimeline,
   validateMessengerDraft,
   type MessengerChannelView,
   type MessengerMessageListResult,
+  type MessengerOlderPagesState,
 } from './model.ts';
+import { createMessengerPaginationController } from './pagination.ts';
 
 export interface MessengerThreadScreenProps {
   serverUrl: string;
@@ -65,6 +70,28 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
   const [sendError, setSendError] = useState<string | null>(null);
   const lastMarkedRef = useRef<string | null>(null);
   const draftIdempotencyKeyRef = useRef<string | null>(null);
+  const scrollViewRef = useRef<ScrollView | null>(null);
+  const mountedRef = useRef(true);
+
+  const scopeKey = useMemo(
+    () => buildMessengerThreadScopeKey({ serverUrl, orgSlug, userId, channelId: channel.id }),
+    [serverUrl, orgSlug, userId, channel.id],
+  );
+  const activeScopeKeyRef = useRef(scopeKey);
+
+  const [olderState, setOlderState] = useState<MessengerOlderPagesState>(() =>
+    createInitialMessengerOlderPagesState(scopeKey),
+  );
+  const [paginationController] = useState(() =>
+    createMessengerPaginationController({
+      initialScopeKey: scopeKey,
+      onStateChange: (next) => {
+        if (mountedRef.current) {
+          setOlderState(next);
+        }
+      },
+    }),
+  );
 
   const messagesQueryKey = useMemo(
     () => ['messenger', 'messages', serverUrl, orgSlug, userId, channel.id] as const,
@@ -76,15 +103,36 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
   );
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      paginationController.cancelInFlight();
+    };
+  }, [paginationController]);
+
+  useEffect(() => {
+    activeScopeKeyRef.current = scopeKey;
     setDraft('');
     setSendError(null);
     lastMarkedRef.current = null;
     draftIdempotencyKeyRef.current = null;
-  }, [serverUrl, orgSlug, userId, channel.id]);
+    paginationController.setScope(scopeKey);
+    scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+  }, [scopeKey, paginationController]);
+
+  useEffect(() => {
+    if (isReadOnly) {
+      paginationController.cancelInFlight();
+    }
+  }, [isReadOnly, paginationController]);
 
   const messagesQuery = useQuery({
     queryKey: messagesQueryKey,
-    queryFn: () => client.messenger.messageList({ channelId: channel.id, limit: 50 }),
+    queryFn: ({ signal }) =>
+      client.messenger.messageList(
+        { channelId: channel.id, limit: MESSENGER_MESSAGE_PAGE_LIMIT },
+        { signal },
+      ),
     enabled: Boolean(orgSlug && !isReadOnly && isActiveTab),
     staleTime: 10_000,
     refetchInterval: (query) => {
@@ -94,10 +142,21 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
     },
   });
 
-  const orderedMessages = useMemo(
-    () => orderMessengerMessages(messagesQuery.data?.items ?? []),
-    [messagesQuery.data?.items],
+  const isAccessRefusal = messagesQuery.isError && isAccessRefusalError(messagesQuery.error);
+
+  useEffect(() => {
+    if (isAccessRefusal) {
+      paginationController.reset(scopeKey);
+    }
+  }, [isAccessRefusal, scopeKey, paginationController]);
+
+  const timeline = useMemo(
+    () => resolveMessengerThreadTimeline(messagesQuery.data, olderState, scopeKey),
+    [messagesQuery.data, olderState, scopeKey],
   );
+  const orderedMessages = timeline.messages;
+  const isBlockingLoadError =
+    messagesQuery.isError && (isAccessRefusal || orderedMessages.length === 0);
 
   const latestMessageId = orderedMessages[orderedMessages.length - 1]?.id ?? null;
 
@@ -132,20 +191,29 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
   ]);
 
   const sendMutation = useMutation({
-    mutationFn: async (vars: { body: string; idempotencyKey: string }) => {
+    mutationFn: async (vars: {
+      body: string;
+      idempotencyKey: string;
+      channelId: string;
+      queryKey: typeof messagesQueryKey;
+      channelsKey: typeof channelsQueryKey;
+      scopeKey: string;
+    }) => {
       return client.messenger.messageSend({
-        channelId: channel.id,
+        channelId: vars.channelId,
         body: vars.body,
         idempotencyKey: vars.idempotencyKey,
         clientIdempotencyKey: vars.idempotencyKey,
       });
     },
-    onSuccess: (result) => {
-      draftIdempotencyKeyRef.current = null;
-      setDraft('');
-      setSendError(null);
-      if (result.message.channelId === channel.id) {
-        qc.setQueryData<MessengerMessageListResult>(messagesQueryKey, (prev) => {
+    onSuccess: (result, vars) => {
+      if (activeScopeKeyRef.current === vars.scopeKey) {
+        draftIdempotencyKeyRef.current = null;
+        setDraft('');
+        setSendError(null);
+      }
+      if (result.message.channelId === vars.channelId) {
+        qc.setQueryData<MessengerMessageListResult>(vars.queryKey, (prev) => {
           const currentItems = prev?.items ?? [];
           return {
             items: mergeSentMessage(currentItems, result.message),
@@ -154,10 +222,12 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
           };
         });
       }
-      void qc.invalidateQueries({ queryKey: channelsQueryKey });
+      void qc.invalidateQueries({ queryKey: vars.channelsKey });
     },
-    onError: () => {
-      setSendError(t('messenger.thread.sendError'));
+    onError: (_err, vars) => {
+      if (activeScopeKeyRef.current === vars.scopeKey) {
+        setSendError(t('messenger.thread.sendError'));
+      }
     },
   });
 
@@ -185,15 +255,34 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
     setSendError(null);
     const idempotencyKey = draftIdempotencyKeyRef.current ?? createIdempotencyKey(deviceCrypto);
     draftIdempotencyKeyRef.current = idempotencyKey;
-    sendMutation.mutate({ body: draftCheck.body, idempotencyKey });
+    sendMutation.mutate({
+      body: draftCheck.body,
+      idempotencyKey,
+      channelId: channel.id,
+      queryKey: messagesQueryKey,
+      channelsKey: channelsQueryKey,
+      scopeKey,
+    });
+  }
+
+  function handleLoadOlder() {
+    void paginationController.loadOlder({
+      scopeKey,
+      channelId: channel.id,
+      latestPage: messagesQuery.data,
+      isReadOnly,
+      fetchPage: (input, options) => client.messenger.messageList(input, options),
+    });
   }
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
       <ScrollView
+        ref={scrollViewRef}
         style={styles.scrollContainer}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
+        maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
         refreshControl={
           <RefreshControl
             refreshing={messagesQuery.isRefetching}
@@ -231,7 +320,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
             <ActivityIndicator accessibilityLabel={t('messenger.thread.loading')} />
             <Body tone="muted">{t('messenger.thread.loading')}</Body>
           </View>
-        ) : messagesQuery.isError ? (
+        ) : isBlockingLoadError ? (
           <Banner tone="danger">
             <Body tone="danger">{t('messenger.thread.loadError')}</Body>
             <SecondaryButton label={t('messenger.refresh')} onPress={() => void messagesQuery.refetch()} />
@@ -241,7 +330,47 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
             <Body tone="muted">{t('messenger.thread.empty')}</Body>
           </View>
         ) : (
-          <View style={{ gap: 10 }}>
+          <>
+            {messagesQuery.isError ? (
+              <Banner tone="danger">
+                <Body tone="danger">{t('messenger.thread.loadError')}</Body>
+                <SecondaryButton label={t('messenger.refresh')} onPress={() => void messagesQuery.refetch()} />
+              </Banner>
+            ) : null}
+
+            {timeline.hasOlderError ? (
+              <Banner tone="danger">
+                <Body tone="danger">{t('messenger.thread.loadOlderError')}</Body>
+                <SecondaryButton
+                  label={t('messenger.thread.retryLoadOlder')}
+                  accessibilityLabel={t('messenger.thread.retryLoadOlderA11y')}
+                  busy={timeline.isLoadingOlder}
+                  disabled={isReadOnly || timeline.isLoadingOlder}
+                  onPress={handleLoadOlder}
+                />
+              </Banner>
+            ) : timeline.hasMoreOlder ? (
+              <SecondaryButton
+                label={
+                  timeline.isLoadingOlder
+                    ? t('messenger.thread.loadingOlder')
+                    : t('messenger.thread.loadOlder')
+                }
+                accessibilityLabel={
+                  timeline.isLoadingOlder
+                    ? t('messenger.thread.loadingOlder')
+                    : t('messenger.thread.loadOlderA11y')
+                }
+                busy={timeline.isLoadingOlder}
+                disabled={isReadOnly || timeline.isLoadingOlder}
+                onPress={handleLoadOlder}
+              />
+            ) : timeline.hasLoadedOlder ? (
+              <Text style={[styles.meta, { color: palette.muted, textAlign: 'center' }]}>
+                {t('messenger.thread.historyStart')}
+              </Text>
+            ) : null}
+
             {orderedMessages.map((msg) => {
               const isMine = msg.senderKind === 'user' && Boolean(userId && msg.authorUserId === userId);
               const isVy = msg.senderKind === 'vy';
@@ -303,7 +432,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
                 </View>
               );
             })}
-          </View>
+          </>
         )}
 
         {sendError ? (
