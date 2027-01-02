@@ -599,10 +599,17 @@ const READ_ONLY_NON_RPC_POST_PATHS = new Set([
 
 // Server-side runtime.execute / *Command / metered-AI / external-spend procedures whose leaf name looks read-like
 // (enforced by static audit against apps/kernel/src/rpc.ts in tools/test/qa-agent-explorer.test.ts).
+// Note: `me/get` is intentionally kept allowed because the authenticated app shell requires it on load;
+// its `maybeEnqueueWelcomeMail` helper is a no-op once a QA account's welcome email has already been sent
+// (always run exploratory QA with an already-onboarded QA account where `welcomePending` is false).
 const WRITE_RPC_PATH_OVERRIDES = new Set([
   'hr/attendance/qr/rotating/get',
   'hr/payroll/leave/carryover/preview',
+  'hr/team/absenceCoverage',
   'meetings/ownerList',
+  'meetings/commitments/list',
+  'meetings/openPoints/list',
+  'meetings/portalUpdate/source',
   'meetingPlatform/pick',
   'financeCustoms/xmlPreview',
   'analytics/bigquery/usage',
@@ -615,6 +622,9 @@ const WRITE_RPC_PATH_OVERRIDES = new Set([
   'social/posts/describeImage',
   'financeCloseAutopilot/preview',
   'financeCloseAutopilot/brief',
+  'crm/enrichment/preview',
+  'conversations/contactMatches',
+  'projects/weeklyStatus',
 ]);
 
 // Verified pure-read oRPC paths (audited against apps/kernel/src/rpc.ts) needed by Ludy's app shell and explorer routes.
@@ -633,7 +643,6 @@ const READ_ONLY_RPC_EXACT_PATHS = new Set([
   'marketplace/staged',
   'crm/deals/conversations',
   'crm/deals/bookings',
-  'crm/bookings/meetingBrief',
   'crm/quotes/setting',
   'crm/priceLists/resolveForParty',
   'einvoice/drafts/check',
@@ -646,8 +655,9 @@ const READ_ONLY_RPC_EXACT_PATHS = new Set([
 ]);
 
 // Verified read-only oRPC leaf names used by Ludy's oRPC query procedures (all oRPC calls use HTTP POST).
-// Ambiguous/AI-capable leaves such as "check", "brief", and "summary" are intentionally excluded here
-// and allowlisted only by verified full path in READ_ONLY_RPC_EXACT_PATHS.
+// Ambiguous/AI-capable leaves such as "check", "brief", "summary", "commentary", "source", "payableLine",
+// "correctionRate", "expiryAlert", and "surplusNote" are intentionally excluded here and allowlisted only
+// by verified full path in READ_ONLY_RPC_EXACT_PATHS.
 const READ_ONLY_RPC_EXACT_LEAVES = new Set([
   'get',
   'list',
@@ -698,7 +708,6 @@ const READ_ONLY_RPC_EXACT_LEAVES = new Set([
   'forecast',
   'worksheet',
   'workbench',
-  'commentary',
   'unifiedRange',
   'findOpenSlots',
   'openSlots',
@@ -722,7 +731,6 @@ const READ_ONLY_RPC_EXACT_LEAVES = new Set([
   'by_source',
   'previousInvoice',
   'correctionOptions',
-  'correctionRate',
   'noticeList',
   'listIntents',
   'listTemplates',
@@ -750,11 +758,8 @@ const READ_ONLY_RPC_EXACT_LEAVES = new Set([
   'printPayload',
   'books',
   'payable',
-  'payableLine',
   'low',
   'expiring',
-  'expiryAlert',
-  'surplusNote',
   'tiers',
   'mine',
   'versions',
@@ -763,7 +768,6 @@ const READ_ONLY_RPC_EXACT_LEAVES = new Set([
   'aiStatus',
   'caldavAvailable',
   'series',
-  'source',
   'weeklyGrid',
 ]);
 
@@ -944,7 +948,7 @@ const WRITE_RPC_WORDS = new Set([
 ]);
 
 const READ_ONLY_RPC_LEAF_PATTERN =
-  /^(?:(?:get|list|find|lookup|inspect|count)[A-Z][a-zA-Z0-9_]*|.*[a-z](?:Get|List|Page|Status|Preview|Overview|Counts|History|Metrics|Report|Analytics|Readiness|Timeline|Health|Coverage|Forecast|Details|Detail|Logs|Options|State|Facets|Matches|Ticket))$/;
+  /^(?:(?:get|list|find|lookup|inspect|count)[A-Z][a-zA-Z0-9_]*|.*[a-z](?:Get|List|Page|Status|Preview|Overview|Counts|History|Metrics|Report|Analytics|Readiness|Timeline|Health|Forecast|Details|Detail|Logs|Options|State|Facets|Matches|Ticket))$/;
 
 function splitIdentifierWords(identifier: string): string[] {
   return identifier

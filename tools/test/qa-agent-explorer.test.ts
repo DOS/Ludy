@@ -413,7 +413,6 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       `${BASE_URL}/api/rpc/crm/deals/board`,
       `${BASE_URL}/api/rpc/crm/deals/conversations`,
       `${BASE_URL}/api/rpc/crm/deals/bookings`,
-      `${BASE_URL}/api/rpc/crm/bookings/meetingBrief`,
       `${BASE_URL}/api/rpc/crm/quotes/setting`,
       `${BASE_URL}/api/rpc/crm/loyalty/getParty`,
       `${BASE_URL}/api/rpc/crm/referrals/getProgram`,
@@ -546,6 +545,9 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       `${BASE_URL}/api/rpc/crm/deals/create`,
       `${BASE_URL}/api/rpc/crm/nextSteps/done`,
       `${BASE_URL}/api/rpc/crm/groupSessions/checkIn`,
+      `${BASE_URL}/api/rpc/crm/bookings/meetingBrief`,
+      `${BASE_URL}/api/rpc/crm/enrichment/preview`,
+      `${BASE_URL}/api/rpc/conversations/contactMatches`,
       `${BASE_URL}/api/rpc/notifications/read`,
       `${BASE_URL}/api/rpc/social/notifications/read`,
       `${BASE_URL}/api/rpc/social/linkPreviews/get`,
@@ -553,6 +555,7 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       `${BASE_URL}/api/rpc/hr/appraisal/cycleSetStatus`,
       `${BASE_URL}/api/rpc/hr/self/attendance/checkIn`,
       `${BASE_URL}/api/rpc/hr/self/attendance/checkOut`,
+      `${BASE_URL}/api/rpc/hr/team/absenceCoverage`,
       `${BASE_URL}/api/rpc/hr/addendum/check`,
       `${BASE_URL}/api/rpc/hr/payroll/c12/summary`,
       `${BASE_URL}/api/rpc/hr/attendance/qr/rotating/get`,
@@ -562,9 +565,19 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       `${BASE_URL}/api/rpc/today/brief`,
       `${BASE_URL}/api/rpc/financeCloseAutopilot/preview`,
       `${BASE_URL}/api/rpc/financeCloseAutopilot/brief`,
+      `${BASE_URL}/api/rpc/financeWorkingCapital/commentary`,
+      `${BASE_URL}/api/rpc/financeInventoryHealth/commentary`,
+      `${BASE_URL}/api/rpc/supplierPayment/payableLine`,
+      `${BASE_URL}/api/rpc/einvoice/drafts/correctionRate`,
+      `${BASE_URL}/api/rpc/stock/lots/expiryAlert`,
+      `${BASE_URL}/api/rpc/stock/counts/surplusNote`,
       `${BASE_URL}/api/rpc/meetings/ownerList`,
+      `${BASE_URL}/api/rpc/meetings/commitments/list`,
+      `${BASE_URL}/api/rpc/meetings/openPoints/list`,
+      `${BASE_URL}/api/rpc/meetings/portalUpdate/source`,
       `${BASE_URL}/api/rpc/meetingPlatform/pick`,
       `${BASE_URL}/api/rpc/financeCustoms/xmlPreview`,
+      `${BASE_URL}/api/rpc/projects/weeklyStatus`,
       `${BASE_URL}/api/rpc/analytics/bigquery/usage`,
       `${BASE_URL}/api/rpc/analytics/bigquery/query`,
       `${BASE_URL}/api/rpc/analytics/overview/get`,
@@ -582,30 +595,69 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       expect(res.allowed, `expected write blocked: ${url}`).toBe(false);
     }
 
-    // Static invariant: every runtime.execute / *Command handler in apps/kernel/src/rpc.ts must be blocked by checkReadOnlyApiRequest
+    // Static invariant: every direct command, indirect Ports/keyed/kill-switch write, or metered AI/external-spend handler
+    // in apps/kernel/src/rpc.ts must be blocked by checkReadOnlyApiRequest (except audited pure status readers and me/get).
     const rpcSource = readFileSync(
       fileURLToPath(new URL('../../apps/kernel/src/rpc.ts', import.meta.url)),
       'utf8',
     );
     const handlerMatches = [...rpcSource.matchAll(/os\.([a-zA-Z0-9_.]+)\.handler\(/g)];
     expect(handlerMatches.length).toBeGreaterThan(500);
-    const leakedCommands: string[] = [];
+    // Audited exemptions: `me/get` (required by app shell; QA accounts must already have welcomePending=false)
+    // and pure read-only *StatusOf / aiStatus readers that only inspect AI meter/config availability without spending budget.
+    const auditedStatusReadExemptions = new Set([
+      'me/get',
+      'hr/recruiting/pipeline/aiStatus',
+      'meetings/followup/noteStatus',
+      'meetings/dealUpdate/status',
+      'meetings/payPromise/status',
+      'meetings/transcript/wordLookalikesStatus',
+      'meetings/results/chaptersStatus',
+      'meetings/results/speakerGuessStatus',
+      'meetings/ask/status',
+      'meetings/brief/status',
+      'meetings/title/status',
+      'meetings/commitments/status',
+      'meetings/templateSuggest/status',
+      'meetings/openPoints/status',
+      'meetings/decisionConflict/status',
+      'meetings/quoteCheck/status',
+      'meetings/procedure/status',
+      'meetings/catchUp/status',
+      'meetings/chatRecap/status',
+      'meetings/shareCheck/status',
+      'meetings/notesMinutes/status',
+      'meetings/salesInsight/status',
+      'meetings/digest/status',
+      'meetings/customerVoice/status',
+      'meetings/projectStatus/status',
+      'meetings/assignee/status',
+      'meetings/label/suggestStatus',
+      'meetings/adherence/status',
+      'projects/tasksFromNoteStatus',
+      'projects/tasksFromSourceStatus',
+      'projects/kickoffFromNoteStatus',
+    ]);
+    const nonReadHandlerPattern =
+      /\b(?:runtime\.execute|[a-zA-Z]+Command\s*\(|keyed\s*\(|withKillSwitchOff\s*\(|[a-zA-Z]+Ports\s*\(|[a-zA-Z]+(?:Ai|Coworker)\b|aiMeter\b|socialWriter\b|executeBigQueryLiveQuery\b|maybeEnqueueWelcomeMail\b)/;
+    const leakedHandlers: string[] = [];
     for (let i = 0; i < handlerMatches.length; i += 1) {
       const match = handlerMatches[i];
       if (!match || match.index === undefined || !match[1]) continue;
       const nextIndex = handlerMatches[i + 1]?.index ?? rpcSource.length;
       const handlerBody = rpcSource.slice(match.index, nextIndex);
-      if (!/\b(?:runtime\.execute|[a-zA-Z]+Command\s*\()/.test(handlerBody)) continue;
+      if (!nonReadHandlerPattern.test(handlerBody)) continue;
       const procPath = match[1].replaceAll('.', '/');
+      if (auditedStatusReadExemptions.has(procPath)) continue;
       const rpcUrl = `${BASE_URL}/api/rpc/${procPath}`;
       if (
         checkReadOnlyApiRequest({ url: rpcUrl, method: 'POST', baseUrl: BASE_URL }).allowed ||
         checkReadOnlyApiRequest({ url: rpcUrl, method: 'GET', baseUrl: BASE_URL }).allowed
       ) {
-        leakedCommands.push(procPath);
+        leakedHandlers.push(procPath);
       }
     }
-    expect(leakedCommands).toEqual([]);
+    expect(leakedHandlers).toEqual([]);
 
     // Opting into allowDestructive permits mutating API requests
     expect(
