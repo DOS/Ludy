@@ -39,6 +39,7 @@ import { buildGitHubIssuePayloads, formatJsonReport, renderHtmlReport } from './
 export interface CliArgs {
   readonly baseUrl: string;
   readonly orgSlug: string;
+  readonly locale: 'vi' | 'en';
   readonly dryRun: boolean;
   readonly outDir: string;
   readonly screens: readonly string[];
@@ -68,6 +69,12 @@ function validateBaseUrl(raw: string): string {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`Unsupported --base-url protocol: ${parsed.protocol}`);
   }
+  if (parsed.username || parsed.password) {
+    throw new Error('--base-url must not include embedded credentials');
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('--base-url must not include query parameters or a hash fragment');
+  }
   return parsed.toString().replace(/\/+$/, '');
 }
 
@@ -81,6 +88,7 @@ function splitCsv(raw: string): string[] {
 export function parseCliArgs(argv: readonly string[]): CliArgs {
   let baseUrl = 'http://127.0.0.1:3000';
   let orgSlug = 'demo';
+  let locale: 'vi' | 'en' = 'vi';
   let dryRun = false;
   let outDir = '.qa-agent-out';
   let screens: string[] = [];
@@ -106,6 +114,13 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       i += 1;
     } else if (arg === '--org-slug') {
       orgSlug = readFlagValue(argv, i, arg);
+      i += 1;
+    } else if (arg === '--locale') {
+      const rawLocale = readFlagValue(argv, i, arg);
+      if (rawLocale !== 'vi' && rawLocale !== 'en') {
+        throw new Error(`Invalid --locale "${rawLocale}" (expected vi or en)`);
+      }
+      locale = rawLocale;
       i += 1;
     } else if (arg === '--out-dir') {
       outDir = readFlagValue(argv, i, arg);
@@ -167,6 +182,7 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   return {
     baseUrl: normalizedUrl,
     orgSlug,
+    locale,
     dryRun,
     outDir,
     screens,
@@ -256,6 +272,7 @@ interface PlaywrightBrowserLike {
   newContext(options: {
     viewport: { width: number; height: number };
     colorScheme: Theme;
+    locale: string;
     storageState?: string;
   }): Promise<PlaywrightContextLike>;
   close(): Promise<void>;
@@ -293,6 +310,27 @@ export function stripUrlQuery(rawUrl: string): string {
 
 export function redactUrlsInText(text: string): string {
   return text.replace(/https?:\/\/[^\s"'<>)]+/gi, (match) => stripUrlQuery(match));
+}
+
+const AUTH_REDIRECT_PREFIXES = ['/login', '/mfa', '/onboarding'] as const;
+
+export function assertAuthenticatedNavigation(requestedUrl: string, finalUrl: string): void {
+  const req = new URL(requestedUrl);
+  const fin = new URL(finalUrl);
+  if (fin.origin !== req.origin) {
+    throw new Error(
+      `Session redirected cross-origin from ${req.origin}${req.pathname} to ${fin.origin}${fin.pathname} (possible OAuth login redirect; check --storage-state)`,
+    );
+  }
+  const reqPath = req.pathname;
+  const finPath = fin.pathname;
+  for (const prefix of AUTH_REDIRECT_PREFIXES) {
+    const reqOnPrefix = reqPath === prefix || reqPath.startsWith(`${prefix}/`);
+    const finOnPrefix = finPath === prefix || finPath.startsWith(`${prefix}/`);
+    if (!reqOnPrefix && finOnPrefix) {
+      throw new Error(`Session redirected from ${reqPath} to ${finPath} (check --storage-state)`);
+    }
+  }
 }
 
 export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
@@ -349,7 +387,9 @@ export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
   let hasUnexpectedSidebarCollapse = false;
   if (opts.isDesktop && !opts.allowSidebarCollapse) {
     const collapseCandidates = Array.from(
-      document.querySelectorAll('button[aria-label*="sidebar" i]:not([data-testid="sidebar-toggle-btn"])'),
+      document.querySelectorAll(
+        'button[aria-label*="sidebar" i]:not([data-testid="sidebar-toggle-btn"]), button[aria-label*="thanh bên" i]:not([data-testid="sidebar-toggle-btn"])',
+      ),
     );
     for (const btn of collapseCandidates) {
       const rect = btn.getBoundingClientRect();
@@ -400,6 +440,7 @@ async function captureWithPlaywright(
   screen: ScreenSpec,
   baseUrl: string,
   orgSlug: string,
+  locale: 'vi' | 'en',
   viewport: ViewportSpec,
   theme: Theme,
   screenshotsDir: string,
@@ -409,10 +450,12 @@ async function captureWithPlaywright(
   const contextOptions: {
     viewport: { width: number; height: number };
     colorScheme: Theme;
+    locale: string;
     storageState?: string;
   } = {
     viewport: { width: viewport.width, height: viewport.height },
     colorScheme: theme,
+    locale: locale === 'vi' ? 'vi-VN' : 'en-GB',
   };
   if (storageState !== undefined) {
     contextOptions.storageState = storageState;
@@ -421,8 +464,9 @@ async function captureWithPlaywright(
   const context = await browser.newContext(contextOptions);
   try {
     const themeJson = JSON.stringify(theme);
+    const localeJson = JSON.stringify(locale);
     await context.addInitScript(
-      `try { localStorage.setItem('ludy-theme', ${themeJson}); const apply = () => { if (!document.documentElement) return; if (${themeJson} === 'dark') { document.documentElement.classList.add('dark'); } else { document.documentElement.classList.remove('dark'); } }; if (document.documentElement) apply(); else document.addEventListener('DOMContentLoaded', apply, { once: true }); } catch {}`,
+      `try { localStorage.setItem('ludy-theme', ${themeJson}); localStorage.setItem('ludy-locale', ${localeJson}); const apply = () => { if (!document.documentElement) return; if (${themeJson} === 'dark') { document.documentElement.classList.add('dark'); } else { document.documentElement.classList.remove('dark'); } }; if (document.documentElement) apply(); else document.addEventListener('DOMContentLoaded', apply, { once: true }); } catch {}`,
     );
     const page = await context.newPage();
     const consoleErrors: string[] = [];
@@ -457,11 +501,7 @@ async function captureWithPlaywright(
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await page.waitForTimeout(1000);
 
-    const requestedPath = new URL(url).pathname;
-    const finalPath = new URL(page.url()).pathname;
-    if (requestedPath !== '/login' && (finalPath === '/login' || finalPath.startsWith('/login/'))) {
-      throw new Error(`Session redirected from ${requestedPath} to ${finalPath} (check --storage-state)`);
-    }
+    assertAuthenticatedNavigation(url, page.url());
 
     const evalArgs = JSON.stringify({
       allowSidebarCollapse: Boolean(screen.allowSidebarCollapse),
@@ -553,6 +593,7 @@ export async function runQaPipeline(options: PipelineOptions): Promise<PipelineR
                 screen,
                 args.baseUrl,
                 args.orgSlug,
+                args.locale,
                 viewport,
                 theme,
                 screenshotsDir,
@@ -647,7 +688,7 @@ export async function runQaPipeline(options: PipelineOptions): Promise<PipelineR
     captures,
     findings,
     summary:
-      `Evaluated ${captures.length} capture(s) in ${clientConfig.mode} mode ` +
+      `Evaluated ${captures.length} capture(s) [locale=${args.locale}] in ${clientConfig.mode} mode ` +
       `(${criticReviewed} AI reviewed, ${criticSkippedDueToCap} skipped due to --max-calls=${args.maxCalls}, ` +
       `${geminiCallsUsed} HTTP attempt(s), ${captureErrors.length} capture error(s), ${criticErrors.length} critic error(s)). ` +
       `Found P0:${countsBySeverity.P0} P1:${countsBySeverity.P1} P2:${countsBySeverity.P2} P3:${countsBySeverity.P3}.`,
@@ -714,6 +755,7 @@ function printHelp(): void {
       'Options:',
       '  --base-url <url>        Target Ludy URL (default: http://127.0.0.1:3000)',
       '  --org-slug <slug>       Organization slug replacing {slug} (default: demo)',
+      '  --locale <vi|en>        UI locale for captures and wrapping checks (default: vi)',
       '  --dry-run               Offline mode (no network, no Playwright, no GCP credentials)',
       '  --out-dir <path>        Output directory for report.html, report.json, issues.json',
       '  --screens <csv>         Filter default screen names or custom paths starting with "/"',

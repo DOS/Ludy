@@ -99,6 +99,7 @@ Use GitHub Actions OpenID Connect with GCP Workload Identity Federation (WIF) to
 
 ## Cost, Budget, and Data Safety Controls
 
+- **Boundary note (`AGENTS.md` AI-call rule):** `AGENTS.md` restricts product runtime AI calls to `packages/agent` via an OpenAI-compatible endpoint. `tools/qa-agent/` is strictly an offline/staging developer QA CLI (never imported by runtime servers, workers, or container images; touches zero tenant DB tables or customer data). Its direct Vertex AI / Gemini `:generateContent` calls are an intentional dev-tooling exception approved under [#14474](https://github.com/DOS/Ludy/issues/14474) for multimodal vision UX evaluation.
 - **Hard per-run call cap:** `--max-calls` defaults to `18` live model HTTP attempts per run (including transient `429`/`503` retries). Runs stop invoking Gemini once the attempt budget is exhausted while still recording deterministic DOM telemetry for any remaining captures and reporting reviewed vs skipped counts in `report.html` and `report.json`.
 - **No customer data:** Run Tier 2 and Tier 3 exclusively against synthetic, seeded staging tenants or local Docker Compose stacks (`docker compose up`), never against real customer organizations or production personal data.
 - **No PR-blocking LLM cost:** PR CI runs only Tier 1 (0 tokens) and Tier 2 unit tests / offline `--dry-run`. Live Gemini Vision runs execute on staging, nightly schedules, or pre-release checklists.

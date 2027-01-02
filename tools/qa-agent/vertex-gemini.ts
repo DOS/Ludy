@@ -156,7 +156,7 @@ export function resolveConfigFromEnv(
       accessToken,
     };
   }
-  const apiKey = (env.GEMINI_API_KEY ?? env.GOOGLE_GENAI_API_KEY ?? '').trim();
+  const apiKey = env.GEMINI_API_KEY?.trim() || env.GOOGLE_GENAI_API_KEY?.trim() || '';
   if (apiKey) {
     return {
       mode: 'studio',

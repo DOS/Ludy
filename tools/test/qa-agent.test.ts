@@ -34,6 +34,7 @@ import {
   sanitizePngBase64,
 } from '../qa-agent/report.ts';
 import {
+  assertAuthenticatedNavigation,
   DOM_TELEMETRY_FN_SOURCE,
   parseCliArgs,
   redactUrlsInText,
@@ -370,6 +371,12 @@ describe('qa-agent Vertex AI / Gemini client', () => {
 
     expect(() => resolveConfigFromEnv({}, { dryRun: false })).toThrow();
     expect(resolveConfigFromEnv({}, { dryRun: true }).mode).toBe('dry-run');
+    expect(
+      resolveConfigFromEnv(
+        { GEMINI_MODEL: 'gemini-2.5-flash', GEMINI_API_KEY: '', GOOGLE_GENAI_API_KEY: 'fake-api-key' },
+        { dryRun: false },
+      ).mode,
+    ).toBe('studio');
   });
 });
 
@@ -540,8 +547,32 @@ describe('qa-agent dry-run pipeline', () => {
   it('validates CLI flags and fails fast on missing --storage-state or missing --repo', async () => {
     expect(() => parseCliArgs(['--create-issues'])).toThrow('--repo');
     expect(() => parseCliArgs(['--max-calls', '18abc'])).toThrow('Invalid --max-calls');
+    expect(() => parseCliArgs(['--base-url', 'https://user:pass@staging.example.test'])).toThrow('credentials');
+    expect(() => parseCliArgs(['--base-url', 'https://staging.example.test/?x=1'])).toThrow('query parameters');
+    expect(() => parseCliArgs(['--locale', 'fr'])).toThrow('Invalid --locale');
+    expect(parseCliArgs(['--dry-run']).locale).toBe('vi');
     expect(DOM_TELEMETRY_FN_SOURCE).toContain(':not([data-testid="sidebar-toggle-btn"])');
+    expect(DOM_TELEMETRY_FN_SOURCE).toContain('thanh bên');
     expect(DOM_TELEMETRY_FN_SOURCE).toContain('img.complete && img.naturalWidth === 0');
+
+    expect(() =>
+      assertAuthenticatedNavigation(
+        'https://staging.example.test/demo/documents',
+        'https://sso.example.test/oauth/authorize',
+      ),
+    ).toThrow('cross-origin');
+    expect(() =>
+      assertAuthenticatedNavigation(
+        'https://staging.example.test/demo/documents',
+        'https://staging.example.test/mfa',
+      ),
+    ).toThrow('/mfa');
+    expect(() =>
+      assertAuthenticatedNavigation(
+        'https://staging.example.test/demo/documents',
+        'https://staging.example.test/demo/documents',
+      ),
+    ).not.toThrow();
 
     tmpDir = mkdtempSync(join(tmpdir(), 'ludy-qa-agent-missing-state-'));
     const args = parseCliArgs([
