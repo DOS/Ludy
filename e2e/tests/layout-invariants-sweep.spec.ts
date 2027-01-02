@@ -391,7 +391,6 @@ test('Tier 1 layout invariant sweep passes across core routes, 1440/1180/375px, 
   await page.setViewportSize({ width: 1440, height: 900 });
   await signInNewUser(page, newEmail('layout-invariants'));
   const slug = await createOrg(page, 'Cong ty Layout Sweep');
-  const encodedSlug = encodeURIComponent(slug);
 
   // Mock AI meter enabled (matching engage-fold.spec.ts) so the compact Vy dock gutter
   // (md:pb-16 xl:pb-0) actually activates at 1180x800 in standard E2E CI without an AI endpoint.
@@ -419,7 +418,7 @@ test('Tier 1 layout invariant sweep passes across core routes, 1440/1180/375px, 
       await page.evaluate((value) => localStorage.setItem('ludy-theme', value), theme);
 
       for (const route of CORE_ROUTES) {
-        const targetPath = `/${encodedSlug}/${route.path}`;
+        const targetPath = `/${slug}/${route.path}`;
         const initialViewport = VIEWPORTS[0]!;
         tracker.context = `[${theme} ${route.key} ${initialViewport.name}]`;
 
@@ -427,7 +426,8 @@ test('Tier 1 layout invariant sweep passes across core routes, 1440/1180/375px, 
         await page.goto(targetPath);
         await page.waitForLoadState('networkidle');
         const actualPath = new URL(page.url()).pathname;
-        if (actualPath !== targetPath) {
+        const normalizePath = (p: string): string => (p.length > 1 ? p.replace(/\/+$/, '') : p);
+        if (normalizePath(actualPath) !== normalizePath(targetPath)) {
           violations.push(
             `[${theme} ${route.key}] unexpected redirect: expected ${targetPath}, landed on ${actualPath}`,
           );

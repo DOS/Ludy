@@ -36,15 +36,17 @@ Calendar is strictly enforced with zero skip or permanent exemption. If a layout
 
 ## Tier 2: Gemini Vision UX Critic (Pre-Promotion & Post-Deploy)
 
-Run Tier 2 (using the `tools/qa-agent/` harness from the companion framework issue) against the target `beta` or `pilot` deployment:
+> **Data boundary (mandatory):** Never capture or upload screenshots containing real customer or tenant data (Mail, Finance, CRM, HR, eSign, signatures, or personal records) to Vertex AI / Gemini. Always run Tier 2 and Tier 3 against a dedicated **synthetic throwaway QA tenant** seeded with fake data. If a visual review must ever inspect a non-synthetic screen, redact sensitive regions locally, classify the capture, and confirm an approved no-training, zero-retention processor agreement (and tenant approval where required) before upload.
 
-1. Capture clean screenshots of the core authenticated routes at `1440x900`, `1180x800`, and `375x812` in both Light and Dark modes (plus key changed feature screens for the release).
-2. Submit screenshots to the Vertex AI / Gemini multimodal UX critic using the fixed rubric:
+Run Tier 2 (using the `tools/qa-agent/` harness from the companion framework issue) against a **synthetic QA org** on the target `beta` or `pilot` deployment:
+
+1. Capture clean screenshots of the core authenticated routes (using only the synthetic QA tenant) at `1440x900`, `1180x800`, and `375x812` in both Light and Dark modes (plus key changed feature screens for the release).
+2. Submit those synthetic-only screenshots to the Vertex AI / Gemini multimodal UX critic using the fixed rubric (never against live customer tenants):
    - Clipped, truncated, or colliding Vietnamese labels and badges.
    - Double scrollbars, dead whitespace, or obstructed bottom actions (including the Vy floating dock).
    - Dark-mode contrast failures, invisible borders, or light-only card leaks.
    - Visual hierarchy and responsive alignment on `1180px` laptop and `375px` phone widths.
-3. Review every flagged screenshot with a human-readable summary. Confirmed P0/P1 defects block promotion; P2/P3 polish items become tracked follow-up issues.
+3. Review every flagged screenshot with a human-readable summary and delete temporary captures after triage. Confirmed P0/P1 defects block promotion; P2/P3 polish items become tracked follow-up issues.
 
 ## Tier 3: Midscene.js + Gemini Computer Use (Nightly & Major Releases)
 
@@ -66,7 +68,7 @@ Before merging a `dev -> main` promotion PR:
 After every Production deploy:
 
 - [ ] Run the existing live preflight (`docs/runbooks/live-preflight.md`).
-- [ ] Re-run Tier 2 screenshot verification on core routes against the live origin (or confirm Tier 2 passed cleanly on the identical promoted artifact).
+- [ ] Re-run Tier 2 screenshot verification on core routes using only the dedicated synthetic QA tenant on the live origin (never real tenant data), or confirm Tier 2 passed cleanly on the identical promoted artifact.
 - [ ] Confirm zero P0/P1 layout regressions, zero console/page errors, and zero HTTP `>= 400` responses before marking promoted issues done.
 
 ## Responsibilities
