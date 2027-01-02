@@ -12,7 +12,12 @@ import {
   writeCalendarLayerPrefs,
 } from '../src/lib/calendar-range.ts';
 import { writeStoredCrmView } from '../src/lib/crm-view-prefs.ts';
-import { defaultMailThreadGetInput } from '../src/lib/mail-prefetch.ts';
+import {
+  MAIL_PREFETCH_MAX_ENTRIES,
+  defaultMailThreadGetInput,
+  invalidateAllMailPrefetch,
+  invalidateMailPrefetchMailbox,
+} from '../src/lib/mail-prefetch.ts';
 import {
   CRM_PARTY_VIEW_SCOPE,
   MAIL_THREAD_LIST_PAGE_SIZE,
@@ -169,8 +174,20 @@ const memoryStorage: Storage = {
   },
 };
 
-function stubBrowserGlobals(options: { hasWindow?: boolean; saveData?: boolean } = {}) {
-  const { hasWindow = true, saveData = false } = options;
+function stubBrowserGlobals(
+  options: {
+    hasWindow?: boolean;
+    saveData?: boolean;
+    effectiveType?: string | undefined;
+    visibilityState?: 'visible' | 'hidden' | undefined;
+  } = {},
+) {
+  const {
+    hasWindow = true,
+    saveData = false,
+    effectiveType = '4g',
+    visibilityState,
+  } = options;
   if (hasWindow) {
     vi.stubGlobal('window', {
       location: { origin: 'http://localhost', hash: '', pathname: '/', search: '' },
@@ -182,13 +199,18 @@ function stubBrowserGlobals(options: { hasWindow?: boolean; saveData?: boolean }
   } else {
     vi.stubGlobal('window', undefined);
   }
+  if (visibilityState !== undefined) {
+    vi.stubGlobal('document', { visibilityState });
+  } else {
+    vi.stubGlobal('document', undefined);
+  }
   vi.stubGlobal('localStorage', memoryStorage);
   vi.stubGlobal('sessionStorage', memoryStorage);
   vi.stubGlobal('navigator', {
     userAgent: '',
     platform: '',
     maxTouchPoints: 0,
-    connection: { saveData },
+    connection: { saveData, effectiveType },
   });
 }
 
@@ -196,6 +218,7 @@ async function flushPrefetches(): Promise<void> {
   for (let i = 0; i < 6; i += 1) {
     await Promise.resolve();
   }
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
 function runRouteLoader(
@@ -227,12 +250,13 @@ beforeAll(async () => {
 
 beforeEach(() => {
   storageMap.clear();
+  invalidateAllMailPrefetch(state.client);
   state.client.clear();
   state.currentOrg = 'acme';
   state.modules = ['kernel', 'crm', 'finance', 'mail', 'hr', 'notes', 'projects', 'meetings'];
   state.calls = [];
   state.failRoutes.clear();
-  stubBrowserGlobals({ hasWindow: true, saveData: false });
+  stubBrowserGlobals({ hasWindow: true, saveData: false, effectiveType: '4g', visibilityState: 'visible' });
 });
 
 afterEach(() => {
@@ -411,12 +435,41 @@ describe('Calendar route loader prefetch (#14489)', () => {
   });
 });
 
-describe('Mail route loader prefetch (#14489)', () => {
+describe('Mail route loader prefetch (#14489, #14507)', () => {
+  const USER_ID = '11111111-1111-4111-8111-111111111111';
+  const ORG_ID = '22222222-2222-4222-8222-222222222222';
   const MB_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const MB_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const MB_3 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
   const F_INBOX = 'f1111111-1111-4111-8111-111111111111';
   const F_SENT = 'f2222222-2222-4222-8222-222222222222';
   const THREAD_1 = '11111111-1111-4111-8111-111111111111';
+
+  const makeThreadUuid = (index: number) =>
+    `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+
+  const seedMe = () => {
+    state.client.setQueryData(['me', 'get'], {
+      userId: USER_ID,
+      orgs: [{ slug: 'acme', orgId: ORG_ID, role: 'owner' }],
+    });
+  };
+
+  const seedMailboxAndFolder = (mailboxes: Array<{ id: string }> = [{ id: MB_1 }, { id: MB_2 }]) => {
+    state.client.setQueryData(
+      ['mail', 'mailboxList', { input: defaultMailMailboxListInput(), type: 'query' }],
+      mailboxes,
+    );
+    for (const mb of mailboxes) {
+      state.client.setQueryData(
+        ['mail', 'folderList', { input: defaultMailFolderListInput(mb.id), type: 'query' }],
+        [
+          { id: F_SENT, kind: 'sent' },
+          { id: F_INBOX, kind: 'inbox' },
+        ],
+      );
+    }
+  };
 
   it('prefetches mailboxList and providerStatus on cold hover, and skips when mail module is off', async () => {
     runRouteLoader(routerMod.mailRoute, 'acme');
@@ -435,18 +488,9 @@ describe('Mail route loader prefetch (#14489)', () => {
     expect(state.calls).toEqual([]);
   });
 
-  it('warms folderList, threadList, and requested threadGet when mailbox/folder caches are present', async () => {
-    state.client.setQueryData(
-      ['mail', 'mailboxList', { input: defaultMailMailboxListInput(), type: 'query' }],
-      [{ id: MB_1 }, { id: MB_2 }],
-    );
-    state.client.setQueryData(
-      ['mail', 'folderList', { input: defaultMailFolderListInput(MB_2), type: 'query' }],
-      [
-        { id: F_SENT, kind: 'sent' },
-        { id: F_INBOX, kind: 'inbox' },
-      ],
-    );
+  it('warms folderList, threadList, and requested threadGet via prefetchMailThread when mailbox and user caches are present', async () => {
+    seedMe();
+    seedMailboxAndFolder();
 
     runRouteLoader(routerMod.mailRoute, 'acme', {
       mailbox: MB_2,
@@ -473,17 +517,119 @@ describe('Mail route loader prefetch (#14489)', () => {
     expect(byRoute.get('mail.threadGet')).toEqual(defaultMailThreadGetInput(THREAD_1));
     expect(byRoute.has('mail.messagePreviewTicket')).toBe(false);
     expect(byRoute.has('mail.attachmentDownload')).toBe(false);
+
+    // Proves the prefetched thread is tracked in prefetchMailThread's per-mailbox registry.
+    const threadKey = ['mail', 'threadGet', { input: defaultMailThreadGetInput(THREAD_1), type: 'query' }];
+    expect(state.client.getQueryState(threadKey)?.isInvalidated).toBe(false);
+    invalidateMailPrefetchMailbox(state.client, 'acme', MB_2);
+    expect(state.client.getQueryState(threadKey)?.isInvalidated).toBe(true);
+  });
+
+  it('resolves default cached mailbox when ?thread= omits ?mailbox= and defers threadGet when mailbox or user scope is unresolved', async () => {
+    // 1. Cold hover without mailboxList cache (with or without explicit ?mailbox=) -> defer threadGet.
+    seedMe();
+    runRouteLoader(routerMod.mailRoute, 'acme', { thread: THREAD_1 });
+    runRouteLoader(routerMod.mailRoute, 'acme', { mailbox: MB_2, thread: THREAD_1 });
+    await flushPrefetches();
+    expect(state.calls.map((c) => c.route)).not.toContain('mail.threadGet');
+
+    // 2. Explicit ?mailbox= not present in cached mailboxList -> defer threadGet (never mis-scope under MB_1).
+    state.calls = [];
+    seedMailboxAndFolder([{ id: MB_1 }]);
+    runRouteLoader(routerMod.mailRoute, 'acme', { mailbox: MB_3, thread: THREAD_1 });
+    await flushPrefetches();
+    expect(state.calls.map((c) => c.route)).not.toContain('mail.threadGet');
+
+    // 3. mailboxList cached without me.get userId -> still warms folderList/threadList, defers threadGet.
+    state.calls = [];
+    invalidateAllMailPrefetch(state.client);
+    state.client.clear();
+    seedMailboxAndFolder([{ id: MB_1 }]);
+    runRouteLoader(routerMod.mailRoute, 'acme', { mailbox: MB_1, thread: THREAD_1 });
+    await flushPrefetches();
+    expect(state.calls.map((c) => c.route)).toContain('mail.threadList');
+    expect(state.calls.map((c) => c.route)).not.toContain('mail.threadGet');
+
+    // 4. Both mailboxList and me.get cached, ?thread= without ?mailbox= -> resolves default MB_1 via prefetchMailThread.
+    state.calls = [];
+    seedMe();
+    runRouteLoader(routerMod.mailRoute, 'acme', { thread: THREAD_1 });
+    await flushPrefetches();
+    expect(state.calls.map((c) => c.route)).toContain('mail.threadGet');
+  });
+
+  it('skips ?thread= prefetch on 2g, slow-2g, saveData, and hidden document visibility', async () => {
+    seedMe();
+    seedMailboxAndFolder([{ id: MB_1 }]);
+
+    stubBrowserGlobals({ hasWindow: true, saveData: false, effectiveType: '2g', visibilityState: 'visible' });
+    runRouteLoader(routerMod.mailRoute, 'acme', { mailbox: MB_1, thread: THREAD_1 });
+    await flushPrefetches();
+    expect(state.calls.map((c) => c.route)).not.toContain('mail.threadGet');
+
+    state.calls = [];
+    stubBrowserGlobals({ hasWindow: true, saveData: false, effectiveType: 'slow-2g', visibilityState: 'visible' });
+    runRouteLoader(routerMod.mailRoute, 'acme', { mailbox: MB_1, thread: THREAD_1 });
+    await flushPrefetches();
+    expect(state.calls.map((c) => c.route)).not.toContain('mail.threadGet');
+
+    state.calls = [];
+    stubBrowserGlobals({ hasWindow: true, saveData: true, effectiveType: '4g', visibilityState: 'visible' });
+    runRouteLoader(routerMod.mailRoute, 'acme', { mailbox: MB_1, thread: THREAD_1 });
+    await flushPrefetches();
+    expect(state.calls).toEqual([]);
+
+    state.calls = [];
+    stubBrowserGlobals({ hasWindow: true, saveData: false, effectiveType: '4g', visibilityState: 'hidden' });
+    runRouteLoader(routerMod.mailRoute, 'acme', { mailbox: MB_1, thread: THREAD_1 });
+    await flushPrefetches();
+    expect(state.calls.map((c) => c.route)).not.toContain('mail.threadGet');
+  });
+
+  it('enforces prefetchMailThread bounded LRU cap and cleans up failed threadGet prefetches without throwing', async () => {
+    seedMe();
+    seedMailboxAndFolder([{ id: MB_1 }]);
+
+    const total = MAIL_PREFETCH_MAX_ENTRIES + 1;
+    for (let i = 1; i <= total; i += 1) {
+      runRouteLoader(routerMod.mailRoute, 'acme', {
+        mailbox: MB_1,
+        thread: makeThreadUuid(i),
+      });
+      await flushPrefetches();
+    }
+
+    const oldestKey = ['mail', 'threadGet', { input: defaultMailThreadGetInput(makeThreadUuid(1)), type: 'query' }];
+    const newestKey = [
+      'mail',
+      'threadGet',
+      { input: defaultMailThreadGetInput(makeThreadUuid(total)), type: 'query' },
+    ];
+    expect(state.client.getQueryData(oldestKey)).toBeUndefined();
+    expect(state.client.getQueryData(newestKey)).toBeDefined();
+
+    // Error handling: failed threadGet does not throw, removes empty error cache entry, and throttles repeat hover.
+    state.calls = [];
+    const failingThread = makeThreadUuid(999);
+    state.failRoutes.add('mail.threadGet');
+    expect(() =>
+      runRouteLoader(routerMod.mailRoute, 'acme', { mailbox: MB_1, thread: failingThread }),
+    ).not.toThrow();
+    await flushPrefetches();
+
+    const failingKey = ['mail', 'threadGet', { input: defaultMailThreadGetInput(failingThread), type: 'query' }];
+    expect(state.client.getQueryState(failingKey)).toBeUndefined();
+    expect(state.calls.filter((c) => c.route === 'mail.threadGet')).toHaveLength(1);
+
+    // Immediate repeat hover is throttled by prefetchMailThread error backoff.
+    runRouteLoader(routerMod.mailRoute, 'acme', { mailbox: MB_1, thread: failingThread });
+    await flushPrefetches();
+    expect(state.calls.filter((c) => c.route === 'mail.threadGet')).toHaveLength(1);
   });
 
   it('skips threadList and threadGet when view=attachments', async () => {
-    state.client.setQueryData(
-      ['mail', 'mailboxList', { input: defaultMailMailboxListInput(), type: 'query' }],
-      [{ id: MB_1 }],
-    );
-    state.client.setQueryData(
-      ['mail', 'folderList', { input: defaultMailFolderListInput(MB_1), type: 'query' }],
-      [{ id: F_INBOX, kind: 'inbox' }],
-    );
+    seedMe();
+    seedMailboxAndFolder([{ id: MB_1 }]);
 
     runRouteLoader(routerMod.mailRoute, 'acme', {
       view: 'attachments',
@@ -690,6 +836,9 @@ describe('Source parity & lazy bundle splitting guards (#14489)', () => {
     expect(mailSrc).toContain('defaultMailProviderStatusInput');
     expect(mailSrc).toContain('defaultMailFolderListInput');
     expect(mailQuickFilterToThreadListFlags('flagged')).toEqual({ flaggedOnly: true });
+    expect(routerSrc).toContain('prefetchMailThread(');
+    expect(routerSrc).not.toContain('prefetchActiveOrg(params.slug, orpc.mail.threadGet');
+    expect(routerSrc).not.toMatch(/^\s*import\s+.*from\s+['"]\.\/routes\/mail\.tsx['"]/m);
 
     expect(contactsSrc).toContain('contactsListOrgQueryKey');
     expect(contactsSrc).toContain('defaultCrmCustomFieldsListInput');
