@@ -34,6 +34,8 @@ import { z } from 'zod';
 import { zId } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
+import { booksOn, regimeOf } from './books.ts';
+import { disbursementVoucherAccounts } from './disbursement.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { namedPaymentsByDocument } from './named-receipts.ts';
 import { databaseToday } from './period-lock.ts';
@@ -148,7 +150,7 @@ function parseMoneyVndString(raw: string | null | undefined): DecimalValue {
 }
 
 function formatMoneyVndString(val: DecimalValue): string {
-  return val.isInteger() ? val.toFixed(0) : val.toFixed(4).replace(/0+$/, '');
+  return val.isInteger() ? val.toFixed(0) : val.toFixed(4).replace(/[.]?0+$/, '');
 }
 
 // Compact entity UUID + status bucket + YYYY-MM period + 12-hex bucket-entry fingerprint run key
@@ -385,47 +387,54 @@ async function evaluateEntityDisbursementBatchAttention(
   const subInt = submittingIntervalSql();
   const qInt = queuedIntervalSql();
   // Exclude non-LATE_*_DUPLICATE failed items whose invoice already has zero remaining open AP
-  // using the same namedPaymentsByDocument basis as disbursement.ts (keyset-paged in batches of
-  // 500 by purchase_document_id; document UUIDs never leave this function).
+  // using the same regime-specific AP prefix and namedPaymentsByDocument basis as disbursement.ts
+  // (keyset-paged in batches of 500 by purchase_document_id; document UUIDs never leave this function).
   const initialUnresolved = unresolvedFailedItemSql();
+  const regime = regimeOf(await booksOn(ctx, entity, asOfDate));
+  const apAccountPrefix = disbursementVoucherAccounts(regime)?.apAccount;
   const settledDocIds: string[] = [];
-  let afterDocId: string | null = null;
-  for (let page = 0; page < 100; page += 1) {
-    const docCursor = afterDocId
-      ? sql`AND i.purchase_document_id > ${afterDocId}::uuid`
-      : sql``;
-    const { rows: nonLateDocs }: { rows: Array<{ purchase_document_id: string; doc_total: string }> } =
-      await sql<{ purchase_document_id: string; doc_total: string }>`
-      SELECT i.purchase_document_id::text AS purchase_document_id, d.total::text AS doc_total
-      FROM ludy_finance.disbursement_batch b
-      INNER JOIN ludy_finance.disbursement_batch_item i
-        ON i.org_id = b.org_id AND i.batch_id = b.id
-      INNER JOIN ludy_finance.supplier_payment p
-        ON p.org_id = i.org_id AND p.id = i.supplier_payment_id
-      INNER JOIN ludy_finance.purchase_document d
-        ON d.org_id = i.org_id AND d.id = i.purchase_document_id
-      WHERE b.org_id = ${ctx.orgId}::uuid
-        AND b.legal_entity_id = ${entity}::uuid
-        AND b.status IN ('ambiguous', 'failed', 'partial')
-        AND ${initialUnresolved}
-        AND (i.provider_code IS NULL OR i.provider_code NOT IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE'))
-        ${docCursor}
-      GROUP BY i.purchase_document_id, d.total
-      ORDER BY i.purchase_document_id ASC
-      LIMIT 500`.execute(ctx.trx);
-    if (nonLateDocs.length === 0) break;
-    const namedPaid = await namedPaymentsByDocument(
-      ctx,
-      nonLateDocs.map((d) => d.purchase_document_id),
-    );
-    for (const d of nonLateDocs) {
-      const paid = namedPaid.get(d.purchase_document_id.toLowerCase()) ?? money('0');
-      if (money(d.doc_total).minus(paid).lte(0)) {
-        settledDocIds.push(d.purchase_document_id);
+  if (apAccountPrefix) {
+    let afterDocId: string | null = null;
+    for (let page = 0; page < 100; page += 1) {
+      const docCursor: RawBuilder<unknown> = afterDocId
+        ? sql`AND i.purchase_document_id > ${afterDocId}::uuid`
+        : sql``;
+      const queryRes: { rows: Array<{ purchase_document_id: string; doc_total: string }> } =
+        await sql<{ purchase_document_id: string; doc_total: string }>`
+        SELECT i.purchase_document_id::text AS purchase_document_id, d.total::text AS doc_total
+        FROM ludy_finance.disbursement_batch b
+        INNER JOIN ludy_finance.disbursement_batch_item i
+          ON i.org_id = b.org_id AND i.batch_id = b.id
+        INNER JOIN ludy_finance.supplier_payment p
+          ON p.org_id = i.org_id AND p.id = i.supplier_payment_id
+        INNER JOIN ludy_finance.purchase_document d
+          ON d.org_id = i.org_id AND d.id = i.purchase_document_id
+        WHERE b.org_id = ${ctx.orgId}::uuid
+          AND b.legal_entity_id = ${entity}::uuid
+          AND b.status IN ('ambiguous', 'failed', 'partial')
+          AND ${initialUnresolved}
+          AND (i.provider_code IS NULL OR i.provider_code NOT IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE'))
+          ${docCursor}
+        GROUP BY i.purchase_document_id, d.total
+        ORDER BY i.purchase_document_id ASC
+        LIMIT 500`.execute(ctx.trx);
+      const nonLateDocs = queryRes.rows;
+      if (nonLateDocs.length === 0) break;
+      const namedPaid = await namedPaymentsByDocument(
+        ctx,
+        nonLateDocs.map((d) => d.purchase_document_id),
+        undefined,
+        apAccountPrefix,
+      );
+      for (const d of nonLateDocs) {
+        const paid = namedPaid.get(d.purchase_document_id.toLowerCase()) ?? money('0');
+        if (money(d.doc_total).minus(paid).lte(0)) {
+          settledDocIds.push(d.purchase_document_id);
+        }
       }
+      if (nonLateDocs.length < 500) break;
+      afterDocId = nonLateDocs[nonLateDocs.length - 1]!.purchase_document_id;
     }
-    if (nonLateDocs.length < 500) break;
-    afterDocId = nonLateDocs[nonLateDocs.length - 1]!.purchase_document_id;
   }
   const itemAgg = batchItemAggLateralSql(settledDocIds);
   const whereClause = disbursementBatchAttentionWhereSql(asOfDate, useLiveCutoff);

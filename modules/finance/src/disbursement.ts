@@ -163,7 +163,7 @@ interface LockedPaymentRow {
   entity_allowed: boolean;
 }
 
-function disbursementVoucherAccounts(regime: ReturnType<typeof regimeOf>): { cashAccount: string; apAccount: string } | null {
+export function disbursementVoucherAccounts(regime: ReturnType<typeof regimeOf>): { cashAccount: string; apAccount: string } | null {
   if (regime === 'tt133') return { cashAccount: '1121', apAccount: '331' };
   if (regime === 'tt99') return { cashAccount: '112', apAccount: '331' };
   if (isInternationalRegime(regime)) {

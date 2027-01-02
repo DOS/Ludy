@@ -13,15 +13,13 @@
 //   - Exact decimal-string VND totals computed via decimal.js (zero JS float arithmetic)
 //   - Excludes submitted, succeeded, cancelled, fresh submitting (<30m), held queued (future
 //     hold_until), and recently runnable queued (<60m past GREATEST(created_at, hold_until))
-//   - Zero nested R0 audit_event writes from finance.flow.disbursement_batch_attention_eval (#14104)
-//   - Strictly emits non-PII aggregate counts and VND totals only: zero provider names, cancel
-//     reasons, proposal UUIDs, approver/canceller UUIDs, or batch UUIDs in eval or ai_preflight
 //   - Evaluates flow.conditions per bucket before burning dedup keys (#14219 pattern)
 //   - Rejects stale preferredBucket on dispatch and caps spoofed future asOfDate to dbToday
 //   - AI-off deterministic fallback creates R1 review task + link-only notice with zero
 //     dispatch/cancel/JE mutations and fallbackTainted parity
 //   - Multi-entity SQL EXISTS pre-filter + keyset pagination finds active entities past #50
-//   - Enforces tenant (LEGAL_ENTITY_NOT_ALLOWED), module-off, and cross-org dispatch isolation
+//   - Security invariants (FORBIDDEN, cross-org, MODULE_OFF, nested R0 audit, PII scrubbing)
+//     live in apps/kernel/test/invariant/finance-disbursement-batch-flow-security.db.test.ts
 //   - Uses fresh owner users per org (well under org_create_per_day = 5)
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -63,25 +61,16 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
   let app: Runtime;
   let worker: Runtime;
   let orgA = '';
-  let orgB = '';
   let orgMany = '';
-  let orgOff = '';
   let ownerA = '';
-  let ownerB = '';
   let ownerMany = '';
-  let ownerOff = '';
   let entityA1 = '';
-  let entityB1 = '';
-  let entityOff1 = '';
   let supplierA = '';
   let bankAccountA = '';
   let bankHashA = '';
   let supplierMany = '';
   let bankAccountMany = '';
   let bankHashMany = '';
-  let supplierOff = '';
-  let bankAccountOff = '';
-  let bankHashOff = '';
   let todayIso = '';
   let periodYm = '';
 
@@ -319,29 +308,15 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
       email: 'disb-owner-a@example.com',
       name: 'Owner A',
     });
-    ownerB = await upsertIdentity(appBuilt.db, {
-      issuer: 'flows-w55-disb-test',
-      subject: randomUUID(),
-      email: 'disb-owner-b@example.com',
-      name: 'Owner B',
-    });
     ownerMany = await upsertIdentity(appBuilt.db, {
       issuer: 'flows-w55-disb-test',
       subject: randomUUID(),
       email: 'disb-owner-many@example.com',
       name: 'Owner Many',
     });
-    ownerOff = await upsertIdentity(appBuilt.db, {
-      issuer: 'flows-w55-disb-test',
-      subject: randomUUID(),
-      email: 'disb-owner-off@example.com',
-      name: 'Owner Off',
-    });
 
     orgA = (await createOrg(app, asUser(ownerA), 'Disbursement Flow Org A')).orgId;
-    orgB = (await createOrg(app, asUser(ownerB), 'Disbursement Flow Org B')).orgId;
     orgMany = (await createOrg(app, asUser(ownerMany), 'Disbursement Many Entities Org')).orgId;
-    orgOff = (await createOrg(app, asUser(ownerOff), 'Disbursement Finance Off Org')).orgId;
 
     await admin(async (c) => {
       const vnNow = await c.query<{ today: string }>(
@@ -359,8 +334,6 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
         ).rows[0]!.id;
 
       entityA1 = await getDefaultEntity(orgA);
-      entityB1 = await getDefaultEntity(orgB);
-      entityOff1 = await getDefaultEntity(orgOff);
 
       const sA = await seedSupplierWithBank(c, orgA, ownerA, 'Private Vendor A');
       supplierA = sA.supplierId;
@@ -371,11 +344,6 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
       supplierMany = sMany.supplierId;
       bankAccountMany = sMany.bankAccountId;
       bankHashMany = sMany.numberHash;
-
-      const sOff = await seedSupplierWithBank(c, orgOff, ownerOff, 'Private Vendor Off');
-      supplierOff = sOff.supplierId;
-      bankAccountOff = sOff.bankAccountId;
-      bankHashOff = sOff.numberHash;
     });
   }, 120_000);
 
@@ -393,26 +361,8 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
     await root.end();
   }, 60_000);
 
-  it('registers finance.disbursement_batch.attention_needed, tracks unresolved items with exact decimal VND totals, ignores sibling batch.updated_at bumps, drops repaid failed batches while keeping LATE_*_DUPLICATE, scrubs all PII, falls back safely with AI off, and paginates past 50', async () => {
+  it('registers finance.disbursement_batch.attention_needed, tracks unresolved items with exact decimal VND totals, ignores sibling batch.updated_at bumps, drops repaid/voided/settled/exported failed batches while keeping LATE_*_DUPLICATE and stale, handles P/Q partial transitions, falls back safely with AI off, and paginates past 50', async () => {
     expect(FLOW_SCHEDULE_TRIGGER_EVENTS).toContain('finance.disbursement_batch.attention_needed');
-
-    // Non-system actor is refused on system-only eval query.
-    await expect(
-      app.query<FlowDisbursementBatchAttentionCandidate[]>(
-        'finance.flow.disbursement_batch_attention_eval',
-        { legalEntityId: entityA1 },
-        { orgId: orgA, actor: asUser(ownerA) },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-    // Cross-org legalEntityId throws LEGAL_ENTITY_NOT_ALLOWED.
-    await expect(
-      worker.query<FlowDisbursementBatchAttentionCandidate[]>(
-        'finance.flow.disbursement_batch_attention_eval',
-        { legalEntityId: entityB1 },
-        { orgId: orgA, actor: asSystem },
-      ),
-    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED' });
 
     // Empty org returns [].
     const emptyEval = await worker.query<FlowDisbursementBatchAttentionCandidate[]>(
@@ -894,33 +844,12 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
       createdAtSql: `pg_catalog.now() - interval '5 hours'`,
     });
 
-    // Zero nested R0 audit_event writes from eval query (#14104).
-    const auditBefore = await admin(async (c) =>
-      Number(
-        (
-          await c.query<{ n: string }>(
-            `SELECT pg_catalog.count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1`,
-            [orgA],
-          )
-        ).rows[0]!.n,
-      ),
-    );
+    // Security invariants (nested R0 audit, PII scrubbing, cross-org, MODULE_OFF) are in test/invariant/finance-disbursement-batch-flow-security.db.test.ts.
     const evalRows = await worker.query<FlowDisbursementBatchAttentionCandidate[]>(
       'finance.flow.disbursement_batch_attention_eval',
       { legalEntityId: entityA1 },
       { orgId: orgA, actor: asSystem },
     );
-    const auditAfter = await admin(async (c) =>
-      Number(
-        (
-          await c.query<{ n: string }>(
-            `SELECT pg_catalog.count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1`,
-            [orgA],
-          )
-        ).rows[0]!.n,
-      ),
-    );
-    expect(auditAfter).toBe(auditBefore);
 
     expect(evalRows).toHaveLength(1);
     const c0 = evalRows[0]!;
@@ -1313,25 +1242,6 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
     expect(condSweep.candidates).toHaveLength(1);
     expect(condSweep.candidates[0]!.rawPayload.bucket).toBe('stuck_queued_or_submitting');
 
-    // Cross-org dispatch is blocked.
-    const crossOrgDispatch = await worker.execute<FlowDispatchResult>(
-      'kernel.flow.dispatch',
-      {
-        flowId: flow.id,
-        triggerEventId: randomUUID(),
-        triggerEventType: 'finance.disbursement_batch.attention_needed',
-        idempotencyKey: `sched:${flow.id}:disb:cross-org-test`,
-        rawPayload: {
-          legalEntityId: entityB1,
-          asOfDate: todayIso,
-          period: periodYm,
-          bucket: 'ambiguous',
-        },
-      },
-      { orgId: orgA, actor: asSystem },
-    );
-    expect(crossOrgDispatch.status).toBe('blocked');
-
     // Resolving the older ambiguous batch keeps the newest-entrant runKey unchanged (zero re-alert).
     await admin(async (c) => {
       await c.query(
@@ -1346,38 +1256,6 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
     );
     expect(evalAfterResolveOlder[0]?.ambiguousCount).toBe(1);
     expect(evalAfterResolveOlder[0]?.runKey).toBe(evalAfterNewAmb[0]!.runKey);
-
-    // Finance app disabled -> Runtime refuses eval with MODULE_OFF (404).
-    const payOff = await seedPaymentDoc({
-      orgId: orgOff, legalEntityId: entityOff1, supplierId: supplierOff,
-      bankAccountId: bankAccountOff, numberHash: bankHashOff, ownerId: ownerOff,
-      amount: '1000000.0000',
-    });
-    await seedBatchWithItems({
-      orgId: orgOff,
-      legalEntityId: entityOff1,
-      status: 'failed',
-      totalAmount: '1000000.0000',
-      approvedBy: ownerOff,
-      items: [{
-        supplierPaymentId: payOff.paymentId,
-        purchaseDocumentId: payOff.documentId,
-        amount: '1000000.0000',
-        status: 'failed',
-      }],
-    });
-    await app.execute(
-      'kernel.org.set_app',
-      { module: 'finance', enabled: false },
-      { orgId: orgOff, actor: asUser(ownerOff) },
-    );
-    await expect(
-      worker.query<FlowDisbursementBatchAttentionCandidate[]>(
-        'finance.flow.disbursement_batch_attention_eval',
-        { legalEntityId: entityOff1 },
-        { orgId: orgOff, actor: asSystem },
-      ),
-    ).rejects.toMatchObject({ code: 'MODULE_OFF', status: 404 });
 
     // Multi-entity SQL EXISTS pre-filter + keyset pagination past 50 empty entities (55 empty + #56 active).
     const activeEntity = randomUUID();
