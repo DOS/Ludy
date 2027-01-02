@@ -10390,10 +10390,11 @@ export function createHttpApp(deps: HttpDeps) {
           if (isJson) return c.json(preview, 200);
           const view = await landingPageView(runtime, slug);
           if (!view) return landingNotFound(c);
+          const samePage = typeof normalized.pageId === 'string' && normalized.pageId.trim() === view.pageId;
           return c.html(
             renderLandingPage(slug, view, config.BRAND_NAME, {
-              values: safeValues,
-              promoPreview: preview,
+              values: landingValuesForView(safeValues, normalized, view),
+              ...(samePage ? { promoPreview: preview } : {}),
               utms: safeUtms,
               referrerHost,
               referralCode,

@@ -23,6 +23,7 @@ import {
   type LandingPageDetail,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { loadConfig } from '../../src/config.ts';
 import { createHttpApp } from '../../src/http.ts';
@@ -528,5 +529,152 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
       ),
     );
     expect(left.rows[0]).toEqual({ pages: '0', subs: '0' });
+  });
+
+  it('drops stale consent on promo-check 200 HTML re-render and requires pageUpdatedAt on checkout (#12852)', async () => {
+    const org = await makeOrg('guard-12852');
+    const slug = `lp-12852-${randomUUID().slice(0, 8)}`;
+    const created = await rt.execute<LandingPageDetail>(
+      'social.landing_page.create',
+      {
+        slug,
+        title: 'Trang kiểm tra mã',
+        headline: 'Ưu đãi giới hạn',
+        ctaLabel: 'Đăng ký',
+        catalogEnabled: true,
+        checkoutCtaLabel: 'Đặt ngay',
+        allowPromoCode: true,
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const saved = await rt.execute<LandingPageDetail>(
+      'social.landing_page.catalog_save',
+      {
+        pageId: created.id,
+        items: [
+          {
+            sourceKind: 'custom',
+            sourceId: null,
+            displayTitle: 'Gói chuẩn',
+            description: null,
+            unit: 'gói',
+            unitPrice: '200000',
+            currency: 'VND',
+            vatRate: '0%',
+            maxQty: 5,
+            mediaFileId: null,
+            active: true,
+          },
+        ],
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const pub = await rt.execute<LandingPageDetail>(
+      'social.landing_page.publish',
+      { id: created.id, publish: true },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const item = saved.catalogItems[0]!;
+    // Register CRM alongside Social so landingPageCheckoutAllowed() enables /promo-check and /checkout.
+    const catalogRt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...socialCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries, ...crmQueries],
+    });
+    const app = makeApp({ runtime: catalogRt });
+    await catalogRt.execute(
+      'crm.promo_code.create',
+      {
+        code: 'GIAM50K',
+        name: 'Ưu đãi 50k',
+        discountKind: 'fixed',
+        discountValue: '50000',
+        currency: 'VND',
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    // Promo-check 200 HTML re-render filters safeValues through landingValuesForView:
+    // stale pageUpdatedAt keeps typed fields but clears consent; mismatched pageId drops all typed fields
+    // and hides promoPreview; matching pageId + pageUpdatedAt preserves consent checked.
+    const promoForm = (pageId: string, pageUpdatedAt: string) =>
+      app.request(`/p/${slug}/promo-check`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          pageId,
+          pageUpdatedAt,
+          [`qty_${item.id}`]: '1',
+          buyerName: 'Promo Visitor',
+          phone: '0900000555',
+          promoCode: 'GIAM50K',
+          consent: 'on',
+        }).toString(),
+      });
+
+    const stalePromo = await promoForm(pub.id, '2020-01-01T00:00:00.000Z');
+    expect(stalePromo.status).toBe(200);
+    const stalePromoHtml = await stalePromo.text();
+    expect(stalePromoHtml).toContain('0900000555');
+    expect(stalePromoHtml).toContain('<div class="summary-box"');
+    expect(stalePromoHtml).toContain('GIAM50K');
+    expect(stalePromoHtml).not.toMatch(/<input[^>]*name="consent"[^>]*checked/);
+
+    const movedPromo = await promoForm(randomUUID(), pub.updatedAt);
+    expect(movedPromo.status).toBe(200);
+    const movedPromoHtml = await movedPromo.text();
+    expect(movedPromoHtml).not.toContain('0900000555');
+    expect(movedPromoHtml).not.toContain('Promo Visitor');
+    expect(movedPromoHtml).not.toContain('<div class="summary-box"');
+    expect(movedPromoHtml).not.toContain('GIAM50K');
+    expect(movedPromoHtml).not.toMatch(/<input[^>]*name="consent"[^>]*checked/);
+
+    const freshPromo = await promoForm(pub.id, pub.updatedAt);
+    expect(freshPromo.status).toBe(200);
+    const freshPromoHtml = await freshPromo.text();
+    expect(freshPromoHtml).toContain('0900000555');
+    expect(freshPromoHtml).toContain('<div class="summary-box"');
+    expect(freshPromoHtml).toContain('GIAM50K');
+    expect(freshPromoHtml).toMatch(/<input[^>]*name="consent"[^>]*checked/);
+
+    // SQL definer rejects missing, blank, or invalid pageUpdatedAt with 22023 before promo-code lookup.
+    for (const badVersion of [undefined, '', 'not-a-date']) {
+      await expect(
+        withAdmin((c) =>
+          c.query('SELECT ludy_social.landing_page_checkout($1, $2::jsonb, $3)', [
+            slug,
+            JSON.stringify({
+              pageId: pub.id,
+              ...(badVersion !== undefined ? { pageUpdatedAt: badVersion } : {}),
+              items: [{ itemId: item.id, quantity: 1 }],
+              buyerName: 'No Version Checkout',
+              phone: '0900000666',
+              consentVersion: LANDING_PAGE_CONSENT_VERSION,
+              promoCode: 'NO_SUCH_PROMO',
+            }),
+            'b'.repeat(64),
+          ]),
+        ),
+      ).rejects.toMatchObject({ code: '22023' });
+    }
+
+    // HTTP checkout rejects missing, blank, or invalid pageUpdatedAt with 422 VALIDATION before promo-code lookup.
+    for (const badVersion of [undefined, '', 'not-a-date']) {
+      const res = await app.request(`/p/${slug}/checkout`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          pageId: pub.id,
+          ...(badVersion !== undefined ? { pageUpdatedAt: badVersion } : {}),
+          items: [{ itemId: item.id, quantity: 1 }],
+          buyerName: 'No Version Buyer',
+          phone: '0900000777',
+          consent: true,
+          consentVersion: LANDING_PAGE_CONSENT_VERSION,
+          promoCode: 'NO_SUCH_PROMO',
+        }),
+      });
+      expect(res.status).toBe(422);
+      expect((await res.json()) as { code?: string }).toMatchObject({ code: 'VALIDATION' });
+    }
   });
 });

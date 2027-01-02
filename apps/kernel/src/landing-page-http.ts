@@ -125,7 +125,7 @@ const zLandingPromoPreviewBody = z.strictObject({
 
 const zLandingCheckoutBody = z.strictObject({
   pageId: z.string().trim().regex(UUID),
-  pageUpdatedAt: zOptionalClean(64),
+  pageUpdatedAt: z.string().trim().min(1).max(64).refine(noNul, 'invalid text'),
   items: z.array(zCatalogSelectionItem).min(1).max(LANDING_PAGE_CATALOG_ITEMS_MAX),
   buyerName: zOptionalClean(120),
   name: zOptionalClean(120),
@@ -741,6 +741,17 @@ export async function landingPageCheckout(
     return rows[0]?.page ?? null;
   });
   if (!view || !view.catalogEnabled) return null;
+  if (r.pageId !== view.pageId) {
+    throw new DomainError('LANDING_PAGE_STALE', 409, 'Trang vừa được cập nhật, vui lòng tải lại và đặt hàng lại');
+  }
+  const expectedMs = Date.parse(r.pageUpdatedAt);
+  const currentMs = Date.parse(view.pageUpdatedAt);
+  if (!Number.isFinite(expectedMs)) {
+    throw new DomainError('VALIDATION', 422, 'Thông tin phiên bản trang không hợp lệ');
+  }
+  if (!Number.isFinite(currentMs) || expectedMs !== currentMs) {
+    throw new DomainError('LANDING_PAGE_STALE', 409, 'Trang vừa được cập nhật, vui lòng tải lại và đặt hàng lại');
+  }
   const rawPromoCode = view.allowPromoCode ? cleanSingleLine(r.promoCode)?.toUpperCase() ?? null : null;
   if (rawPromoCode !== null && !PROMO_CODE_PATTERN.test(rawPromoCode)) {
     throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
@@ -757,7 +768,7 @@ export async function landingPageCheckout(
   const click = sanitizeClickIdPair(r);
   const payload = {
     pageId: r.pageId,
-    pageUpdatedAt: r.pageUpdatedAt ?? '',
+    pageUpdatedAt: r.pageUpdatedAt,
     items: r.items,
     buyerName,
     email,
