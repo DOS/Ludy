@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // System-actor read-only query for Ludy Flows Wave 52-5 (#14436):
 // finance.flow.einvoice_notice_pending_eval reuses ludy_finance.einvoice_notice
-// and existing indexes (einvoice_notice_entity_idx on (legal_entity_id, org_id),
-// einvoice_notice_draft_idx on (org_id, draft_id), and einvoice_notice_mail_idx on
-// (org_id, buyer_notice_mail_id) WHERE buyer_notice_mail_id IS NOT NULL) to detect
+// (per-entity scans aligned with einvoice_notice_entity_idx on (legal_entity_id, org_id) and
+// org-wide pre-checks on einvoice_notice_pkey (org_id, id)) to detect
 // issued VN sales e-invoice non-core error notices with pending buyer notification
 // (buyer_notice_state = 'todo') or unfiled Form 04/SS-HDDT (form_state = 'todo').
 // VN-only gating: returns [] immediately when ludy_kernel.tenant.localization_pack = 'global'

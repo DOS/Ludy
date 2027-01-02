@@ -883,7 +883,41 @@ suite('Ludy Flows Wave 52-5 finance.einvoice_notice.pending_followup (#14436)', 
     );
     expect(staleEval).toEqual([]);
 
-    // 11. Per-bucket condition evaluation: matches pending_d4_7 behind pending_d8_plus without burning dedup keys.
+    const staleFlow = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      {
+        templateKey: 'einvoice_notice_pending_review',
+        enable: true,
+        legalEntityId: staleEntity,
+      },
+      { orgId: staleOrg, actor: asUser(ownerA) },
+    );
+    const staleDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: staleFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.einvoice_notice.pending_followup',
+        idempotencyKey: `sched:${staleFlow.id}:einvnotice:stale-bucket`,
+        rawPayload: {
+          legalEntityId: staleEntity,
+          asOfDate: todayIso,
+          period: periodYm,
+          bucket: 'pending_d1_3',
+        },
+      },
+      { orgId: staleOrg, actor: asSystem },
+    );
+    expect(staleDispatch.status).toBe('blocked');
+    expect(staleDispatch.reasonCode).toBe('RECORD_UNREADABLE');
+
+    // 11. Per-bucket condition evaluation: archive step 5 copy first so install_template succeeds
+    // (assertTemplateNotAlreadyInstalled rejects duplicate active copies in the same org).
+    await app.execute(
+      'kernel.flow.archive',
+      { flowId: flow.id },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
     const condFlowInstalled = await app.execute<FlowView>(
       'kernel.flow.install_template',
       {
