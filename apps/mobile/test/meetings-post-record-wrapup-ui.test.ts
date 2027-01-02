@@ -1238,6 +1238,101 @@ describe('PostRecordWrapupSheet UI workflows (#13105)', () => {
       'Không thể đọc dữ liệu chốt việc đã lưu ngoại tuyến',
     );
     errDriver.unmount();
+
+    // Retry test: if Copy completes while initial meetings.links.list is pending, the discarded
+    // response bumps reconcileRetryTick and triggers a clean retry (#13131).
+    let resolveFirstList!: (rows: Array<{ id: string; kind: string; targetId: string }>) => void;
+    runtimeHarness.linksList.mockClear();
+    runtimeHarness.linksList.mockImplementationOnce(
+      () =>
+        new Promise<Array<{ id: string; kind: string; targetId: string }>>((resolve) => {
+          resolveFirstList = resolve;
+        }),
+    );
+    runtimeHarness.linksList.mockImplementationOnce(async () => [
+      { id: 'retry-party-a', kind: 'party', targetId: PARTY_1 },
+    ]);
+    const retryRec = makeQueuedRecording({
+      id: 'rec-reconcile-retry-after-copy',
+      status: 'uploaded',
+      serverMeetingId: SERVER_MEETING_1,
+      partyId: PARTY_1,
+      projectId: null,
+    });
+    const retryDriver = createDriver(PostRecordWrapupSheet, {
+      ...baseProps,
+      recording: retryRec,
+    });
+    const retryTree = await retryDriver.settle();
+    expect(runtimeHarness.linksList).toHaveBeenCalledTimes(1);
+
+    const copyBtn = findByTestId(retryTree, 'wrapup-copy-button');
+    expect(copyBtn).toBeDefined();
+    await (copyBtn!.props['onPress'] as () => Promise<void>)();
+    await retryDriver.settle();
+
+    // Now the stale first linksList resolves after Copy already finished; sheet retries cleanly.
+    resolveFirstList([{ id: 'retry-party-a', kind: 'party', targetId: PARTY_1 }]);
+    const retryTreeAfter = await retryDriver.settle();
+    expect(runtimeHarness.linksList).toHaveBeenCalledTimes(2);
+    expect(findByTestId(retryTreeAfter, 'wrapup-sync-links-button')).toBeUndefined();
+    retryDriver.unmount();
+
+    // Persisted candidate tracking across close/reopen handles mid-upload clear race (#13131).
+    runtimeHarness.linksList.mockClear();
+    runtimeHarness.linksRemove.mockClear();
+    runtimeHarness.linksList.mockImplementation(async () => [
+      { id: 'mid-upload-party-a', kind: 'party', targetId: PARTY_1 },
+    ]);
+    const midUploadRec = makeQueuedRecording({
+      id: 'rec-mid-upload-clear-reopen',
+      status: 'queued',
+      serverMeetingId: null,
+      partyId: null,
+      projectId: null,
+    });
+    const firstOpen = createDriver(PostRecordWrapupSheet, {
+      ...baseProps,
+      recording: midUploadRec,
+    });
+    let moTree = await firstOpen.settle();
+    const moParty1 = walkElements(
+      moTree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Công ty Minh Phát',
+    )[0];
+    (moParty1!.props['onPress'] as () => void)();
+    moTree = await firstOpen.settle();
+    const moPartyNone = walkElements(
+      moTree,
+      (el) =>
+        el.type === stubComponents.ChoiceChip &&
+        el.props['accessibilityLabel'] === 'Khách hàng: Chưa chọn',
+    )[0];
+    (moPartyNone!.props['onPress'] as () => void)();
+    await firstOpen.settle();
+    firstOpen.unmount();
+
+    // Reopen after background upload created SERVER_MEETING_1 with PARTY_1 despite queue clearing to null.
+    const secondOpen = createDriver(PostRecordWrapupSheet, {
+      ...baseProps,
+      recording: {
+        ...midUploadRec,
+        status: 'uploaded',
+        serverMeetingId: SERVER_MEETING_1,
+        partyId: null,
+        projectId: null,
+      },
+    });
+    const soTree = await secondOpen.settle();
+    const soSyncBtn = findByTestId(soTree, 'wrapup-sync-links-button');
+    expect(soSyncBtn).toBeDefined();
+    await (soSyncBtn!.props['onPress'] as () => Promise<void>)();
+    await secondOpen.settle();
+    expect(runtimeHarness.linksRemove).toHaveBeenCalledWith({
+      meetingId: SERVER_MEETING_1,
+      linkId: 'mid-upload-party-a',
+    });
+    secondOpen.unmount();
   });
 
   it('keeps snapshotted notes, stable exclusions, and offline display names when uploader shrinks/clears pendingNotes while open and after remount', async () => {

@@ -33,6 +33,21 @@ export const POST_RECORD_WRAPUP_CHUNK_MAX_BYTES = 1600;
 export const POST_RECORD_WRAPUP_MAX_CHUNKS = 32;
 export const POST_RECORD_WRAPUP_MAX_RECORDS = 30;
 const MAX_RECORDING_ID_LEN = 80;
+const MAX_CANDIDATE_LINK_IDS = 10;
+
+function sanitizeCandidateUuidList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (out.length >= MAX_CANDIDATE_LINK_IDS) break;
+    const id = normalizeWrapupUuid(entry);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 const SCHEME_NO_HOST_RE = /^[a-z][a-z0-9+.-]*:\/*(?:[?#].*)?$/i;
 const SCHEME_HOST_FALLBACK_RE = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]+)(.*)$/i;
@@ -221,6 +236,14 @@ function sanitizeRecord(raw: unknown): PostRecordWrapupState | null {
   const allowedNoteIds =
     capturedNotes.length > 0 ? new Set(capturedNotes.map((n) => n.id)) : undefined;
 
+  const linksReconciled = ownProp(raw, 'linksReconciled') === true;
+  const candidatePartyIds = linksReconciled
+    ? undefined
+    : sanitizeCandidateUuidList(ownProp(raw, 'candidatePartyIds'));
+  const candidateProjectIds = linksReconciled
+    ? undefined
+    : sanitizeCandidateUuidList(ownProp(raw, 'candidateProjectIds'));
+
   return {
     recordingId,
     serverMeetingId: normalizeWrapupUuid(ownProp(raw, 'serverMeetingId')),
@@ -232,7 +255,9 @@ function sanitizeRecord(raw: unknown): PostRecordWrapupState | null {
     initialProjectId: normalizeWrapupUuid(ownProp(raw, 'initialProjectId')),
     syncedPartyId: normalizeWrapupUuid(ownProp(raw, 'syncedPartyId')),
     syncedProjectId: normalizeWrapupUuid(ownProp(raw, 'syncedProjectId')),
-    linksReconciled: ownProp(raw, 'linksReconciled') === true,
+    linksReconciled,
+    ...(candidatePartyIds ? { candidatePartyIds } : {}),
+    ...(candidateProjectIds ? { candidateProjectIds } : {}),
     capturedNotes,
     excludedNoteIds: sanitizeExcludedNoteIds(ownProp(raw, 'excludedNoteIds'), allowedNoteIds),
     nextStepText: sanitizeWrapupNextStepInput(ownProp(raw, 'nextStepText')),
@@ -737,12 +762,9 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
       const cleanId = sanitizeRecordingId(recordingId);
       if (!canonical || !cleanId) return Promise.resolve(null);
       return serialize(async () => {
-        let wipeStatus: 'none' | 'completed' | 'failed';
-        try {
-          wipeStatus = await retryPendingWipeIfNeeded();
-        } catch {
-          return null;
-        }
+        // Propagate transient SecureStore read errors (including WIPE_PENDING_KEY) so callers
+        // never mistake a read failure for an absent record and overwrite saved state (#13131).
+        const wipeStatus = await retryPendingWipeIfNeeded();
         if (wipeStatus !== 'none') {
           return null;
         }

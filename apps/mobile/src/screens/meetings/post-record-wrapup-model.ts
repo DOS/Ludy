@@ -75,6 +75,8 @@ export interface PostRecordWrapupState {
   readonly syncedPartyId: string | null;
   readonly syncedProjectId: string | null;
   readonly linksReconciled: boolean;
+  readonly candidatePartyIds?: readonly string[];
+  readonly candidateProjectIds?: readonly string[];
   readonly capturedNotes: readonly WrapupCapturedNoteSnapshot[];
   readonly excludedNoteIds: readonly string[];
   readonly nextStepText: string;

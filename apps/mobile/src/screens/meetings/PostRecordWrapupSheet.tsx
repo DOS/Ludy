@@ -110,6 +110,7 @@ function isSessionActiveForWrapupScope(input: {
 
 const NEXT_STEP_SAVE_DEBOUNCE_MS = 250;
 const MAX_RECONCILE_ATTEMPTS = 3;
+const MAX_CANDIDATE_LINK_IDS = 10;
 
 function mergePendingNextStep(
   latest: PostRecordWrapupState,
@@ -120,6 +121,27 @@ function mergePendingNextStep(
     nextStepText: pending.nextStepText,
     updatedAtMs: Math.max(latest.updatedAtMs, pending.updatedAtMs),
   };
+}
+
+function addCandidateUuid(set: Set<string>, id: string | null): string[] {
+  if (id && !set.has(id)) {
+    set.add(id);
+    while (set.size > MAX_CANDIDATE_LINK_IDS) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  }
+  return Array.from(set);
+}
+
+function withoutLinkCandidates(state: PostRecordWrapupState): PostRecordWrapupState {
+  const {
+    candidatePartyIds: _candidatePartyIds,
+    candidateProjectIds: _candidateProjectIds,
+    ...rest
+  } = state;
+  return rest;
 }
 
 function copy(locale: Locale, vi: string, en: string): string {
@@ -187,6 +209,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         },
   );
   const [hydrated, setHydrated] = useState(false);
+  const [reconcileRetryTick, setReconcileRetryTick] = useState(0);
   const [nextStepInput, setNextStepInput] = useState('');
   const [busyAction, setBusyAction] = useState<'share' | 'copy' | 'sync' | 'complete' | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string } | null>(
@@ -345,6 +368,8 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
           partyTargets: partyTargetsRef.current,
           projectTargets: projectTargetsRef.current,
         });
+        candidatePartyIdsRef.current = new Set(merged.candidatePartyIds ?? []);
+        candidateProjectIdsRef.current = new Set(merged.candidateProjectIds ?? []);
         wrapupStateRef.current = merged;
         setWrapupState(merged);
         setNextStepInput(merged.nextStepText);
@@ -530,8 +555,8 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
           return;
         }
         if (actionSeqRef.current !== seqBefore || busyRef.current) {
-          // Discarded due to concurrent user action (Share/Copy/Sync/Complete); allow retry
-          // once the busy action settles instead of permanently latching the key (#13131).
+          // Discarded due to concurrent user action (Share/Copy/Sync/Complete); bump retry tick
+          // so the effect re-runs even if the busy action finished before this promise resolved.
           reconciledMeetingKeyRef.current = null;
           if (reconcileAttemptsRef.current.key === attemptKey) {
             reconcileAttemptsRef.current = {
@@ -539,6 +564,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
               count: Math.max(0, reconcileAttemptsRef.current.count - 1),
             };
           }
+          setReconcileRetryTick((n) => n + 1);
           return;
         }
         const rows = Array.isArray(listed) ? listed : [];
@@ -585,7 +611,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
             ? current.projectId
             : (matchedProjectIds[0] ?? null);
         const reconciled: PostRecordWrapupState = {
-          ...current,
+          ...withoutLinkCandidates(current),
           serverMeetingId: effectiveServerMeetingId,
           initialPartyId: resolvedPartyId,
           initialProjectId: resolvedProjectId,
@@ -594,6 +620,8 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
           linksReconciled: true,
           updatedAtMs: Date.now(),
         };
+        candidatePartyIdsRef.current.clear();
+        candidateProjectIdsRef.current.clear();
         wrapupStateRef.current = reconciled;
         setWrapupState(reconciled);
         void persistWrapup(reconciled);
@@ -624,6 +652,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     visible,
     hydrated,
     busyAction,
+    reconcileRetryTick,
     isReadOnly,
     role,
     effectiveServerMeetingId,
@@ -812,13 +841,11 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
   function handleSelectParty(partyId: string | null) {
     const cleanId = normalizeWrapupUuid(partyId);
-    if (!effectiveServerMeetingId) {
-      if (wrapupStateRef.current.partyId) {
-        candidatePartyIdsRef.current.add(wrapupStateRef.current.partyId);
-      }
-      if (cleanId) {
-        candidatePartyIdsRef.current.add(cleanId);
-      }
+    const shouldTrackCandidates = !effectiveServerMeetingId;
+    let nextCandidates: string[] | undefined;
+    if (shouldTrackCandidates) {
+      addCandidateUuid(candidatePartyIdsRef.current, wrapupStateRef.current.partyId);
+      nextCandidates = addCandidateUuid(candidatePartyIdsRef.current, cleanId);
     }
     const nextName = cleanId
       ? resolveWrapupTargetLabel(cleanId, partyTargets, wrapupStateRef.current.customerName)
@@ -828,6 +855,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         ...prev,
         partyId: cleanId,
         customerName: nextName,
+        ...(nextCandidates && nextCandidates.length > 0 ? { candidatePartyIds: nextCandidates } : {}),
       }),
       { syncQueueLinks: true },
     );
@@ -835,13 +863,11 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
   function handleSelectProject(projectId: string | null) {
     const cleanId = normalizeWrapupUuid(projectId);
-    if (!effectiveServerMeetingId) {
-      if (wrapupStateRef.current.projectId) {
-        candidateProjectIdsRef.current.add(wrapupStateRef.current.projectId);
-      }
-      if (cleanId) {
-        candidateProjectIdsRef.current.add(cleanId);
-      }
+    const shouldTrackCandidates = !effectiveServerMeetingId;
+    let nextCandidates: string[] | undefined;
+    if (shouldTrackCandidates) {
+      addCandidateUuid(candidateProjectIdsRef.current, wrapupStateRef.current.projectId);
+      nextCandidates = addCandidateUuid(candidateProjectIdsRef.current, cleanId);
     }
     const nextName = cleanId
       ? resolveWrapupTargetLabel(cleanId, projectTargets, wrapupStateRef.current.projectName)
@@ -851,6 +877,9 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         ...prev,
         projectId: cleanId,
         projectName: nextName,
+        ...(nextCandidates && nextCandidates.length > 0
+          ? { candidateProjectIds: nextCandidates }
+          : {}),
       }),
       { syncQueueLinks: true },
     );

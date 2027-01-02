@@ -783,6 +783,36 @@ describe('Tenant-scoped chunked post-record wrap-up cache (#13105)', () => {
     expect(await cache.loadAll(SCOPE_A)).toEqual({});
     expect(raw.get('ludy.meetings.postRecordWrapup.meta.v1')).toBe(metaBefore);
 
+    // Transient failure on WIPE_PENDING_KEY or META_KEY also rejects loadRecord so callers
+    // never mistake a read error for an empty cache and overwrite saved records.
+    failChunkReads = false;
+    let failKey: string | null = 'ludy.meetings.postRecordWrapup.wipePending.v1';
+    const keyFailCache = createPostRecordWrapupCache({
+      get: async (key) => {
+        if (failKey && key === failKey) {
+          throw new Error('KEYCHAIN_KEY_UNAVAILABLE');
+        }
+        return raw.get(key) ?? null;
+      },
+      set: async (key, value) => {
+        raw.set(key, value);
+      },
+      remove: async (key) => {
+        raw.delete(key);
+      },
+    });
+    await expect(keyFailCache.loadRecord(SCOPE_A, 'rec-sibling-1')).rejects.toThrow(
+      'KEYCHAIN_KEY_UNAVAILABLE',
+    );
+    failKey = 'ludy.meetings.postRecordWrapup.meta.v1';
+    await expect(keyFailCache.loadRecord(SCOPE_A, 'rec-sibling-1')).rejects.toThrow(
+      'KEYCHAIN_KEY_UNAVAILABLE',
+    );
+    failKey = null;
+    expect((await keyFailCache.loadRecord(SCOPE_A, 'rec-sibling-1'))?.recordingId).toBe(
+      'rec-sibling-1',
+    );
+
     // Once Keychain recovers, both sibling records are still intact and new save merges cleanly.
     failChunkReads = false;
     const afterRecoverySave = await cache.saveRecord(
