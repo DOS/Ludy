@@ -60,7 +60,17 @@ type Pack7Dept = Pack7['departments'][number];
 
 const MONTH = '2026-11';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_ANY_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const NUMERIC_SECRET_RE = /^\d+(\.\d+)?$/;
+
+// Independent expected generic reminder strings so the invariant verifies both safe wording
+// (no HR exception kind leakage) and language fidelity (VI vs EN).
+const EXPECTED_GENERIC_TASK_TITLE_VI = 'Kiểm tra gói vận hành Nhân sự (chỉ quản trị viên)';
+const EXPECTED_GENERIC_TASK_TITLE_EN = 'Review HR operations pack (admin only)';
+const EXPECTED_GENERIC_TASK_DESC_VI =
+  'Có hạng mục vận hành Nhân sự cần chủ sở hữu hoặc quản trị viên rà soát trong màn hình Nhân sự. Chi tiết và số lượng được ẩn khỏi đầu việc dùng chung để bảo vệ dữ liệu PDPL.';
+const EXPECTED_GENERIC_TASK_DESC_EN =
+  'An HR operations pack is ready for owner or admin review inside the HR app. Counts and details are omitted from shared tasks to protect PDPL privacy.';
 
 suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBAC (#14519)', () => {
   const dbName = `ludy_inv_hr_vy_p7_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -145,9 +155,10 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
 
   function assertNoSecrets(payload: unknown, secrets: readonly string[], label: string): void {
     const serializedFull = JSON.stringify(payload);
-    // Strip confirmed random UUID output fields only for pure-numeric substring checks so a
-    // random legalEntityId or stagedTaskId cannot flake against short digit secrets.
-    let serializedForNumeric = serializedFull;
+    // Strip confirmed random UUID output fields before pure-numeric substring checks and
+    // blanket UUID scanning so random legalEntityId/stagedTaskIds never flake while any
+    // unexpected UUID (confirmation, attendance log, OT request, employee, dept, period) fails.
+    let serializedSanitized = serializedFull;
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
       const clone: Record<string, unknown> = { ...(payload as Record<string, unknown>) };
       if (typeof clone.legalEntityId === 'string' && UUID_RE.test(clone.legalEntityId)) {
@@ -158,10 +169,11 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
           typeof id === 'string' && UUID_RE.test(id) ? '<uuid>' : id,
         );
       }
-      serializedForNumeric = JSON.stringify(clone);
+      serializedSanitized = JSON.stringify(clone);
     }
+    expect(serializedSanitized, `${label} leaked unexpected UUID`).not.toMatch(UUID_ANY_RE);
     for (const secret of secrets) {
-      const haystack = NUMERIC_SECRET_RE.test(secret) ? serializedForNumeric : serializedFull;
+      const haystack = NUMERIC_SECRET_RE.test(secret) ? serializedSanitized : serializedFull;
       expect(haystack, `${label} leaked forbidden value: ${secret}`).not.toContain(secret);
     }
   }
@@ -169,6 +181,7 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
   async function assertGenericZeroCountTask(
     orgId: string,
     taskId: string,
+    language: 'vi' | 'en',
     secrets: readonly string[],
     label: string,
   ): Promise<void> {
@@ -185,6 +198,13 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
       )
     ).rows[0]!;
     expect(taskRow.assignee_position_id, `${label} must be unassigned admin-only`).toBeNull();
+    expect(taskRow.title, `${label} must match expected generic ${language} title`).toBe(
+      language === 'en' ? EXPECTED_GENERIC_TASK_TITLE_EN : EXPECTED_GENERIC_TASK_TITLE_VI,
+    );
+    expect(
+      taskRow.description,
+      `${label} must match expected generic ${language} description`,
+    ).toBe(language === 'en' ? EXPECTED_GENERIC_TASK_DESC_EN : EXPECTED_GENERIC_TASK_DESC_VI);
     expect(taskRow.title, `${label} title must contain zero digits`).not.toMatch(/\d/);
     expect(taskRow.description, `${label} description must contain zero digits`).not.toMatch(/\d/);
     assertNoSecrets(taskRow, secrets, label);
@@ -550,6 +570,7 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
     await assertGenericZeroCountTask(
       orgId,
       res.stagedTaskIds[0]!,
+      'vi',
       secrets,
       'Case 1 staged VI task',
     );
@@ -614,6 +635,10 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
     expect(emptyPack.signoff.total).toBe(0);
     expect(emptyPack.exceptions.retainedLockBlockerCount).toBe(0);
     expect(emptyPack.suppressedDepartmentCount).toBe(2);
+    expect(emptyPack.departments).toHaveLength(2);
+    assertDeptSuppressedNull(emptyPack.departments[0]!, 'Case 1 unpublished D1');
+    assertDeptSuppressedNull(emptyPack.departments[1]!, 'Case 1 unpublished D2');
+    assertNoSecrets(emptyRes, secrets, 'Case 1 unpublished month');
 
     // Stale snapshot blocker: clean attendance logs + confirmed row + missing_checkout_count = 1
     // must still report totalBlockers = 1, D1 missingCheckoutCount = 1, canLockTimesheet = false,
@@ -671,6 +696,7 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
     assertDeptSuppressedNull(stalePack.departments[2]!, 'Case 1 stale D3');
     expect(staleRes.draftTasks).toHaveLength(1);
     expect(staleRes.summaryVi).toContain('snapshot: 1');
+    assertNoSecrets(staleRes, [...secrets, stalePeriodId], 'Case 1 stale snapshot');
   }, 60_000);
 
   it('Case 2: enforces 2-department complementary suppression (1 multi + 1 solo suppresses both)', async () => {
@@ -743,7 +769,20 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
     }
     assertNoSecrets(
       compRes,
-      ['Comp Multi 14519', 'Comp Solo 14519', 'Comp Solo Emp', deptMulti, deptSolo, e1, e2, e3],
+      [
+        'Inv Pack7 Comp 2-Dept Org',
+        'Comp Multi 14519',
+        'Comp Solo 14519',
+        'Comp Emp 1',
+        'Comp Emp 2',
+        'Comp Solo Emp',
+        deptMulti,
+        deptSolo,
+        periodId,
+        e1,
+        e2,
+        e3,
+      ],
       'Case 2 complementary suppression',
     );
   }, 60_000);
@@ -828,6 +867,25 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
       disputed: 1,
       resolved: 0,
     });
+    const case3Secrets = [
+      'Inv Pack7 2-Masked 1-Conf Org',
+      'Multi 14519',
+      'Solo A 14519',
+      'Solo B 14519',
+      'Emp Multi 1',
+      'Emp Multi 2',
+      'Emp Solo A',
+      'Emp Solo B',
+      dMulti,
+      dSoloA,
+      dSoloB,
+      periodId,
+      e1,
+      e2,
+      eSoloA,
+      eSoloB,
+    ];
+    assertNoSecrets(oneConfRes, case3Secrets, 'Case 3 one-conf');
 
     // Adding a confirmation for the second solo department yields residual k = 2 across the
     // 2 masked departments, so the multi-person department stays visible again.
@@ -859,6 +917,7 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
     });
     assertDeptSuppressedNull(twoConfPack.departments[1]!, 'Case 3 two-conf D2');
     assertDeptSuppressedNull(twoConfPack.departments[2]!, 'Case 3 two-conf D3');
+    assertNoSecrets(twoConfRes, case3Secrets, 'Case 3 two-conf');
   }, 60_000);
 
   it('Case 4: surfaces erased-employee-only lock blockers without PII or metrics until period is locked (#14215)', async () => {
@@ -942,6 +1001,7 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
     await assertGenericZeroCountTask(
       orgId,
       erasedRes.stagedTaskIds[0]!,
+      'vi',
       [erasedEmpId, erasedName, erasedReason],
       'Case 4 staged task',
     );
@@ -1037,7 +1097,25 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
       'FORBIDDEN',
     );
 
-    // Cross-admin (403) and NULL owner (409)
+    // Cross-admin (403) and NULL owner (409) on both readiness and dispatch
+    await expectRefused(
+      rt.query(
+        HR_VY_OPS_READINESS_QUERY,
+        { expectedOwnerUserId: adminA },
+        { actor: asUser(adminB), orgId },
+      ),
+      403,
+      'FORBIDDEN',
+    );
+    await expectRefused(
+      rt.query(
+        HR_VY_OPS_READINESS_QUERY,
+        { expectedOwnerUserId: null },
+        { actor: asUser(adminA), orgId },
+      ),
+      409,
+      'ROUTINE_OWNER_INELIGIBLE',
+    );
     await expectRefused(
       rt.execute(
         HR_VY_OPS_DISPATCH_COMMAND,
@@ -1230,6 +1308,8 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
         eA1b,
         eA2,
         a2Note,
+        'Entity A1 Emp A 14519',
+        'Entity A1 Emp B 14519',
         'Entity A2 Solo Emp 14519',
         'Inv Pack7 Branch 2',
       ],
@@ -1309,6 +1389,7 @@ suite('invariant: Vy-to-HR Pack #7 timesheet signoff and exceptions PDPL and RBA
     await assertGenericZeroCountTask(
       orgId,
       resA2En.stagedTaskIds[0]!,
+      'en',
       [deptA2Name, a2Note, 'Entity A2 Solo Emp 14519', '37', eA2],
       'Case 5 staged EN task',
     );
