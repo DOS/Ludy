@@ -135,6 +135,7 @@ export interface RawDomMetrics {
   readonly bodyTextLength: number;
   readonly bodyTextSample: string;
   readonly hasUnexpectedSidebarCollapse: boolean;
+  readonly hasEmptyState?: boolean;
 }
 
 export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
@@ -248,6 +249,9 @@ export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
   }
 
   const bodyText = document.body.innerText || '';
+  const hasEmptyState = Boolean(
+    document.querySelector('[data-testid="empty-state"], [data-testid="deals-empty-state"], [data-empty-state="true"]'),
+  );
   return {
     horizontalOverflowPx,
     nestedVerticalScrollbars,
@@ -256,6 +260,7 @@ export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
     bodyTextLength: bodyText.length,
     bodyTextSample: bodyText.slice(0, 2000),
     hasUnexpectedSidebarCollapse,
+    hasEmptyState,
   };
 })`;
 

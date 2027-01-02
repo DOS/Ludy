@@ -187,6 +187,7 @@ export interface ExplorerObservation {
   readonly pageTitle: string;
   readonly telemetry: DomTelemetry;
   readonly elements: readonly InteractiveElement[];
+  readonly hasEmptyState?: boolean;
   readonly screenshotPath?: string;
   readonly screenshotBase64?: string;
   readonly observedAt: string;
@@ -555,7 +556,7 @@ const DESTRUCTIVE_MUTATION_VIETNAMESE_PATTERN =
 
 // Exact allowlist of read-only content openers whose visible text contains dynamic entity titles
 // (e.g., deal title "New website" or "Ký hợp đồng"), so label keyword scans must not false-positive on data.
-const DATA_CONTENT_OPEN_TESTIDS = new Set(['deal-card-open']);
+const DATA_CONTENT_OPEN_TESTIDS = new Set(['deal-card-open', 'deal-row-open']);
 
 // Exact allowlist of verified read-only data-testid values (no prefix wildcards that could match mutation actions).
 const SAFE_READ_ONLY_TESTIDS = new Set([
@@ -568,6 +569,7 @@ const SAFE_READ_ONLY_TESTIDS = new Set([
   'nav-deals',
   'filter-search',
   'deal-card-open',
+  'deal-row-open',
   'view-toggle-board',
   'view-toggle-list',
   'view-toggle-table',
@@ -884,7 +886,7 @@ function hasVisibleDealOpener(
   baseUrl: string,
 ): boolean {
   return elements.some((el) => {
-    if (el.testId === 'deal-card-open') return true;
+    if (el.testId === 'deal-card-open' || el.testId === 'deal-row-open') return true;
     if (!el.href) return false;
     try {
       const parsed = new URL(el.href, `${new URL(baseUrl).origin}/`);
@@ -1442,7 +1444,7 @@ export async function createPlaywrightExplorerDriver(options: {
       if (errorState !== null) {
         throw new Error(`Explorer reached an error page state (${errorState}) at ${stripUrlQuery(currentUrl)}`);
       }
-      const { bodyTextSample: _sample, ...telemetryMetrics } = domMetrics;
+      const { bodyTextSample: _sample, hasEmptyState, ...telemetryMetrics } = domMetrics;
       const stepConsoleErrors = consoleErrors.splice(0);
       const stepPageErrors = pageErrors.splice(0);
       const stepFailedRequests = failedRequests.splice(0);
@@ -1472,6 +1474,7 @@ export async function createPlaywrightExplorerDriver(options: {
         pageTitle: pageTitle || '(untitled)',
         telemetry: checked.data,
         elements: Array.isArray(elements) ? elements.slice(0, MAX_INTERACTIVE_ELEMENTS) : [],
+        ...(hasEmptyState !== undefined ? { hasEmptyState } : {}),
         screenshotPath,
         screenshotBase64: Buffer.from(buf).toString('base64'),
         observedAt: new Date().toISOString(),
@@ -1913,7 +1916,9 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
         continue;
       }
 
-      consecutiveBlocked = 0;
+      if (action.type !== 'assert') {
+        consecutiveBlocked = 0;
+      }
 
       if (action.type === 'done') {
         status = action.status;
@@ -1976,6 +1981,7 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
               !routeMatched &&
               matchedCheckpoint.emptyStateFallbackRouteTemplate &&
               matchesCheckpointRoute(currentPath, matchedCheckpoint.emptyStateFallbackRouteTemplate, orgSlug, baseUrl) &&
+              observation.hasEmptyState === true &&
               !hasVisibleDealOpener(observation.elements, orgSlug, baseUrl)
             ) {
               routeMatched = true;
@@ -2012,6 +2018,7 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
             passedCheckpointIds.add(action.checkpointId);
           }
         }
+        consecutiveBlocked = 0;
         if (!action.passed) {
           hasFailedAssertion = true;
           findings.push({

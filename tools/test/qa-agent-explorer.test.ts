@@ -455,20 +455,23 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       ),
     ).toContain('Blocked');
 
-    // Exact read-only content opener (deal-card-open) allows dynamic deal titles containing words like "New" or "Ký hợp đồng"
-    expect(
-      checkLiveElementSafety(
-        {
-          tag: 'button',
-          testId: 'deal-card-open',
-          label: 'New website - Ký hợp đồng Q1',
-          disabled: false,
-          bbox: { x: 240, y: 160, width: 320, height: 84 },
-        },
-        'click',
-        opts,
-      ),
-    ).toBeNull();
+    // Exact read-only content openers (deal-card-open, deal-row-open) allow dynamic deal titles containing words like "New" or "Ký hợp đồng"
+    for (const testId of ['deal-card-open', 'deal-row-open']) {
+      expect(
+        checkLiveElementSafety(
+          {
+            tag: 'button',
+            testId,
+            label: 'New website - Ký hợp đồng Q1',
+            disabled: false,
+            bbox: { x: 240, y: 160, width: 320, height: 84 },
+          },
+          'click',
+          opts,
+        ),
+        testId,
+      ).toBeNull();
+    }
 
     // Switches and options mutate state (e.g. Wiki sharing toggle or Notifications switch) and must NOT be allowed even when label is in safe-label list
     expect(
@@ -1060,9 +1063,16 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     expect(mouseWheels).toEqual([[0, 300]]);
     await pwDriver.close();
 
-    // 10b. Asserting a checkpoint while on the wrong route is blocked and does not count as passed
-    const wrongRouteSteps = [
-      {
+    // 10b. Three consecutive wrong-route assertions hit blocked_limit in exactly 3 steps
+    const wrongRouteRes = await runExplorerScenario({
+      scenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 10,
+      driver: createDryRunExplorerDriver(scenario, BASE_URL, ORG_SLUG),
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 10, callsUsed: 0 },
+      decisionProvider: async () => ({
         reasoning: 'Assert calendar checkpoint while still on overview',
         action: {
           type: 'assert',
@@ -1071,23 +1081,12 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
           passed: true,
           evidence: 'Hallucinated',
         },
-      },
-      { reasoning: 'Done', action: { type: 'done', status: 'pass', summary: 'Tried skipping calendar.' } },
-    ];
-    let wrongRouteIdx = 0;
-    const wrongRouteRes = await runExplorerScenario({
-      scenario,
-      baseUrl: BASE_URL,
-      orgSlug: ORG_SLUG,
-      maxSteps: 5,
-      driver: createDryRunExplorerDriver(scenario, BASE_URL, ORG_SLUG),
-      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
-      budget: { maxCalls: 5, callsUsed: 0 },
-      decisionProvider: async () => wrongRouteSteps[wrongRouteIdx++],
+      }),
     });
-    expect(wrongRouteRes.steps[0]?.outcome).toBe('blocked');
+    expect(wrongRouteRes.steps).toHaveLength(3);
+    expect(wrongRouteRes.steps.every((s) => s.outcome === 'blocked')).toBe(true);
     expect(wrongRouteRes.steps[0]?.detail).toContain('does not match expected route');
-    expect(wrongRouteRes.status).toBe('fail');
+    expect(wrongRouteRes.status).toBe('blocked_limit');
 
     // 9. TaintedModelOutputError (malformed JSON) routes to invalid_model_output and allows recovery
     const singleCheckpointScenario: ExplorerScenario = {
@@ -1284,6 +1283,90 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     expect(crmFlowRes.steps[2]?.outcome).toBe('executed');
     expect(crmFlowRes.steps[3]?.outcome).toBe('executed');
     expect(crmFlowRes.status).toBe('pass');
+
+    // 12c. CRM list view (deal-row-open button without href) and Analytics tab (no opener, no empty-state marker) both block list-page open-deal-detail assertion; genuine empty state (hasEmptyState: true) allows it
+    const listRowBtn: InteractiveElement = {
+      ref: 'e8',
+      tag: 'button',
+      label: 'Enterprise Deal',
+      testId: 'deal-row-open',
+      disabled: false,
+      bbox: { x: 240, y: 180, width: 280, height: 40 },
+    };
+    const makeDealsViewDriver = (viewOpts: { elements: InteractiveElement[]; hasEmptyState?: boolean }): ExplorerPageDriver => ({
+      async observe(): Promise<ExplorerObservation> {
+        return sampleObservation({
+          url: `${BASE_URL}/${ORG_SLUG}/deals`,
+          elements: viewOpts.elements,
+          ...(viewOpts.hasEmptyState !== undefined ? { hasEmptyState: viewOpts.hasEmptyState } : {}),
+        });
+      },
+      async clickByRef() {},
+      async clickAt() {},
+      async fillByRef() {},
+      async pressKey() {},
+      async scroll() {},
+      async navigate() {},
+      async close() {},
+    });
+    const listViewRes = await runExplorerScenario({
+      scenario: crmScenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 4,
+      driver: makeDealsViewDriver({ elements: [...sampleElements(), listRowBtn] }),
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 4, callsUsed: 0 },
+      decisionProvider: async () => ({
+        reasoning: 'Assert open-deal-detail from list view without clicking deal-row-open',
+        action: { type: 'assert', checkpointId: 'open-deal-detail', statement: 'List ok', passed: true, evidence: 'Rows seen' },
+      }),
+    });
+    expect(listViewRes.status).toBe('blocked_limit');
+    expect(listViewRes.steps).toHaveLength(3);
+
+    const analyticsTabRes = await runExplorerScenario({
+      scenario: crmScenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 4,
+      driver: makeDealsViewDriver({ elements: sampleElements(), hasEmptyState: false }),
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 4, callsUsed: 0 },
+      decisionProvider: async () => ({
+        reasoning: 'Assert open-deal-detail from Analytics tab (no deals, no empty-state marker)',
+        action: { type: 'assert', checkpointId: 'open-deal-detail', statement: 'Analytics ok', passed: true, evidence: 'Charts' },
+      }),
+    });
+    expect(analyticsTabRes.status).toBe('blocked_limit');
+
+    let emptyStep = 0;
+    const emptySteps = [
+      {
+        reasoning: 'Assert pipeline overview',
+        action: { type: 'assert', checkpointId: 'pipeline-overview', statement: 'Empty board', passed: true, evidence: 'Empty' },
+      },
+      {
+        reasoning: 'Assert open-deal-detail empty state',
+        action: { type: 'assert', checkpointId: 'open-deal-detail', statement: 'Empty state shown', passed: true, evidence: 'Verified empty-state' },
+      },
+      {
+        reasoning: 'Assert scroll check',
+        action: { type: 'assert', checkpointId: 'deal-detail-scroll-check', statement: 'Clean scroll', passed: true, evidence: 'Zero nested' },
+      },
+      { reasoning: 'Done', action: { type: 'done', status: 'pass', summary: 'Empty CRM state verified.' } },
+    ];
+    const emptyStateRes = await runExplorerScenario({
+      scenario: crmScenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 6,
+      driver: makeDealsViewDriver({ elements: sampleElements(), hasEmptyState: true }),
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 6, callsUsed: 0 },
+      decisionProvider: async () => emptySteps[emptyStep++],
+    });
+    expect(emptyStateRes.status).toBe('pass');
 
     // 13. Early done/pass without visiting required checkpoint route is downgraded to fail
     const earlyDoneRes = await runExplorerScenario({

@@ -506,7 +506,7 @@ async function captureWithPlaywright(
       throw new Error(`Rendered page for ${screen.name} is an error state (${errorPageState})`);
     }
 
-    const { bodyTextSample: _sample, ...telemetryMetrics } = domMetrics;
+    const { bodyTextSample: _sample, hasEmptyState: _empty, ...telemetryMetrics } = domMetrics;
     const rawTelemetry = {
       ...telemetryMetrics,
       consoleErrors,
