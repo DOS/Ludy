@@ -5493,7 +5493,10 @@ async function buildCertificatesDisciplinePack(
   const activeDiscAcc = makeCertAcc();
   const expDueNowAcc = makeCertAcc();
   const expUpcomingAcc = makeCertAcc();
+  const expDueNowComplementAcc = makeCertAcc();
+  const expUpcomingComplementAcc = makeCertAcc();
   const missingHearingAcc = makeCertAcc();
+  const missingHearingComplementAcc = makeCertAcc();
   const expungedAcc = makeCertAcc();
 
   const formAccs = new Map<
@@ -5520,6 +5523,8 @@ async function buildCertificatesDisciplinePack(
 
     if (!row.has_hearing_date || !row.has_hearing_reference) {
       bumpCertAcc(missingHearingAcc, row.employee_id);
+    } else {
+      bumpCertAcc(missingHearingComplementAcc, row.employee_id);
     }
 
     const issuedOn = isoDate(row.issued_on);
@@ -5527,19 +5532,25 @@ async function buildCertificatesDisciplinePack(
       row.expunged_after_on !== null
         ? isoDate(row.expunged_after_on)
         : computeDisciplineExpungedAfterOn(row.discipline_form, issuedOn);
+    let isDueNow = false;
+    let isUpcoming = false;
     if (expungedAfterOn !== null && todayCal !== null) {
       const expCal = parseIsoCalendarDate(expungedAfterOn);
       if (expCal !== null) {
         const daysUntil = diffCalendarDays(todayCal, expCal);
         if (daysUntil <= 0) {
+          isDueNow = true;
           bumpCertAcc(expDueNowAcc, row.employee_id);
           if (formBucket) bumpCertAcc(formBucket.dueNow, row.employee_id);
         } else if (daysUntil <= horizonDays) {
+          isUpcoming = true;
           bumpCertAcc(expUpcomingAcc, row.employee_id);
           if (formBucket) bumpCertAcc(formBucket.upcoming, row.employee_id);
         }
       }
     }
+    if (!isDueNow) bumpCertAcc(expDueNowComplementAcc, row.employee_id);
+    if (!isUpcoming) bumpCertAcc(expUpcomingComplementAcc, row.employee_id);
   }
 
   const disciplineSuppressed = activeDiscAcc.employeeIds.size === 1;
@@ -5592,20 +5603,25 @@ async function buildCertificatesDisciplinePack(
     });
   }
 
-  const toDisciplineSubsetCell = (acc: CertCounterAcc): HrVyOpsCertCountCell => {
+  const toDisciplineSubsetCell = (
+    acc: CertCounterAcc,
+    complementAcc: CertCounterAcc,
+  ): HrVyOpsCertCountCell => {
     if (disciplineSuppressed) return suppressedCertCountCell();
-    if (
-      acc.employeeIds.size > 0 &&
-      activeDiscAcc.employeeIds.size - acc.employeeIds.size === 1
-    ) {
+    // Track distinct employees owning records outside each subset so multi-record employees
+    // cannot mask a solo contributor in the remaining discipline records.
+    if (acc.employeeIds.size > 0 && complementAcc.employeeIds.size === 1) {
       return suppressedCertCountCell();
     }
     return toCertCountCell(acc);
   };
 
-  let expungementDueNowCell = toDisciplineSubsetCell(expDueNowAcc);
-  let expungementUpcomingCell = toDisciplineSubsetCell(expUpcomingAcc);
-  const missingHearingCell = toDisciplineSubsetCell(missingHearingAcc);
+  let expungementDueNowCell = toDisciplineSubsetCell(expDueNowAcc, expDueNowComplementAcc);
+  let expungementUpcomingCell = toDisciplineSubsetCell(expUpcomingAcc, expUpcomingComplementAcc);
+  const missingHearingCell = toDisciplineSubsetCell(
+    missingHearingAcc,
+    missingHearingComplementAcc,
+  );
 
   const suppressFormSubColumn = (
     metricKey: 'expungementDueNowCount' | 'expungementUpcomingCount',

@@ -5218,44 +5218,55 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(res2.pack.discipline.suppressedFormCount).toBe(0);
     }
 
-    // Discipline complement-of-one check: 3 active disciplined employees, 2 missing hearing metadata
-    // -> reveals 1 employee with complete metadata, so missingHearingMetadata must be suppressed.
-    const a4 = randomUUID();
+    // Discipline direct complement-of-one check (Codex P1): in an isolated org, d1 holds
+    // 1 missing-hearing record + 1 complete record, and d2 holds 1 missing-hearing record.
+    // Both active and missingHearingMetadata have 2 distinct employees, yet the single
+    // complete record belongs only to d1 so missingHearingMetadata MUST be suppressed.
+    const { orgId: org3Id } = await createOrg(rt, asUser(otherOwner), 'Vy Pack12 Disc Complement Org');
+    const entity3Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org3Id],
+      )
+    ).rows[0]!.id;
+    const d1 = randomUUID();
+    const d2 = randomUUID();
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
-       VALUES ($1, $2, $3, 'Agg Emp 4', 'active', $4)`,
-      [org2Id, a4, entity2Id, otherOwner],
+       VALUES
+         ($1, $2, $4, 'Disc Comp Emp 1', 'active', $5),
+         ($1, $3, $4, 'Disc Comp Emp 2', 'active', $5)`,
+      [org3Id, d1, d2, entity3Id, otherOwner],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.employee_recognition_discipline
          (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
        VALUES
-         ($1, $2, $4, $5, 'discipline', 'khien_trach', 'Disc Missing 1', $8::date, NULL, NULL, NULL, 'active', $9),
-         ($1, $3, $4, $6, 'discipline', 'khien_trach', 'Disc Missing 2', $8::date, NULL, NULL, NULL, 'active', $9),
-         ($1, $7, $4, $10, 'discipline', 'khien_trach', 'Disc Complete 3', $8::date, $8::date, 'REF-COMPLETE', NULL, 'active', $9)`,
+         ($1, $2, $5, $6, 'discipline', 'khien_trach', 'Disc Missing 1', $8::date, NULL, NULL, NULL, 'active', $9),
+         ($1, $3, $5, $7, 'discipline', 'khien_trach', 'Disc Missing 2', $8::date, NULL, NULL, NULL, 'active', $9),
+         ($1, $4, $5, $6, 'discipline', 'khien_trach', 'Disc Complete Only d1', $8::date, $8::date, 'REF-D1-ONLY', NULL, 'active', $9)`,
       [
-        org2Id,
+        org3Id,
         randomUUID(),
         randomUUID(),
-        entity2Id,
-        a1,
-        a2,
         randomUUID(),
+        entity3Id,
+        d1,
+        d2,
         addDaysIso(todayVn, -120),
         otherOwner,
-        a4,
       ],
     );
-    const res2Comp = await rt.execute<HrVyOpsDispatchResult>(
+    const res3Comp = await rt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
-      { actor: asUser(otherOwner), orgId: org2Id, idempotencyKey: `hr-vy-cd-comp-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(otherOwner), orgId: org3Id, idempotencyKey: `hr-vy-cd-dcomp-${randomUUID().slice(0, 8)}` },
     );
-    if (res2Comp.pack.kind === 'certificates_and_discipline_compliance_pack') {
-      expect(res2Comp.pack.discipline.suppressed).toBe(false);
-      expect(res2Comp.pack.discipline.active.employeeCount).toBe(3);
-      expect(res2Comp.pack.discipline.missingHearingMetadata.suppressed).toBe(true);
-      expect(res2Comp.pack.discipline.missingHearingMetadata.recordCount).toBeNull();
+    if (res3Comp.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res3Comp.pack.discipline.suppressed).toBe(false);
+      expect(res3Comp.pack.discipline.active.employeeCount).toBe(2);
+      expect(res3Comp.pack.discipline.missingHearingMetadata.suppressed).toBe(true);
+      expect(res3Comp.pack.discipline.missingHearingMetadata.recordCount).toBeNull();
     }
 
     // Multi-cert delta contributor check (Codex P1): both a1 and a2 already expire in 30d;
