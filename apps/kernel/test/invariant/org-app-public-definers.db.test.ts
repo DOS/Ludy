@@ -214,6 +214,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13753 (Wave 37-3, graduated from Step 0b #13771): all 4 PDPL-safe read-only HR definers graduated to EXEMPT below.
   // #13812 (graduated from Step 0b #13859): all 3 ludy_kernel.conversation_outbound_* sealed-context definers graduated to EXEMPT below.
   // #14249 (Step 2 follow-up to #13946, graduated from Step 0 #14233 / Step 1 #14239): ludy_mail.mailbox_credential_open_for_reconnect(uuid) graduated to EXEMPT below.
+  [
+    'ludy_messenger.personal_data_erase(text,text,boolean)',
+    'ADR-0053 keeping duty (owner-only sealed-context PDPL erasure definer redacting matching ludy_messenger.message body and clearing matching app_card, and deleting matching message_attachment rows to enqueue durable blob cleanup across the org without weakening normal user RLS policies; requires ctx_org_id, ctx_user_id, human user actor, non-MCP/non-member-Vy/non-briefing context, active non-disabled owner role in active/offboarding tenant, and text_mention_pattern validation; returns aggregate counts only, never private text or IDs; granted solely to ludy_tenant) (#13925)',
+    { reason: '#13925 (Step 0 pre-registration for ludy_messenger.personal_data_erase; Step 1 PR adds migration and caller, Step 2 graduates to EXEMPT after promotion to main)', expires: '2027-07-31' },
+  ],
   // #14507 (Step 2 follow-up to #14406, graduated from Step 0 #14438 / Step 1 #14444): ludy_notes.file_has_link(uuid) graduated to EXEMPT below.
 ];
 
