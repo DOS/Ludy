@@ -292,10 +292,10 @@ export function JournalPage() {
     org.isPending ||
     !orgMatchesSlug ||
     !entity.ready ||
-    filteredEntries.length === 0;
+    (filteredEntries.length === 0 && searchQuery === deferredSearchQuery);
   useEffect(() => {
     setExportAnnouncement(null);
-  }, [deferredSearchQuery, sourceFilter, from, to, rows.length]);
+  }, [searchQuery, sourceFilter, from, to, rows.length]);
   const resetFilters = () => {
     setSearchQuery('');
     setSourceFilter('all');
@@ -303,10 +303,14 @@ export function JournalPage() {
     setTo('');
     setExportAnnouncement(null);
   };
+  // The table follows the deferred query; the export reads the live one, so a click right after typing never writes stale rows (#12463).
   const handleExportCsv = () => {
     if (exportDisabled) return;
+    const exportEntries = filterJournalEntries(rows, { query: searchQuery, source: sourceFilter });
+    if (exportEntries.length === 0) return;
+    const exportLineCount = summarizeJournalEntries(exportEntries).lineCount;
     const csv = buildJournalCsv({
-      entries: filteredEntries,
+      entries: exportEntries,
       currency: effectiveCurrency,
       isPartial: hasMore,
       labels: {
@@ -340,8 +344,8 @@ export function JournalPage() {
         },
         partialRowLabel: t('csv.partialRowLabel'),
         partialNotice: t('csv.partialNotice', {
-          exported: filteredEntries.length,
-          lines: summary.lineCount,
+          exported: exportEntries.length,
+          lines: exportLineCount,
           loaded: rows.length,
         }),
       },
@@ -356,8 +360,8 @@ export function JournalPage() {
     if (downloadJournalCsv(filename, csv)) {
       setExportAnnouncement(
         hasMore
-          ? t('summary.exportedPartial', { count: filteredEntries.length, loaded: rows.length, lines: summary.lineCount })
-          : t('summary.exported', { count: filteredEntries.length, lines: summary.lineCount }),
+          ? t('summary.exportedPartial', { count: exportEntries.length, loaded: rows.length, lines: exportLineCount })
+          : t('summary.exported', { count: exportEntries.length, lines: exportLineCount }),
       );
     }
   };

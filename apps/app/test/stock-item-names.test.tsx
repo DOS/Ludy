@@ -62,7 +62,7 @@ describe('the names taught to a stock item (#7467)', () => {
     expect(html).toContain('sku-77');
     expect(html).toContain('Any unit');
     expect(html.match(/data-testid="stock-name-forget"/g)).toHaveLength(2);
-    expect(html).toContain('aria-label="Forget the name thùng gạo"');
+    expect(html).toContain('aria-label="Forget this name: thùng gạo"');
   });
 
   it('shows a viewer the names and no forget button', () => {

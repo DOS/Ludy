@@ -1318,11 +1318,27 @@ export function BankPage() {
     setCsvExportStatus(null);
   }, []);
   const exportCsvDisabled =
-    org.isPending || !orgMatchesSlug || lines.isLoading || visibleBankLines.length === 0;
+    org.isPending ||
+    !orgMatchesSlug ||
+    lines.isLoading ||
+    (visibleBankLines.length === 0 && searchQuery === deferredSearchQuery);
+  // The table follows the deferred query; the export reads the live one, so a click right after typing never writes stale rows (#12463).
   const handleExportCsv = useCallback(() => {
-    if (org.isPending || !orgMatchesSlug || lines.isLoading || visibleBankLines.length === 0) return;
+    if (org.isPending || !orgMatchesSlug || lines.isLoading) return;
+    const exportLines = filterBankLinesByConfidence(
+      filterBankStatementLines(rawBankLines ?? [], {
+        status: lineStatusFilter,
+        direction: directionFilter,
+        query: searchQuery,
+        counterpartiesByLine,
+      }),
+      confidenceFilter,
+      matchByLine,
+      matchGroupsReady,
+    );
+    if (exportLines.length === 0) return;
     const csv = buildBankStatementCsv({
-      lines: visibleBankLines,
+      lines: exportLines,
       resolveConfidenceTier: (line) =>
         canImport ? (bankLineConfidenceOf(line, matchByLine, matchGroupsReady)?.confidenceTier ?? null) : null,
       labels: {
@@ -1364,7 +1380,7 @@ export function BankPage() {
     });
     try {
       if (downloadBankStatementCsv(filename, csv)) {
-        setCsvExportStatus({ kind: 'exported', count: visibleBankLines.length });
+        setCsvExportStatus({ kind: 'exported', count: exportLines.length });
       } else {
         setCsvExportStatus({ kind: 'error' });
         toast(t('statementCsv.exportFailed'), 'error');
@@ -1377,7 +1393,9 @@ export function BankPage() {
     org.isPending,
     orgMatchesSlug,
     lines.isLoading,
-    visibleBankLines,
+    rawBankLines,
+    searchQuery,
+    counterpartiesByLine,
     canImport,
     matchByLine,
     matchGroupsReady,

@@ -551,11 +551,13 @@ export function DocumentsPage() {
   };
   useEffect(() => {
     setExportAnnouncement(null);
-  }, [directionFilter, statusFilter, term, slug, entity.legalEntityId, loadedDocs.length]);
+  }, [directionFilter, statusFilter, q, slug, entity.legalEntityId, loadedDocs.length]);
+  // The table follows the deferred query; the export reads the live one, so a click right after typing never writes stale rows (#12463).
   const handleExportCsv = () => {
-    if (visibleDocs.length === 0) return;
+    const exportDocs = filterDocuments(loadedDocs, { direction: directionFilter, status: statusFilter, query: q.trim() });
+    if (exportDocs.length === 0) return;
     const csv = buildDocumentsCsv({
-      docs: visibleDocs,
+      docs: exportDocs,
       currency: orgCurrency,
       isTruncated,
       labels: {
@@ -585,7 +587,7 @@ export function DocumentsPage() {
           rerecorded: t('status.rerecorded'),
         },
         truncatedRowLabel: t('csv.truncatedRowLabel'),
-        truncatedNotice: t('csv.truncatedNotice', { exported: visibleDocs.length, loaded: loadedDocs.length }),
+        truncatedNotice: t('csv.truncatedNotice', { exported: exportDocs.length, loaded: loadedDocs.length }),
       },
     });
     const filename = documentsCsvFilename({
@@ -596,7 +598,7 @@ export function DocumentsPage() {
     });
     const exported = downloadDocumentsCsv(filename, csv);
     if (exported) {
-      setExportAnnouncement(t('summary.exported', { count: visibleDocs.length }));
+      setExportAnnouncement(t('summary.exported', { count: exportDocs.length }));
     }
   };
   const notes = notesInstalled();
@@ -998,7 +1000,7 @@ export function DocumentsPage() {
                 variant="outline"
                 size="sm"
                 className="max-md:min-h-11 focus-visible:ring-2"
-                disabled={visibleDocs.length === 0}
+                disabled={visibleDocs.length === 0 && q.trim() === term}
                 aria-label={t('csv.exportAria', { count: visibleDocs.length })}
                 onClick={handleExportCsv}
                 data-testid="documents-export-csv-btn"
