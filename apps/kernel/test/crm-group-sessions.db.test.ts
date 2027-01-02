@@ -760,6 +760,34 @@ suite('CRM Group Classes, Workshops & Waitlist (#12628, Wave H2)', () => {
     expect(lapsedStatus!.cancelledAt).not.toBeNull();
     expect(lapsedStatus!.deposit?.vietQr ?? null).toBeNull();
 
+    // Staff roster read (groupSessionGet) projects the expired hold as cancelled immediately
+    // without waiting for another write command, matching public status and seat counts.
+    const lapsedDetail = await rt.query<GroupSessionDetailView>(
+      'crm.group_session.get',
+      { sessionId: session.id },
+      { actor, orgId },
+    );
+    expect(lapsedDetail.session.confirmedCount).toBe(1);
+    const lapsedReg1 = lapsedDetail.registrations.find((r) => r.id === reg1!.registrationId);
+    expect(lapsedReg1?.status).toBe('cancelled');
+    expect(lapsedReg1?.cancelledAt).toBeTruthy();
+    expect(
+      Math.abs(Date.parse(lapsedReg1!.cancelledAt!) - Date.parse(lapsedStatus!.cancelledAt!)),
+    ).toBeLessThanOrEqual(1);
+    expect(lapsedReg1?.depositStatus).toBe('pending');
+    expect(lapsedReg1?.depositPaymentCode).toMatch(/^LUDYGS/);
+    const activeReg2Idx = lapsedDetail.registrations.findIndex((r) => r.id === reg2!.registrationId);
+    const lapsedReg1Idx = lapsedDetail.registrations.findIndex((r) => r.id === reg1!.registrationId);
+    expect(activeReg2Idx).toBeGreaterThanOrEqual(0);
+    expect(lapsedReg1Idx).toBeGreaterThan(activeReg2Idx);
+    await admin(async (c) => {
+      const raw = await c.query<{ status: string }>(
+        `SELECT status FROM ludy_crm.group_session_registration WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [orgId, reg1!.registrationId],
+      );
+      expect(raw.rows[0]?.status).toBe('confirmed');
+    });
+
     // Now let reg3 take the freed seat.
     const reg3 = await groupSessionPublicRegister(rt, slug, groupType.slug, {
       sessionId: session.id,

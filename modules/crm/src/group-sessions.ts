@@ -508,8 +508,10 @@ export const groupSessionGet = defineQuery({
   handler: async (ctx, input): Promise<GroupSessionDetailView> => {
     const userId = requireUserActor(ctx.actor);
     const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const session = await loadSessionView(ctx, input.sessionId, nowMs);
     assertSessionHostAccess(ctx, userId, session.hostUserId);
+    const holdExpiredExpr = sql<boolean>`(status = 'confirmed' AND deposit_status = 'pending' AND deposit_expires_at IS NOT NULL AND deposit_expires_at <= ${nowIso}::timestamptz)`;
     const regs = await ctx.trx
       .selectFrom('ludy_crm.group_session_registration')
       .select([
@@ -530,15 +532,19 @@ export const groupSessionGet = defineQuery({
         'deposit_currency',
         'deposit_payment_code',
         'deposit_paid_at',
+        'deposit_expires_at',
         'checked_in_at',
         'promoted_at',
         'waitlist_offered_at',
         'cancelled_at',
         'created_at',
       ])
+      .select(holdExpiredExpr.as('hold_expired'))
       .where('org_id', '=', ctx.orgId)
       .where('session_id', '=', session.id)
-      .orderBy(sql`CASE status WHEN 'checked_in' THEN 1 WHEN 'confirmed' THEN 2 WHEN 'no_show' THEN 3 WHEN 'waitlisted' THEN 4 ELSE 5 END`)
+      .orderBy(
+        sql`CASE WHEN ${holdExpiredExpr} THEN 5 ELSE CASE status WHEN 'checked_in' THEN 1 WHEN 'confirmed' THEN 2 WHEN 'no_show' THEN 3 WHEN 'waitlisted' THEN 4 ELSE 5 END END`,
+      )
       .orderBy('waitlist_position', 'asc')
       .orderBy('created_at', 'asc')
       .limit(GROUP_SESSION_MAX_ATTENDEES_MAX + 200)
@@ -594,11 +600,18 @@ export const groupSessionGet = defineQuery({
     return zGroupSessionDetailView.parse({
       session,
       registrations: regs.map((r) => {
+        const effectiveRow: RegistrationRow = r.hold_expired
+          ? {
+              ...(r as RegistrationRow),
+              status: 'cancelled',
+              cancelled_at: r.deposit_expires_at ?? r.cancelled_at,
+            }
+          : (r as RegistrationRow);
         const suggested =
           r.party_id === null && r.email ? (suggestedByEmail.get(r.email.trim().toLowerCase()) ?? null) : null;
         const packOwnerId = r.party_id ?? suggested?.id ?? null;
         return toRegistrationView(
-          r as RegistrationRow,
+          effectiveRow,
           packOwnerId ? (eligibleByParty.get(packOwnerId) ?? []) : [],
           suggested,
         );
