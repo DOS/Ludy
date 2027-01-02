@@ -68,6 +68,8 @@ suite('Ludy Flows dry-run sample loaders (#13486)', () => {
   let webhookA1UnmatchedId = '';
   let webhookA2Id = '';
   let webhookA1IgnoredId = '';
+  // Deterministic 128-char hex canary; longer than any UUID segment so substring checks cannot collide with random UUIDs.
+  const sig = 'c0ffee0123456789'.repeat(8);
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
@@ -369,7 +371,6 @@ suite('Ludy Flows dry-run sample loaders (#13486)', () => {
       webhookA2Id = randomUUID();
       webhookA1IgnoredId = randomUUID();
       const proposalId = randomUUID();
-      const sig = 'a'.repeat(128);
 
       await c.query(
         `INSERT INTO ludy_finance.payment_collection_intent (
@@ -536,7 +537,14 @@ suite('Ludy Flows dry-run sample loaders (#13486)', () => {
       const serialized = JSON.stringify(sample.summary);
       expect(serialized).not.toContain('970400000');
       expect(serialized).not.toContain('pii');
-      expect(serialized).not.toContain('aaaa');
+      expect(serialized).not.toContain(sig);
+      expect(serialized).not.toContain(sig.slice(0, 16));
+      expect(sample.summary).not.toHaveProperty('signature_sha512');
+      expect(sample.summary).not.toHaveProperty('signatureSha512');
+      expect(sample.summary).not.toHaveProperty('account_number');
+      expect(sample.summary).not.toHaveProperty('accountNumber');
+      expect(sample.summary).not.toHaveProperty('raw_payload');
+      expect(sample.summary).not.toHaveProperty('rawPayload');
     }
 
     // Entity-scoped flow dry run restricts strictly to entity A1 events.
