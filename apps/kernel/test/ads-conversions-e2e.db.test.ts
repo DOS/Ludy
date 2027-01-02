@@ -823,6 +823,7 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
 
     const partyId = randomUUID();
     const eventTypeId = randomUUID();
+    const calendarEventId = randomUUID();
     const bookingId = randomUUID();
     const startsAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
     const endsAt = new Date(startsAt.getTime() + 30 * 60 * 1000);
@@ -839,16 +840,22 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
         [orgId, eventTypeId, ownerId],
       );
       await adminClient.query(
-        `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, starts_at, ends_at, status, visitor_name, email, phone, party_id, party_unverified, time_zone, request_token_sha256, attribution)
-         VALUES ($1, $2, $3, $4, $5, 'confirmed', 'Guest', 'booking-vip-13167@example.com', '0283334404', $6, true, 'Asia/Ho_Chi_Minh', $7, $8::jsonb)`,
+        `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, title, kind, status, created_by)
+         VALUES ($1, $2, $3, $4, $5, 'Asia/Ho_Chi_Minh', 'Tư vấn 13167', 'booking', 'active', $3)`,
+        [orgId, calendarEventId, ownerId, startsAt.toISOString(), endsAt.toISOString()],
+      );
+      await adminClient.query(
+        `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, calendar_event_id, starts_at, ends_at, status, visitor_name, email, phone, party_id, party_unverified, time_zone, request_token_sha256, attribution)
+         VALUES ($1, $2, $3, $4, $5, $6, 'confirmed', 'Guest', 'booking-vip-13167@example.com', '0283334404', $7, true, 'Asia/Ho_Chi_Minh', $8, $9::jsonb)`,
         [
           orgId,
           bookingId,
           eventTypeId,
+          calendarEventId,
           startsAt.toISOString(),
           endsAt.toISOString(),
           partyId,
-          'a'.repeat(64),
+          Buffer.alloc(32, 0xaa),
           JSON.stringify({ utmSource: 'facebook', clickId: 'BOOKING_FBCLID_13167', clickIdKind: 'fbclid' }),
         ],
       );

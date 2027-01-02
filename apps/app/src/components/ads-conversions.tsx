@@ -93,6 +93,7 @@ function statusBadgeVariant(
 }
 
 const QUEUED_POLL_MS = 3_000;
+const QUEUED_DUE_WINDOW_MS = 60_000;
 
 const refreshConversions = () =>
   Promise.all([
@@ -125,6 +126,26 @@ export function AdsConversionsPanel({
   const health = useQuery(
     orpc.ads.conversionsHealth.queryOptions({ input: { days } }),
   );
+  const destEnabledRef = useRef<Map<string, boolean>>(new Map());
+  useEffect(() => {
+    destEnabledRef.current = new Map((destinations.data ?? []).map((d) => [d.id, d.enabled]));
+  }, [destinations.data]);
+
+  const isDueQueuedEvent = (ev: {
+    status: string;
+    sourceType: string;
+    destinationId: string;
+    nextAttemptAt: string | null;
+  }): boolean => {
+    if (ev.status !== 'queued') return false;
+    if (ev.sourceType !== 'test_event' && destEnabledRef.current.get(ev.destinationId) === false) {
+      return false;
+    }
+    if (ev.nextAttemptAt === null) return true;
+    const dueMs = Date.parse(ev.nextAttemptAt);
+    return Number.isFinite(dueMs) && dueMs <= Date.now() + QUEUED_DUE_WINDOW_MS;
+  };
+
   const events = useQuery({
     ...orpc.ads.conversionsEvents.queryOptions({
       input: {
@@ -134,21 +155,29 @@ export function AdsConversionsPanel({
       },
     }),
     refetchInterval: (query) =>
-      query.state.data?.some((ev) => ev.status === 'queued') ? QUEUED_POLL_MS : false,
+      query.state.data?.some(isDueQueuedEvent) ? QUEUED_POLL_MS : false,
   });
+  const filterKey = `${destinationFilter}:${statusFilter}`;
   const hasQueuedEvent = (events.data ?? []).some((ev) => ev.status === 'queued');
-  const hadQueuedEvent = useRef(false);
+  const prevQueuedState = useRef<{ filterKey: string; hadQueued: boolean }>({
+    filterKey,
+    hadQueued: false,
+  });
   useEffect(() => {
     if (!events.data) return;
-    if (hadQueuedEvent.current && !hasQueuedEvent) {
+    if (
+      prevQueuedState.current.filterKey === filterKey &&
+      prevQueuedState.current.hadQueued &&
+      !hasQueuedEvent
+    ) {
+      // Refresh non-AI summaries only; avoid auto-invalidating the metered Uy advisor query.
       void Promise.all([
         queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsDestinations.key() }),
         queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsHealth.key() }),
-        queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsAdvisor.key() }),
       ]);
     }
-    hadQueuedEvent.current = hasQueuedEvent;
-  }, [events.data, hasQueuedEvent]);
+    prevQueuedState.current = { filterKey, hadQueued: hasQueuedEvent };
+  }, [events.data, filterKey, hasQueuedEvent]);
   const advisor = useQuery({
     ...orpc.ads.conversionsAdvisor.queryOptions({
       input: { days, language: locale === 'en' ? 'en' : 'vi' },

@@ -2149,9 +2149,9 @@ export const salesOrderFinalizeSelfService = defineCommand({
     // Hold click IDs out of canonical attribution on pre-existing unverified matches (#13167).
     const partyMatch = await sql<{ created_with_order: boolean }>`
       SELECT (
-        p.source_trust = 'external'
+        o.source_channel = 'landing_page'
+        AND p.source_trust = 'external'
         AND p.actor_origin = 'ui'
-        AND p.tainted = true
         AND p.verified_at IS NULL
         AND p.created_at = o.created_at
       ) AS created_with_order
