@@ -71,6 +71,7 @@ suite('Ludy Flows Wave 53-2 finance.bank_feed.sync_attention (#14459)', () => {
   let entityB1 = '';
   let entityOff1 = '';
   let connA1 = '';
+  let connA1Expired = '';
   let connA1Revoked = '';
   let connA2 = '';
   let connB1 = '';
@@ -290,6 +291,11 @@ suite('Ludy Flows Wave 53-2 finance.bank_feed.sync_attention (#14459)', () => {
       displayName: 'SECRET-VCB-DISPLAY-NAME',
       statusReason: 'SECRET-STATUS-REASON-999',
     });
+    connA1Expired = await seedBankFeedConnection(orgA, ownerA, {
+      status: 'expired',
+      displayName: 'EXPIRED-FEED-FROZEN-UPSTREAM',
+      statusReason: 'SECRET-EXPIRED-REASON',
+    });
     connA1Revoked = await seedBankFeedConnection(orgA, ownerA, {
       status: 'revoked',
       displayName: 'REVOKED-FEED',
@@ -360,6 +366,15 @@ suite('Ludy Flows Wave 53-2 finance.bank_feed.sync_attention (#14459)', () => {
       lastSyncedAtSql: 'NULL',
       lastPullOutcome: null,
     });
+    // Single fresh transient failure (synced 1 hour ago, <= 2 days) must NOT alert or burn dedup key.
+    await seedBankFeedAccount({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      connectionId: connA1,
+      externalAccountId: 'FRESH-BLIP-UPSTREAM-ACCT',
+      lastSyncedAtSql: "pg_catalog.now() - interval '1 hour'",
+      lastPullOutcome: 'upstream',
+    });
     await seedBankFeedAccount({
       orgId: orgA,
       legalEntityId: entityA1,
@@ -426,11 +441,20 @@ suite('Ludy Flows Wave 53-2 finance.bank_feed.sync_attention (#14459)', () => {
       externalAccountId: 'SECRET-BIDV-0071005555',
       lastPullOutcome: 'too_many_lines',
     });
+    const rExpiredFrozen = await seedBankFeedAccount({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      connectionId: connA1Expired,
+      externalAccountId: 'SECRET-EXP-FROZEN-0071000000',
+      lastSyncedAtSql: "pg_catalog.now() - interval '1 hour'",
+      lastPullOutcome: 'upstream',
+    });
     const rRate = await seedBankFeedAccount({
       orgId: orgA,
       legalEntityId: entityA1,
       connectionId: connA1,
       externalAccountId: 'SECRET-CTG-0071006666',
+      lastSyncedAtSql: "pg_catalog.now() - interval '3 days'",
       lastPullOutcome: 'rate_limited',
     });
     const rUpstream = await seedBankFeedAccount({
@@ -438,6 +462,7 @@ suite('Ludy Flows Wave 53-2 finance.bank_feed.sync_attention (#14459)', () => {
       legalEntityId: entityA1,
       connectionId: connA1,
       externalAccountId: 'SECRET-VPB-0071007777',
+      lastSyncedAtSql: "pg_catalog.now() - interval '3 days'",
       lastPullOutcome: 'upstream',
     });
     const rStale = await seedBankFeedAccount({
@@ -504,9 +529,10 @@ suite('Ludy Flows Wave 53-2 finance.bank_feed.sync_attention (#14459)', () => {
       'transient_failure',
       'stale_or_never_synced',
     ]);
-    expect(c0.bucketAccountCount).toBe(5);
-    expect(c0.attentionTotalCount).toBe(9);
-    expect(c0.actionRequiredCount).toBe(5);
+    expect(c0.bucketAccountCount).toBe(6);
+    expect(c0.attentionTotalCount).toBe(10);
+    expect(c0.actionRequiredCount).toBe(6);
+    expect(c0.connectionInactiveCount).toBe(1);
     expect(c0.credentialsCount).toBe(1);
     expect(c0.clockCount).toBe(1);
     expect(c0.configCount).toBe(1);
@@ -526,15 +552,18 @@ suite('Ludy Flows Wave 53-2 finance.bank_feed.sync_attention (#14459)', () => {
     const evalJson = JSON.stringify(evalRows);
     for (const secret of [
       connA1,
+      connA1Expired,
       connA1Revoked,
       connA2,
       ownerA,
       'SECRET-VCB-DISPLAY-NAME',
       'SECRET-STATUS-REASON-999',
+      'SECRET-EXPIRED-REASON',
       'SECRET-CURSOR-CREDS',
-      '1121',
       rCreds.id,
       rCreds.externalAccountId,
+      rExpiredFrozen.id,
+      rExpiredFrozen.externalAccountId,
       rClock.id,
       rClock.externalAccountId,
       rConfig.id,
@@ -655,8 +684,9 @@ suite('Ludy Flows Wave 53-2 finance.bank_feed.sync_attention (#14459)', () => {
     expect(Object.keys(facts)).not.toContain('bankFeed.legalEntityId');
     expect(Object.keys(facts)).not.toContain('bankFeed.runKey');
     expect(facts['bankFeed.bucket']).toBe('action_required');
-    expect(facts['bankFeed.attentionTotalCount']).toBe(9);
-    expect(facts['bankFeed.actionRequiredCount']).toBe(5);
+    expect(facts['bankFeed.attentionTotalCount']).toBe(10);
+    expect(facts['bankFeed.actionRequiredCount']).toBe(6);
+    expect(facts['bankFeed.connectionInactiveCount']).toBe(1);
     expect(facts['bankFeed.transientFailureCount']).toBe(2);
     expect(facts['bankFeed.staleOrNeverSyncedCount']).toBe(2);
 
@@ -679,7 +709,7 @@ suite('Ludy Flows Wave 53-2 finance.bank_feed.sync_attention (#14459)', () => {
       expect(preflightJson).not.toContain(secret);
     }
     expect(preflight.request.fallbackText).toContain('Cần xử lý ngay');
-    expect(preflight.request.fallbackText).toContain('9 tổng cần rà soát');
+    expect(preflight.request.fallbackText).toContain('10 tổng cần rà soát');
 
     // 5. Non-deferred dispatch with AI unavailable -> deterministic fallback creates R1 task,
     // zero mail, zero JE, zero mutation on bank_feed_account or channel_connection.
@@ -944,6 +974,7 @@ suite('Ludy Flows Wave 53-2 finance.bank_feed.sync_attention (#14459)', () => {
       orgId: orgMany,
       legalEntityId: activeEntity,
       connectionId: manyConn,
+      lastSyncedAtSql: "pg_catalog.now() - interval '3 days'",
       lastPullOutcome: 'upstream',
     });
 

@@ -6,10 +6,10 @@
 // mapped bank feeds that need human attention before month-end reconciliation.
 // Mirrors the exact outcome classes and 2-day staleness threshold in
 // modules/finance/src/domain/bank-feed-stop.ts and modules/finance/src/notifications.ts:
-//   - action_required: credentials, clock, config, bad_page, too_many_lines
-//   - transient_failure: rate_limited, upstream
+//   - action_required: inactive connection (expired/error) or credentials, clock, config, bad_page, too_many_lines
+//   - transient_failure: rate_limited or upstream with COALESCE(last_synced_at, created_at) > 2 days old
 //   - stale_or_never_synced: null/ok last_pull_outcome with COALESCE(last_synced_at, created_at) > 2 days old
-// Excludes revoked connections and freshly mapped/synced accounts.
+// Excludes revoked connections, single fresh transient blips (<= 2 days), and freshly mapped/synced accounts.
 // Strictly emits closed outcome-bucket aggregate counts only:
 // never selects or emits bank_account, external_account_id, account_number, cursor,
 // display_name, status_reason, connection UUIDs, user UUIDs, or row UUIDs,
@@ -61,6 +61,7 @@ export interface FlowBankFeedSyncAttentionEntry {
   readonly bucketAccountCount: number;
   readonly attentionTotalCount: number;
   readonly actionRequiredCount: number;
+  readonly connectionInactiveCount: number;
   readonly credentialsCount: number;
   readonly clockCount: number;
   readonly configCount: number;
@@ -89,6 +90,7 @@ export interface FlowBankFeedSyncAttentionCandidate {
   readonly bucketAccountCount: number;
   readonly attentionTotalCount: number;
   readonly actionRequiredCount: number;
+  readonly connectionInactiveCount: number;
   readonly credentialsCount: number;
   readonly clockCount: number;
   readonly configCount: number;
@@ -108,6 +110,7 @@ export interface FlowBankFeedSyncAttentionCandidate {
 
 interface BankFeedSyncAggregateRow {
   attention_total_count: string;
+  connection_inactive_count: string;
   credentials_count: string;
   clock_count: string;
   config_count: string;
@@ -168,9 +171,10 @@ function bankFeedSyncAttentionWhereSql(
 ): RawBuilder<unknown> {
   const staleCond = staleBasisSql(asOfDate, useLiveCutoff);
   return sql`(
-    a.last_pull_outcome IN ('credentials', 'clock', 'config', 'bad_page', 'too_many_lines', 'rate_limited', 'upstream')
+    c.status IN ('expired', 'error')
+    OR a.last_pull_outcome IN ('credentials', 'clock', 'config', 'bad_page', 'too_many_lines')
     OR (
-      (a.last_pull_outcome IS NULL OR a.last_pull_outcome = 'ok')
+      (a.last_pull_outcome IS NULL OR a.last_pull_outcome IN ('ok', 'rate_limited', 'upstream'))
       AND ${staleCond}
     )
   )`;
@@ -191,7 +195,7 @@ function bankFeedSyncAttentionEntityExistsSql(
       ON c.org_id = a.org_id
       AND c.id = a.channel_connection_id
       AND c.status <> 'revoked'
-      AND pg_catalog.starts_with(c.provider, 'bank_')
+      AND c.provider ~ '^bank_[a-z0-9_]{1,27}$'
     WHERE a.org_id = ${orgExpr}
       ${entityClause}
       AND ${attentionWhere}
@@ -233,20 +237,23 @@ async function evaluateEntityBankFeedSyncAttention(
   const { rows } = await sql<BankFeedSyncAggregateRow>`
     SELECT
       pg_catalog.count(*)::text AS attention_total_count,
-      pg_catalog.count(*) FILTER (WHERE sub.last_pull_outcome = 'credentials')::text AS credentials_count,
-      pg_catalog.count(*) FILTER (WHERE sub.last_pull_outcome = 'clock')::text AS clock_count,
-      pg_catalog.count(*) FILTER (WHERE sub.last_pull_outcome = 'config')::text AS config_count,
-      pg_catalog.count(*) FILTER (WHERE sub.last_pull_outcome = 'bad_page')::text AS bad_page_count,
-      pg_catalog.count(*) FILTER (WHERE sub.last_pull_outcome = 'too_many_lines')::text AS too_many_lines_count,
-      pg_catalog.count(*) FILTER (WHERE sub.last_pull_outcome = 'rate_limited')::text AS rate_limited_count,
-      pg_catalog.count(*) FILTER (WHERE sub.last_pull_outcome = 'upstream')::text AS upstream_count,
+      pg_catalog.count(*) FILTER (WHERE sub.conn_status IN ('expired', 'error'))::text AS connection_inactive_count,
+      pg_catalog.count(*) FILTER (WHERE sub.conn_status = 'active' AND sub.last_pull_outcome = 'credentials')::text AS credentials_count,
+      pg_catalog.count(*) FILTER (WHERE sub.conn_status = 'active' AND sub.last_pull_outcome = 'clock')::text AS clock_count,
+      pg_catalog.count(*) FILTER (WHERE sub.conn_status = 'active' AND sub.last_pull_outcome = 'config')::text AS config_count,
+      pg_catalog.count(*) FILTER (WHERE sub.conn_status = 'active' AND sub.last_pull_outcome = 'bad_page')::text AS bad_page_count,
+      pg_catalog.count(*) FILTER (WHERE sub.conn_status = 'active' AND sub.last_pull_outcome = 'too_many_lines')::text AS too_many_lines_count,
+      pg_catalog.count(*) FILTER (WHERE sub.conn_status = 'active' AND sub.last_pull_outcome = 'rate_limited' AND sub.is_stale)::text AS rate_limited_count,
+      pg_catalog.count(*) FILTER (WHERE sub.conn_status = 'active' AND sub.last_pull_outcome = 'upstream' AND sub.is_stale)::text AS upstream_count,
       pg_catalog.count(*) FILTER (
-        WHERE (sub.last_pull_outcome IS NULL OR sub.last_pull_outcome = 'ok')
+        WHERE sub.conn_status = 'active'
+          AND (sub.last_pull_outcome IS NULL OR sub.last_pull_outcome = 'ok')
           AND sub.has_synced
           AND sub.is_stale
       )::text AS stale_synced_count,
       pg_catalog.count(*) FILTER (
-        WHERE (sub.last_pull_outcome IS NULL OR sub.last_pull_outcome = 'ok')
+        WHERE sub.conn_status = 'active'
+          AND (sub.last_pull_outcome IS NULL OR sub.last_pull_outcome = 'ok')
           AND NOT sub.has_synced
           AND sub.is_stale
       )::text AS never_synced_count,
@@ -254,6 +261,7 @@ async function evaluateEntityBankFeedSyncAttention(
       pg_catalog.min(sub.pending_date)::text AS oldest_pending_date
     FROM (
       SELECT
+        c.status AS conn_status,
         a.last_pull_outcome,
         (a.last_synced_at IS NOT NULL) AS has_synced,
         ${staleCond} AS is_stale,
@@ -267,7 +275,7 @@ async function evaluateEntityBankFeedSyncAttention(
         ON c.org_id = a.org_id
         AND c.id = a.channel_connection_id
         AND c.status <> 'revoked'
-        AND pg_catalog.starts_with(c.provider, 'bank_')
+        AND c.provider ~ '^bank_[a-z0-9_]{1,27}$'
       WHERE a.org_id = ${ctx.orgId}::uuid
         AND a.legal_entity_id = ${entity}::uuid
         AND ${attentionWhere}
@@ -279,13 +287,19 @@ async function evaluateEntityBankFeedSyncAttention(
   const attentionTotalCount = parseSqlCount(agg.attention_total_count);
   if (attentionTotalCount === 0 || !agg.oldest_pending_date) return null;
 
+  const connectionInactiveCount = parseSqlCount(agg.connection_inactive_count);
   const credentialsCount = parseSqlCount(agg.credentials_count);
   const clockCount = parseSqlCount(agg.clock_count);
   const configCount = parseSqlCount(agg.config_count);
   const badPageCount = parseSqlCount(agg.bad_page_count);
   const tooManyLinesCount = parseSqlCount(agg.too_many_lines_count);
   const actionRequiredCount =
-    credentialsCount + clockCount + configCount + badPageCount + tooManyLinesCount;
+    connectionInactiveCount +
+    credentialsCount +
+    clockCount +
+    configCount +
+    badPageCount +
+    tooManyLinesCount;
   const rateLimitedCount = parseSqlCount(agg.rate_limited_count);
   const upstreamCount = parseSqlCount(agg.upstream_count);
   const transientFailureCount = rateLimitedCount + upstreamCount;
@@ -318,6 +332,7 @@ async function evaluateEntityBankFeedSyncAttention(
     bucketAccountCount: bucketCounts.get(bucket) ?? 0,
     attentionTotalCount,
     actionRequiredCount,
+    connectionInactiveCount,
     credentialsCount,
     clockCount,
     configCount,
@@ -357,6 +372,7 @@ async function evaluateEntityBankFeedSyncAttention(
       bucketAccountCount: preferredEntry.bucketAccountCount,
       attentionTotalCount: preferredEntry.attentionTotalCount,
       actionRequiredCount: preferredEntry.actionRequiredCount,
+      connectionInactiveCount: preferredEntry.connectionInactiveCount,
       credentialsCount: preferredEntry.credentialsCount,
       clockCount: preferredEntry.clockCount,
       configCount: preferredEntry.configCount,
@@ -400,6 +416,7 @@ async function evaluateEntityBankFeedSyncAttention(
     bucketAccountCount: primary.bucketAccountCount,
     attentionTotalCount: primary.attentionTotalCount,
     actionRequiredCount: primary.actionRequiredCount,
+    connectionInactiveCount: primary.connectionInactiveCount,
     credentialsCount: primary.credentialsCount,
     clockCount: primary.clockCount,
     configCount: primary.configCount,

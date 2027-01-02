@@ -963,6 +963,7 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'bankFeed.bucketAccountCount', kind: 'number' },
       { key: 'bankFeed.attentionTotalCount', kind: 'number' },
       { key: 'bankFeed.actionRequiredCount', kind: 'number' },
+      { key: 'bankFeed.connectionInactiveCount', kind: 'number' },
       { key: 'bankFeed.credentialsCount', kind: 'number' },
       { key: 'bankFeed.clockCount', kind: 'number' },
       { key: 'bankFeed.configCount', kind: 'number' },

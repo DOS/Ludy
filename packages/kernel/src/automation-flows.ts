@@ -2984,6 +2984,7 @@ interface FlowBankFeedSyncAttentionEntryShape {
   readonly bucketAccountCount: number;
   readonly attentionTotalCount: number;
   readonly actionRequiredCount: number;
+  readonly connectionInactiveCount: number;
   readonly credentialsCount: number;
   readonly clockCount: number;
   readonly configCount: number;
@@ -3019,6 +3020,7 @@ interface FlowBankFeedSyncAttentionCandidateShape {
   readonly bucketAccountCount: number;
   readonly attentionTotalCount: number;
   readonly actionRequiredCount: number;
+  readonly connectionInactiveCount: number;
   readonly credentialsCount: number;
   readonly clockCount: number;
   readonly configCount: number;
@@ -3060,6 +3062,7 @@ function flowBankFeedSyncAttentionFallbackSummary(
   const bucketLabel = flowBankFeedSyncAttentionBucketLabel(bucket, language);
   const bucketAccountCount = Number(triggerMap.get('bankFeed.bucketAccountCount') ?? 0);
   const attentionTotalCount = Number(triggerMap.get('bankFeed.attentionTotalCount') ?? 0);
+  const connectionInactiveCount = Number(triggerMap.get('bankFeed.connectionInactiveCount') ?? 0);
   const credentialsCount = Number(triggerMap.get('bankFeed.credentialsCount') ?? 0);
   const clockCount = Number(triggerMap.get('bankFeed.clockCount') ?? 0);
   const configCount = Number(triggerMap.get('bankFeed.configCount') ?? 0);
@@ -3071,9 +3074,9 @@ function flowBankFeedSyncAttentionFallbackSummary(
   const neverSyncedCount = Number(triggerMap.get('bankFeed.neverSyncedCount') ?? 0);
   const maxDaysStale = Number(triggerMap.get('bankFeed.maxDaysStale') ?? 0);
   if (language === 'en') {
-    return `Bank feed sync attention ${period} (${bucketLabel}, as of ${asOfDate}): ${bucketAccountCount} in bucket (${attentionTotalCount} total needing attention), credentials: ${credentialsCount}, clock: ${clockCount}, config: ${configCount}, bad_page: ${badPageCount}, too_many_lines: ${tooManyLinesCount}, rate_limited: ${rateLimitedCount}, upstream: ${upstreamCount}, stale synced: ${staleSyncedCount}, never synced: ${neverSyncedCount}, max ${maxDaysStale} days stale. Zero bank_account, external_account_id, account_number, or UUIDs; owner or admin must reconnect credentials manually.`;
+    return `Bank feed sync attention ${period} (${bucketLabel}, as of ${asOfDate}): ${bucketAccountCount} in bucket (${attentionTotalCount} total needing attention), inactive connection: ${connectionInactiveCount}, credentials: ${credentialsCount}, clock: ${clockCount}, config: ${configCount}, bad_page: ${badPageCount}, too_many_lines: ${tooManyLinesCount}, rate_limited: ${rateLimitedCount}, upstream: ${upstreamCount}, stale synced: ${staleSyncedCount}, never synced: ${neverSyncedCount}, max ${maxDaysStale} days stale. Zero bank_account, external_account_id, account_number, or UUIDs; owner or admin must reconnect credentials manually.`;
   }
-  return `Nguồn sao kê ngân hàng cần rà soát ${period} (${bucketLabel}, chốt ${asOfDate}): ${bucketAccountCount} tài khoản trong nhóm (${attentionTotalCount} tổng cần rà soát), lỗi xác thực: ${credentialsCount}, lệch đồng hồ: ${clockCount}, lỗi cấu hình: ${configCount}, lỗi đọc trang: ${badPageCount}, vượt số dòng: ${tooManyLinesCount}, giới hạn tần suất: ${rateLimitedCount}, lỗi phía ngân hàng: ${upstreamCount}, chậm đồng bộ: ${staleSyncedCount}, chưa từng đồng bộ: ${neverSyncedCount}, tồn tối đa ${maxDaysStale} ngày. Không nêu số tài khoản, mã kết nối hay mã UUID; chủ sở hữu hoặc quản trị viên tự kết nối lại thông tin xác thực.`;
+  return `Nguồn sao kê ngân hàng cần rà soát ${period} (${bucketLabel}, chốt ${asOfDate}): ${bucketAccountCount} tài khoản trong nhóm (${attentionTotalCount} tổng cần rà soát), kết nối hết hạn/lỗi: ${connectionInactiveCount}, lỗi xác thực: ${credentialsCount}, lệch đồng hồ: ${clockCount}, lỗi cấu hình: ${configCount}, lỗi đọc trang: ${badPageCount}, vượt số dòng: ${tooManyLinesCount}, giới hạn tần suất: ${rateLimitedCount}, lỗi phía ngân hàng: ${upstreamCount}, chậm đồng bộ: ${staleSyncedCount}, chưa từng đồng bộ: ${neverSyncedCount}, tồn tối đa ${maxDaysStale} ngày. Không nêu số tài khoản, mã kết nối hay mã UUID; chủ sở hữu hoặc quản trị viên tự kết nối lại thông tin xác thực.`;
 }
 
 async function fetchBankFeedSyncAttentionCandidateForDispatch(
@@ -7626,6 +7629,7 @@ async function hydrateTriggerSnapshot(
       values['bankFeed.bucketAccountCount'] = candidate.bucketAccountCount;
       values['bankFeed.attentionTotalCount'] = candidate.attentionTotalCount;
       values['bankFeed.actionRequiredCount'] = candidate.actionRequiredCount;
+      values['bankFeed.connectionInactiveCount'] = candidate.connectionInactiveCount;
       values['bankFeed.credentialsCount'] = candidate.credentialsCount;
       values['bankFeed.clockCount'] = candidate.clockCount;
       values['bankFeed.configCount'] = candidate.configCount;
@@ -14735,6 +14739,7 @@ async function collectTriggerAiContext(
       'bankFeed.bucketAccountCount',
       'bankFeed.attentionTotalCount',
       'bankFeed.actionRequiredCount',
+      'bankFeed.connectionInactiveCount',
       'bankFeed.credentialsCount',
       'bankFeed.clockCount',
       'bankFeed.configCount',
@@ -14756,7 +14761,7 @@ async function collectTriggerAiContext(
         delete facts[k];
       }
     }
-    sourceText = `Bank feed sync attention review (period=${String(hydratedValues['bankFeed.period'] ?? '')}, asOfDate=${String(hydratedValues['bankFeed.asOfDate'] ?? '')}, bucket=${String(hydratedValues['bankFeed.bucket'] ?? '')}): bucketAccountCount=${String(hydratedValues['bankFeed.bucketAccountCount'] ?? 0)}, attentionTotalCount=${String(hydratedValues['bankFeed.attentionTotalCount'] ?? 0)}, credentialsCount=${String(hydratedValues['bankFeed.credentialsCount'] ?? 0)}, clockCount=${String(hydratedValues['bankFeed.clockCount'] ?? 0)}, configCount=${String(hydratedValues['bankFeed.configCount'] ?? 0)}, badPageCount=${String(hydratedValues['bankFeed.badPageCount'] ?? 0)}, tooManyLinesCount=${String(hydratedValues['bankFeed.tooManyLinesCount'] ?? 0)}, rateLimitedCount=${String(hydratedValues['bankFeed.rateLimitedCount'] ?? 0)}, upstreamCount=${String(hydratedValues['bankFeed.upstreamCount'] ?? 0)}, staleSyncedCount=${String(hydratedValues['bankFeed.staleSyncedCount'] ?? 0)}, neverSyncedCount=${String(hydratedValues['bankFeed.neverSyncedCount'] ?? 0)}, maxDaysStale=${String(hydratedValues['bankFeed.maxDaysStale'] ?? 0)}. Zero bank_account, external_account_id, account_number, or UUIDs provided. Reconnecting credentials stays human owner/admin work.`;
+    sourceText = `Bank feed sync attention review (period=${String(hydratedValues['bankFeed.period'] ?? '')}, asOfDate=${String(hydratedValues['bankFeed.asOfDate'] ?? '')}, bucket=${String(hydratedValues['bankFeed.bucket'] ?? '')}): bucketAccountCount=${String(hydratedValues['bankFeed.bucketAccountCount'] ?? 0)}, attentionTotalCount=${String(hydratedValues['bankFeed.attentionTotalCount'] ?? 0)}, connectionInactiveCount=${String(hydratedValues['bankFeed.connectionInactiveCount'] ?? 0)}, credentialsCount=${String(hydratedValues['bankFeed.credentialsCount'] ?? 0)}, clockCount=${String(hydratedValues['bankFeed.clockCount'] ?? 0)}, configCount=${String(hydratedValues['bankFeed.configCount'] ?? 0)}, badPageCount=${String(hydratedValues['bankFeed.badPageCount'] ?? 0)}, tooManyLinesCount=${String(hydratedValues['bankFeed.tooManyLinesCount'] ?? 0)}, rateLimitedCount=${String(hydratedValues['bankFeed.rateLimitedCount'] ?? 0)}, upstreamCount=${String(hydratedValues['bankFeed.upstreamCount'] ?? 0)}, staleSyncedCount=${String(hydratedValues['bankFeed.staleSyncedCount'] ?? 0)}, neverSyncedCount=${String(hydratedValues['bankFeed.neverSyncedCount'] ?? 0)}, maxDaysStale=${String(hydratedValues['bankFeed.maxDaysStale'] ?? 0)}. Zero bank_account, external_account_id, account_number, or UUIDs provided. Reconnecting credentials stays human owner/admin work.`;
   } else if (triggerEvent === 'sign.seal_cert.expiring_soon') {
     // Strict allowlist: keep only non-secret status, days remaining, and bucket counts
     // (excludes runKey, serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, and ciphertext).
@@ -18672,6 +18677,7 @@ async function evaluateFlowScheduleCandidates(
                       bucketAccountCount: row.bucketAccountCount,
                       attentionTotalCount: row.attentionTotalCount,
                       actionRequiredCount: row.actionRequiredCount,
+                      connectionInactiveCount: row.connectionInactiveCount,
                       credentialsCount: row.credentialsCount,
                       clockCount: row.clockCount,
                       configCount: row.configCount,
@@ -18701,6 +18707,7 @@ async function evaluateFlowScheduleCandidates(
                 ['bankFeed.bucketAccountCount', entry.bucketAccountCount],
                 ['bankFeed.attentionTotalCount', entry.attentionTotalCount],
                 ['bankFeed.actionRequiredCount', entry.actionRequiredCount],
+                ['bankFeed.connectionInactiveCount', entry.connectionInactiveCount],
                 ['bankFeed.credentialsCount', entry.credentialsCount],
                 ['bankFeed.clockCount', entry.clockCount],
                 ['bankFeed.configCount', entry.configCount],

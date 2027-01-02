@@ -715,6 +715,7 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'bankFeed.bucketAccountCount': { kind: 'number' },
       'bankFeed.attentionTotalCount': { kind: 'number' },
       'bankFeed.actionRequiredCount': { kind: 'number' },
+      'bankFeed.connectionInactiveCount': { kind: 'number' },
       'bankFeed.credentialsCount': { kind: 'number' },
       'bankFeed.clockCount': { kind: 'number' },
       'bankFeed.configCount': { kind: 'number' },
