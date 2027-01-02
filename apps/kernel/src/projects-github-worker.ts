@@ -697,7 +697,7 @@ export async function processGithubWebhookBatch(
         FROM ludy_projects.github_webhook_hook_claim(${WEBHOOK_CLAIM_BATCH}::int)`.execute(deps.workerDb);
       if (claimResult.length === 0) break;
 
-      // The claim already removed these notices, so the whole batch is applied before a failure is reported.
+      // The claim already removed these notices, so a project that fails is reported only after the rest of the batch.
       let batchFailure: { readonly error: unknown } | null = null;
       const secretCache = new Map<string, { provider: string; webhookSecret: string } | null>();
       const appOnByOrg = new Map<string, boolean>();
@@ -962,6 +962,9 @@ export async function runGithubHydrateJob(
       );
       return 'hydrated';
     }
+
+    // Queued before the project changed provider: the same names at the new one are another repository (#14106).
+    if (job.provider && job.provider !== auth.provider) return 'skipped';
 
     let pr;
     if (auth.kind === 'gitlab_pat') {

@@ -250,8 +250,8 @@ export function ProjectGithubSettingsDialog({
           rememberGithubOAuthAttempt(res.state, {
             slug,
             projectId: project.id,
-            taskKeyPrefix: normalizedPrefix,
-            backfillTaskNumbers,
+            taskKeyPrefix: binding ? null : normalizedPrefix,
+            backfillTaskNumbers: binding ? false : backfillTaskNumbers,
           });
         }
         window.location.assign(res.authorizeUrl);
@@ -370,8 +370,9 @@ export function ProjectGithubSettingsDialog({
     saveBinding.mutate({
       projectId: project.id,
       channelConnectionId: account.id,
-      githubEnabled: true,
-      ...(normalizedPrefix ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
+      // Changing the account changes nothing else: sync stays off where it was off, and the prefix is edited in the settings below.
+      githubEnabled: binding?.githubEnabled ?? true,
+      ...(normalizedPrefix && !binding ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
       repo: { externalRepoId: repoExternalKey(repo), repoFullName: repo.repoFullName, defaultBranch: repo.defaultBranch },
       idempotencyKey: crypto.randomUUID(),
     }, { onSuccess: () => setAvailableRepos([]) });
@@ -402,7 +403,7 @@ export function ProjectGithubSettingsDialog({
       accessToken: patToken.trim(),
       webhookSecret: patSecret.trim(),
       ...(patDisplayName.trim() ? { displayName: patDisplayName.trim() } : {}),
-      ...(normalizedPrefix ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
+      ...(normalizedPrefix && !binding ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
       idempotencyKey: crypto.randomUUID(),
     });
   };
@@ -421,7 +422,7 @@ export function ProjectGithubSettingsDialog({
       accessToken: gitlabToken.trim(),
       webhookSecret: gitlabSecret.trim(),
       ...(gitlabDisplayName.trim() ? { displayName: gitlabDisplayName.trim() } : {}),
-      ...(normalizedPrefix ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
+      ...(normalizedPrefix && !binding ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
       idempotencyKey: crypto.randomUUID(),
     });
   };
@@ -447,7 +448,7 @@ export function ProjectGithubSettingsDialog({
       accessToken: bitbucketToken.trim(),
       webhookSecret: bitbucketSecret.trim(),
       ...(bitbucketDisplayName.trim() ? { displayName: bitbucketDisplayName.trim() } : {}),
-      ...(normalizedPrefix ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
+      ...(normalizedPrefix && !binding ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
       idempotencyKey: crypto.randomUUID(),
     });
   };

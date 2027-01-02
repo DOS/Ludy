@@ -21458,7 +21458,7 @@ export function createRpcHandler(
             }
             const targetConnectionId = saved.binding.channelConnectionId;
             if (
-              previous.binding?.provider === 'github_pat' &&
+              previous.binding &&
               isProjectOwnedGitAccount(previous.binding.externalAccountId, input.projectId) &&
               previous.binding.channelConnectionId !== targetConnectionId
             ) {
