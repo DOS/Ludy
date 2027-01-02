@@ -1384,6 +1384,7 @@ export const en = {
       sign_envelope_attention_needed: 'eSign envelope declined, change request open, or viewed 48h+ without signing (scheduled)',
       sign_obligation_renewal_due: 'Signed contract renewal due (30/14/7d)',
       sign_installment_due: 'eSign installment due / overdue (scheduled)',
+      sign_seal_cert_expiring_soon: 'BYO PDF seal certificate expiring soon or expired (scheduled)',
       finance_payment_collection_received: 'Payment received',
       finance_voucher_recorded: 'Cash/bank voucher recorded',
       finance_bank_imported: 'Bank statement imported for review',
@@ -70347,6 +70348,7 @@ export const en = {
       },
       flow: {
         propose_draft: 'Prepare a draft eSign contract proposal from an automation flow',
+        seal_cert_expiring_eval: 'Evaluate BYO PDF seal certificate expiry metadata for an automation flow (read-only system query)',
       },
       folder: {
         create: 'Create a custom eSign folder',

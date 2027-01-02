@@ -472,6 +472,28 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'envelope.bucket', kind: 'string' },
     ],
   },
+  'sign.seal_cert.expiring_soon': {
+    event: 'sign.seal_cert.expiring_soon',
+    triggerType: 'schedule',
+    module: 'sign',
+    confidential: true,
+    fields: [
+      { key: 'sealCert.asOfDate', kind: 'string' },
+      { key: 'sealCert.period', kind: 'string' },
+      { key: 'sealCert.mode', kind: 'string' },
+      { key: 'sealCert.expiryStatus', kind: 'string' },
+      { key: 'sealCert.daysUntilExpiry', kind: 'number' },
+      { key: 'sealCert.bucket', kind: 'string' },
+      { key: 'sealCert.bucketLabel', kind: 'string' },
+      { key: 'sealCert.expiredCount', kind: 'number' },
+      { key: 'sealCert.expiringSoonCount', kind: 'number' },
+      { key: 'sealCert.sevenDayCount', kind: 'number' },
+      { key: 'sealCert.fourteenDayCount', kind: 'number' },
+      { key: 'sealCert.thirtyDayCount', kind: 'number' },
+      { key: 'sealCert.needsReview', kind: 'boolean' },
+      { key: 'sealCert.hasData', kind: 'boolean' },
+    ],
+  },
   'sign.obligation.renewal_due': {
     event: 'sign.obligation.renewal_due',
     triggerType: 'schedule',
@@ -1186,6 +1208,7 @@ export const DRY_RUN_SUPPORTED_TRIGGERS: ReadonlySet<string> = new Set([
   'sign.obligation.renewal_due',
   'sign.installment.due',
   'sign.envelope.attention_needed',
+  'sign.seal_cert.expiring_soon',
 ]);
 
 export type FlowDisplayStatus = 'enabled' | 'paused' | 'error' | 'draft' | 'archived';

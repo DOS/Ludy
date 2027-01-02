@@ -123,6 +123,26 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'envelope.bucket': { kind: 'string' },
     },
   },
+  'sign.seal_cert.expiring_soon': {
+    module: 'sign',
+    confidential: true,
+    fields: {
+      'sealCert.asOfDate': { kind: 'string' },
+      'sealCert.period': { kind: 'string' },
+      'sealCert.mode': { kind: 'string' },
+      'sealCert.expiryStatus': { kind: 'string' },
+      'sealCert.daysUntilExpiry': { kind: 'number' },
+      'sealCert.bucket': { kind: 'string' },
+      'sealCert.bucketLabel': { kind: 'string' },
+      'sealCert.expiredCount': { kind: 'number' },
+      'sealCert.expiringSoonCount': { kind: 'number' },
+      'sealCert.sevenDayCount': { kind: 'number' },
+      'sealCert.fourteenDayCount': { kind: 'number' },
+      'sealCert.thirtyDayCount': { kind: 'number' },
+      'sealCert.needsReview': { kind: 'boolean' },
+      'sealCert.hasData': { kind: 'boolean' },
+    },
+  },
   'sign.obligation.renewal_due': {
     module: 'sign',
     confidential: true,
@@ -1355,6 +1375,36 @@ export function normalizeTriggerEvent(
         recordId: envelopeId,
         ids: { envelopeId },
         scalars: { reason, openChangeRequestCount, daysSinceEvent, bucket },
+      };
+    }
+    case 'sign.seal_cert.expiring_soon': {
+      // Strictly exclude caller-supplied counts, mode, expiryStatus, daysUntilExpiry, serials,
+      // subjects, issuers, labels, CSC URLs, credential IDs, hints, or ciphertext.
+      // Non-secret expiry status is always hydrated authoritatively via sign.flow.seal_cert_expiring_eval.
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'expired' || rawBucket === 'd7' || rawBucket === 'd14' || rawBucket === 'd30'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: null,
+        ids: {},
+        scalars: { asOfDate, period, bucket },
       };
     }
     case 'sign.obligation.renewal_due': {

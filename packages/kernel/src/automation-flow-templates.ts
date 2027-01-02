@@ -2205,6 +2205,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
     ],
   },
+  {
+    templateKey: 'seal_cert_expiring_soon_review',
+    titleVi: 'Chứng thư niêm phong PDF sắp hết hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'BYO PDF seal certificate expiring soon -> Summary & review task',
+    descriptionVi:
+      'Rà soát chứng thư niêm phong PDF BYO (PKCS#12 hoặc CSC) sắp hết hạn trong 30 ngày hoặc đã hết hạn theo nhóm (30/14/7 ngày, hết hạn); chế độ tự ký 0đ mặc định luôn im lặng. Chỉ dùng trạng thái, số ngày và nhóm (không đọc số serial, subject, issuer, nhãn, URL CSC hay khóa mã hóa), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự thay đổi cấu hình chứng thư.',
+    descriptionEn:
+      'Checks BYO PDF sealing certificates (PKCS#12 or CSC) expiring within 30 days or already expired by bucket (d30/d14/d7/expired); the $0 self-signed default stays silent. Uses strictly non-secret status, days remaining, and bucket counts (never serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, or ciphertext), creates an R1 review task, and sends a link-only notice. Never auto-changes certificate config.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'sign.seal_cert.expiring_soon',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['sign'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_seal_cert_expiring',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'gm',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng hết hạn chứng thư niêm phong PDF (BYO) chỉ dựa trên chế độ (pkcs12/csc), trạng thái hết hạn, số ngày còn lại và nhóm cảnh báo. Tuyệt đối không nêu serial, subject, issuer, nhãn, URL CSC, credential ID, khóa mã hóa hay đề xuất tự động thay đổi cấu hình.',
+        },
+      },
+      {
+        id: 'create_seal_cert_expiring_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát chứng thư niêm phong PDF ({{trigger.sealCert.bucketLabel}})',
+          description:
+            '{{steps.summarize_seal_cert_expiring.summary}}\nMở Cài đặt eSign (Chứng thư niêm phong PDF) để gia hạn hoặc cập nhật chứng thư bằng quyền chủ sở hữu/quản trị viên kèm MFA. Hệ thống không tự động thay đổi cấu hình chứng thư.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
 ];
 
 export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(

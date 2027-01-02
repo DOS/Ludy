@@ -3,6 +3,7 @@
 import { signCounterpartyLineageQueries } from './counterparty-lineage.ts';
 import { signCounterpartyMstLookupQueries } from './counterparty-mst-lookup.ts';
 import { signQueries as baseSignQueries } from './queries.ts';
+import { signSealCertFlowQueries } from './seal-cert-flow.ts';
 import type { SignQueryList } from './shared.ts';
 import { signSignerProgressQueries } from './signer-progress.ts';
 import { signVyOpsDispatchQueries } from './vy-ops-dispatch.ts';
@@ -13,6 +14,7 @@ export const signQueries: SignQueryList = [
   ...signCounterpartyMstLookupQueries,
   ...signSignerProgressQueries,
   ...signVyOpsDispatchQueries,
+  ...signSealCertFlowQueries,
 ];
 
 export {
@@ -66,6 +68,14 @@ export {
   signSealConfigQueries,
   type SignSealConfigSystemRecord,
 } from './seal-config.ts';
+export {
+  SEAL_CERT_EXPIRY_BUCKET_KEYS,
+  classifySealCertExpiryBucket,
+  compactSealCertExpiryRunKey,
+  signSealCertFlowQueries,
+  type FlowSealCertExpiringCandidate,
+  type SealCertExpiryBucketKey,
+} from './seal-cert-flow.ts';
 export {
   normalizeCatalogBaseUrl,
   renderExternalCatalogTemplatePdf,
