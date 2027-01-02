@@ -5,6 +5,7 @@
 // changeable). The payload is the original's own strict input.
 import {
   findDirectOrderProposalLinesIssue,
+  hasOrderPaymentProposalExternalLink,
   resolveBookingTypeCreateInput,
   vietnamDate,
   zApprovedCall,
@@ -646,7 +647,6 @@ function buildPublicOrderUrl(path: string): string {
 }
 
 const PAYMENT_LINK_MESSAGE_BIDI_ZERO_WIDTH_RE = /[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
-const PAYMENT_LINK_MESSAGE_URL_RE = /(?:https?:\/\/|www\.|\/-\/order\b|\b[a-z0-9-]+\.(?:com|vn|net|org|io|co|me|so|app|xyz|info|biz|example)\b)/i;
 const PAYMENT_LINK_MESSAGE_ACCOUNT_RE = /\d[\d\s.-]{5,}\d/;
 
 function hasStealthControlChar(value: string): boolean {
@@ -665,7 +665,7 @@ function assertSafePaymentLinkProposalMessage(message: string, allowedRefs: read
   if (!trimmed || hasStealthControlChar(trimmed)) {
     throw new DomainError('VALIDATION', 422, 'Nội dung tin nhắn nhắc thanh toán chứa ký tự không hợp lệ');
   }
-  if (PAYMENT_LINK_MESSAGE_URL_RE.test(trimmed)) {
+  if (hasOrderPaymentProposalExternalLink(trimmed)) {
     throw new DomainError('VALIDATION', 422, 'Nội dung nhắc thanh toán không được chứa liên kết ngoài; hệ thống sẽ tự gắn liên kết đơn hàng chính thức');
   }
   // Allow the order's own official number (e.g. DH-2027-0001) and transfer code while rejecting arbitrary account/phone digits.

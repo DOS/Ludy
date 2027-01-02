@@ -784,8 +784,16 @@ export const zFinanceOrderVietQrInfoResult = z.strictObject({
 export type FinanceOrderVietQrInfoResult = z.infer<typeof zFinanceOrderVietQrInfoResult>;
 
 const ORDER_PAYMENT_PROPOSAL_BIDI_RE = /[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
-const ORDER_PAYMENT_PROPOSAL_URL_RE =
-  /(?:https?:\/\/|www\.|\/-\/order\b|\b[a-z0-9-]+\.(?:com|vn|net|org|io|co|me|so|app|xyz|info|biz|example)\b)/i;
+// Matches scheme URLs, www. hosts, internal /-/order paths, bare dotted hosts followed by a path
+// (e.g. "bit.ly/abc", "evil.shop/pay", "sub.evil.invalid/auth", "evil.shop:8080/pay"), or bare hosts
+// with common TLDs. Requiring an alphabetic/punycode TLD before `/` avoids false positives on ordinary
+// numbers, dates, decimals, and version strings such as "1.5/2", "1.000.000/tháng", "05.12/2027", or "v1.2/v1.3".
+export const ORDER_PAYMENT_PROPOSAL_URL_RE =
+  /(?:https?:\/\/|www\.|\/-\/order\b|(?<![a-z0-9.-])(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)(?::\d{1,5})?\/|\b[a-z0-9-]+\.(?:com|vn|net|org|io|co|me|so|app|xyz|info|biz|example)\b)/i;
+
+export function hasOrderPaymentProposalExternalLink(value: string): boolean {
+  return ORDER_PAYMENT_PROPOSAL_URL_RE.test(value.normalize('NFKC'));
+}
 
 function hasOrderPaymentProposalControlChar(value: string): boolean {
   if (ORDER_PAYMENT_PROPOSAL_BIDI_RE.test(value)) return true;
@@ -813,7 +821,7 @@ export const zSalesOrderSendPaymentLinkProposal = z
         message: 'Reminder message must not contain control or hidden characters',
       });
     }
-    if (ORDER_PAYMENT_PROPOSAL_URL_RE.test(val.message)) {
+    if (hasOrderPaymentProposalExternalLink(val.message)) {
       ctx.addIssue({
         code: 'custom',
         path: ['message'],
