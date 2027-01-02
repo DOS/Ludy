@@ -3978,19 +3978,10 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     }));
     await orchestrateVyToLyDispatch(
       {
-        runtime: {
-          query: vi.fn(async () => ({
-            coworkerKey: 'finance',
-            readiness: 'active',
-            appEnabled: true,
-            billingEntitled: true,
-            killSwitched: false,
-            actionHintVi: 'Sẵn sàng',
-            actionHintEn: 'Ready',
-            readTools: ['ly_finance_overview'],
-          })),
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
           execute,
-        },
+        ),
         executeReadTool: vi.fn(async () => ({ ok: true })),
         config: null,
       },
