@@ -3255,12 +3255,33 @@ async function fetchSealCertExpiringCandidateForDispatch(
   return row;
 }
 
+interface FlowScheduledSendMissedEntryShape {
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly bucket: 'd7_plus' | 'h72_168' | 'h24_72' | 'failed_recent';
+  readonly totalAffectedCount: number;
+  readonly missedCount: number;
+  readonly stuckOverdueCount: number;
+  readonly missedFailedCount: number;
+  readonly failedOtherCount: number;
+  readonly oldestAgeHours: number;
+  readonly lt24hCount: number;
+  readonly h24_72Count: number;
+  readonly d3_7Count: number;
+  readonly d7PlusCount: number;
+  readonly truncated: boolean;
+  readonly needsReview: boolean;
+  readonly runKey: string;
+}
+
 interface FlowScheduledSendMissedCandidateShape {
   readonly hasData: boolean;
   readonly status: 'active';
   readonly asOfDate: string;
   readonly period: string;
   readonly bucket: 'd7_plus' | 'h72_168' | 'h24_72' | 'failed_recent';
+  readonly matchingBuckets?: readonly ('d7_plus' | 'h72_168' | 'h24_72' | 'failed_recent')[];
+  readonly matchingEntries?: readonly FlowScheduledSendMissedEntryShape[];
   readonly totalAffectedCount: number;
   readonly missedCount: number;
   readonly stuckOverdueCount: number;
@@ -19263,51 +19284,81 @@ async function evaluateFlowScheduleCandidates(
         if (!row || !row.hasData || !row.runKey) {
           break;
         }
-        const triggerMap = new Map<string, unknown>([
-          ['scheduledSend.asOfDate', row.asOfDate],
-          ['scheduledSend.period', row.period],
-          ['scheduledSend.bucket', row.bucket],
-          ['scheduledSend.bucketLabel', flowScheduledSendMissedBucketLabel(row.bucket, 'vi')],
-          ['scheduledSend.totalAffectedCount', row.totalAffectedCount],
-          ['scheduledSend.missedCount', row.missedCount],
-          ['scheduledSend.stuckOverdueCount', row.stuckOverdueCount],
-          ['scheduledSend.missedFailedCount', row.missedFailedCount],
-          ['scheduledSend.failedOtherCount', row.failedOtherCount],
-          ['scheduledSend.oldestAgeHours', row.oldestAgeHours],
-          ['scheduledSend.lt24hCount', row.lt24hCount],
-          ['scheduledSend.h24_72Count', row.h24_72Count],
-          ['scheduledSend.d3_7Count', row.d3_7Count],
-          ['scheduledSend.d7PlusCount', row.d7PlusCount],
-          ['scheduledSend.truncated', row.truncated],
-          ['scheduledSend.needsReview', row.needsReview],
-          ['scheduledSend.hasData', row.hasData],
-        ]);
+        // Evaluate flow conditions per active, non-excluded bucket in priority order
+        // so a rejected higher-priority bucket never masks a lower-priority match
+        // (e.g. failed_recent while a d7_plus draft exists) and CONDITIONS_NOT_MET
+        // never burns dedup keys (#14447).
+        const candidateEntries: readonly FlowScheduledSendMissedEntryShape[] =
+          row.matchingEntries && row.matchingEntries.length > 0
+            ? row.matchingEntries
+            : [
+                {
+                  asOfDate: row.asOfDate,
+                  period: row.period,
+                  bucket: row.bucket,
+                  totalAffectedCount: row.totalAffectedCount,
+                  missedCount: row.missedCount,
+                  stuckOverdueCount: row.stuckOverdueCount,
+                  missedFailedCount: row.missedFailedCount,
+                  failedOtherCount: row.failedOtherCount,
+                  oldestAgeHours: row.oldestAgeHours,
+                  lt24hCount: row.lt24hCount,
+                  h24_72Count: row.h24_72Count,
+                  d3_7Count: row.d3_7Count,
+                  d7PlusCount: row.d7PlusCount,
+                  truncated: row.truncated,
+                  needsReview: row.needsReview,
+                  runKey: row.runKey,
+                },
+              ];
         const parsedConditions = zFlowConditions.safeParse(flow.conditions);
         const flowConditions: FlowConditions = parsedConditions.success
           ? parsedConditions.data
           : { combinator: 'and', rules: [] };
-        if (
-          !evaluateFlowConditions(
-            flowConditions,
-            triggerMap,
-            FLOW_TRIGGER_SPECS['sign.scheduled_send.missed'].fields,
-          )
-        ) {
+        for (const entry of candidateEntries) {
+          const triggerMap = new Map<string, unknown>([
+            ['scheduledSend.asOfDate', entry.asOfDate],
+            ['scheduledSend.period', entry.period],
+            ['scheduledSend.bucket', entry.bucket],
+            ['scheduledSend.bucketLabel', flowScheduledSendMissedBucketLabel(entry.bucket, 'vi')],
+            ['scheduledSend.totalAffectedCount', entry.totalAffectedCount],
+            ['scheduledSend.missedCount', entry.missedCount],
+            ['scheduledSend.stuckOverdueCount', entry.stuckOverdueCount],
+            ['scheduledSend.missedFailedCount', entry.missedFailedCount],
+            ['scheduledSend.failedOtherCount', entry.failedOtherCount],
+            ['scheduledSend.oldestAgeHours', entry.oldestAgeHours],
+            ['scheduledSend.lt24hCount', entry.lt24hCount],
+            ['scheduledSend.h24_72Count', entry.h24_72Count],
+            ['scheduledSend.d3_7Count', entry.d3_7Count],
+            ['scheduledSend.d7PlusCount', entry.d7PlusCount],
+            ['scheduledSend.truncated', entry.truncated],
+            ['scheduledSend.needsReview', entry.needsReview],
+            ['scheduledSend.hasData', row.hasData],
+          ]);
+          if (
+            !evaluateFlowConditions(
+              flowConditions,
+              triggerMap,
+              FLOW_TRIGGER_SPECS['sign.scheduled_send.missed'].fields,
+            )
+          ) {
+            continue;
+          }
+          const idempotencyKey = `${keyPrefix}${entry.runKey}`;
+          if (await alreadyHasRun(idempotencyKey)) {
+            continue;
+          }
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'sign.scheduled_send.missed',
+            idempotencyKey,
+            rawPayload: {
+              period: entry.period,
+              bucket: entry.bucket,
+            },
+          });
           break;
         }
-        const idempotencyKey = `${keyPrefix}${row.runKey}`;
-        if (await alreadyHasRun(idempotencyKey)) {
-          break;
-        }
-        candidates.push({
-          triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
-          triggerEventType: 'sign.scheduled_send.missed',
-          idempotencyKey,
-          rawPayload: {
-            period: row.period,
-            bucket: row.bucket,
-          },
-        });
         break;
       }
 

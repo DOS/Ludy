@@ -86,6 +86,7 @@ export {
   isScheduledSendConfidentialEnvelopeRow,
   signScheduledSendFlowQueries,
   type FlowScheduledSendMissedCandidate,
+  type FlowScheduledSendMissedEntry,
   type ScheduledSendMissedBucketKey,
 } from './scheduled-send-flow.ts';
 export {
