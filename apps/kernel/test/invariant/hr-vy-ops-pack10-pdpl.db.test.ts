@@ -12,9 +12,9 @@
 //   non-null sealed contractor fields (`national_id_sealed`, `tax_code_sealed`, `bank_account_sealed`).
 // - Strict zero-PII boundary: zero contractor/candidate names, notes, emails, phones, CCCDs,
 //   sealed tokens, opening/offer titles, UUIDs, or individual/suppressed amounts.
-// - RBAC denials matching `hr_operations_pulse` semantics: member, viewer, cross-admin
+// - RBAC and tenancy matching `hr_operations_pulse` semantics: member, viewer, cross-admin
 //   `expectedOwnerUserId`, NULL `expectedOwnerUserId`, real company/member MCP grants, real
-//   `member_vy` agent context, cross-org `legalEntityId`, restricted member entity scope.
+//   `member_vy` agent context, cross-org `legalEntityId`, and same-org multi-entity isolation.
 // - Optional `stageTasks: true` creates strictly one generic zero-count admin-only reminder.
 // - Global pack mode (`localization_pack = 'global'`) skips `05-2` and zeroes `08/CK-TNCN` counts.
 // Part of the invariant suite (docs/security/invariant-suite.md): imports only code under
@@ -351,7 +351,7 @@ suite('invariant: Vy-to-HR Pack #10 PDPL suppression and RBAC (#14388)', () => {
       `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
        VALUES
          ($1, $2, $4, 'Hired Emp 14388', 'active', $5),
-         ($1, $3, $4, 'Erased Hired Emp 14388', 'ended', $5)`,
+         ($1, $3, $4, 'Erased Hired Emp 14388', 'active', $5)`,
       [orgId, empHired, empErasedHired, entityId, owner],
     );
     await adminPool.query(
@@ -455,6 +455,9 @@ suite('invariant: Vy-to-HR Pack #10 PDPL suppression and RBAC (#14388)', () => {
         c2,
         c3,
         cErased,
+        pDraft1,
+        pApp1,
+        pApp2,
         openingId,
         candStalled,
         candScorecard,
@@ -596,6 +599,7 @@ suite('invariant: Vy-to-HR Pack #10 PDPL suppression and RBAC (#14388)', () => {
     ).rows[0]!;
     expect(taskRowEn.title).not.toMatch(/\d/);
     expect(taskRowEn.description).not.toMatch(/\d/);
+    assertNoSecrets(taskRowEn, [contractorName1, candNameStalled, '079099001234', '10000000'], 'Case 2a staged EN task');
 
     const pack2a = expectPack10(res2a);
     expect(pack2a.contractors.payouts.pending).toEqual({
@@ -659,7 +663,11 @@ suite('invariant: Vy-to-HR Pack #10 PDPL suppression and RBAC (#14388)', () => {
     expect(pack2b.contractors.splitPaymentWarningPayoutCount).toBe(0);
     expect(pack2b.contractors.otherCurrencyUnpaidPayoutCount).toBe(0);
     expect(pack2b.truncated).toBe(false);
-    assertNoSecrets(res2b, ['40000000', '90000000', '25000000'], 'Case 2b cross-year payout exclusion');
+    assertNoSecrets(
+      res2b,
+      ['40000000', '90000000', '25000000', '4000000', '36000000', '22500000', '2500000'],
+      'Case 2b cross-year payout exclusion',
+    );
 
     // Case 2c: Adding a second non-erased hired candidate lifts timeToHire sampleSize to 2 -> un-suppressed.
     const empHired2 = randomUUID();
@@ -686,6 +694,10 @@ suite('invariant: Vy-to-HR Pack #10 PDPL suppression and RBAC (#14388)', () => {
     expect(pack2c.recruiting.timeToHire.suppressed).toBe(false);
     expect(pack2c.recruiting.timeToHire.avgDays).toMatch(/^\d+(\.\d+)?$/);
     expect(pack2c.recruiting.timeToHire.medianDays).toMatch(/^\d+(\.\d+)?$/);
+    expect(Number(pack2c.recruiting.timeToHire.avgDays)).toBeGreaterThanOrEqual(7.5);
+    expect(Number(pack2c.recruiting.timeToHire.avgDays)).toBeLessThanOrEqual(8.5);
+    expect(Number(pack2c.recruiting.timeToHire.medianDays)).toBeGreaterThanOrEqual(7.5);
+    expect(Number(pack2c.recruiting.timeToHire.medianDays)).toBeLessThanOrEqual(8.5);
   }, 60_000);
 
   it('Case 3: cascades complementary suppression to all non-empty buckets when totalUnpaid is directly suppressed', async () => {
@@ -762,7 +774,7 @@ suite('invariant: Vy-to-HR Pack #10 PDPL suppression and RBAC (#14388)', () => {
     );
   }, 60_000);
 
-  it('Case 4: denies member, viewer, cross-admin, NULL owner, company/member MCP, member_vy, cross-org entity, restricted entity, and handles global mode', async () => {
+  it('Case 4: denies member, viewer, cross-admin, NULL owner, company/member MCP, member_vy, cross-org entity, isolates same-org entities, and handles global mode', async () => {
     const { orgId } = await createOrg(rt, asUser(owner), 'Inv Pack10 RBAC Org');
     const { orgId: otherOrgId } = await createOrg(rt, asUser(otherOwner), 'Inv Pack10 Global Org');
     const entityA1 = (
@@ -897,33 +909,89 @@ suite('invariant: Vy-to-HR Pack #10 PDPL suppression and RBAC (#14388)', () => {
       'HR_LEGAL_ENTITY_NOT_FOUND',
     );
 
-    // Restricted member scoped only to entityA1 refused on entityA2
+    // Same-org multi-entity isolation: owner querying entityA1 sees zero rows from entityA2 and vice versa.
+    const cEntity1 = randomUUID();
+    const cEntity2 = randomUUID();
     await adminPool.query(
-      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
-       VALUES ($1, $2, 'external_accountant', $3, $4)`,
-      [orgId, member, entityA1, owner],
+      `INSERT INTO ludy_hr.contractor
+         (org_id, id, legal_entity_id, display_name, residency_status, has_tax_code, tax_code_sealed, status, created_by)
+       VALUES
+         ($1, $2, $4, 'Entity A1 CTV 14388', 'resident', true, 'ludy:s1:fake-tax-e1-14388', 'active', $6),
+         ($1, $3, $5, 'Entity A2 CTV 14388', 'resident', false, NULL, 'active', $6)`,
+      [orgId, cEntity1, cEntity2, entityA1, entityA2, owner],
     );
-    await expectRefused(
-      rt.execute(
-        HR_VY_OPS_DISPATCH_COMMAND,
-        { kind: 'contractors_and_recruiting_pipeline_pack', month: MONTH, legalEntityId: entityA2 },
-        { actor: asUser(member), orgId, idempotencyKey: `inv-p10-rent-${randomUUID().slice(0, 8)}` },
-      ),
-      403,
-      'FORBIDDEN',
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout
+         (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description, cost_function,
+          gross_amount, pit_rate, pit_amount, net_amount, status, approved_by, approved_at, payment_method, currency, localization_pack, created_by)
+       VALUES
+         ($1, $2, $3, $4, $5, '2026-10-09'::date, 'Entity A2 Secret Payout', 'admin', 33000000, 0, 0, 33000000, 'approved', $6, pg_catalog.now(), 'bank', 'VND', 'vn', $6)`,
+      [orgId, randomUUID(), entityA2, cEntity2, MONTH, owner],
+    );
+    const resEntity1 = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'contractors_and_recruiting_pipeline_pack', month: MONTH, legalEntityId: entityA1 },
+      { actor: asUser(owner), orgId, idempotencyKey: `inv-p10-e1-${randomUUID().slice(0, 8)}` },
+    );
+    const packEntity1 = expectPack10(resEntity1);
+    expect(resEntity1.legalEntityId).toBe(entityA1);
+    expect(packEntity1.contractors.activeContractorsCount).toBe(1);
+    expect(packEntity1.contractors.missingTaxCodeCount).toBe(0);
+    expect(packEntity1.contractors.payouts.approvedUnpaid.payoutCount).toBe(0);
+    expect(packEntity1.contractors.payouts.totalUnpaid.payoutCount).toBe(0);
+    assertNoSecrets(
+      resEntity1,
+      ['Entity A2 CTV 14388', 'Entity A2 Secret Payout', '33000000', cEntity1, cEntity2, 'ludy:s1:'],
+      'Case 4 entityA1 isolation',
+    );
+    const resEntity2 = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'contractors_and_recruiting_pipeline_pack', month: MONTH, legalEntityId: entityA2 },
+      { actor: asUser(owner), orgId, idempotencyKey: `inv-p10-e2-${randomUUID().slice(0, 8)}` },
+    );
+    const packEntity2 = expectPack10(resEntity2);
+    expect(resEntity2.legalEntityId).toBe(entityA2);
+    expect(packEntity2.contractors.activeContractorsCount).toBe(1);
+    expect(packEntity2.contractors.missingTaxCodeCount).toBe(1);
+    expect(packEntity2.contractors.payouts.approvedUnpaid.payoutCount).toBe(1);
+    expect(packEntity2.contractors.payouts.approvedUnpaid.suppressed).toBe(true);
+    expect(packEntity2.contractors.payouts.approvedUnpaid.grossAmount).toBeNull();
+    assertNoSecrets(
+      resEntity2,
+      ['Entity A1 CTV 14388', 'Entity A2 Secret Payout', '33000000', cEntity1, cEntity2, 'ludy:s1:'],
+      'Case 4 entityA2 isolation',
     );
 
-    // Global pack skips 05-2 and zeroes VN-specific 08/CK-TNCN counts
+    // Global pack skips 05-2 and zeroes all three VN-specific 08/CK-TNCN counts even when a
+    // commitment and an unpaid payout exist in the global tenant.
+    const globalC1 = randomUUID();
+    const globalC2 = randomUUID();
     await adminPool.query(
       `UPDATE ludy_kernel.tenant SET localization_pack = 'global', base_currency = 'USD' WHERE org_id = $1`,
       [otherOrgId],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.contractor
-         (org_id, id, legal_entity_id, display_name, residency_status, has_tax_code, status, created_by)
+         (org_id, id, legal_entity_id, display_name, residency_status, has_tax_code, tax_code_sealed, status, created_by)
        VALUES
-         ($1, $2, $3, 'Global Contractor 14388', 'resident', false, 'active', $4)`,
-      [otherOrgId, randomUUID(), otherEntityId, otherOwner],
+         ($1, $2, $4, 'Global Contractor 1 14388', 'resident', false, NULL, 'active', $5),
+         ($1, $3, $4, 'Global Contractor 2 14388', 'resident', true, 'ludy:s1:global-tax-14388', 'active', $5)`,
+      [otherOrgId, globalC1, globalC2, otherEntityId, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_commitment
+         (org_id, id, contractor_id, tax_year, commitment_code, signed_on, estimated_annual_income_below_threshold, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, '08/CK-TNCN', '2026-01-10'::date, true, 'active', $5)`,
+      [otherOrgId, randomUUID(), globalC2, TAX_YEAR, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout
+         (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description, cost_function,
+          gross_amount, pit_rate, pit_amount, net_amount, status, payment_method, currency, localization_pack, created_by)
+       VALUES
+         ($1, $2, $3, $4, $5, '2026-10-10'::date, 'Global Draft Payout', 'admin', 12345, 0, 0, 12345, 'draft', 'bank', 'USD', 'global', $6)`,
+      [otherOrgId, randomUUID(), otherEntityId, globalC1, MONTH, otherOwner],
     );
     const resGlobal = await rt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
@@ -933,12 +1001,16 @@ suite('invariant: Vy-to-HR Pack #10 PDPL suppression and RBAC (#14388)', () => {
     const globalPack = expectPack10(resGlobal);
     expect(globalPack.isGlobalPack).toBe(true);
     expect(globalPack.currency).toBe('USD');
+    expect(globalPack.contractors.activeContractorsCount).toBe(2);
     expect(globalPack.contractors.activeCommitment08Count).toBe(0);
     expect(globalPack.contractors.missingCommitment08Count).toBe(0);
     expect(globalPack.contractors.missingCommitment08WithUnpaidCount).toBe(0);
     expect(globalPack.contractors.missingTaxCodeCount).toBe(1);
+    expect(globalPack.contractors.payouts.pending.suppressed).toBe(true);
+    expect(globalPack.contractors.payouts.pending.grossAmount).toBeNull();
     expect(globalPack.contractors.qtt052.available).toBe(false);
     expect(resGlobal.summaryVi).not.toContain('08/CK-TNCN');
     expect(resGlobal.summaryEn).not.toContain('08/CK-TNCN');
+    assertNoSecrets(resGlobal, ['12345', 'Global Contractor 1 14388', 'Global Contractor 2 14388', 'ludy:s1:'], 'Case 4 global mode');
   }, 60_000);
 });
