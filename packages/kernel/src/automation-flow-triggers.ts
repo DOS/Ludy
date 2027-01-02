@@ -688,6 +688,7 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'misaAmisPush.bucketPushCount': { kind: 'number' },
       'misaAmisPush.attentionTotalCount': { kind: 'number' },
       'misaAmisPush.ambiguousOver3dCount': { kind: 'number' },
+      'misaAmisPush.sentOver24hCount': { kind: 'number' },
       'misaAmisPush.failedOrRefusedCount': { kind: 'number' },
       'misaAmisPush.failedCount': { kind: 'number' },
       'misaAmisPush.refusedCount': { kind: 'number' },
@@ -2023,6 +2024,7 @@ export function normalizeTriggerEvent(
       const rawBucket = readStr(rawPayload, 'bucket');
       const bucket =
         rawBucket === 'ambiguous_over_3d' ||
+        rawBucket === 'sent_over_24h' ||
         rawBucket === 'failed_or_refused' ||
         rawBucket === 'stuck_queued_or_sending'
           ? rawBucket

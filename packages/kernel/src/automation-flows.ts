@@ -2817,11 +2817,13 @@ interface FlowMisaAmisPushAttentionEntryShape {
   readonly period: string;
   readonly bucket:
     | 'ambiguous_over_3d'
+    | 'sent_over_24h'
     | 'failed_or_refused'
     | 'stuck_queued_or_sending';
   readonly bucketPushCount: number;
   readonly attentionTotalCount: number;
   readonly ambiguousOver3dCount: number;
+  readonly sentOver24hCount: number;
   readonly failedOrRefusedCount: number;
   readonly failedCount: number;
   readonly refusedCount: number;
@@ -2844,10 +2846,12 @@ interface FlowMisaAmisPushAttentionCandidateShape {
   readonly period: string;
   readonly bucket:
     | 'ambiguous_over_3d'
+    | 'sent_over_24h'
     | 'failed_or_refused'
     | 'stuck_queued_or_sending';
   readonly matchingBuckets?: readonly (
     | 'ambiguous_over_3d'
+    | 'sent_over_24h'
     | 'failed_or_refused'
     | 'stuck_queued_or_sending'
   )[];
@@ -2855,6 +2859,7 @@ interface FlowMisaAmisPushAttentionCandidateShape {
   readonly bucketPushCount: number;
   readonly attentionTotalCount: number;
   readonly ambiguousOver3dCount: number;
+  readonly sentOver24hCount: number;
   readonly failedOrRefusedCount: number;
   readonly failedCount: number;
   readonly refusedCount: number;
@@ -2876,10 +2881,12 @@ function flowMisaAmisPushAttentionBucketLabel(
 ): string {
   if (language === 'en') {
     if (bucket === 'ambiguous_over_3d') return 'Ambiguous >3 days';
+    if (bucket === 'sent_over_24h') return 'Sent >24h without answer';
     if (bucket === 'failed_or_refused') return 'Failed or refused';
     return 'Stuck queued or sending';
   }
   if (bucket === 'ambiguous_over_3d') return 'Không rõ kết quả quá 3 ngày';
+  if (bucket === 'sent_over_24h') return 'Đã gửi quá 24 giờ chưa có phản hồi';
   if (bucket === 'failed_or_refused') return 'Lỗi hoặc bị từ chối';
   return 'Kẹt hàng đợi hoặc đang gửi';
 }
@@ -2895,6 +2902,7 @@ function flowMisaAmisPushAttentionFallbackSummary(
   const bucketPushCount = Number(triggerMap.get('misaAmisPush.bucketPushCount') ?? 0);
   const attentionTotalCount = Number(triggerMap.get('misaAmisPush.attentionTotalCount') ?? 0);
   const ambiguousOver3dCount = Number(triggerMap.get('misaAmisPush.ambiguousOver3dCount') ?? 0);
+  const sentOver24hCount = Number(triggerMap.get('misaAmisPush.sentOver24hCount') ?? 0);
   const failedCount = Number(triggerMap.get('misaAmisPush.failedCount') ?? 0);
   const refusedCount = Number(triggerMap.get('misaAmisPush.refusedCount') ?? 0);
   const stuckQueuedCount = Number(triggerMap.get('misaAmisPush.stuckQueuedCount') ?? 0);
@@ -2904,9 +2912,9 @@ function flowMisaAmisPushAttentionFallbackSummary(
   const salesDocumentCount = Number(triggerMap.get('misaAmisPush.salesDocumentCount') ?? 0);
   const maxDaysPending = Number(triggerMap.get('misaAmisPush.maxDaysPending') ?? 0);
   if (language === 'en') {
-    return `MISA AMIS push attention ${period} (${bucketLabel}, as of ${asOfDate}): ${bucketPushCount} in bucket (${attentionTotalCount} total needing attention), ambiguous >3d: ${ambiguousOver3dCount}, failed: ${failedCount}, refused: ${refusedCount}, stuck queued: ${stuckQueuedCount}, stuck sending: ${stuckSendingCount}, cash vouchers: ${cashVoucherCount}, purchase docs: ${purchaseDocumentCount}, sales docs: ${salesDocumentCount}, max ${maxDaysPending} days pending. Zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs; check AMIS manually before re-pushing.`;
+    return `MISA AMIS push attention ${period} (${bucketLabel}, as of ${asOfDate}): ${bucketPushCount} in bucket (${attentionTotalCount} total needing attention), ambiguous >3d: ${ambiguousOver3dCount}, sent >24h: ${sentOver24hCount}, failed: ${failedCount}, refused: ${refusedCount}, stuck queued: ${stuckQueuedCount}, stuck sending: ${stuckSendingCount}, cash vouchers: ${cashVoucherCount}, purchase docs: ${purchaseDocumentCount}, sales docs: ${salesDocumentCount}, max ${maxDaysPending} days pending. Zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs; check AMIS manually before re-pushing.`;
   }
-  return `Đồng bộ MISA AMIS cần rà soát ${period} (${bucketLabel}, chốt ${asOfDate}): ${bucketPushCount} lượt trong nhóm (${attentionTotalCount} tổng cần rà soát), không rõ >3 ngày: ${ambiguousOver3dCount}, lỗi: ${failedCount}, bị từ chối: ${refusedCount}, kẹt hàng đợi: ${stuckQueuedCount}, kẹt đang gửi: ${stuckSendingCount}, phiếu thu/chi: ${cashVoucherCount}, chứng từ mua: ${purchaseDocumentCount}, chứng từ bán: ${salesDocumentCount}, tồn tối đa ${maxDaysPending} ngày. Không nêu lý do lỗi, org_refid/org_refno, tên đối tác, số tiền hay mã UUID; kiểm tra trên AMIS trước khi đẩy lại.`;
+  return `Đồng bộ MISA AMIS cần rà soát ${period} (${bucketLabel}, chốt ${asOfDate}): ${bucketPushCount} lượt trong nhóm (${attentionTotalCount} tổng cần rà soát), không rõ >3 ngày: ${ambiguousOver3dCount}, đã gửi >24 giờ: ${sentOver24hCount}, lỗi: ${failedCount}, bị từ chối: ${refusedCount}, kẹt hàng đợi: ${stuckQueuedCount}, kẹt đang gửi: ${stuckSendingCount}, phiếu thu/chi: ${cashVoucherCount}, chứng từ mua: ${purchaseDocumentCount}, chứng từ bán: ${salesDocumentCount}, tồn tối đa ${maxDaysPending} ngày. Không nêu lý do lỗi, org_refid/org_refno, tên đối tác, số tiền hay mã UUID; kiểm tra trên AMIS trước khi đẩy lại.`;
 }
 
 async function fetchMisaAmisPushAttentionCandidateForDispatch(
@@ -2953,6 +2961,7 @@ async function fetchMisaAmisPushAttentionCandidateForDispatch(
   const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
   const preferredBucket =
     rawBucket === 'ambiguous_over_3d' ||
+    rawBucket === 'sent_over_24h' ||
     rawBucket === 'failed_or_refused' ||
     rawBucket === 'stuck_queued_or_sending'
       ? rawBucket
@@ -7763,6 +7772,7 @@ async function hydrateTriggerSnapshot(
       values['misaAmisPush.bucketPushCount'] = candidate.bucketPushCount;
       values['misaAmisPush.attentionTotalCount'] = candidate.attentionTotalCount;
       values['misaAmisPush.ambiguousOver3dCount'] = candidate.ambiguousOver3dCount;
+      values['misaAmisPush.sentOver24hCount'] = candidate.sentOver24hCount;
       values['misaAmisPush.failedOrRefusedCount'] = candidate.failedOrRefusedCount;
       values['misaAmisPush.failedCount'] = candidate.failedCount;
       values['misaAmisPush.refusedCount'] = candidate.refusedCount;
@@ -14966,6 +14976,7 @@ async function collectTriggerAiContext(
       'misaAmisPush.bucketPushCount',
       'misaAmisPush.attentionTotalCount',
       'misaAmisPush.ambiguousOver3dCount',
+      'misaAmisPush.sentOver24hCount',
       'misaAmisPush.failedOrRefusedCount',
       'misaAmisPush.failedCount',
       'misaAmisPush.refusedCount',
@@ -14985,7 +14996,7 @@ async function collectTriggerAiContext(
         delete facts[k];
       }
     }
-    sourceText = `MISA AMIS push attention review (period=${String(hydratedValues['misaAmisPush.period'] ?? '')}, asOfDate=${String(hydratedValues['misaAmisPush.asOfDate'] ?? '')}, bucket=${String(hydratedValues['misaAmisPush.bucket'] ?? '')}): bucketPushCount=${String(hydratedValues['misaAmisPush.bucketPushCount'] ?? 0)}, attentionTotalCount=${String(hydratedValues['misaAmisPush.attentionTotalCount'] ?? 0)}, ambiguousOver3dCount=${String(hydratedValues['misaAmisPush.ambiguousOver3dCount'] ?? 0)}, failedCount=${String(hydratedValues['misaAmisPush.failedCount'] ?? 0)}, refusedCount=${String(hydratedValues['misaAmisPush.refusedCount'] ?? 0)}, stuckQueuedCount=${String(hydratedValues['misaAmisPush.stuckQueuedCount'] ?? 0)}, stuckSendingCount=${String(hydratedValues['misaAmisPush.stuckSendingCount'] ?? 0)}, cashVoucherCount=${String(hydratedValues['misaAmisPush.cashVoucherCount'] ?? 0)}, purchaseDocumentCount=${String(hydratedValues['misaAmisPush.purchaseDocumentCount'] ?? 0)}, salesDocumentCount=${String(hydratedValues['misaAmisPush.salesDocumentCount'] ?? 0)}, maxDaysPending=${String(hydratedValues['misaAmisPush.maxDaysPending'] ?? 0)}. Zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs provided. Human checks AMIS manually before confirming any re-push; zero auto-retry or auto-push.`;
+    sourceText = `MISA AMIS push attention review (period=${String(hydratedValues['misaAmisPush.period'] ?? '')}, asOfDate=${String(hydratedValues['misaAmisPush.asOfDate'] ?? '')}, bucket=${String(hydratedValues['misaAmisPush.bucket'] ?? '')}): bucketPushCount=${String(hydratedValues['misaAmisPush.bucketPushCount'] ?? 0)}, attentionTotalCount=${String(hydratedValues['misaAmisPush.attentionTotalCount'] ?? 0)}, ambiguousOver3dCount=${String(hydratedValues['misaAmisPush.ambiguousOver3dCount'] ?? 0)}, sentOver24hCount=${String(hydratedValues['misaAmisPush.sentOver24hCount'] ?? 0)}, failedCount=${String(hydratedValues['misaAmisPush.failedCount'] ?? 0)}, refusedCount=${String(hydratedValues['misaAmisPush.refusedCount'] ?? 0)}, stuckQueuedCount=${String(hydratedValues['misaAmisPush.stuckQueuedCount'] ?? 0)}, stuckSendingCount=${String(hydratedValues['misaAmisPush.stuckSendingCount'] ?? 0)}, cashVoucherCount=${String(hydratedValues['misaAmisPush.cashVoucherCount'] ?? 0)}, purchaseDocumentCount=${String(hydratedValues['misaAmisPush.purchaseDocumentCount'] ?? 0)}, salesDocumentCount=${String(hydratedValues['misaAmisPush.salesDocumentCount'] ?? 0)}, maxDaysPending=${String(hydratedValues['misaAmisPush.maxDaysPending'] ?? 0)}. Zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs provided. Human checks AMIS manually before confirming any re-push; zero auto-retry or auto-push.`;
   } else if (triggerEvent === 'finance.bank_feed.sync_attention') {
     // Strict allowlist: keep only closed outcome-bucket counts and staleness metadata
     // (excludes legalEntityId UUID, runKey, bank_account, external_account_id,
@@ -18751,8 +18762,25 @@ async function evaluateFlowScheduleCandidates(
           targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
         }
         const keyPrefix = `sched:${flow.id}:misapush:`;
-        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
-          SELECT r.idempotency_key
+        const { rows: existingRuns } = await sql<{
+          idempotency_key: string;
+          status: string;
+          reason_code: string | null;
+          next_step_index: number;
+          has_completed_step: boolean;
+        }>`
+          SELECT
+            r.idempotency_key,
+            r.status,
+            r.reason_code,
+            r.next_step_index,
+            EXISTS (
+              SELECT 1
+              FROM ludy_kernel.automation_flow_step_run s
+              WHERE s.org_id = r.org_id
+                AND s.run_id = r.id
+                AND s.status IN ('succeeded', 'waiting_approval')
+            ) AS has_completed_step
           FROM ludy_kernel.automation_flow_run r
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.flow_id = ${flow.id}::uuid
@@ -18760,12 +18788,55 @@ async function evaluateFlowScheduleCandidates(
             AND r.started_at >= pg_catalog.now() - interval '90 days'
           ORDER BY r.started_at DESC
           LIMIT 2000`.execute(ctx.trx);
-        const excludeRunKeys: string[] = [];
+        const misaPushKeyRe =
+          /^([0-9a-f]{32}:(ambiguous_over_3d|sent_over_24h|failed_or_refused|stuck_queued_or_sending):\d{4}-\d{2})(?::r(\d{1,3}))?$/;
+        const MAX_STUCK_UNREADABLE_ATTEMPTS = 12;
+        const consumedBaseKeys = new Set<string>();
+        const excludeRunKeysSet = new Set<string>();
+        const unreadableCountByBase = new Map<string, number>();
+        const maxSuffixByBase = new Map<string, number>();
         for (const runRow of existingRuns) {
-          if (runRow.idempotency_key.startsWith(keyPrefix)) {
-            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          if (!runRow.idempotency_key.startsWith(keyPrefix)) continue;
+          const tail = runRow.idempotency_key.slice(keyPrefix.length).toLowerCase();
+          const match = misaPushKeyRe.exec(tail);
+          if (!match) {
+            excludeRunKeysSet.add(tail);
+            continue;
+          }
+          const baseKey = match[1]!;
+          const bucket = match[2]!;
+          const suffixNum = match[3] ? Number.parseInt(match[3], 10) : 0;
+          // Short-lived stuck_queued_or_sending rows that clear before step 0 hydrates finish
+          // blocked/RECORD_UNREADABLE with zero completed steps; avoid consuming the monthly
+          // dedup key until a genuine run executes, a step completes (including on resume /
+          // action-before-AI flows), or the bounded retry cap is reached (#14452).
+          const isStuckUnreadable =
+            bucket === 'stuck_queued_or_sending' &&
+            runRow.status === 'blocked' &&
+            runRow.reason_code === 'RECORD_UNREADABLE' &&
+            runRow.next_step_index === 0 &&
+            !runRow.has_completed_step;
+          if (!isStuckUnreadable) {
+            consumedBaseKeys.add(baseKey);
+            continue;
+          }
+          const nextCount = (unreadableCountByBase.get(baseKey) ?? 0) + 1;
+          unreadableCountByBase.set(baseKey, nextCount);
+          const prevMax = maxSuffixByBase.get(baseKey) ?? -1;
+          if (suffixNum > prevMax) {
+            maxSuffixByBase.set(baseKey, suffixNum);
           }
         }
+        for (const [baseKey, count] of unreadableCountByBase.entries()) {
+          const maxSuffix = maxSuffixByBase.get(baseKey) ?? 0;
+          if (count >= MAX_STUCK_UNREADABLE_ATTEMPTS || maxSuffix >= 999) {
+            consumedBaseKeys.add(baseKey);
+          }
+        }
+        for (const baseKey of consumedBaseKeys) {
+          excludeRunKeysSet.add(baseKey);
+        }
+        const excludeRunKeys = Array.from(excludeRunKeysSet);
         const parsedConditions = zFlowConditions.safeParse(flow.conditions);
         const flowConditions: FlowConditions = parsedConditions.success
           ? parsedConditions.data
@@ -18813,6 +18884,7 @@ async function evaluateFlowScheduleCandidates(
                       bucketPushCount: row.bucketPushCount,
                       attentionTotalCount: row.attentionTotalCount,
                       ambiguousOver3dCount: row.ambiguousOver3dCount,
+                      sentOver24hCount: row.sentOver24hCount,
                       failedOrRefusedCount: row.failedOrRefusedCount,
                       failedCount: row.failedCount,
                       refusedCount: row.refusedCount,
@@ -18840,6 +18912,7 @@ async function evaluateFlowScheduleCandidates(
                 ['misaAmisPush.bucketPushCount', entry.bucketPushCount],
                 ['misaAmisPush.attentionTotalCount', entry.attentionTotalCount],
                 ['misaAmisPush.ambiguousOver3dCount', entry.ambiguousOver3dCount],
+                ['misaAmisPush.sentOver24hCount', entry.sentOver24hCount],
                 ['misaAmisPush.failedOrRefusedCount', entry.failedOrRefusedCount],
                 ['misaAmisPush.failedCount', entry.failedCount],
                 ['misaAmisPush.refusedCount', entry.refusedCount],
@@ -18864,7 +18937,15 @@ async function evaluateFlowScheduleCandidates(
                 continue;
               }
               const bucketRunKey = entry.runKey;
-              const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
+              const normalizedRunKey = bucketRunKey.toLowerCase();
+              const unreadableCount = unreadableCountByBase.get(normalizedRunKey) ?? 0;
+              const idempotencyKey =
+                unreadableCount > 0 && entry.bucket === 'stuck_queued_or_sending'
+                  ? `${keyPrefix}${normalizedRunKey}:r${Math.max(
+                      unreadableCount,
+                      (maxSuffixByBase.get(normalizedRunKey) ?? -1) + 1,
+                    )}`
+                  : `${keyPrefix}${bucketRunKey}`;
               if (await alreadyHasRun(idempotencyKey)) continue;
               candidates.push({
                 triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),

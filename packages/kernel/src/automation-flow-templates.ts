@@ -2406,9 +2406,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     titleVi: 'Đồng bộ MISA AMIS cần rà soát -> Tóm tắt & tạo việc kiểm tra',
     titleEn: 'MISA AMIS push attention needed -> Summary & review task',
     descriptionVi:
-      'Tự động phát hiện các lượt đẩy chứng từ MISA AMIS không rõ kết quả quá 3 ngày, lỗi/bị từ chối hoặc kẹt hàng đợi/đang gửi. AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm và loại chứng từ (không nêu lý do lỗi, số hiệu/ID, tên đối tác hay số tiền), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động đẩy lại.',
+      'Tự động phát hiện các lượt đẩy chứng từ MISA AMIS không rõ kết quả quá 3 ngày, đã gửi quá 24 giờ chưa có phản hồi, lỗi/bị từ chối hoặc kẹt hàng đợi/đang gửi. AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm và loại chứng từ (không nêu lý do lỗi, số hiệu/ID, tên đối tác hay số tiền), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động đẩy lại.',
     descriptionEn:
-      'Automatically detects MISA AMIS voucher pushes ambiguous >3 days, failed/refused, or stuck queued/sending. AI and deterministic fallback use aggregate counts by bucket and source type only (zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs), create an R1 review task, and send a link-only notice. Zero auto-retry or auto-push.',
+      'Automatically detects MISA AMIS voucher pushes ambiguous >3 days, sent >24h without answer, failed/refused, or stuck queued/sending. AI and deterministic fallback use aggregate counts by bucket and source type only (zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs), create an R1 review task, and send a link-only notice. Zero auto-retry or auto-push.',
     category: 'finance_ar',
     triggerType: 'schedule',
     triggerEvent: 'finance.misa_amis_push.attention_needed',
