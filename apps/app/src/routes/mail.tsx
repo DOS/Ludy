@@ -157,6 +157,14 @@ import {
   type HoverPrefetchScheduler,
   type MailThreadWarmTarget,
 } from '../lib/mail-prefetch.ts';
+import {
+  MAIL_THREAD_LIST_PAGE_SIZE,
+  defaultMailFolderListInput,
+  defaultMailMailboxListInput,
+  defaultMailProviderStatusInput,
+  resolveActiveMailFolder,
+  resolveActiveMailMailbox,
+} from '../lib/rail-route-prefetch.ts';
 import { useAppRailHidden } from '../lib/app-rail-prefs.ts';
 import { uploadMailDraftAttachment } from '../lib/attachments.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
@@ -490,7 +498,7 @@ export function MailPage() {
   const canConnect = orgRole !== 'viewer';
 
   const providerStatusQuery = useQuery({
-    ...orpc.mail.providerStatus.queryOptions({ input: {} }),
+    ...orpc.mail.providerStatus.queryOptions({ input: defaultMailProviderStatusInput() }),
     staleTime: 60_000,
   });
 
@@ -511,22 +519,19 @@ export function MailPage() {
   ]);
 
   const mailboxesQuery = useQuery({
-    ...orpc.mail.mailboxList.queryOptions({ input: { includeDisconnected: false } }),
+    ...orpc.mail.mailboxList.queryOptions({ input: defaultMailMailboxListInput() }),
     staleTime: 10_000,
     refetchInterval: syncBanner?.state === 'syncing' ? 2_000 : 15_000,
   });
 
   const rawMailboxes: MailMailboxView[] = mailboxesQuery.data ?? [];
-  const activeMailbox =
-    (search.mailbox ? rawMailboxes.find((m) => m.id === search.mailbox) : undefined) ??
-    rawMailboxes[0] ??
-    null;
+  const activeMailbox = resolveActiveMailMailbox(rawMailboxes, search.mailbox);
   const activeMailboxId = activeMailbox?.id ?? null;
   activeMailboxIdRef.current = activeMailboxId;
 
   const foldersQuery = useQuery({
     ...orpc.mail.folderList.queryOptions({
-      input: { mailboxId: activeMailboxId ?? '00000000-0000-0000-0000-000000000000' },
+      input: defaultMailFolderListInput(activeMailboxId ?? '00000000-0000-0000-0000-000000000000'),
     }),
     enabled: Boolean(activeMailboxId),
     staleTime: 10_000,
@@ -536,16 +541,10 @@ export function MailPage() {
   const rawFolders = foldersQuery.data ?? [];
   const uiFolders = useMemo(() => rawFolders.map(mapFolderToUi), [rawFolders]);
 
-  const activeFolder = useMemo(() => {
-    if (rawFolders.length === 0) return null;
-    if (search.folder) {
-      const byId = rawFolders.find((f) => f.id === search.folder);
-      if (byId) return byId;
-      const byKind = rawFolders.find((f) => f.kind === search.folder);
-      if (byKind) return byKind;
-    }
-    return rawFolders.find((f) => f.kind === 'inbox') ?? rawFolders[0] ?? null;
-  }, [rawFolders, search.folder]);
+  const activeFolder = useMemo(
+    () => resolveActiveMailFolder(rawFolders, search.folder),
+    [rawFolders, search.folder],
+  );
 
   const activeFolderId = activeFolder?.id ?? null;
   const attachmentsViewActive = search.view === 'attachments';
@@ -607,7 +606,7 @@ export function MailPage() {
       ...(serverSenderQuery ? { sender: serverSenderQuery } : {}),
       ...(serverSearchQuery ? { search: serverSearchQuery } : {}),
       ...effectiveFilterFlags,
-      limit: 30,
+      limit: MAIL_THREAD_LIST_PAGE_SIZE,
     }),
     [activeFolderId, activeMailboxId, effectiveFilterFlags, searchesMailbox, serverSearchQuery, serverSenderQuery],
   );
