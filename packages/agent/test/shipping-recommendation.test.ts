@@ -65,21 +65,34 @@ describe('Dy shipping carrier recommendation (#12305)', () => {
   it('calls another carrier faster only against a known, strictly later delivery time (#12424)', () => {
     const [ghn, ghtk] = [CANDIDATES[0]!, CANDIDATES[1]!];
     const faster = recommendShippingCarrier([ghn, ghtk]);
+    expect(faster.fastestCarrier).toBe('ghn');
+    expect(faster.fastestEta).toBe(ghn.expectedDeliveryAt);
     expect(faster.summaryVi).toContain('GHN giao nhanh hơn');
     expect(faster.summaryEn).toContain('GHN is faster');
     // The last value is a later time on the same Vietnam day as GHN: a bare date and a time of day cannot be ranked.
     for (const expectedDeliveryAt of [null, 'not a date', ghn.expectedDeliveryAt, '2026-12-26T12:00:00.000Z']) {
       const rec = recommendShippingCarrier([ghn, { ...ghtk, expectedDeliveryAt }]);
       expect(rec.recommendedCarrier).toBe('ghtk');
+      expect(rec.fastestCarrier).toBeNull();
+      expect(rec.fastestEta).toBeNull();
       expect(rec.summaryVi).not.toContain('nhanh hơn');
       expect(rec.summaryEn).not.toContain('faster');
       expect(shippingRecommendationPrompt([ghn, { ...ghtk, expectedDeliveryAt }], rec)).toContain('fastest=none');
     }
     expect(shippingRecommendationPrompt([ghn, ghtk], faster)).toContain('fastest=ghn');
-    // A third quote without a delivery time leaves the fastest of all unproven, though GHN still beats GHTK.
+    // A third quote without a delivery time or on the same earliest Vietnam day leaves fastest fields null (#12622).
     const three = [ghn, ghtk, { ...CANDIDATES[2]!, expectedDeliveryAt: null }];
-    expect(recommendShippingCarrier(three).summaryVi).toContain('GHN giao nhanh hơn');
-    expect(shippingRecommendationPrompt(three, recommendShippingCarrier(three))).toContain('fastest=none');
+    const threeRec = recommendShippingCarrier(three);
+    expect(threeRec.fastestCarrier).toBeNull();
+    expect(threeRec.fastestEta).toBeNull();
+    expect(threeRec.summaryVi).toContain('GHN giao nhanh hơn');
+    expect(shippingRecommendationPrompt(three, threeRec)).toContain('fastest=none');
+
+    const tied = [ghn, ghtk, { ...CANDIDATES[2]!, expectedDeliveryAt: '2026-12-26T12:00:00.000Z' }];
+    const tiedRec = recommendShippingCarrier(tied);
+    expect(tiedRec.fastestCarrier).toBeNull();
+    expect(tiedRec.fastestEta).toBeNull();
+    expect(shippingRecommendationPrompt(tied, tiedRec)).toContain('fastest=none');
   });
 
   it('gives the model the Vietnam day of a date-only delivery answer (#12424)', () => {
