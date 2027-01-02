@@ -87194,6 +87194,8 @@ export const en = {
     printDialogReplyToLabel: 'Reply-To',
     printDialogAttachmentsLabel: 'Attachments',
     printDialogDraftBadge: 'Draft',
+    printDialogQueuedBadge: 'Queued',
+    printDialogSendingBadge: 'Sending',
     printDialogFailedBadge: 'Failed',
     printDialogAmbiguousBadge: 'Status unknown',
     exportEmlBtn: 'Export .eml',

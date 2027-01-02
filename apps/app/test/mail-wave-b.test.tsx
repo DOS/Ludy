@@ -231,6 +231,32 @@ describe('Mail Wave B header-injection-safe .eml export (#13864)', () => {
     expect(decoded).toContain('Báo giá chi tiết tháng 12\r\nDòng thứ hai\r\nDòng thứ ba');
   });
 
+  it('forces RFC 2047 Base64 encoding when printable ASCII headers or display names contain literal =?', () => {
+    const spoof = '=?UTF-8?B?RmFrZSBTdWJqZWN0?=';
+    const encodedHeader = encodeRfc2047Header(spoof);
+    expect(encodedHeader.startsWith('=?UTF-8?B?')).toBe(true);
+    expect(encodedHeader.endsWith('?=')).toBe(true);
+    const b64Payload = encodedHeader.slice('=?UTF-8?B?'.length, -2);
+    expect(decodeBase64Utf8(b64Payload)).toBe(spoof);
+
+    const encodedMailbox = formatRfc5322Mailbox({
+      address: 'sender@example.test',
+      name: 'Fake =?iso-8859-1?Q?Name?=',
+    });
+    expect(encodedMailbox).not.toBeNull();
+    expect(encodedMailbox!.startsWith('=?UTF-8?B?')).toBe(true);
+    expect(encodedMailbox!).toContain('<sender@example.test>');
+    const nameWord = encodedMailbox!.slice(0, encodedMailbox!.indexOf(' <'));
+    expect(decodeBase64Utf8(nameWord.slice('=?UTF-8?B?'.length, -2))).toBe(
+      'Fake =?iso-8859-1?Q?Name?=',
+    );
+
+    expect(encodeRfc2047Header('Plain ASCII Subject')).toBe('Plain ASCII Subject');
+    expect(formatRfc5322Mailbox({ address: 'a@example.test', name: 'Plain Name' })).toBe(
+      'Plain Name <a@example.test>',
+    );
+  });
+
   it('sanitizes .eml filenames against path traversal, bidi overrides, and reserved characters', () => {
     expect(buildEmlFilename('../../invoice:12/2026*\u202e.txt', 'id-1')).toBe('invoice122026.txt.eml');
     expect(buildEmlFilename('   ', 'fallback-id')).toBe('fallback-id.eml');
@@ -239,6 +265,17 @@ describe('Mail Wave B header-injection-safe .eml export (#13864)', () => {
     expect(buildEmlFilename('report.eml', 'id-1')).toBe('report.eml');
     expect(buildEmlFilename('CON', 'id-1')).toBe('_CON.eml');
     expect(buildEmlFilename('nul.txt', 'id-1')).toBe('_nul.txt.eml');
+
+    // Codepoint-safe truncation keeps astral characters intact (no lone high surrogate).
+    const emojiSubject = `${'a'.repeat(79)}🚀trailing`;
+    const emojiFilename = buildEmlFilename(emojiSubject, 'id-1');
+    expect(emojiFilename).toBe(`${'a'.repeat(79)}🚀.eml`);
+    expect(Array.from(emojiFilename.replace(/\.eml$/, ''))).toHaveLength(80);
+
+    // Trailing dots and hyphens introduced by truncation are trimmed afterward.
+    expect(buildEmlFilename(`${'a'.repeat(79)}-rest`, 'id-1')).toBe(`${'a'.repeat(79)}.eml`);
+    expect(buildEmlFilename(`${'a'.repeat(77)}...rest`, 'id-1')).toBe(`${'a'.repeat(77)}.eml`);
+    expect(buildEmlFilename('', `${'b'.repeat(39)}-rest`)).toBe(`${'b'.repeat(39)}.eml`);
   });
 
   it('builds safe single-message and multi-message multipart/mixed .eml archives with honest summary notes', () => {
@@ -352,6 +389,34 @@ describe('Mail Wave B search filter chips & composition (#13864)', () => {
     expect(parsed.tokens.map((t) => t.kind)).toEqual(['has_attachment', 'is_unread', 'from']);
     expect(composeMailServerSearchQuery(parsed)).toBe('hoa don luc 10:30');
     expect(composeMailServerSenderQuery(parsed)).toBe('Nguyễn Lan');
+
+    // Space after `from:` consumes the next non-operator word or quoted phrase.
+    const spaced = parseMailSearchQuery('hoa don from: lan is:unread');
+    expect(spaced.fromTerms).toEqual(['lan']);
+    expect(spaced.unreadOnly).toBe(true);
+    expect(spaced.freeText).toBe('hoa don');
+    expect(removeMailSearchToken('hoa don from: lan is:unread', spaced.tokens.find((t) => t.kind === 'from')!)).toBe(
+      'hoa don is:unread',
+    );
+
+    const spacedQuoted = parseMailSearchQuery('from:   "Nguyễn Lan" bao gia');
+    expect(spacedQuoted.fromTerms).toEqual(['Nguyễn Lan']);
+    expect(spacedQuoted.freeText).toBe('bao gia');
+
+    // Next token is a recognized operator: do not consume it as sender text.
+    const beforeOperator = parseMailSearchQuery('from: is:unread has:attachment');
+    expect(beforeOperator.fromTerms).toEqual([]);
+    expect(beforeOperator.unreadOnly).toBe(true);
+    expect(beforeOperator.attachmentsOnly).toBe(true);
+    expect(beforeOperator.tokens.map((t) => t.kind)).toEqual(['is_unread', 'has_attachment']);
+
+    const beforeFromOperator = parseMailSearchQuery('from: from: minh');
+    expect(beforeFromOperator.fromTerms).toEqual(['minh']);
+    expect(beforeFromOperator.freeText).toBe('');
+
+    const trailingSpace = parseMailSearchQuery('from:   ');
+    expect(trailingSpace.fromTerms).toEqual([]);
+    expect(trailingSpace.tokens).toEqual([]);
   });
 
   it('inserts from: idempotently and removes a single chip without losing accent-free keywords', () => {
@@ -640,5 +705,34 @@ describe('Mail Wave B mounted DOM behavior (#13864)', () => {
       clickNode(container.querySelector('[data-testid="mail-print-trigger-btn"]')!);
     });
     expect(onPrint).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders queued and sending status badges in printable thread view matching the reader', async () => {
+    const { container, root } = createContainer();
+    const statusThread: MailThreadDetailView = {
+      ...THREAD_MULTI,
+      id: 'th-statuses',
+      messages: [
+        { ...MSG_2, id: 'msg-queued', status: 'queued' },
+        { ...MSG_2, id: 'msg-sending', status: 'sending' },
+      ],
+    };
+
+    await act(async () => {
+      root.render(
+        <MailThreadPrintDialog
+          open
+          onOpenChange={vi.fn()}
+          thread={statusThread}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="mail-print-message-msg-queued"]')!.textContent).toContain(
+      'Đang chờ gửi',
+    );
+    expect(container.querySelector('[data-testid="mail-print-message-msg-sending"]')!.textContent).toContain(
+      'Đang gửi',
+    );
   });
 });

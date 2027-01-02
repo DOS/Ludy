@@ -87200,6 +87200,8 @@ export const vi = {
     printDialogReplyToLabel: 'Reply-To',
     printDialogAttachmentsLabel: 'Tệp đính kèm',
     printDialogDraftBadge: 'Nháp',
+    printDialogQueuedBadge: 'Đang chờ gửi',
+    printDialogSendingBadge: 'Đang gửi',
     printDialogFailedBadge: 'Gửi lỗi',
     printDialogAmbiguousBadge: 'Chưa rõ trạng thái',
     exportEmlBtn: 'Tải .eml',

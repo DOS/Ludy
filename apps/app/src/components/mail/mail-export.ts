@@ -93,13 +93,14 @@ function foldAsciiHeader(clean: string, maxLen = 76): string | null {
 /**
  * Encodes a header value safely for RFC 5322: strips control chars first, folds
  * printable ASCII only at existing spaces (never splitting a long token), and encodes
- * non-ASCII strings or ASCII strings with >76-char tokens into RFC 2047 Base64 words
- * (each <= 75 chars, split strictly on Unicode codepoint boundaries).
+ * non-ASCII strings, ASCII strings containing literal `=?`, or ASCII strings with
+ * >76-char tokens into RFC 2047 Base64 words (each <= 75 chars, split strictly on
+ * Unicode codepoint boundaries).
  */
 export function encodeRfc2047Header(raw: string): string {
   const clean = sanitizeRfc5322HeaderValue(raw);
   if (!clean) return '';
-  if (isPrintableAscii(clean)) {
+  if (isPrintableAscii(clean) && !clean.includes('=?')) {
     const folded = foldAsciiHeader(clean);
     if (folded !== null) return folded;
   }
@@ -156,7 +157,7 @@ export function formatRfc5322Mailbox(entry: MailAddress): string | null {
   if (!cleanName || cleanName.toLowerCase() === addr) {
     return `<${addr}>`;
   }
-  if (isPrintableAscii(cleanName)) {
+  if (isPrintableAscii(cleanName) && !cleanName.includes('=?')) {
     const formattedName = needsAsciiQuotes(cleanName) ? `"${escapeQuotedAscii(cleanName)}"` : cleanName;
     return `${formattedName} <${addr}>`;
   }
@@ -217,7 +218,7 @@ export function encodeBase64MimeBody(text: string): string {
 
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
-function cleanEmlFilenamePart(raw: string): string {
+function cleanEmlFilenamePart(raw: string, maxCodepoints = 80): string {
   let out = '';
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i]!;
@@ -236,12 +237,12 @@ function cleanEmlFilenamePart(raw: string): string {
     }
     out += ch;
   }
-  return out
+  const normalized = out
     .replace(/[<>:"|?*]/g, '')
     .replace(/\s+/g, '-')
     .replace(/-{2,}/g, '-')
-    .replace(/^[.-]+|[.-]+$/g, '')
-    .slice(0, 80);
+    .replace(/^[.-]+|[.-]+$/g, '');
+  return Array.from(normalized).slice(0, maxCodepoints).join('').replace(/[.-]+$/g, '');
 }
 
 /**
@@ -251,7 +252,7 @@ function cleanEmlFilenamePart(raw: string): string {
  */
 export function buildEmlFilename(subject: string, fallbackId: string): string {
   const fromSubject = cleanEmlFilenamePart(subject.trim());
-  const fromFallback = cleanEmlFilenamePart(fallbackId.trim()).slice(0, 40);
+  const fromFallback = cleanEmlFilenamePart(fallbackId.trim(), 40);
   const candidate = fromSubject || fromFallback || 'email';
   const finalBase = WINDOWS_RESERVED_NAME_RE.test(candidate) ? `_${candidate}` : candidate;
   return finalBase.toLowerCase().endsWith('.eml') ? finalBase : `${finalBase}.eml`;

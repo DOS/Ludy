@@ -4574,6 +4574,8 @@ export function MailPage() {
               attachmentsLabel: t('printDialogAttachmentsLabel'),
               invoiceBadge: t('invoiceBadge'),
               draftBadge: t('printDialogDraftBadge'),
+              queuedBadge: t('printDialogQueuedBadge'),
+              sendingBadge: t('printDialogSendingBadge'),
               failedBadge: t('printDialogFailedBadge'),
               ambiguousBadge: t('printDialogAmbiguousBadge'),
             }}
