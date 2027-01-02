@@ -58,7 +58,7 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(built.prompt).toContain('renewal_and_expiry_pack');
   });
 
-  it('routes all 9 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
+  it('routes all 10 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
     expect(deterministicSignVyOpsPlanFallback(FACTS)).toMatchObject({
       kind: 'renewal_and_expiry_pack',
       horizonDays: 30,
@@ -888,6 +888,170 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(sanitizedSeal).not.toContain('pkcs12_passphrase');
     expect(sanitizedSeal).not.toContain('credential_ciphertext');
     expect(sanitizedSeal).not.toContain('p12_passphrase');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check expiring API keys, template catalog health, and ZNS/SMS delivery cost',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'api_keys_templates_and_messaging_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Expiring API keys',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check API key expiry in 30 days',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Templates pending inspection',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra khóa API sắp hết hạn, mẫu hợp đồng và chi phí ZNS',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'api_keys_templates_and_messaging_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra SMS OTP và nguồn danh mục mẫu',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra khóa API và gia hạn hợp đồng',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Expiring/stale API keys',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'expired and expiring API keys',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'API keys that expire soon',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'API keys to renew',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'API keys unused or expired',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Khóa API bỏ không hoặc sắp hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Khóa API hết hạn và sắp hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'API keys expired or expiring soon',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Khóa API của tôi sắp hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra gia hạn hợp đồng và khóa API',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra playbook cho mẫu hợp đồng',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'dossier_readiness_and_playbook_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Gia hạn hợp đồng theo mẫu hợp đồng',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'renewal_and_expiry_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra mẫu hợp đồng',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    const fakeKey = ['ludy', 'sk', 'redacted_sample'].join('_');
+    const sanitizedPack10 = sanitizeSignVyOpsTaskText(
+      `Check ${fakeKey} api_key_sha256 key_sha256 provider_msg_id sms_webhook_url`,
+    );
+    expect(sanitizedPack10).not.toContain(fakeKey);
+    expect(sanitizedPack10).not.toContain('api_key_sha256');
+    expect(sanitizedPack10).not.toContain('key_sha256');
+    expect(sanitizedPack10).not.toContain('provider_msg_id');
+    expect(sanitizedPack10).not.toContain('sms_webhook_url');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: `Check ${fakeKey}`,
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
     expect(hasSingleSignVyOpsTopic(FACTS.taskText)).toBe(true);
     expect(hasSingleSignVyOpsTopic('Check renewals and post-seal handoffs together')).toBe(false);
     expect(hasSingleSignVyOpsTopic('What is the weather today?')).toBe(false);

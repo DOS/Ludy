@@ -95,6 +95,7 @@ vi.mock('../src/lib/api.ts', async () => {
                       'approvals_redlines_and_kyc_pack',
                       'ca_webhooks_and_turnaround_health_pack',
                       'vault_seal_and_scheduled_send_health_pack',
+                      'api_keys_templates_and_messaging_health_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -727,6 +728,118 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
     expect(container.textContent).toContain('Kho HĐ quá hạn hiệu lực');
     expect(container.textContent).toContain('Chứng thư niêm phong sắp hết hạn');
     expect(container.textContent).toContain('Lịch gửi bị bỏ lỡ');
+    expect(container.textContent).not.toContain('Hỏi ');
+  });
+
+  it('runs api_keys_templates_and_messaging_health_pack and renders wrapping health badges without Ask buttons (#14434)', async () => {
+    const pack10Result: SignVyOpsDispatchResult = {
+      kind: 'api_keys_templates_and_messaging_health_pack',
+      asOf: '2027-01-02',
+      pack: {
+        kind: 'api_keys_templates_and_messaging_health_pack',
+        apiKeys: {
+          activeCount: 2,
+          expiringWithin30dCount: 1,
+          expiredNotRevokedCount: 1,
+          staleUnused90dCount: 1,
+          revokedCount: 1,
+          draftScopeEnabledCount: 1,
+          sendScopeEnabledCount: 1,
+        },
+        templates: {
+          activeCount: 2,
+          draftCount: 1,
+          archivedCount: 0,
+          pendingInspectCount: 1,
+          failedInspectCount: 1,
+          directLinkEnabledCount: 1,
+        },
+        templateCatalog: {
+          totalCount: 2,
+          enabledCount: 1,
+          disabledCount: 1,
+          missingCredentialCount: 1,
+        },
+        messaging: {
+          monthKey: '2027-01',
+          znsEnabled: true,
+          smsEnabled: false,
+          znsMonthlyCapVnd: '500000.0000',
+          smsMonthlyCap: 0,
+          totalDeliveriesCount: 3,
+          totalCostVnd: '750.5000',
+          spentCostVnd: '500.5000',
+          zns: {
+            totalCount: 3,
+            statusCounts: { queued: 0, claimed: 0, sent: 1, failed: 1, unknown: 1 },
+            totalCostVnd: '750.5000',
+            spentCostVnd: '500.5000',
+          },
+          sms: {
+            totalCount: 0,
+            statusCounts: { queued: 0, claimed: 0, sent: 0, failed: 0, unknown: 0 },
+            totalCostVnd: '0.0000',
+            spentCostVnd: '0.0000',
+          },
+        },
+        healthFlags: [
+          'api_key_expired_not_revoked',
+          'template_failed_inspect',
+          'messaging_zns_enabled',
+          'messaging_delivery_failed',
+        ],
+        truncated: false,
+      },
+      draftTasks: [],
+      stagedTaskIds: [],
+      summaryVi: 'API key, mẫu & nhắn tin (2027-01): 2 khóa hoạt động.',
+      summaryEn: 'API keys, templates & messaging (2027-01): 2 active keys.',
+      rationale: null,
+      ai: 'off',
+      fallback: false,
+      tainted: false,
+      requiresHumanApproval: true,
+      autoSent: 0,
+      autoSigned: 0,
+      tokensMinted: 0,
+    };
+
+    mockState.dispatchHandler.mockResolvedValueOnce(pack10Result);
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VySignOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector(
+      '[data-testid="vy-sign-ops-pack-api_keys_templates_and_messaging_health_pack"]',
+    )!;
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-sign-ops-run-selected"]')!);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls[0]).toMatchObject({
+      kind: 'api_keys_templates_and_messaging_health_pack',
+      windowDays: 30,
+    });
+    expect(container.textContent).toContain('Khóa API hết hạn chưa thu hồi');
+    expect(container.textContent).toContain('Mẫu lỗi kiểm tra PDF');
+    expect(container.textContent).toContain('Zalo ZNS đang bật');
+    expect(container.textContent).toContain('Có lượt gửi tin thất bại');
     expect(container.textContent).not.toContain('Hỏi ');
   });
 });
