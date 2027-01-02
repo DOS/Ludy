@@ -6,9 +6,11 @@
 // Enforced invariants per (route, viewport, theme):
 // 1. Zero nested active vertical scrollbars inside [data-app-shell-scroller] and zero adjacent
 //    active vertical scrollbars along the right edge.
-// 2. Zero horizontal overflow (document.documentElement.scrollWidth <= window.innerWidth + 1).
+// 2. Zero horizontal overflow on document, [data-app-shell-scroller], main#main-content, and
+//    self-clipping route roots (leaving intentional overflow-x-auto containers exempt).
 // 3. Zero console errors, zero uncaught page errors, and zero HTTP >= 400 responses.
-// 4. Zero clipped or overlapping topbar primary actions (+, bell badge, ?, Vy, search, home).
+// 4. Zero clipped or overlapping topbar primary actions (+, bell badge, ?, and any other visible
+//    control such as Vy, AI meter pill, search, or home).
 // 5. Mobile 375x812 primary header control touch target sanity (>= 44px width and height).
 import { expect, test, type ConsoleMessage, type Page, type Response } from '@playwright/test';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
@@ -101,6 +103,41 @@ async function checkScrollAndOverflowInvariants(page: Page): Promise<LayoutEvalu
       return classes ? `${el.tagName.toLowerCase()}.${classes}` : el.tagName.toLowerCase();
     };
 
+    const isHorizontalClipCandidate = (el: Element): boolean => {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const overflowX = style.overflowX;
+      if (overflowX !== 'hidden' && overflowX !== 'clip') return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width >= 40 && rect.height >= 40;
+    };
+
+    // Check clipped shell and route roots so overflow-x-clip / overflow-x-hidden cannot hide wide content.
+    const checkedClipRoots = new Set<Element>();
+    const mainEl = document.querySelector('main#main-content');
+    const shellScroller = document.querySelector('[data-app-shell-scroller]');
+    for (const candidate of [shellScroller, mainEl, document.querySelector('[data-testid="calendar-page"]')]) {
+      if (!candidate || checkedClipRoots.has(candidate)) continue;
+      checkedClipRoots.add(candidate);
+      if (candidate.scrollWidth > candidate.clientWidth + 1) {
+        violations.push(
+          `horizontal overflow inside ${describeEl(candidate)}: scrollWidth=${candidate.scrollWidth} > clientWidth=${candidate.clientWidth} (+1 tolerance)`,
+        );
+      }
+    }
+    if (mainEl) {
+      for (const child of mainEl.children) {
+        if (checkedClipRoots.has(child)) continue;
+        if (!isHorizontalClipCandidate(child)) continue;
+        checkedClipRoots.add(child);
+        if (child.scrollWidth > child.clientWidth + 1) {
+          violations.push(
+            `horizontal overflow inside ${describeEl(child)}: scrollWidth=${child.scrollWidth} > clientWidth=${child.clientWidth} (+1 tolerance)`,
+          );
+        }
+      }
+    }
+
     const isPaneCandidate = (el: Element, minSize: number): boolean => {
       const tag = el.tagName;
       if (tag === 'TEXTAREA' || tag === 'PRE' || tag === 'CODE' || tag === 'SELECT') return false;
@@ -126,24 +163,19 @@ async function checkScrollAndOverflowInvariants(page: Page): Promise<LayoutEvalu
       return el.scrollHeight > el.clientHeight + 1;
     };
 
-    const shellScroller = document.querySelector('[data-app-shell-scroller]');
-    if (shellScroller && isActiveVerticalScroller(shellScroller, false)) {
-      const shellRect = shellScroller.getBoundingClientRect();
-      if (shellRect.width >= 100 && shellRect.height >= 100) {
-        const innerScrollers = [...shellScroller.querySelectorAll('*')].filter(
-          (el) => isPaneCandidate(el, 100) && isActiveVerticalScroller(el, false),
-        );
-        for (const inner of innerScrollers) {
-          violations.push(
-            `nested active vertical scrollbar: [data-app-shell-scroller] (${shellScroller.scrollHeight}/${shellScroller.clientHeight}) wraps ${describeEl(inner)} (${inner.scrollHeight}/${inner.clientHeight})`,
-          );
-        }
-      }
-    }
+    const shellIsActiveScroller = Boolean(
+      shellScroller &&
+        isActiveVerticalScroller(shellScroller, false) &&
+        (() => {
+          const rect = shellScroller.getBoundingClientRect();
+          return rect.width >= 100 && rect.height >= 100;
+        })(),
+    );
 
     const activeRightEdgeScrollers: Array<{ el: Element; rect: DOMRect; label: string }> = [];
     const scrollingRoot = document.scrollingElement;
-    if (scrollingRoot && isActiveVerticalScroller(scrollingRoot, true)) {
+    const rootIsActiveScroller = Boolean(scrollingRoot && isActiveVerticalScroller(scrollingRoot, true));
+    if (scrollingRoot && rootIsActiveScroller) {
       const rootRect = new DOMRect(0, 0, innerWidth, innerHeight);
       activeRightEdgeScrollers.push({
         el: scrollingRoot,
@@ -152,10 +184,19 @@ async function checkScrollAndOverflowInvariants(page: Page): Promise<LayoutEvalu
       });
     }
 
+    // Single DOM pass for both nested [data-app-shell-scroller] checks and adjacent right-edge scrollbar checks.
     for (const el of document.querySelectorAll('*')) {
       if (el === scrollingRoot) continue;
+      if (el === document.body && rootIsActiveScroller) continue;
       if (!isPaneCandidate(el, 100)) continue;
       if (!isActiveVerticalScroller(el, false)) continue;
+
+      if (shellIsActiveScroller && shellScroller && el !== shellScroller && shellScroller.contains(el)) {
+        violations.push(
+          `nested active vertical scrollbar: [data-app-shell-scroller] (${shellScroller.scrollHeight}/${shellScroller.clientHeight}) wraps ${describeEl(el)} (${el.scrollHeight}/${el.clientHeight})`,
+        );
+      }
+
       const rect = el.getBoundingClientRect();
       if (rect.right < innerWidth - 64) continue;
       activeRightEdgeScrollers.push({
@@ -352,6 +393,24 @@ test('Tier 1 layout invariant sweep passes across core routes, 1440/1180/375px, 
   const slug = await createOrg(page, 'Cong ty Layout Sweep');
   const encodedSlug = encodeURIComponent(slug);
 
+  // Mock AI meter enabled (matching engage-fold.spec.ts) so the compact Vy dock gutter
+  // (md:pb-16 xl:pb-0) actually activates at 1180x800 in standard E2E CI without an AI endpoint.
+  await page.route('**/api/rpc/ai/meter', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        json: {
+          aiOn: true,
+          state: 'ok',
+          percent: 12,
+          scope: 'org',
+          resetAt: '2027-01-01T00:00:00.000Z',
+        },
+      }),
+    });
+  });
+
   const violations: string[] = [];
   tracker.enabled = true;
 
@@ -367,17 +426,28 @@ test('Tier 1 layout invariant sweep passes across core routes, 1440/1180/375px, 
         await page.setViewportSize({ width: initialViewport.width, height: initialViewport.height });
         await page.goto(targetPath);
         await page.waitForLoadState('networkidle');
-        await expect(page.locator('html')).toHaveClass(
-          theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/,
-        );
+        const actualPath = new URL(page.url()).pathname;
+        if (actualPath !== targetPath) {
+          violations.push(
+            `[${theme} ${route.key}] unexpected redirect: expected ${targetPath}, landed on ${actualPath}`,
+          );
+        }
+        if (theme === 'dark') {
+          await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+        } else {
+          await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+        }
         await expect(page.locator('main#main-content')).toBeVisible();
         await expect(page.getByTestId('route-pending-bar')).toHaveCount(0);
 
-        for (const viewport of VIEWPORTS) {
+        for (let vpIndex = 0; vpIndex < VIEWPORTS.length; vpIndex += 1) {
+          const viewport = VIEWPORTS[vpIndex]!;
           const ctx = `[${theme} ${route.key} ${viewport.name}]`;
           tracker.context = ctx;
 
-          await page.setViewportSize({ width: viewport.width, height: viewport.height });
+          if (vpIndex > 0) {
+            await page.setViewportSize({ width: viewport.width, height: viewport.height });
+          }
           await expect
             .poll(() => page.evaluate(() => window.innerWidth), { timeout: 5_000 })
             .toBe(viewport.width);
@@ -386,6 +456,14 @@ test('Tier 1 layout invariant sweep passes across core routes, 1440/1180/375px, 
             : page.getByTestId('global-top-bar');
           await expect(expectedHeader).toBeVisible();
           await waitForLayoutSettle(page);
+
+          // Ensure the 1180px compact Vy dock gutter (md:pb-16 xl:pb-0) cannot silently go vacuous.
+          if (route.key === 'crm-inbox' && viewport.name === 'laptop-1180') {
+            await expect(page.locator('main#main-content')).toHaveAttribute(
+              'data-vy-dock-compact',
+              'true',
+            );
+          }
 
           const scrollResult = await checkScrollAndOverflowInvariants(page);
           for (const issue of scrollResult.violations) {

@@ -26,10 +26,11 @@ Ludy uses a 3-tier hybrid QA gate to catch layout regressions, visual polish def
 ### Hard Failure Assertions
 
 1. **Zero nested active vertical scrollbars:** `[data-app-shell-scroller]` must not overflow vertically (`scrollHeight > clientHeight + 1`) while a descendant pane (`>= 100x100px`) also overflows vertically, and no two active vertical scrollers may sit adjacent along the right edge (`rightDelta <= 48px`, `verticalOverlap >= 80px`).
-2. **Zero horizontal overflow:** `document.documentElement.scrollWidth <= window.innerWidth + 1`.
+2. **Zero horizontal overflow:** `scrollWidth <= clientWidth + 1` on `document.documentElement` (vs `window.innerWidth`), `[data-app-shell-scroller]`, `main#main-content`, and self-clipping (`overflow-x-hidden` / `overflow-x-clip`) route roots such as `calendar-page`, leaving intentional `overflow-x-auto` containers exempt.
 3. **Zero runtime errors:** zero `console.error`, zero uncaught `pageerror`, and zero HTTP `>= 400` responses during the sweep (no blanket error ignores).
-4. **Zero clipped or overlapping topbar primary actions:** desktop `global-top-bar` actions (`+`, bell and badge, `?` and unread dot, Vy trigger, search, home) must remain visible, within topbar and viewport bounds, and non-overlapping.
+4. **Zero clipped or overlapping topbar primary actions:** desktop `global-top-bar` requires `+`, bell, and `?` to be present and visible, and verifies that every visible topbar control (including Vy on non-`/vy` routes, AI meter pill, search, and home) plus bell/What's New badges remain within topbar and viewport bounds and non-overlapping.
 5. **Mobile header touch targets (`375x812`):** every visible control in `phone-header` must be at least `44x44px` (`43.5px` rounding tolerance), unclipped, and non-overlapping.
+6. **Exact route confirmation and active dock gutter:** each navigation must land on its expected pathname (catching silent module redirects to `/vy`), and the sweep mocks `**/api/rpc/ai/meter` as enabled (`aiOn: true`) and asserts `data-vy-dock-compact="true"` on `social/inbox` at `1180x800` so the `md:pb-16 xl:pb-0` gutter is always exercised in CI.
 
 Calendar is strictly enforced with zero skip or permanent exemption. If a layout PR hits a real regression on Calendar or any other core route, fix the root cause in the owning route PR rather than silencing the sweep.
 
