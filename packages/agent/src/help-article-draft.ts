@@ -27,6 +27,9 @@ import { EMPTY_TOOLSET_HASH, hashPrompt, metered, type AiUsageSink } from './met
 
 export const HELP_ARTICLE_DRAFT_MESSAGES_MAX = 20;
 export const HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX = 800;
+// Mask beyond the 800-char prompt slice so literals crossing char 800 are masked in full before slicing (#13476).
+const HELP_ARTICLE_DRAFT_MASK_WINDOW_MAX = 2000;
+const HELP_ARTICLE_DRAFT_RAW_WINDOW_MAX = 4000;
 export const HELP_ARTICLE_DRAFT_TITLE_MAX = 160;
 export const HELP_ARTICLE_DRAFT_SUMMARY_MAX = 400;
 export const HELP_ARTICLE_DRAFT_BODY_MAX = 8000;
@@ -46,6 +49,8 @@ const ORDER_LABELED_CODE_RE =
   /(^|[\s,.;:!?()[\]"'/-])(?:mã\s+đơn|ma\s+don|đơn\s+hàng|don\s+hang|mã\s+vận\s+đơn|ma\s+van\s+don|order\s*(?:id|no|number)?)\s*(?:số|so|#|:)?\s*(?=[A-Z0-9_-]*\d)[A-Z0-9][A-Z0-9_-]{2,24}/giu;
 const PLACEHOLDER_ECHO_RE = /\[(?:KHACH_HANG|SDT|EMAIL|MA_DON|DIA_CHI|LINK)\]/i;
 const PLACEHOLDER_SPLIT_RE = /(\[(?:KHACH_HANG|SDT|EMAIL|MA_DON|DIA_CHI|LINK)\])/;
+const PLACEHOLDER_END_RE = /\[(?:KHACH_HANG|SDT|EMAIL|MA_DON|DIA_CHI|LINK)\]$/i;
+const PLACEHOLDER_GLOBAL_RE = new RegExp(PLACEHOLDER_ECHO_RE.source, 'gi');
 const STREET_RE =
   /(^|[\s,.;:!?()[\]"'/-])(?:(?:số|Số|so|So)\s+)?\d{1,5}[A-Za-z]?(?:\/\d{1,4})?\s+(?:(?:đường|Đường|duong|Duong|phố|Phố|pho|Pho|ngõ|Ngõ|ngo|Ngo|hẻm|Hẻm|hem|Hem)\s+\p{L}{2,20}(?:\s+\p{L}{1,20}){0,3}|\p{Lu}\p{L}*(?:\s+\p{Lu}\p{L}*){1,3})/gu;
 const ADMIN_AREA_RE =
@@ -136,6 +141,12 @@ const NAME_GAP = `${INVISIBLE.replace('[', '[\\s')}+`;
 const PHONE_GAP = `${INVISIBLE.replace('[', '[\\s.\\-')}*`;
 const INVISIBLE_RE = new RegExp(INVISIBLE, 'gu');
 const INVISIBLE_BEFORE_MARK_RE = new RegExp(`(?<!${INVISIBLE})${INVISIBLE}+(?=\\p{M})`, 'gu');
+const SPACE_OR_INVISIBLE_RUN_RE = new RegExp(`[\\s${INVISIBLE.slice(1, -1)}]+`, 'gu');
+const IS_WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+const IS_INVISIBLE_CHAR_RE = new RegExp(INVISIBLE, 'u');
+const IS_SPACE_OR_FEFF_RE = /[\s\uFEFF]/;
+const IS_DIGIT_RE = /\d/;
+const IS_PHONE_SEP_RE = /[\s.-]/;
 
 // Haystack and needles share one form, so a double space or a decomposed (NFD) accent cannot slip a
 // known literal past the masker (#13424). Invisible characters stay in the haystack as word
@@ -146,15 +157,25 @@ const composePiiText = (value: string): string =>
     .normalize('NFC')
     // The blank fillers count as letters; a zero-width space is a boundary.
     .replace(/[\u115F\u1160\u3164\uFFA0]/g, '\u200B')
-    // U+FEFF also matches \s. A run holding one stays a single U+FEFF: the needles skip it inside a
-    // name, the generic detectors still read it as a space, and no long run reaches their `\s*`.
-    .replace(/\s+/g, (run) => (run.includes('\uFEFF') ? '\uFEFF' : ' '))
+    // Collapse maximal runs of spaces and/or invisible chars (including alternating " \u200b"):
+    // U+FEFF stays U+FEFF (matches both \s and INVISIBLE), any other run with \s becomes ' ', else '\u200B'.
+    .replace(SPACE_OR_INVISIBLE_RUN_RE, (run) =>
+      run.includes('\uFEFF') ? '\uFEFF' : /\s/.test(run) ? ' ' : '\u200B',
+    )
     .trim();
 const normalizePiiText = (value: string): string => cleanSingleLine(composePiiText(value).replace(INVISIBLE_RE, ''));
+// Emit both forms for stored PII: invisible characters removed (inside a word) and replaced by a space (word break, #13476).
+const normalizePiiTextVariants = (value: string): string[] => {
+  const composed = composePiiText(value);
+  const removed = cleanSingleLine(composed.replace(INVISIBLE_RE, ''));
+  const spaced = cleanSingleLine(composed.replace(INVISIBLE_RE, ' '));
+  return removed === spaced ? [removed] : [removed, spaced];
+};
 
 function normalizeKnownPii(knownPii?: HelpArticleDraftKnownPii): HelpArticleDraftKnownPii | undefined {
   if (!knownPii) return undefined;
-  const clean = (values: readonly string[] | undefined): string[] => (values ?? []).map(normalizePiiText);
+  const clean = (values: readonly string[] | undefined): string[] =>
+    [...new Set((values ?? []).flatMap(normalizePiiTextVariants).filter((v) => v.length > 0))];
   return {
     names: clean(knownPii.names),
     phones: clean(knownPii.phones),
@@ -192,20 +213,250 @@ function replaceKnownLiterals(text: string, values: readonly string[] | undefine
   return out;
 }
 
+function phoneDigitVariants(raw: string): string[] {
+  const digits = raw.replace(/\D+/g, '');
+  if (digits.length < 7) return [];
+  const out = new Set<string>([digits]);
+  if (digits.startsWith('84') && digits.length >= 10) {
+    out.add(`0${digits.slice(2)}`);
+  } else if (digits.startsWith('0') && digits.length >= 9) {
+    out.add(`84${digits.slice(1)}`);
+  }
+  return [...out];
+}
+
 function replaceKnownPhones(text: string, phones: readonly string[] | undefined): string {
   if (!phones || phones.length === 0) return text;
   let out = replaceKnownLiterals(text, phones, '[SDT]');
   for (const raw of phones) {
-    const digits = raw.replace(/\D+/g, '');
-    if (digits.length < 7) continue;
-    const localDigits = digits.startsWith('84') && digits.length >= 10 ? `0${digits.slice(2)}` : digits;
-    for (const d of new Set([digits, localDigits])) {
-      if (d.length < 7) continue;
+    for (const d of phoneDigitVariants(raw)) {
       const flexible = d.split('').map(escapeRegExp).join(PHONE_GAP);
       out = out.replace(new RegExp(`(?<!\\d)\\+?${flexible}(?!\\d)`, 'gu'), '[SDT]');
     }
   }
   return out;
+}
+
+function isWordCharAt(text: string, index: number): boolean {
+  if (index < 0 || index >= text.length) return false;
+  let ch = text[index]!;
+  if (ch >= '\uDC00' && ch <= '\uDFFF' && index > 0) {
+    const prev = text[index - 1]!;
+    if (prev >= '\uD800' && prev <= '\uDBFF') ch = prev + ch;
+  } else if (ch >= '\uD800' && ch <= '\uDBFF' && index + 1 < text.length) {
+    const next = text[index + 1]!;
+    if (next >= '\uDC00' && next <= '\uDFFF') ch = ch + next;
+  }
+  return IS_WORD_CHAR_RE.test(ch);
+}
+
+function matchPrefixAt(
+  text: string,
+  start: number,
+  end: number,
+  vTarget: string,
+  useFolded: boolean,
+): number {
+  let ti = start;
+  let vi = 0;
+  while (ti < end && vi < vTarget.length) {
+    const tch = text[ti]!;
+    const isHigh = tch >= '\uD800' && tch <= '\uDBFF' && ti + 1 < end;
+    const tCode = isHigh && text[ti + 1]! >= '\uDC00' && text[ti + 1]! <= '\uDFFF' ? text.slice(ti, ti + 2) : tch;
+
+    if (vTarget[vi] === ' ') {
+      let consumed = false;
+      while (ti < end) {
+        const c = text[ti]!;
+        if (IS_SPACE_OR_FEFF_RE.test(c) || IS_INVISIBLE_CHAR_RE.test(c)) {
+          consumed = true;
+          ti += 1;
+        } else {
+          break;
+        }
+      }
+      if (!consumed) return -1;
+      vi += 1;
+      continue;
+    }
+    if (IS_INVISIBLE_CHAR_RE.test(tCode)) {
+      ti += tCode.length;
+      continue;
+    }
+    const tNorm = useFolded ? foldForMatch(tCode) : tCode.toLowerCase();
+    if (!vTarget.startsWith(tNorm, vi)) return -1;
+    ti += tCode.length;
+    vi += tNorm.length;
+  }
+  while (ti < end && IS_INVISIBLE_CHAR_RE.test(text[ti]!)) ti += 1;
+  return ti === end ? vi : -1;
+}
+
+function findTrailingLiteralPrefixStart(
+  text: string,
+  end: number,
+  values: readonly string[] | undefined,
+  minLen: number,
+  allowShortAtEmailAt = false,
+): number {
+  if (!values || values.length === 0) return -1;
+  const targets: Array<{ value: string; folded: boolean }> = [];
+  let maxLen = 0;
+  const seen = new Set<string>();
+  for (const raw of values) {
+    const clean = raw.trim();
+    if (clean.length < 2) continue;
+    const lower = clean.toLowerCase();
+    if (!seen.has(`l:${lower}`)) {
+      seen.add(`l:${lower}`);
+      targets.push({ value: lower, folded: false });
+    }
+    const folded = foldForMatch(clean);
+    if (folded.length >= 2 && !seen.has(`f:${folded}`)) {
+      seen.add(`f:${folded}`);
+      targets.push({ value: folded, folded: true });
+    }
+    if (clean.length > maxLen) maxLen = clean.length;
+    if (folded.length > maxLen) maxLen = folded.length;
+  }
+  if (targets.length === 0) return -1;
+
+  // Walk backwards counting each non-sep code point as 1 and each maximal space/invisible run as 1,
+  // so alternating space + invisible padding cannot push a truncated literal outside the scan window (#13476).
+  let scanFrom = end;
+  let logicalCount = 0;
+  let inSepRun = false;
+  while (scanFrom > 0 && logicalCount <= maxLen + 1) {
+    let prev = scanFrom - 1;
+    let ch = text[prev]!;
+    if (prev > 0 && ch >= '\uDC00' && ch <= '\uDFFF') {
+      const hi = text[prev - 1]!;
+      if (hi >= '\uD800' && hi <= '\uDBFF') {
+        prev -= 1;
+        ch = hi + ch;
+      }
+    }
+    const isSep = IS_SPACE_OR_FEFF_RE.test(ch) || IS_INVISIBLE_CHAR_RE.test(ch);
+    if (isSep) {
+      if (!inSepRun) {
+        logicalCount += 1;
+        inSepRun = true;
+      }
+    } else {
+      logicalCount += 1;
+      inSepRun = false;
+    }
+    scanFrom = prev;
+  }
+  for (let start = scanFrom; start < end; start++) {
+    const c = text[start]!;
+    if (c >= '\uDC00' && c <= '\uDFFF') continue;
+    if (IS_SPACE_OR_FEFF_RE.test(c) || IS_INVISIBLE_CHAR_RE.test(c)) continue;
+    if (start > 0 && isWordCharAt(text, start - 1)) continue;
+
+    for (const target of targets) {
+      const matched = matchPrefixAt(text, start, end, target.value, target.folded);
+      if (matched < 0) continue;
+      const meetsMin =
+        matched >= minLen ||
+        (allowShortAtEmailAt && matched >= 2 && target.value.slice(0, matched).includes('@'));
+      if (meetsMin) return start;
+    }
+  }
+  return -1;
+}
+
+function findTrailingPhonePrefixStart(
+  text: string,
+  end: number,
+  phones: readonly string[] | undefined,
+): number {
+  if (!phones || phones.length === 0) return -1;
+  const digitTargets: string[] = [];
+  for (const raw of phones) {
+    digitTargets.push(...phoneDigitVariants(raw));
+  }
+  if (digitTargets.length === 0) return -1;
+
+  const entries: Array<{ digit: string; idx: number }> = [];
+  let i = end;
+  while (i > 0 && entries.length < 20) {
+    const ch = text[i - 1]!;
+    if (IS_DIGIT_RE.test(ch)) {
+      entries.push({ digit: ch, idx: i - 1 });
+      i -= 1;
+      continue;
+    }
+    if (IS_PHONE_SEP_RE.test(ch) || IS_INVISIBLE_CHAR_RE.test(ch)) {
+      i -= 1;
+      continue;
+    }
+    break;
+  }
+  if (entries.length < 4) return -1;
+  entries.reverse();
+
+  // Try longest suffix first (e.g., avoid swallowing unrelated trailing digits right before the phone prefix).
+  for (let k = 0; k <= entries.length - 4; k++) {
+    const firstIdx = entries[k]!.idx;
+    const start = firstIdx > 0 && text[firstIdx - 1] === '+' ? firstIdx - 1 : firstIdx;
+    if (start > 0 && IS_DIGIT_RE.test(text[start - 1]!)) continue;
+    const candidate = entries
+      .slice(k)
+      .map((e) => e.digit)
+      .join('');
+    if (digitTargets.some((target) => target.startsWith(candidate))) {
+      return start;
+    }
+  }
+  return -1;
+}
+
+// Mask a trailing fragment cut at the truncation boundary that is a prefix of a known literal (#13476).
+function maskTrailingKnownPrefix(text: string, known: HelpArticleDraftKnownPii): string {
+  let end = text.length;
+  while (end > 0 && (IS_INVISIBLE_CHAR_RE.test(text[end - 1]!) || IS_SPACE_OR_FEFF_RE.test(text[end - 1]!))) {
+    end -= 1;
+  }
+  if (end === 0) return text;
+  if (PLACEHOLDER_END_RE.test(text.slice(0, end))) return text;
+
+  const candidates: Array<{ start: number; priority: number; token: string }> = [];
+  const push = (start: number, priority: number, token: string): void => {
+    if (start >= 0) candidates.push({ start, priority, token });
+  };
+  push(findTrailingLiteralPrefixStart(text, end, known.emails, 3, true), 0, '[EMAIL]');
+  push(findTrailingPhonePrefixStart(text, end, known.phones), 1, '[SDT]');
+  push(findTrailingLiteralPrefixStart(text, end, known.orderCodes, 3), 2, '[MA_DON]');
+  push(findTrailingLiteralPrefixStart(text, end, known.addresses, 3), 3, '[DIA_CHI]');
+  push(findTrailingLiteralPrefixStart(text, end, known.names, 3), 4, '[KHACH_HANG]');
+
+  if (candidates.length === 0) return text;
+  candidates.sort((a, b) => a.start - b.start || a.priority - b.priority);
+  const chosen = candidates[0]!;
+  return `${text.slice(0, chosen.start)}${chosen.token}`;
+}
+
+// Slice to maxChars without splitting a surrogate pair or leaving a half placeholder behind.
+function sliceCleanlyToMaxChars(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let cut = maxChars;
+  if (cut > 0 && text[cut - 1]! >= '\uD800' && text[cut - 1]! <= '\uDBFF') {
+    const next = text[cut];
+    if (next && next >= '\uDC00' && next <= '\uDFFF') cut -= 1;
+  }
+  PLACEHOLDER_GLOBAL_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PLACEHOLDER_GLOBAL_RE.exec(text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (start < cut && end > cut) {
+      cut = start;
+      break;
+    }
+    if (start >= cut) break;
+  }
+  return text.slice(0, cut).trimEnd();
 }
 
 /**
@@ -214,7 +465,10 @@ function replaceKnownPhones(text: string, phones: readonly string[] | undefined)
  * from conversation text before sending it to an LLM.
  */
 export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticleDraftKnownPii): string {
-  let out = composePiiText(raw).slice(0, HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
+  const wasTruncated = raw.length >= HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX;
+  let out = composePiiText(raw.slice(0, HELP_ARTICLE_DRAFT_RAW_WINDOW_MAX));
+  const windowTruncated = wasTruncated || out.length > HELP_ARTICLE_DRAFT_MASK_WINDOW_MAX;
+  out = out.slice(0, HELP_ARTICLE_DRAFT_MASK_WINDOW_MAX);
   const known = normalizeKnownPii(knownPii);
   if (known) {
     out = replaceKnownLiterals(out, known.emails, '[EMAIL]');
@@ -222,6 +476,9 @@ export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticle
     out = replaceKnownLiterals(out, known.orderCodes, '[MA_DON]');
     out = replaceKnownLiterals(out, known.addresses, '[DIA_CHI]');
     out = replaceKnownLiterals(out, known.names, '[KHACH_HANG]');
+    if (windowTruncated) {
+      out = maskTrailingKnownPrefix(out, known);
+    }
   }
   out = out
     .replace(URL_RE, '[LINK]')
@@ -235,7 +492,7 @@ export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticle
     .replace(ADMIN_AREA_RE, '$1[DIA_CHI]')
     .replace(HONORIFIC_NAME_RE, '$1[KHACH_HANG]')
     .replace(SELF_NAME_RE, '$1$2 tên [KHACH_HANG]');
-  return cleanSingleLine(out).slice(0, HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
+  return sliceCleanlyToMaxChars(cleanSingleLine(out), HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
 }
 
 function hasWholeWords(text: string, words: string): boolean {
@@ -248,7 +505,7 @@ function hasWholeWords(text: string, words: string): boolean {
 function hasResidualKnownLiteral(scrubbed: string, knownPii?: HelpArticleDraftKnownPii): boolean {
   const known = normalizeKnownPii(knownPii);
   if (!known) return false;
-  const rest = scrubbed.replace(new RegExp(PLACEHOLDER_ECHO_RE.source, 'g'), ' ');
+  const rest = scrubbed.replace(new RegExp(PLACEHOLDER_ECHO_RE.source, 'gi'), ' ');
   // An invisible character may sit inside a word or stand for the space between two: check both.
   return [rest.replace(INVISIBLE_RE, ''), rest.replace(INVISIBLE_RE, ' ')].some((form) =>
     carriesKnownLiteral(cleanSingleLine(form), known),
