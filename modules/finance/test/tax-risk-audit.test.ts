@@ -97,6 +97,28 @@ function cleanFacts(overrides: Partial<TaxRiskAuditFacts> = {}): TaxRiskAuditFac
   };
 }
 
+describe('VAT-cut transition findings in the audit (#14427)', () => {
+  const none = { count: 0, total: '0', invoices: [] };
+  const spike = { lateCount: 7, lateValue: '150000000', baselineMonths: 3, baselineCount: '5', baselineValue: '50000000' };
+
+  it('adds a late spike to the invoice pair as a low finding that blocks nothing', () => {
+    const report = evaluateTaxRiskAudit(
+      cleanFacts({
+        vatCutTransition: { window: { stage: 'before', endDate: '2026-12-31' }, spike, rateAfterEnd: none, timing: none, missingEvidence: none, truncated: false },
+      }),
+    );
+    expect(report.findings).toEqual([expect.objectContaining({ pair: 'invoices_vat', code: 'vat_cut_late_spike', severity: 'low', hardBlocker: false, count: 7, amount: '150000000' })]);
+    expect(report.riskBand).toBe('low_risk');
+    expect(report.vatCutTransition).toMatchObject({ stage: 'before', endDate: '2026-12-31', spike, truncated: false });
+  });
+
+  it('leaves the block out of an ordinary month and of a later month with nothing to check', () => {
+    expect(evaluateTaxRiskAudit(cleanFacts()).vatCutTransition).toBeUndefined();
+    const later = { window: { stage: 'later' as const, endDate: '2026-12-31' }, spike: null, rateAfterEnd: none, timing: none, missingEvidence: none, truncated: false };
+    expect(evaluateTaxRiskAudit(cleanFacts({ vatCutTransition: later })).vatCutTransition).toBeUndefined();
+  });
+});
+
 describe('Tax Risk Score formula and mutually exclusive risk bands (#7911)', () => {
   it('computes deterministic score with per-severity caps and floor at 0', () => {
     expect(computeTaxRiskScore({ high: 0, medium: 0, low: 0 })).toBe(100);

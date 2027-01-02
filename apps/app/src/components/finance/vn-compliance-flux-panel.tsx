@@ -76,6 +76,10 @@ import {
 } from '../../lib/vn-compliance-flux.ts';
 
 const KNOWN_FINDING_CODES = new Set<string>([
+  'vat_cut_late_spike',
+  'vat_cut_rate_after_end',
+  'vat_cut_timing_mismatch',
+  'vat_cut_missing_evidence',
   'portal_invoice_mismatch',
   'unfiled_supplementary_sales',
   'sales_number_gaps',

@@ -415,6 +415,46 @@ export const zTaxRiskDecree441ScanStatus = z.object({
 });
 export type TaxRiskDecree441ScanStatusContract = z.infer<typeof zTaxRiskDecree441ScanStatus>;
 
+// The end of the 8% VAT rate (#14427): sales invoices a person should check, never a conclusion about them.
+export const VAT_CUT_FINDING_CODE_VALUES = [
+  'vat_cut_late_spike',
+  'vat_cut_rate_after_end',
+  'vat_cut_timing_mismatch',
+  'vat_cut_missing_evidence',
+] as const;
+export const zVatCutFindingCode = z.enum(VAT_CUT_FINDING_CODE_VALUES);
+export type VatCutFindingCodeContract = z.infer<typeof zVatCutFindingCode>;
+
+export const zTaxRiskVatCutInvoice = z.object({
+  id: zId,
+  findingCode: zVatCutFindingCode.exclude(['vat_cut_late_spike']),
+  reference: z.string(),
+  invoiceDate: zIsoDateContract,
+  relatedDate: zIsoDateContract.nullable(),
+  counterparty: z.string().nullable(),
+  amount: z.string(),
+});
+export type TaxRiskVatCutInvoiceContract = z.infer<typeof zTaxRiskVatCutInvoice>;
+
+export const zTaxRiskVatCutTransition = z.object({
+  stage: z.enum(['before', 'after', 'later']),
+  endDate: zIsoDateContract,
+  // The late half of the last month next to the same half of the months before it (averages).
+  spike: z
+    .object({
+      lateCount: z.number().int().nonnegative(),
+      lateValue: z.string(),
+      baselineMonths: z.number().int().positive(),
+      baselineCount: z.string(),
+      baselineValue: z.string(),
+    })
+    .nullable(),
+  // The largest invoices of each finding; the finding's count covers all of them.
+  invoices: z.array(zTaxRiskVatCutInvoice),
+  truncated: z.boolean(),
+});
+export type TaxRiskVatCutTransitionContract = z.infer<typeof zTaxRiskVatCutTransition>;
+
 export const zTaxRiskAuditOut = z.object({
   month: zMonth,
   legalEntityId: zId,
@@ -434,6 +474,7 @@ export const zTaxRiskAuditOut = z.object({
   decree441Candidates: z.array(zTaxRiskDecree441Candidate).optional(),
   decree441Truncated: z.boolean().optional(),
   decree441Scan: zTaxRiskDecree441ScanStatus.optional(),
+  vatCutTransition: zTaxRiskVatCutTransition.optional(),
   explainedCount: z.number().int().nonnegative().optional(),
   reopenedCount: z.number().int().nonnegative().optional(),
 });

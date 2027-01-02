@@ -63,6 +63,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { CarryForwardPanel } from '../components/carry-forward-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CAPITALIZATION_GUARD_ANCHOR_ID } from '../components/finance/capitalization-guard-panel.tsx';
+import { VatCutFindingReview, isVatCutFindingCode } from '../components/finance/vat-cut-finding-review.tsx';
 import {
   Decree441ChecklistDialog,
   downloadDecree441ReviewCsv,
@@ -282,6 +283,10 @@ function ChecklistItemLink({ item, month, slug, children }: { item: MonthCloseIt
 }
 
 const KNOWN_FINDING_CODES = new Set([
+  'vat_cut_late_spike',
+  'vat_cut_rate_after_end',
+  'vat_cut_timing_mismatch',
+  'vat_cut_missing_evidence',
   'portal_invoice_mismatch',
   'unfiled_supplementary_sales',
   'sales_number_gaps',
@@ -1491,6 +1496,15 @@ export function CrossAuditPanel({
                               </p>
                             </div>
                           )}
+                          {!isGlobalOrg && isVatCutFindingCode(finding.code) ? (
+                            <VatCutFindingReview
+                              code={finding.code}
+                              count={finding.count}
+                              transition={audit.vatCutTransition}
+                              slug={slug}
+                              bookCurrency={bookCurrency}
+                            />
+                          ) : null}
                         </li>
                       );
                     })}
@@ -1590,6 +1604,15 @@ export function CrossAuditPanel({
                               <p className="text-xs text-muted-foreground">{t('decree441NoAutoApproveNote')}</p>
                             </div>
                           )}
+                          {!isGlobalOrg && isVatCutFindingCode(finding.code) ? (
+                            <VatCutFindingReview
+                              code={finding.code}
+                              count={finding.count}
+                              transition={audit.vatCutTransition}
+                              slug={slug}
+                              bookCurrency={bookCurrency}
+                            />
+                          ) : null}
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             {finding.amount !== null ? (
                               <MoneyText className="font-medium text-foreground">
