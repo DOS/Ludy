@@ -2158,10 +2158,10 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     expect(aiDetail.run.linkedTaskId).toBeNull();
     expect(aiDetail.run.summary).not.toContain('SECRET-');
 
-    // Read-only guarantee: zero tasks, zero period locks, zero new journal entries (only the 1 seeded purchase entry), and zero filing receipts created.
+    // Read-only guarantee: zero tasks, zero locked periods (journal_entry trigger inserts an unlocked placeholder row with locked_through NULL), zero new journal entries (only the 1 seeded purchase entry), and zero filing receipts created.
     const counts = await admin(async (c) => {
       const tasks = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1`, [complianceOrg.orgId])).rows[0]!.n);
-      const locks = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_finance.period_lock WHERE org_id = $1`, [complianceOrg.orgId])).rows[0]!.n);
+      const locks = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_finance.period_lock WHERE org_id = $1 AND locked_through IS NOT NULL`, [complianceOrg.orgId])).rows[0]!.n);
       const journals = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1`, [complianceOrg.orgId])).rows[0]!.n);
       const receipts = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_finance.tax_filing_receipt WHERE org_id = $1`, [complianceOrg.orgId])).rows[0]!.n);
       return { tasks, locks, journals, receipts };
