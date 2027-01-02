@@ -15042,6 +15042,7 @@ export const en = {
       kindLabel: 'Document type',
       titleLabel: 'Document title',
       titlePlaceholder: 'e.g. Signed Form 08/CK-TNCN',
+      titlePlaceholderGlobal: 'e.g. University degree certificate',
       fileLabel: 'Attachment (PDF / image, optional)',
       fileAttached: 'File attached ({id})',
       uploadingFile: 'Uploading file...',

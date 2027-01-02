@@ -15071,6 +15071,7 @@ export const vi = {
       kindLabel: 'Loại tài liệu',
       titleLabel: 'Tên tài liệu',
       titlePlaceholder: 'Ví dụ: Cam kết thuế 08/CK-TNCN đã ký',
+      titlePlaceholderGlobal: 'Ví dụ: Bằng tốt nghiệp đại học',
       fileLabel: 'Tải tệp lên (PDF / ảnh, tùy chọn)',
       fileAttached: 'Đã gắn tệp ({id})',
       uploadingFile: 'Đang tải tệp...',

@@ -992,4 +992,112 @@ suite('HR Home Today alerts (#4444)', () => {
     expect(vStaffNoDegree.find((i) => i.id === 'self-documents-missing-mandatory')?.count).toBe(1);
     expect(vFeedAfter.items.find((i) => i.id === 'missing-onboarding-docs')?.count).toBe(1);
   });
+
+  it('computes accurate SQL-side document counts past 500 active VN employees and 2000 doc rows (#14425)', async () => {
+    const asOf = '2026-11-22T10:00:00+07:00';
+    // setupOrg creates a fresh owner user per org (avoids org_create_per_day = 5 limit).
+    const bulk = await setupOrg('VN HR Docs Scale');
+    const branch2 = await bulk.branch('Chi nhánh DN');
+
+    const inserted = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, legal_entity_id, display_name, status)
+       SELECT $1, $2, 'Bulk Employee ' || pg_catalog.lpad(g::text, 3, '0'), 'active'
+         FROM pg_catalog.generate_series(1, 520) AS g
+       RETURNING id`,
+      [bulk.orgId, bulk.defaultEntityId],
+    );
+    const empIds = inserted.rows.map((r) => r.id);
+    expect(empIds).toHaveLength(520);
+
+    // 518 complete employees * 4 mandatory kinds = 2,072 valid docs (> legacy .limit(2000) cap).
+    // Put expiring-soon health checks on the final 2 complete employees (#517, #518) so row truncation would miss them.
+    const completeIds = empIds.slice(0, 518);
+    const expiringIds = empIds.slice(516, 518);
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_document (
+         org_id, legal_entity_id, employee_id, document_kind, title, issued_on, expires_on, status
+       )
+       SELECT $1, $2, e_id, kind, 'Doc ' || kind, '2026-01-01'::date,
+              CASE
+                WHEN kind = 'health_check' AND e_id = ANY($5::uuid[]) THEN '2026-12-10'::date
+                WHEN kind = 'health_check' THEN '2027-06-01'::date
+                ELSE NULL
+              END,
+              'valid'
+         FROM pg_catalog.unnest($3::uuid[]) AS e_id
+        CROSS JOIN pg_catalog.unnest($4::text[]) AS kind`,
+      [
+        bulk.orgId,
+        bulk.defaultEntityId,
+        completeIds,
+        ['cccd_id', 'degree_certificate', 'health_check', 'tax_commitment_08'],
+        expiringIds,
+      ],
+    );
+
+    // Employee #519: 3 distinct mandatory kinds + duplicate valid cccd_id (4 valid rows, still missing degree_certificate).
+    const dupEmpId = empIds[518]!;
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_document (
+         org_id, legal_entity_id, employee_id, document_kind, title, issued_on, expires_on, status
+       ) VALUES
+         ($1, $2, $3, 'cccd_id', 'CCCD 1', '2026-01-01', NULL, 'valid'),
+         ($1, $2, $3, 'cccd_id', 'CCCD Duplicate', '2026-02-01', NULL, 'valid'),
+         ($1, $2, $3, 'health_check', 'Health Check', '2026-01-01', '2027-06-01', 'valid'),
+         ($1, $2, $3, 'tax_commitment_08', 'Tax 08', '2026-01-01', NULL, 'valid')`,
+      [bulk.orgId, bulk.defaultEntityId, dupEmpId],
+    );
+
+    // Employee #520: 3 valid + 1 valid-past-expiry health_check + 1 pending_review health_check + 1 status=expired prior_decision.
+    const expiredEmpId = empIds[519]!;
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_document (
+         org_id, legal_entity_id, employee_id, document_kind, title, issued_on, expires_on, status
+       ) VALUES
+         ($1, $2, $3, 'cccd_id', 'CCCD', '2026-01-01', NULL, 'valid'),
+         ($1, $2, $3, 'degree_certificate', 'Degree', '2026-01-01', NULL, 'valid'),
+         ($1, $2, $3, 'tax_commitment_08', 'Tax 08', '2026-01-01', NULL, 'valid'),
+         ($1, $2, $3, 'health_check', 'Expired Valid Health Check', '2025-01-01', '2026-10-01', 'valid'),
+         ($1, $2, $3, 'health_check', 'Pending Health Check', '2026-11-01', NULL, 'pending_review'),
+         ($1, $2, $3, 'prior_decision', 'Expired Decision', '2025-01-01', '2026-09-01', 'expired')`,
+      [bulk.orgId, bulk.defaultEntityId, expiredEmpId],
+    );
+
+    // Second branch: 1 active employee holding 1 valid doc (missing 3 mandatory kinds) to test legalEntityId scoping.
+    const branchEmpRes = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, legal_entity_id, display_name, status)
+       VALUES ($1, $2, 'Branch 2 Employee', 'active')
+       RETURNING id`,
+      [bulk.orgId, branch2],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_document (
+         org_id, legal_entity_id, employee_id, document_kind, title, issued_on, status
+       ) VALUES ($1, $2, $3, 'cccd_id', 'Branch 2 CCCD', '2026-01-01', 'valid')`,
+      [bulk.orgId, branch2, branchEmpRes.rows[0]!.id],
+    );
+
+    const todayItems = await bulk.query<TodayItem[]>(bulk.owner, 'hr.today', { now: asOf });
+    expect(todayItems.find((i) => i.id === 'documents-missing-mandatory')?.count).toBe(3);
+    expect(todayItems.find((i) => i.id === 'documents-expiring')).toMatchObject({
+      count: 2,
+      dueAt: '2026-12-10T23:59:59+07:00',
+    });
+    expect(todayItems.find((i) => i.id === 'documents-expired')?.count).toBe(2);
+
+    const feedAll = await bulk.query<HrActionFeedResult>(bulk.owner, 'hr.action_feed', { now: asOf });
+    expect(feedAll.items.find((i) => i.id === 'missing-onboarding-docs')?.count).toBe(3);
+
+    const feedDefault = await bulk.query<HrActionFeedResult>(bulk.owner, 'hr.action_feed', {
+      now: asOf,
+      legalEntityId: bulk.defaultEntityId,
+    });
+    expect(feedDefault.items.find((i) => i.id === 'missing-onboarding-docs')?.count).toBe(2);
+
+    const feedBranch2 = await bulk.query<HrActionFeedResult>(bulk.owner, 'hr.action_feed', {
+      now: asOf,
+      legalEntityId: branch2,
+    });
+    expect(feedBranch2.items.find((i) => i.id === 'missing-onboarding-docs')?.count).toBe(1);
+  });
 });

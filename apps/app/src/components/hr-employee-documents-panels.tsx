@@ -1070,13 +1070,41 @@ export function HrEmployeeDocumentsPanel({
   );
 }
 
-export function HrSelfEmployeeDocumentsCard() {
+export function resolveSelfDocumentIsGlobal(
+  isGlobalOrgProp: boolean | undefined,
+  mandatoryKinds?: readonly HrEmployeeDocumentKind[],
+): boolean | undefined {
+  if (isGlobalOrgProp !== undefined) return isGlobalOrgProp;
+  if (mandatoryKinds !== undefined) {
+    return !mandatoryKinds.includes('tax_commitment_08') && !mandatoryKinds.includes('cccd_id');
+  }
+  return undefined;
+}
+
+export function defaultSelfDocumentKind(
+  isGlobalOrg: boolean | undefined,
+  mandatoryKinds?: readonly HrEmployeeDocumentKind[],
+): HrEmployeeDocumentKind {
+  if (isGlobalOrg === false) {
+    return 'tax_commitment_08';
+  }
+  const universal = mandatoryKinds?.find((k) => k !== 'cccd_id' && k !== 'tax_commitment_08');
+  return universal ?? 'degree_certificate';
+}
+
+export function HrSelfEmployeeDocumentsCard({
+  isGlobalOrg: isGlobalOrgProp,
+  initialUploadOpen = false,
+}: {
+  isGlobalOrg?: boolean | undefined;
+  initialUploadOpen?: boolean;
+} = {}) {
   const t = useTranslations('hrMy.documents');
   const f = useFormat();
 
   const [filter, setFilter] = useState<'all' | 'valid' | 'pending_review'>('all');
-  const [uploadOpen, setUploadOpen] = useState(false);
-  const [documentKind, setDocumentKind] = useState<HrEmployeeDocumentKind>('tax_commitment_08');
+  const [uploadOpen, setUploadOpen] = useState(initialUploadOpen);
+  const [selectedDocumentKind, setSelectedDocumentKind] = useState<HrEmployeeDocumentKind | null>(null);
   const [title, setTitle] = useState('');
   const [fileId, setFileId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -1093,6 +1121,11 @@ export function HrSelfEmployeeDocumentsCard() {
     ...ONCE,
     gcTime: 0,
   });
+
+  const data: HrSelfEmployeeDocumentListResult | undefined = listQ.data;
+  const inferredGlobal = resolveSelfDocumentIsGlobal(isGlobalOrgProp, data?.mandatoryKinds);
+  const documentKind = selectedDocumentKind ?? defaultSelfDocumentKind(inferredGlobal, data?.mandatoryKinds);
+  const titlePlaceholder = inferredGlobal === false ? t('titlePlaceholder') : t('titlePlaceholderGlobal');
 
   const handleFileChange = async (ev: ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
@@ -1129,6 +1162,7 @@ export function HrSelfEmployeeDocumentsCard() {
         notes: notes.trim() ? notes.trim() : null,
       }),
     onSuccess: async () => {
+      setSelectedDocumentKind(null);
       setTitle('');
       setFileId(null);
       setIssuer('');
@@ -1141,7 +1175,6 @@ export function HrSelfEmployeeDocumentsCard() {
     },
   });
 
-  const data: HrSelfEmployeeDocumentListResult | undefined = listQ.data;
   const items: readonly HrSelfEmployeeDocumentView[] = data?.items ?? [];
   const checklist = data?.checklist ?? [];
   const counts = data?.counts ?? { total: 0, valid: 0, pendingReview: 0, expiringSoon: 0, expired: 0 };
@@ -1197,7 +1230,7 @@ export function HrSelfEmployeeDocumentsCard() {
               id="hr-my-doc-kind"
               className={PHONE_TARGET}
               value={documentKind}
-              onChange={(ev) => setDocumentKind(ev.target.value as HrEmployeeDocumentKind)}
+              onChange={(ev) => setSelectedDocumentKind(ev.target.value as HrEmployeeDocumentKind)}
               data-testid="hr-my-doc-kind"
             >
               {HR_EMPLOYEE_DOCUMENT_KINDS.map((kind) => (
@@ -1214,7 +1247,7 @@ export function HrSelfEmployeeDocumentsCard() {
               className={PHONE_TARGET}
               value={title}
               maxLength={HR_EMPLOYEE_DOCUMENT_TITLE_MAX}
-              placeholder={t('titlePlaceholder')}
+              placeholder={titlePlaceholder}
               onChange={(ev) => setTitle(ev.target.value)}
               data-testid="hr-my-doc-title"
             />
