@@ -84147,6 +84147,12 @@ export const en = {
           instruction: 'Review cash low-point, overdraft days, unposted bank lines, and approved/FX payouts waiting. Read-only, never transfers or posts.',
           scheduleLabel: 'Tuesday, 08:00',
         },
+        morning_ops_executive_digest: {
+          name: 'Morning executive ops digest',
+          description: '{gm} combines finance overview, private HR counts, and non-confidential eSign counts every weekday morning. Read-only.',
+          instruction: 'Summarize finance, anonymized HR counts, and non-confidential eSign counts (no HR contracts or minutes). Read-only.',
+          scheduleLabel: 'Mon - Fri, 08:00',
+        },
       },
       runStatuses: {
         queued: 'Queued',

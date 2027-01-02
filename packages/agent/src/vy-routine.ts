@@ -83,8 +83,14 @@ const zRoutineSynthesisOut = z.object({
 export function buildDeterministicRoutineSummary(input: VyRoutineSynthesisInput): string {
   const safeName = plainLine(input.routineName, 120) || 'Lịch chạy định kỳ';
   const countEntries = Object.entries(input.deterministicCounts)
-    .filter(([, value]) => value !== null && value !== undefined)
-    .slice(0, 8)
+    .filter(
+      ([key, value]) =>
+        value !== null &&
+        value !== undefined &&
+        key !== 'ai_off_fallback' &&
+        key !== 'ai_budget_fallback',
+    )
+    .slice(0, 12)
     .map(([key, value]) => `${key}: ${String(value)}`);
 
   const stepLines = input.steps.slice(0, 6).map((step) => {
@@ -197,9 +203,23 @@ export function validateVyRoutineSummary(raw: string, input: VyRoutineSynthesisI
     }
   }
 
-  const normalized = cleaned.normalize('NFKC');
+  let tokenScanText = cleaned.normalize('NFKC');
+  const hasCompleted30dWindow = input.steps.some(
+    (step) =>
+      step.status === 'completed' &&
+      (step.domainRead === 'hr_operations_pulse' || step.domainRead === 'sign_ops_pulse'),
+  );
+  const hasCompleted48hWindow = input.steps.some(
+    (step) => step.status === 'completed' && step.domainRead === 'sign_ops_pulse',
+  );
+  if (hasCompleted30dWindow) {
+    tokenScanText = tokenScanText.replace(/(?<![\d.,])\b30\s*(?:ngày(?:\s+tới)?|days?)(?![\p{L}\p{N}])/giu, ' ');
+  }
+  if (hasCompleted48hWindow) {
+    tokenScanText = tokenScanText.replace(/(?<![\d.,])\b48\s*(?:giờ|hours?)(?![\p{L}\p{N}])/giu, ' ');
+  }
   const allowedNumbers = collectAllowedNumberTokens(input);
-  for (const match of normalized.matchAll(DIGIT_TOKEN_RE)) {
+  for (const match of tokenScanText.matchAll(DIGIT_TOKEN_RE)) {
     const token = match[0];
     if (!allowedNumbers.has(token)) {
       return null;
