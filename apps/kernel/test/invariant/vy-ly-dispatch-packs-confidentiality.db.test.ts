@@ -311,6 +311,8 @@ interface OrgSeed {
   readonly apBranch?: SeededSupplierPayment;
   readonly defaultCanaries?: readonly string[];
   readonly branchCanaries?: readonly string[];
+  readonly defaultDocNumbers?: readonly string[];
+  readonly branchDocNumbers?: readonly string[];
 }
 
 suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and idempotency invariants (#14552)', () => {
@@ -527,7 +529,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
     legalEntityId: string;
     tag: 'DEF' | 'BR';
     bankCounterpartyDigits: string;
-  }): Promise<string[]> {
+  }): Promise<{ piiCanaries: string[]; docNumbers: string[] }> {
     const { orgId, ownerId, legalEntityId, tag, bankCounterpartyDigits } = params;
     const salePartyName = `CANARY_SEP_SALE_PARTY_${tag}`;
     const purchPartyName = `CANARY_SEP_PURCH_PARTY_${tag}`;
@@ -645,25 +647,28 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       client.release();
     }
 
-    return [
-      salePartyName,
-      purchPartyName,
-      `AR-SEP-${tag}-01`,
-      `AP-SEP-${tag}-01`,
-      `CANARY_SALE_JE_${tag}`,
-      `CANARY_PURCH_JE_${tag}`,
-      recurringLabel,
-      bankDesc,
-      bankRef,
-      bankCounterpartyDigits,
-      bcPartyName,
-      bcResponder,
-      bcDisputeNote,
-      bcNote,
-      docRecipName,
-      docRecipEmail,
-      docNote,
-    ];
+    return {
+      piiCanaries: [
+        salePartyName,
+        purchPartyName,
+        `CANARY_SALE_JE_${tag}`,
+        `CANARY_PURCH_JE_${tag}`,
+        recurringLabel,
+        bankDesc,
+        bankRef,
+        bankCounterpartyDigits,
+        bcPartyName,
+        bcResponder,
+        bcDisputeNote,
+        bcNote,
+        docRecipName,
+        docRecipEmail,
+        docNote,
+      ],
+      // Kept separate from piiCanaries because Pack #6 (vat_tie_audit_brief) legitimately
+      // reports flagged invoice numbers inside its own entity; still checked for cross-entity leaks.
+      docNumbers: [`AR-SEP-${tag}-01`, `AP-SEP-${tag}-01`],
+    };
   }
   let orgA: OrgSeed;
   let orgB: OrgSeed;
@@ -773,7 +778,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       amount: '2000000',
       bankName: 'Vietcombank SecretA',
       accountHolder: 'CONG TY NCC SECRET HOLDER 9817',
-      accountNumber: '9988776655443322',
+      accountNumber: '9988776655448319',
     });
     const apDefaultSecond = await seedApprovedSupplierPayment({
       orgId: orgIdA,
@@ -784,7 +789,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       amount: '2600000',
       bankName: 'ACB SecretSecondA',
       accountHolder: 'CONG TY NCC SECOND HOLDER 4416',
-      accountNumber: '9977665544332244',
+      accountNumber: '9977665544339427',
     });
     const apBranch = await seedApprovedSupplierPayment({
       orgId: orgIdA,
@@ -795,7 +800,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       amount: '3100000',
       bankName: 'Techcombank BranchA',
       accountHolder: 'CONG TY NCC BRANCH HOLDER 5521',
-      accountNumber: '8877665544331100',
+      accountNumber: '8877665544337183',
     });
     const apOrgB = await seedApprovedSupplierPayment({
       orgId: orgIdB,
@@ -806,17 +811,17 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       amount: '4200000',
       bankName: 'BIDV OrgB',
       accountHolder: 'CONG TY NCC ORGB HOLDER 7742',
-      accountNumber: '7766554433221199',
+      accountNumber: '7766554433226259',
     });
 
-    const defaultCanaries = await seedPackActivityAndCanaries({
+    const defaultSeed = await seedPackActivityAndCanaries({
       orgId: orgIdA,
       ownerId: ownerA,
       legalEntityId: defaultEntityA,
       tag: 'DEF',
       bankCounterpartyDigits: '6655448877990101',
     });
-    const branchCanaries = await seedPackActivityAndCanaries({
+    const branchSeed = await seedPackActivityAndCanaries({
       orgId: orgIdA,
       ownerId: ownerA,
       legalEntityId: branchEntityA,
@@ -853,8 +858,10 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       apDefault,
       apDefaultSecond,
       apBranch,
-      defaultCanaries,
-      branchCanaries,
+      defaultCanaries: defaultSeed.piiCanaries,
+      branchCanaries: branchSeed.piiCanaries,
+      defaultDocNumbers: defaultSeed.docNumbers,
+      branchDocNumbers: branchSeed.docNumbers,
     };
     orgB = {
       owner: ownerB,
@@ -1262,6 +1269,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       orgA.apBranch!.docId,
       orgA.apBranch!.paymentId,
       ...(orgA.branchCanaries ?? []),
+      ...(orgA.branchDocNumbers ?? []),
     ];
     const defaultSentinels = [
       orgA.defaultEntity,
@@ -1273,6 +1281,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       orgA.apDefaultSecond!.docId,
       orgA.apDefaultSecond!.paymentId,
       ...(orgA.defaultCanaries ?? []),
+      ...(orgA.defaultDocNumbers ?? []),
     ];
 
     const assertNoLeak = (
@@ -1656,9 +1665,9 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       { legalEntityId: orgA.defaultEntity, month: '2026-10' },
       { actor: asUser(adminA), orgId: orgA.orgId },
     );
-    expect(adminRisk.stalePendingProposals.find((r) => r.proposalId === apDefaultId)?.title).not.toBe(
-      VY_LY_DRAFT_REDACTED_TITLE,
-    );
+    const adminStale = adminRisk.stalePendingProposals.find((r) => r.proposalId === apDefaultId);
+    expect(adminStale).toBeDefined();
+    expect(adminStale!.title).not.toBe(VY_LY_DRAFT_REDACTED_TITLE);
 
     // 6. Cross-org read isolation: ownerB sees zero orgA proposals or tasks.
     const orgBInbox = await rt.query<InboxItem[]>(
