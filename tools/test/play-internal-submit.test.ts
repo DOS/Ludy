@@ -13,6 +13,7 @@ import {
   isAllowedArtifactHost,
   parseAabManifestPackage,
   parseArgs,
+  readRedactedPlayError,
   submitAabToPlayInternal,
   validateArtifactUrl,
   validateEasBuildMetadata,
@@ -137,6 +138,12 @@ describe('play-internal-submit validation guards (#14151)', () => {
     expect(isAllowedArtifactHost('storage.googleapis.com')).toBe(true);
     expect(isAllowedArtifactHost('expo.dev')).toBe(true);
     expect(isAllowedArtifactHost('api.expo.dev')).toBe(true);
+    expect(isAllowedArtifactHost('sub.api.expo.dev')).toBe(true);
+    expect(isAllowedArtifactHost('.expo.dev')).toBe(false);
+    expect(isAllowedArtifactHost('..expo.dev')).toBe(false);
+    expect(isAllowedArtifactHost('.api.expo.dev')).toBe(false);
+    expect(isAllowedArtifactHost('foo..expo.dev')).toBe(false);
+    expect(isAllowedArtifactHost('api.expo.dev.')).toBe(false);
     expect(isAllowedArtifactHost('evil-expo.dev')).toBe(false);
     expect(isAllowedArtifactHost('expo.dev.evil.example')).toBe(false);
     expect(isAllowedArtifactHost('169.254.169.254')).toBe(false);
@@ -151,6 +158,9 @@ describe('play-internal-submit validation guards (#14151)', () => {
     expect(() => validateArtifactUrl('https://user:pass@storage.googleapis.com/build.aab')).toThrow(/credentials/);
     expect(() => validateArtifactUrl('https://storage.googleapis.com:8443/build.aab')).toThrow(/port/);
     expect(() => validateArtifactUrl('https://storage.googleapis.com/build.aab#frag')).toThrow(/fragment/);
+    expect(() => validateArtifactUrl('https://.expo.dev/build.aab')).toThrow(/allowlist/);
+    expect(() => validateArtifactUrl('https://.api.expo.dev/build.aab')).toThrow(/allowlist/);
+    expect(() => validateArtifactUrl('https://foo..expo.dev/build.aab')).toThrow(/allowlist/);
     expect(() => validateArtifactUrl('https://169.254.169.254/latest/meta-data/')).toThrow(/allowlist/);
     expect(() => validateArtifactUrl('https://attacker.example/app.aab')).toThrow(/allowlist/);
   });
@@ -345,6 +355,140 @@ describe('play-internal-submit AAB verification and request construction', () =>
       url: 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/vn.ludy.app/edits/100',
       method: 'DELETE',
     });
+
+    // Duplicate versionCode error surfaces redacted status/message while still deleting edit.
+    const dupVersionCalls: Array<{ url: string; method: string }> = [];
+    const dupVersionFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      dupVersionCalls.push({ url, method });
+      if (url.endsWith('/edits') && method === 'POST') {
+        return new Response(JSON.stringify({ id: '101' }), { status: 200 });
+      }
+      if (url.includes('/bundles?uploadType=media')) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              status: 'PERMISSION_DENIED',
+              message:
+                'Version code 42 has already been used by sa@example.com with token super-secret-tok',
+            },
+          }),
+          { status: 403, headers: { 'content-type': 'application/json; charset=UTF-8' } },
+        );
+      }
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+
+    await expect(
+      submitAabToPlayInternal({
+        aabBuffer: Buffer.from('fake-aab-bytes'),
+        accessToken: 'super-secret-tok',
+        track: 'internal',
+        status: 'draft',
+        fetchImpl: dupVersionFetch,
+      }),
+    ).rejects.toThrow(
+      'Google Play edits.bundles.upload failed with HTTP 403 (PERMISSION_DENIED: Version code 42 has already been used by [REDACTED_EMAIL] with token [REDACTED])',
+    );
+    expect(dupVersionCalls.at(-1)).toEqual({
+      url: 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/vn.ludy.app/edits/101',
+      method: 'DELETE',
+    });
+  });
+
+  it('redacts Play API error payloads and cancels unconsumed or oversized error response bodies', async () => {
+    const redacted = await readRedactedPlayError(
+      new Response(
+        JSON.stringify({
+          error: {
+            status: 'INVALID_ARGUMENT',
+            message:
+              'Bad\nrequest Bearer abc.def ya29.tok123 eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.sig https://evil.example/x?a=1 projects/12345/locations/global/workloadIdentityPools/p/providers/q user@example.com exact-secret',
+          },
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      ),
+      'exact-secret',
+    );
+    expect(redacted).toBe(
+      ' (INVALID_ARGUMENT: Bad request Bearer [REDACTED] [REDACTED] [REDACTED] [REDACTED_URL] projects/[REDACTED] [REDACTED_EMAIL] [REDACTED])',
+    );
+
+    const projectProse = await readRedactedPlayError(
+      new Response(
+        JSON.stringify({
+          error: {
+            status: 'PERMISSION_DENIED',
+            message: 'Android Publisher API has not been used in project 123456789012 before or it is disabled.',
+          },
+        }),
+        { status: 403, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    expect(projectProse).toBe(
+      ' (PERMISSION_DENIED: Android Publisher API has not been used in project [REDACTED] before or it is disabled.)',
+    );
+
+    const invalidStatus = await readRedactedPlayError(
+      new Response(
+        JSON.stringify({ error: { status: 'bad-status', message: 'A'.repeat(250) } }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    expect(invalidStatus).toBe(` (${'A'.repeat(200)}...)`);
+
+    const rawText = await readRedactedPlayError(
+      new Response('sensitive raw stack trace', { status: 500, headers: { 'content-type': 'text/plain' } }),
+    );
+    expect(rawText).toBe('');
+
+    let htmlCancelled = false;
+    const htmlRes = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('<html>error</html>'));
+        },
+        cancel() {
+          htmlCancelled = true;
+        },
+      }),
+      { status: 502, headers: { 'content-type': 'text/html; charset=utf-8' } },
+    );
+    expect(await readRedactedPlayError(htmlRes)).toBe('');
+    expect(htmlCancelled).toBe(true);
+
+    let oversizedHeaderCancelled = false;
+    const oversizedHeaderRes = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(64));
+        },
+        cancel() {
+          oversizedHeaderCancelled = true;
+        },
+      }),
+      { status: 500, headers: { 'content-type': 'application/json', 'content-length': '65536' } },
+    );
+    expect(await readRedactedPlayError(oversizedHeaderRes)).toBe('');
+    expect(oversizedHeaderCancelled).toBe(true);
+
+    let streamOverflowCancelled = false;
+    const streamOverflowRes = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(10 * 1024));
+          controller.enqueue(new Uint8Array(10 * 1024));
+          // Keep stream open so reader.cancel() triggers the source cancel callback.
+        },
+        cancel() {
+          streamOverflowCancelled = true;
+        },
+      }),
+      { status: 500, headers: { 'content-type': 'application/json' } },
+    );
+    expect(await readRedactedPlayError(streamOverflowRes)).toBe('');
+    expect(streamOverflowCancelled).toBe(true);
   });
 
   it('downloads via allowlisted redirects, redacts query strings, blocks SSRF redirects, and cleans up on size overflow', async () => {
@@ -436,27 +580,45 @@ describe('play-internal-submit AAB verification and request construction', () =>
     expect(workflow).toContain('secrets.GCP_WORKLOAD_IDENTITY_PROVIDER');
     expect(workflow).toContain('secrets.GCP_PLAY_SERVICE_ACCOUNT');
     expect(workflow).toContain('create_credentials_file: false');
+    expect(workflow).toContain('export_environment_variables: false');
     expect(workflow).toContain('--track internal');
     expect(workflow).not.toContain('--non-interactive');
     expect(workflow).not.toContain('service_account_key');
 
-    // `fetch-aab` runs eas-cli without OIDC permissions; `submit` runs with id-token: write and zero npm/eas-cli.
+    // `fetch-aab` runs eas-cli without OIDC permissions; `submit` runs with id-token: write and zero npm/eas-cli;
+    // `cleanup-artifact` deletes the short-lived AAB artifact with actions: write isolated from OIDC.
     const fetchStart = workflow.indexOf('\n  fetch-aab:\n');
     const submitStart = workflow.indexOf('\n  submit:\n');
+    const cleanupStart = workflow.indexOf('\n  cleanup-artifact:\n');
     expect(fetchStart).toBeGreaterThan(-1);
     expect(submitStart).toBeGreaterThan(fetchStart);
+    expect(cleanupStart).toBeGreaterThan(submitStart);
     const fetchJob = workflow.slice(fetchStart, submitStart);
-    const submitJob = workflow.slice(submitStart);
+    const submitJob = workflow.slice(submitStart, cleanupStart);
+    const cleanupJob = workflow.slice(cleanupStart);
     expect(fetchJob).not.toContain('id-token: write');
     expect(fetchJob).toContain('working-directory: apps/mobile');
     expect(fetchJob).toContain('EXPO_PUBLIC_EAS_PROJECT_ID');
     expect(submitJob).toContain('id-token: write');
+    expect(submitJob).not.toContain('actions: write');
+    expect(submitJob).toContain('export_environment_variables: false');
     expect(submitJob).toContain("inputs.dry_run != true");
     expect(submitJob).not.toMatch(/\b(?:npx|npm|pnpm|eas-cli)\b/);
     expect(submitJob).toContain('sha256sum');
+    expect(cleanupJob).toContain('needs: [fetch-aab, submit]');
+    expect(cleanupJob).toContain('always()');
+    expect(cleanupJob).toContain("needs.fetch-aab.result != 'skipped'");
+    expect(cleanupJob).toContain("inputs.dry_run != true");
+    expect(cleanupJob).toContain("github.event_name == 'workflow_dispatch'");
+    expect(cleanupJob).toContain("github.ref == 'refs/heads/main'");
+    expect(cleanupJob).toContain('actions: write');
+    expect(cleanupJob).not.toContain('id-token: write');
+    expect(cleanupJob).not.toContain('environment:');
+    expect(cleanupJob).toContain('verified-play-internal-aab');
+    expect(cleanupJob).toContain('actions/github-script@');
 
     const uses = [...workflow.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)].map((m) => m[1]);
-    expect(uses.length).toBeGreaterThanOrEqual(8);
+    expect(uses.length).toBeGreaterThanOrEqual(9);
     for (const ref of uses) {
       expect(ref, `action must be pinned to 40-char SHA: ${ref}`).toMatch(/@[0-9a-f]{40}$/);
     }
