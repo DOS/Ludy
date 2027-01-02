@@ -687,7 +687,7 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
       {},
       { actor: browser(ownerA), orgId: orgA },
     );
-    expect(readiness.supportedPacks).toHaveLength(9);
+    expect(readiness.supportedPacks).toHaveLength(10);
     expect(readiness.supportedPacks).toContain('vault_seal_and_scheduled_send_health_pack');
 
     const ownerRes = await app.execute<SignVyOpsDispatchResult>(

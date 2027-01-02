@@ -58,6 +58,7 @@ const DAY_MS = 86_400_000;
 const ROLLING_WINDOW_DAYS = 365;
 const NEAR_TIER_ACTIVE_DAYS = 30;
 const ORG_RECOMPUTE_BATCH_MAX = 10_000;
+const LOYALTY_SEGMENT_EXPANDED_MAX_PARTIES = LOYALTY_SEGMENT_MAX_PARTIES * 5;
 
 type DbReader = Pick<QueryContext, 'trx' | 'orgId'> | Pick<CommandContext, 'trx' | 'orgId'>;
 
@@ -1660,7 +1661,18 @@ export const crmSegmentLoyaltyParties = defineQuery({
   name: 'crm.segment.loyalty_parties',
   input: zCrmSegmentLoyaltyPartiesInput,
   access: EDITORS,
+  mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<CrmSegmentLoyaltyPartiesResult> => {
+    // Keep `access: EDITORS` so human `member` users can preview loyalty segments in the app,
+    // while strictly limiting MCP calls to owner/admin company grants (never member-bound grants).
+    if (
+      ctx.actor.type === 'user' &&
+      ctx.actor.mcp !== undefined &&
+      (ctx.actor.mcp.kind === 'member' || (ctx.role !== 'owner' && ctx.role !== 'admin'))
+    ) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+
     const config = await loadEffectiveLoyaltyConfig(ctx);
     const windowCutoff = new Date(Date.now() - ROLLING_WINDOW_DAYS * DAY_MS);
     const tiersFilter = input.loyaltyTiers && input.loyaltyTiers.length > 0 ? [...new Set(input.loyaltyTiers)] : null;
@@ -1725,13 +1737,24 @@ export const crmSegmentLoyaltyParties = defineQuery({
     }
 
     // Expand to include merged duplicate party IDs so contact_point.party_id matches email records linked to duplicates.
+    // Exclude erased parties and fail closed if expansion exceeds the per-page safety bound so duplicates are never silently dropped.
     const expandedRes = await sql<{ id: string }>`
       SELECT p.id
       FROM ludy_kernel.party p
       WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.erased_at IS NULL
         AND (p.id = ANY(${canonicalIds}::uuid[]) OR p.duplicate_of = ANY(${canonicalIds}::uuid[]))
-      ORDER BY p.id
+      ORDER BY CASE WHEN p.duplicate_of IS NULL THEN 0 ELSE 1 END, p.id
+      LIMIT ${LOYALTY_SEGMENT_EXPANDED_MAX_PARTIES + 1}
     `.execute(ctx.trx);
+
+    if (expandedRes.rows.length > LOYALTY_SEGMENT_EXPANDED_MAX_PARTIES) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'Phân khúc hạng thành viên có quá nhiều hồ sơ trùng đã gộp để mở rộng đầy đủ trên một trang',
+      );
+    }
 
     return zCrmSegmentLoyaltyPartiesResult.parse({
       partyIds: expandedRes.rows.map((r) => r.id),

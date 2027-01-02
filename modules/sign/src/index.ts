@@ -3,6 +3,7 @@
 import { signCounterpartyLineageQueries } from './counterparty-lineage.ts';
 import { signCounterpartyMstLookupQueries } from './counterparty-mst-lookup.ts';
 import { signQueries as baseSignQueries } from './queries.ts';
+import { signScheduledSendFlowQueries } from './scheduled-send-flow.ts';
 import { signSealCertFlowQueries } from './seal-cert-flow.ts';
 import type { SignQueryList } from './shared.ts';
 import { signSignerProgressQueries } from './signer-progress.ts';
@@ -15,6 +16,7 @@ export const signQueries: SignQueryList = [
   ...signSignerProgressQueries,
   ...signVyOpsDispatchQueries,
   ...signSealCertFlowQueries,
+  ...signScheduledSendFlowQueries,
 ];
 
 export {
@@ -76,6 +78,16 @@ export {
   type FlowSealCertExpiringCandidate,
   type SealCertExpiryBucketKey,
 } from './seal-cert-flow.ts';
+export {
+  ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST,
+  SCHEDULED_SEND_MISSED_BUCKET_KEYS,
+  classifyScheduledSendMissedBucket,
+  compactScheduledSendMissedRunKey,
+  isScheduledSendConfidentialEnvelopeRow,
+  signScheduledSendFlowQueries,
+  type FlowScheduledSendMissedCandidate,
+  type ScheduledSendMissedBucketKey,
+} from './scheduled-send-flow.ts';
 export {
   normalizeCatalogBaseUrl,
   renderExternalCatalogTemplatePdf,

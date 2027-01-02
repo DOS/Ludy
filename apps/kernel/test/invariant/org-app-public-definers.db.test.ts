@@ -213,6 +213,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13753 (Wave 37-3, graduated from Step 0b #13771): all 4 PDPL-safe read-only HR definers graduated to EXEMPT below.
   // #13812 (graduated from Step 0b #13859): all 3 ludy_kernel.conversation_outbound_* sealed-context definers graduated to EXEMPT below.
   // #14249 (Step 2 follow-up to #13946, graduated from Step 0 #14233 / Step 1 #14239): ludy_mail.mailbox_credential_open_for_reconnect(uuid) graduated to EXEMPT below.
+  [
+    'ludy_notes.file_has_link(uuid)',
+    'sealed-context keeping-duty boolean definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, active tenant_member, and target owned un-erased user_avatar row in ludy_kernel.file); returns only EXISTS on ludy_notes.link (no note/todo IDs, titles, bodies, or authors) so avatar reclaim preserves legacy note/todo links including private ones even when notes app is off (#14406)',
+    { reason: '#14406 (Step 0 pre-register ludy_notes.file_has_link before Step 1 migration)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [

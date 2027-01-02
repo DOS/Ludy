@@ -1,7 +1,8 @@
 // The calendar core (#1313): time zones, Vietnamese holidays and free slots; a team's free slots (#1373).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_WORKING_HOURS,
+  canonicalIanaTimeZone,
   freeSlots,
   isTimeZone,
   isVietnamHoliday,
@@ -40,6 +41,77 @@ describe('time zones', () => {
   it('knows IANA zones and refuses the rest', () => {
     for (const tz of ['Asia/Ho_Chi_Minh', 'UTC', 'Europe/Berlin', 'America/New_York']) expect(isTimeZone(tz), tz).toBe(true);
     for (const tz of ['', 'Mars/Olympus', 'GMT+7 ', 'x'.repeat(65)]) expect(isTimeZone(tz), tz).toBe(false);
+  });
+
+  it('canonicalizes IANA time zones and rejects ambiguous abbreviations or offsets (#14406)', () => {
+    expect(canonicalIanaTimeZone('Asia/Ho_Chi_Minh')).toBe('Asia/Ho_Chi_Minh');
+    expect(canonicalIanaTimeZone('Asia/Saigon')).toBe('Asia/Ho_Chi_Minh');
+    expect(canonicalIanaTimeZone('America/Chicago')).toBe('America/Chicago');
+    expect(canonicalIanaTimeZone('america/chicago')).toBe('America/Chicago');
+    expect(canonicalIanaTimeZone('US/Central')).toBe('America/Chicago');
+    expect(canonicalIanaTimeZone('Asia/Kolkata')).toBe('Asia/Kolkata');
+    expect(canonicalIanaTimeZone('Europe/Kyiv')).toBe('Europe/Kyiv');
+    expect(canonicalIanaTimeZone('America/Indiana/Indianapolis')).toBe('America/Indiana/Indianapolis');
+    expect(canonicalIanaTimeZone('America/Argentina/Buenos_Aires')).toBe('America/Argentina/Buenos_Aires');
+    expect(canonicalIanaTimeZone('UTC')).toBe('UTC');
+    expect(canonicalIanaTimeZone('utc')).toBe('UTC');
+    expect(canonicalIanaTimeZone('Etc/UTC')).toBe('UTC');
+    expect(canonicalIanaTimeZone('Etc/GMT')).toBe('UTC');
+    for (const bad of [
+      '',
+      ' ',
+      ' America/Chicago',
+      'America/Chicago ',
+      'CST',
+      'EST',
+      'PST',
+      'MST',
+      'BST',
+      'IST',
+      'GMT',
+      'CST6CDT',
+      'EST5EDT',
+      'PST8PDT',
+      'MST7MDT',
+      '+07:00',
+      '-05:00',
+      'UTC+07:00',
+      'GMT+7',
+      'Etc/GMT+7',
+      'Etc/GMT-7',
+      'SystemV/CST6',
+      'systemv/pst8pdt',
+      'Mars/Olympus',
+      'x'.repeat(65),
+    ]) {
+      expect(canonicalIanaTimeZone(bad), bad).toBeNull();
+    }
+  });
+
+  it('rejects Etc/GMT offsets and abbreviations even when Intl.supportedValuesOf is unavailable (#14406)', async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(Intl, 'supportedValuesOf');
+    Object.defineProperty(Intl, 'supportedValuesOf', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      vi.resetModules();
+      const mod = await import('../src/calendar.ts');
+      expect(mod.canonicalIanaTimeZone('America/Chicago')).toBe('America/Chicago');
+      expect(mod.canonicalIanaTimeZone('Asia/Ho_Chi_Minh')).toBe('Asia/Ho_Chi_Minh');
+      expect(mod.canonicalIanaTimeZone('UTC')).toBe('UTC');
+      for (const bad of ['CST', 'EST', 'PST', 'Etc/GMT+7', 'Etc/GMT-7', 'SystemV/CST6', '+07:00']) {
+        expect(mod.canonicalIanaTimeZone(bad), bad).toBeNull();
+      }
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(Intl, 'supportedValuesOf', originalDescriptor);
+      } else {
+        delete (Intl as { supportedValuesOf?: unknown }).supportedValuesOf;
+      }
+      vi.resetModules();
+    }
   });
 
   it('converts a wall time to the instant and back, Vietnam having no daylight saving', () => {

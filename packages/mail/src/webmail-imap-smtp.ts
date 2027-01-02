@@ -2160,6 +2160,7 @@ export class LudyMailImapSmtpConnector {
 
     const byFolder = new Map<string, WebmailWritebackRequest['messages'][number][]>();
     let hasDeferredMessages = false;
+    let hasUnlocatedMovedMessages = false;
     for (const msg of request.messages) {
       if (msg.providerUid == null || !Number.isSafeInteger(msg.providerUid) || msg.providerUid <= 0) {
         hasDeferredMessages = true;
@@ -2394,15 +2395,15 @@ export class LudyMailImapSmtpConnector {
               });
             }
             let copyUid = parseImapCopyUid([...moveRes.untagged, moveRes.taggedLine], uid);
-            if (!copyUid && msg.rfcMessageId && sourceMeta) {
+            const canSearchTarget =
+              !copyUid && Boolean(msg.rfcMessageId && !/[\r\n\0]/.test(msg.rfcMessageId) && sourceMeta);
+            const needsReselect = canSearchTarget && mIdx < moveMsgs.length - 1;
+            if (canSearchTarget) {
               copyUid = await findUidInTargetByMessageId(
                 moveTo.providerFolderId,
                 msg.rfcMessageId,
                 sourceMeta,
               );
-              if (mIdx < moveMsgs.length - 1) {
-                await selectFolderChecked(folderName, expectedUv, { flagsApplied });
-              }
             }
             if (copyUid) {
               movedMessages.push({
@@ -2411,9 +2412,13 @@ export class LudyMailImapSmtpConnector {
                 destinationUidvalidity: copyUid.uidvalidity,
               });
             } else {
-              // Without COPYUID or Message-ID fallback confirmation, defer ack so the DB keeps
-              // the move retryable instead of dropping it with a stale source folder/UID (#14339).
-              hasDeferredMessages = true;
+              // Without COPYUID or Message-ID fallback confirmation, the move already succeeded on
+              // the server; track it separately from unattempted moves so multi-page threads keep
+              // paginating instead of stalling on page 1 until retries exhaust (#14406).
+              hasUnlocatedMovedMessages = true;
+            }
+            if (needsReselect) {
+              await selectFolderChecked(folderName, expectedUv, { flagsApplied });
             }
           } else {
             // Never issue bare EXPUNGE without UIDPLUS: it would permanently delete unrelated \Deleted mail.
@@ -2514,7 +2519,7 @@ export class LudyMailImapSmtpConnector {
                 destinationUidvalidity: copyUid.uidvalidity,
               });
             } else {
-              hasDeferredMessages = true;
+              hasUnlocatedMovedMessages = true;
             }
           }
         }
@@ -2546,6 +2551,7 @@ export class LudyMailImapSmtpConnector {
     return {
       movedMessages,
       ...(hasDeferredMessages ? { hasDeferredMessages: true } : {}),
+      ...(hasUnlocatedMovedMessages ? { hasUnlocatedMovedMessages: true } : {}),
     };
   }
 

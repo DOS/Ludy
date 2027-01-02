@@ -5,7 +5,7 @@
 // - Never adds coworker chat drawers or "Hỏi Dy" buttons; Dy drafts strictly on user click inside ProposalSurface.
 // - Payment confirmation is strictly human-only and never auto-posts to the Finance ledger.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   isSafeHttpsUrl,
@@ -31,10 +31,32 @@ import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { financeModuleInstalled } from './quote-sign-handoff.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 
+function sameMoney(a: string, b: string): boolean {
+  if (a.trim() === '' || b.trim() === '') return false;
+  try {
+    return money(a).equals(money(b));
+  } catch {
+    return false;
+  }
+}
+
 function fullOrderUrl(path: string): string {
   if (typeof window === 'undefined') return path;
   return `${window.location.origin}${path}`;
 }
+
+type ReminderDraftSnapshot = {
+  orderId: string;
+  loaded: boolean;
+  paymentCode: string | null;
+  codeAllocated: boolean;
+  total: string | null;
+  amountDue: string | null;
+  hasMilestones: boolean;
+  milestoneId: string | null;
+  milestonePaymentCode: string | null;
+  milestoneAmount: string | null;
+};
 
 export function OrderPaymentPanel({
   orderId,
@@ -63,12 +85,38 @@ export function OrderPaymentPanel({
 
   const [freshLink, setFreshLink] = useState<OrderLinkCreated | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
-  const [reminderDraft, setReminderDraft] = useState<OrderPaymentReminderDraft | null>(null);
+  const [reminderDraftState, setReminderDraftState] = useState<{
+    snapshot: ReminderDraftSnapshot;
+    draft: OrderPaymentReminderDraft;
+  } | null>(null);
   const [confirmManualOpen, setConfirmManualOpen] = useState(false);
   const [confirmMilestoneAction, setConfirmMilestoneAction] = useState<{
     milestoneId: string;
     kind: 'paid' | 'waive';
   } | null>(null);
+
+  const reminderSeqRef = useRef(0);
+  const activeOrderIdRef = useRef(orderId);
+  const canDraftReminderRef = useRef(false);
+  const isDraftEligibleRef = useRef<(draft: OrderPaymentReminderDraft, snapshot: ReminderDraftSnapshot) => boolean>(() => false);
+  const captureSnapshotRef = useRef<(milestoneId?: string) => ReminderDraftSnapshot>((milestoneId) => ({
+    orderId,
+    loaded: false,
+    paymentCode: null,
+    codeAllocated: false,
+    total: null,
+    amountDue: null,
+    hasMilestones: false,
+    milestoneId: milestoneId ?? null,
+    milestonePaymentCode: null,
+    milestoneAmount: null,
+  }));
+  activeOrderIdRef.current = orderId;
+
+  const clearReminderDraft = () => {
+    reminderSeqRef.current += 1;
+    setReminderDraftState(null);
+  };
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
@@ -93,7 +141,7 @@ export function OrderPaymentPanel({
     },
     onSuccess: ({ copied, rotated }) => {
       if (rotated) {
-        setReminderDraft(null);
+        clearReminderDraft();
         setStatusNote(copied ? t('rotatedAndCopied') : t('rotatedCopyFailed'));
       } else {
         setStatusNote(copied ? t('copiedLink') : t('copyFailed'));
@@ -105,7 +153,7 @@ export function OrderPaymentPanel({
     mutationFn: (linkId: string) => client.crm.salesOrders.revokeLink({ linkId }),
     onSuccess: (_res, linkId) => {
       if (freshLink?.linkId === linkId) setFreshLink(null);
-      setReminderDraft(null);
+      clearReminderDraft();
       setStatusNote(t('linkRevoked'));
       refresh();
     },
@@ -113,14 +161,32 @@ export function OrderPaymentPanel({
 
   const reminderMutation = useMutation({
     mutationFn: async (milestoneId?: string) => {
+      const seq = ++reminderSeqRef.current;
+      const snapshot = captureSnapshotRef.current(milestoneId);
+      if (!canDraftReminderRef.current) {
+        return { stale: true as const };
+      }
       const created = await ensureLink(false);
+      if (seq !== reminderSeqRef.current || !canDraftReminderRef.current || snapshot.orderId !== activeOrderIdRef.current) {
+        return { stale: true as const };
+      }
+      // Legacy confirmed VND orders may have payment_code = null until createLink allocates one.
+      // Record the allocated code even if initial paymentInfo had not loaded yet, so a stale
+      // null response from an in-flight load/refetch does not drop the valid draft.
+      if (snapshot.paymentCode === null && created.paymentCode !== null) {
+        snapshot.paymentCode = created.paymentCode;
+        snapshot.codeAllocated = true;
+      }
       const publicUrl = fullOrderUrl(created.path);
       const draft = await client.crm.salesOrders.draftPaymentReminder({
-        orderId,
+        orderId: snapshot.orderId,
         ...(milestoneId ? { milestoneId } : {}),
         locale: locale === 'en' ? 'en' : 'vi',
         publicUrl,
       });
+      if (seq !== reminderSeqRef.current || !isDraftEligibleRef.current(draft, snapshot)) {
+        return { stale: true as const };
+      }
       if (conversationId) {
         window.dispatchEvent(
           new CustomEvent<ReplyInsert>(REPLY_INSERT_EVENT, {
@@ -128,10 +194,13 @@ export function OrderPaymentPanel({
           }),
         );
       }
-      return draft;
+      return { stale: false as const, seq, snapshot, draft };
     },
-    onSuccess: (draft) => {
-      setReminderDraft(draft);
+    onSuccess: (result) => {
+      if (result.stale || result.seq !== reminderSeqRef.current || !isDraftEligibleRef.current(result.draft, result.snapshot)) {
+        return;
+      }
+      setReminderDraftState({ snapshot: result.snapshot, draft: result.draft });
       setStatusNote(conversationId ? t('insertedIntoReply') : t('reminderDraftReady'));
     },
   });
@@ -144,6 +213,7 @@ export function OrderPaymentPanel({
         milestones,
       }),
     onSuccess: () => {
+      clearReminderDraft();
       setStatusNote(tMs('scheduleSaved'));
       refresh();
     },
@@ -158,6 +228,7 @@ export function OrderPaymentPanel({
       }),
     onSuccess: () => {
       setConfirmMilestoneAction(null);
+      clearReminderDraft();
       setStatusNote(tMs('milestonePaidNotice'));
       refresh();
     },
@@ -172,6 +243,7 @@ export function OrderPaymentPanel({
       }),
     onSuccess: () => {
       setConfirmMilestoneAction(null);
+      clearReminderDraft();
       setStatusNote(tMs('milestoneWaivedNotice'));
       refresh();
     },
@@ -193,6 +265,9 @@ export function OrderPaymentPanel({
   const syncMutation = useMutation({
     mutationFn: () => client.crm.salesOrders.syncPaymentMatches({ orderId }),
     onSuccess: (res) => {
+      if (res.proposed > 0) {
+        clearReminderDraft();
+      }
       setStatusNote(res.proposed > 0 ? tPay('syncProposed') : tPay('syncNone'));
       refresh();
     },
@@ -203,6 +278,7 @@ export function OrderPaymentPanel({
       client.crm.salesOrders.confirmPayment({ orderId, version: infoQuery.data?.version ?? version, mode }),
     onSuccess: () => {
       setConfirmManualOpen(false);
+      clearReminderDraft();
       setStatusNote(t('paidConfirmed'));
       refresh();
     },
@@ -231,9 +307,111 @@ export function OrderPaymentPanel({
   const confirmed = activeStatus === 'confirmed' || activeStatus === 'pending_confirmation';
   const canConfirmPaid = activeStatus === 'confirmed';
   const isZeroTotal = info !== undefined && !/[1-9]/.test(info.total);
+  const isZeroAmountDue = info !== undefined && !/[1-9]/.test(info.amountDue ?? info.total);
   const milestones: readonly SalesOrderPaymentMilestone[] = info?.milestones ?? [];
   const milestoneSummary = info?.milestoneSummary ?? null;
   const hasMilestones = milestones.length > 0 && milestoneSummary !== null;
+  const canDraftReminder =
+    canConfirmPaid &&
+    !isZeroTotal &&
+    !isZeroAmountDue &&
+    (!info ||
+      (info.paymentStatus === 'unpaid' &&
+        !linkedQuoteSettled &&
+        !info.hasPartialCollection &&
+        (!hasMilestones || milestoneSummary.nextUnpaidPosition !== null)));
+
+  const captureReminderSnapshot = (milestoneId?: string): ReminderDraftSnapshot => {
+    const targetMilestone = milestoneId
+      ? milestones.find((m) => m.id === milestoneId)
+      : hasMilestones && milestoneSummary.nextUnpaidPosition !== null
+        ? milestones.find((m) => m.position === milestoneSummary.nextUnpaidPosition)
+        : undefined;
+    return {
+      orderId,
+      loaded: info !== undefined,
+      paymentCode: info?.paymentCode ?? null,
+      codeAllocated: false,
+      total: info?.total ?? null,
+      amountDue: info ? (info.amountDue ?? info.total) : null,
+      hasMilestones,
+      milestoneId: targetMilestone?.id ?? milestoneId ?? null,
+      milestonePaymentCode: targetMilestone?.paymentCode ?? null,
+      milestoneAmount: targetMilestone?.amount ?? null,
+    };
+  };
+
+  const isDraftEligibleForState = (draft: OrderPaymentReminderDraft, snapshot: ReminderDraftSnapshot): boolean => {
+    if (snapshot.orderId !== orderId || !canDraftReminder) return false;
+    if (info && draft.currency !== currency) return false;
+    if (info && snapshot.loaded) {
+      if (info.paymentCode !== snapshot.paymentCode && !(snapshot.codeAllocated && info.paymentCode === null)) {
+        return false;
+      }
+      if (snapshot.total !== null && !sameMoney(info.total, snapshot.total)) return false;
+      if (snapshot.amountDue !== null && !sameMoney(info.amountDue ?? info.total, snapshot.amountDue)) return false;
+      if (hasMilestones !== snapshot.hasMilestones) return false;
+    }
+    if (snapshot.milestoneId !== null) {
+      if (!hasMilestones) return !info;
+      const target = milestones.find((m) => m.id === snapshot.milestoneId);
+      if (!target || target.status !== 'pending' || target.proposedRefId !== null) return false;
+      if (snapshot.milestoneAmount !== null && !sameMoney(target.amount, snapshot.milestoneAmount)) return false;
+      if (!sameMoney(draft.total, target.amount)) return false;
+      if (target.paymentCode !== snapshot.milestonePaymentCode) return false;
+      if (milestoneSummary.nextUnpaidPosition !== null && target.position !== milestoneSummary.nextUnpaidPosition) {
+        return false;
+      }
+    } else if (draft.milestonePosition != null && info) {
+      if (!hasMilestones) return false;
+      const target = milestones.find((m) => m.position === draft.milestonePosition);
+      if (!target || target.status !== 'pending' || target.proposedRefId !== null) return false;
+      if (!sameMoney(draft.total, target.amount)) return false;
+      if (draft.paymentCode !== null && (target.paymentCode ?? info.paymentCode) !== draft.paymentCode) return false;
+      if (milestoneSummary.nextUnpaidPosition !== null && target.position !== milestoneSummary.nextUnpaidPosition) {
+        return false;
+      }
+    } else if (info && !snapshot.loaded) {
+      if (hasMilestones) return false;
+      if (
+        draft.paymentCode !== null &&
+        info.paymentCode !== draft.paymentCode &&
+        !(snapshot.codeAllocated && info.paymentCode === null && snapshot.paymentCode === draft.paymentCode)
+      ) {
+        return false;
+      }
+      if (!sameMoney(draft.total, info.amountDue ?? info.total)) return false;
+    }
+    return true;
+  };
+
+  canDraftReminderRef.current = canDraftReminder;
+  isDraftEligibleRef.current = isDraftEligibleForState;
+  captureSnapshotRef.current = captureReminderSnapshot;
+
+  const rawReminderDraft = reminderDraftState?.snapshot.orderId === orderId ? reminderDraftState : null;
+  const reminderDraft =
+    rawReminderDraft && isDraftEligibleForState(rawReminderDraft.draft, rawReminderDraft.snapshot)
+      ? rawReminderDraft.draft
+      : null;
+
+  useEffect(() => {
+    return () => {
+      reminderSeqRef.current += 1;
+    };
+  }, [orderId]);
+
+  useEffect(() => {
+    if (!canDraftReminder) {
+      reminderSeqRef.current += 1;
+    }
+    if (reminderDraftState && reminderDraftState.snapshot.orderId !== orderId) {
+      setReminderDraftState(null);
+    } else if (rawReminderDraft && !reminderDraft) {
+      reminderSeqRef.current += 1;
+      setReminderDraftState(null);
+    }
+  }, [canDraftReminder, orderId, reminderDraftState, rawReminderDraft, reminderDraft]);
   const canEditSchedule =
     canEdit &&
     confirmed &&
@@ -326,7 +504,7 @@ export function OrderPaymentPanel({
           >
             {t('copyLink')}
           </Button>
-          {canConfirmPaid && !isZeroTotal && (!info || (info.paymentStatus === 'unpaid' && !linkedQuoteSettled && !info.hasPartialCollection && (!hasMilestones || milestoneSummary.nextUnpaidPosition !== null))) && (
+          {canDraftReminder && (
             <Button
               type="button"
               size="sm"
@@ -571,7 +749,7 @@ export function OrderPaymentPanel({
                           >
                             {tMs('waiveButton')}
                           </Button>
-                          {m.position === milestoneSummary?.nextUnpaidPosition && (
+                          {canDraftReminder && m.position === milestoneSummary?.nextUnpaidPosition && (
                             <Button
                               type="button"
                               size="sm"

@@ -41,7 +41,7 @@ import { minutesVersionCommands, minutesVersionQueries } from './minutes-version
 import { mcpMeetingsQueries } from './mcp.ts';
 import { seriesCommands, seriesQueries } from './series.ts';
 import { contextHistoryQueries } from './context-history.ts';
-import { canReadFilterTargets, openActionItemsQueries, resolveMeetingLinksBatch } from './open-action-items.ts';
+import { canReadFilterTargets, openActionItemsQueries, resolveMeetingLinksAndPresenceBatch } from './open-action-items.ts';
 import { speakerCommands } from './speaker.ts';
 import { speakerGuessCommands, speakerGuessQueries } from './speaker-guess.ts';
 import { summaryCommands, summaryQueries } from './summary.ts';
@@ -982,8 +982,9 @@ export const meetingList = defineQuery({
       if (platform !== null) platformMap.set(row.meeting_id, platform);
     }
 
-    // Linked entities (party, deal, project) resolved under caller RLS and still-open published action item counts in batched queries (#8773).
-    const linksMap = await resolveMeetingLinksBatch(ctx, meetingIds);
+    // Linked entities (party, deal, project) resolved under caller RLS, aggregate presence flags past the 10-badge cap (#12554),
+    // and still-open published action item counts in batched queries (#8773).
+    const { links: linksMap, presence: linkPresenceMap } = await resolveMeetingLinksAndPresenceBatch(ctx, meetingIds);
     const openActionCounts = await ctx.trx
       .selectFrom('ludy_meetings.action_item as a')
       .leftJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'a.org_id').onRef('t.id', '=', 'a.task_id'))
@@ -997,12 +998,18 @@ export const meetingList = defineQuery({
       .execute();
     const openActionCountMap = new Map(openActionCounts.map((r) => [r.meeting_id, Number(r.count)]));
 
-    return rows.map((r) => ({
-      ...toSummary(r, readersMap.get(r.id) ?? 0, audioSet.has(r.id), videoSet.has(r.id), transcriptSet.has(r.id), platformMap.get(r.id) ?? null),
-      labels: labelMap.get(r.id) ?? [],
-      links: linksMap.get(r.id) ?? [],
-      openActionCount: openActionCountMap.get(r.id) ?? 0,
-    }));
+    return rows.map((r) => {
+      const meetingId = r.id.toLowerCase();
+      const presence = linkPresenceMap.get(meetingId);
+      return {
+        ...toSummary(r, readersMap.get(r.id) ?? 0, audioSet.has(r.id), videoSet.has(r.id), transcriptSet.has(r.id), platformMap.get(r.id) ?? null),
+        labels: labelMap.get(r.id) ?? [],
+        links: linksMap.get(meetingId) ?? [],
+        hasCrmLink: presence?.hasCrmLink ?? false,
+        hasProjectLink: presence?.hasProjectLink ?? false,
+        openActionCount: openActionCountMap.get(r.id) ?? 0,
+      };
+    });
   },
 });
 

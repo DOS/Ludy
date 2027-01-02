@@ -2782,8 +2782,9 @@ describe('@ludy/mail webmail connectors', () => {
     const imapCfg = { imapHost: 'imap.example.com', imapPort: 993 as const, smtpHost: 'smtp.example.com', smtpPort: 465 as const };
     const imapSec = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'pw' };
 
-    // 1. UID MOVE without COPYUID and without Message-ID must mark hasDeferredMessages: true (never drop move ack),
-    // while still returning COPYUID-confirmed moves from the same batch without redundant re-SELECT.
+    // 1. UID MOVE without COPYUID and without Message-ID marks hasUnlocatedMovedMessages: true
+    // (not hasDeferredMessages, which is reserved for unattempted missing-UID messages), while still
+    // returning COPYUID-confirmed moves from the same batch without redundant re-SELECT.
     const noCopyUidCmds: string[] = [];
     const noCopyUidConnector = new LudyMailImapSmtpConnector({
       timeoutMs: 2_000,
@@ -2811,14 +2812,27 @@ describe('@ludy/mail webmail connectors', () => {
       ],
       moveTo: { folderKind: 'archive', providerFolderId: 'Archive' },
     });
-    expect(noCopyUidRes.hasDeferredMessages).toBe(true);
+    expect(noCopyUidRes.hasUnlocatedMovedMessages).toBe(true);
+    expect(noCopyUidRes.hasDeferredMessages).toBeUndefined();
     expect(noCopyUidRes.movedMessages).toEqual([
       { messageId: 'm2', providerUid: 206, destinationUidvalidity: '77' },
     ]);
     expect(noCopyUidCmds.filter((c) => c.includes('SELECT '))).toHaveLength(1);
     expect(noCopyUidCmds.some((c) => c.includes('EXAMINE '))).toBe(false);
 
-    // 2. UID MOVE without COPYUID whose Message-ID fallback search returns empty also sets hasDeferredMessages: true.
+    // 1b. Unattempted message with missing providerUid still sets hasDeferredMessages: true (not hasUnlocatedMovedMessages).
+    const unattemptedRes = await noCopyUidConnector.applyThreadChanges(imapCfg, imapSec, {
+      providerThreadId: 'imap:INBOX:77:10',
+      messages: [
+        { messageId: 'm0', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:0', providerUid: null, expectedUidvalidity: 77 },
+      ],
+      moveTo: { folderKind: 'archive', providerFolderId: 'Archive' },
+    });
+    expect(unattemptedRes.hasDeferredMessages).toBe(true);
+    expect(unattemptedRes.hasUnlocatedMovedMessages).toBeUndefined();
+    expect(unattemptedRes.movedMessages).toEqual([]);
+
+    // 2. UID MOVE without COPYUID whose Message-ID fallback search returns empty sets hasUnlocatedMovedMessages: true.
     const emptySearchConnector = new LudyMailImapSmtpConnector({
       timeoutMs: 2_000,
       connectFn: (async () => {
@@ -2843,10 +2857,11 @@ describe('@ludy/mail webmail connectors', () => {
       ],
       moveTo: { folderKind: 'archive', providerFolderId: 'Archive' },
     });
-    expect(emptySearchRes.hasDeferredMessages).toBe(true);
+    expect(emptySearchRes.hasUnlocatedMovedMessages).toBe(true);
+    expect(emptySearchRes.hasDeferredMessages).toBeUndefined();
     expect(emptySearchRes.movedMessages).toEqual([]);
 
-    // 3. UIDPLUS fallback (UID COPY + STORE \Deleted + UID EXPUNGE) without COPYUID/Message-ID also defers.
+    // 3. UIDPLUS fallback (UID COPY + STORE \Deleted + UID EXPUNGE) without COPYUID/Message-ID also marks unlocated.
     const copyNoUidConnector = new LudyMailImapSmtpConnector({
       timeoutMs: 2_000,
       connectFn: (async () => {
@@ -2868,7 +2883,8 @@ describe('@ludy/mail webmail connectors', () => {
       ],
       moveTo: { folderKind: 'trash', providerFolderId: 'Trash' },
     });
-    expect(copyNoUidRes.hasDeferredMessages).toBe(true);
+    expect(copyNoUidRes.hasUnlocatedMovedMessages).toBe(true);
+    expect(copyNoUidRes.hasDeferredMessages).toBeUndefined();
     expect(copyNoUidRes.movedMessages).toEqual([]);
 
     // 4. Pass-2 selectFolderChecked failure (source SELECT NO [NONEXISTENT]) after Pass-1 flags succeeded
@@ -2960,7 +2976,8 @@ describe('@ludy/mail webmail connectors', () => {
       }),
     });
 
-    // 6. Pass-2 UID MOVE fallback re-SELECT failure (after target EXAMINE/SEARCH) preserves failedMoveOnly & flagsApplied.
+    // 6. Pass-2 UID MOVE fallback re-SELECT failure (after target EXAMINE/SEARCH found copyUid) preserves
+    // the confirmed destination UID in movedMessages along with failedMoveOnly & flagsApplied.
     let moveReselectCount = 0;
     const pass2ReselectFail = new LudyMailImapSmtpConnector({
       timeoutMs: 2_000,
@@ -2980,7 +2997,7 @@ describe('@ludy/mail webmail connectors', () => {
           } else if (upper === 'EXAMINE') emit(`* OK [UIDVALIDITY 88]\r\n${tag} OK EXAMINE\r\n`);
           else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
             emit(`* 1 FETCH (UID ${rest[1]} RFC822.SIZE 100 INTERNALDATE "01-Jan-2027 00:00:00 +0000")\r\n${tag} OK FETCH\r\n`);
-          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') emit(`* SEARCH\r\n${tag} OK SEARCH\r\n`);
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') emit(`* SEARCH 401\r\n${tag} OK SEARCH\r\n`);
           else emit(`${tag} OK done\r\n`);
         });
         return socket;
@@ -2998,7 +3015,12 @@ describe('@ludy/mail webmail connectors', () => {
       }),
     ).rejects.toMatchObject({
       code: 'MAILBOX_WRITEBACK_FAILED',
-      details: expect.objectContaining({ permanent: false, failedMoveOnly: true, flagsApplied: true, movedMessages: [] }),
+      details: expect.objectContaining({
+        permanent: false,
+        failedMoveOnly: true,
+        flagsApplied: true,
+        movedMessages: [{ messageId: 'm1', providerUid: 401, destinationUidvalidity: '88' }],
+      }),
     });
 
     // 7. Pass-2 UIDPLUS reused-copy target SELECT failure keeps failedMoveOnly: true and flagsApplied: false

@@ -3,7 +3,7 @@ import {
   HR_ACTION_FEED_BUCKETS,
   HR_DISCIPLINE_EXPUNGEMENT_NOTICE_DAYS,
   HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS,
-  HR_TODAY_MANDATORY_DOCUMENT_KINDS,
+  mandatoryOnboardingDocumentKindsForPack,
   sortTodayItems,
   vietnamToday,
   zHrActionFeedAsk,
@@ -413,12 +413,29 @@ async function loadActiveEmploymentLifecycle(
   };
 }
 
+/**
+ * Counts mandatory onboarding document kinds missing from an employee's valid, unexpired vault set.
+ * Global orgs reuse `mandatoryOnboardingDocumentKindsForPack('global')`
+ * (`['degree_certificate', 'health_check']`), matching `employee-documents.ts`, `self-hub.ts`, and
+ * `ludy_hr.flow_compliance_doc_expiring_snapshot` (#14393) so VN-only `cccd_id` and
+ * `tax_commitment_08` are never flagged. VN and unset orgs check all 4 mandatory kinds.
+ */
+export function missingMandatoryDocumentCountForPack(
+  validDocumentKinds: ReadonlySet<string>,
+  localizationPack: LocalizationPack | null | undefined,
+): number {
+  return mandatoryOnboardingDocumentKindsForPack(localizationPack).filter(
+    (kind) => !validDocumentKinds.has(kind),
+  ).length;
+}
+
 /** Builds deterministic HR Home Today alerts for org `owner` and `admin` roles. */
 export async function hrTodayItemsForManager(
   ctx: QueryContext,
   todayVn: string,
   annualCapHours: HrOvertimeAnnualCapHours = HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS,
   now: Date = new Date(),
+  localizationPack: LocalizationPack = 'vn',
 ): Promise<TodayItem[]> {
   const items: TodayItem[] = [];
 
@@ -673,9 +690,9 @@ export async function hrTodayItemsForManager(
     if (anyOrgDoc !== undefined) {
       let missingMandatoryEmployees = 0;
       for (const emp of activeEmployees) {
-        const held = validMandatoryByEmp.get(emp.id);
-        const missing = HR_TODAY_MANDATORY_DOCUMENT_KINDS.some((k) => !held?.has(k));
-        if (missing) missingMandatoryEmployees += 1;
+        if (missingMandatoryDocumentCountForPack(validMandatoryByEmp.get(emp.id) ?? EMPTY_DOC_KINDS, localizationPack) > 0) {
+          missingMandatoryEmployees += 1;
+        }
       }
       if (missingMandatoryEmployees > 0) {
         items.push({
@@ -1624,7 +1641,11 @@ async function hrTodaySelfCertificateItems(ctx: QueryContext, todayVn: string): 
   return out;
 }
 
-async function hrTodaySelfDocumentItems(ctx: QueryContext, todayVn: string): Promise<TodayItem[]> {
+async function hrTodaySelfDocumentItems(
+  ctx: QueryContext,
+  todayVn: string,
+  localizationPack: LocalizationPack = 'vn',
+): Promise<TodayItem[]> {
   const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
   const todayCal = parseIsoCalendarDate(todayVn);
   if (userId === null || todayCal === null) return [];
@@ -1675,7 +1696,7 @@ async function hrTodaySelfDocumentItems(ctx: QueryContext, todayVn: string): Pro
 
   const out: TodayItem[] = [];
   if (anyOrgDoc !== undefined) {
-    const missingCount = HR_TODAY_MANDATORY_DOCUMENT_KINDS.filter((k) => !validKinds.has(k)).length;
+    const missingCount = missingMandatoryDocumentCountForPack(validKinds, localizationPack);
     if (missingCount > 0) {
       out.push({
         app: 'hr',
@@ -1769,7 +1790,7 @@ export const hrToday = defineQuery({
     // failing closed if the tenant row is unreadable, inactive, or has disabled `'hr'`.
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
-      .select(['status', 'apps_off', 'hr_overtime_annual_cap_hours'])
+      .select(['status', 'apps_off', 'hr_overtime_annual_cap_hours', 'localization_pack'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst();
     if (!tenant || tenant.status !== 'active' || tenant.apps_off.includes('hr')) {
@@ -1777,11 +1798,14 @@ export const hrToday = defineQuery({
     }
     const annualCapHours: HrOvertimeAnnualCapHours =
       tenant.hr_overtime_annual_cap_hours === 300 ? 300 : HR_OVERTIME_DEFAULT_ANNUAL_CAP_HOURS;
+    const localizationPack: LocalizationPack = tenant.localization_pack === 'global' ? 'global' : 'vn';
 
     if (ctx.role === 'owner' || ctx.role === 'admin') {
       const now = input.now ? new Date(input.now) : new Date();
       const todayVn = vietnamToday(now);
-      return zTodayItems.parse(sortTodayItems(await hrTodayItemsForManager(ctx, todayVn, annualCapHours, now)));
+      return zTodayItems.parse(
+        sortTodayItems(await hrTodayItemsForManager(ctx, todayVn, annualCapHours, now, localizationPack)),
+      );
     }
 
     if (ctx.role === 'member') {
@@ -1791,7 +1815,7 @@ export const hrToday = defineQuery({
         hrTodayItemsForL1Manager(ctx, todayVn, now),
         hrTodayCelebrationItems(ctx, todayVn, '/hr/my'),
         hrTodaySelfCertificateItems(ctx, todayVn),
-        hrTodaySelfDocumentItems(ctx, todayVn),
+        hrTodaySelfDocumentItems(ctx, todayVn, localizationPack),
         hrTodaySelfOvertimeCapItems(ctx, todayVn, annualCapHours),
       ]);
       return zTodayItems.parse(
@@ -2243,6 +2267,10 @@ async function hrActionFeedForManager(
       });
     }
 
+    // Global orgs check ['degree_certificate', 'health_check'] via mandatoryOnboardingDocumentKindsForPack
+    // (consistent with employee-documents.ts, self-hub.ts, and #14393) so VN-only cccd_id and
+    // tax_commitment_08 are never flagged; VN orgs check all 4 mandatory onboarding kinds.
+    const mandatoryKinds = mandatoryOnboardingDocumentKindsForPack(localizationPack);
     const [anyScopedDoc, docRows] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.employee_document')
@@ -2261,7 +2289,7 @@ async function hrActionFeedForManager(
         .where('doc.org_id', '=', ctx.orgId)
         .where('doc.erased_at', 'is', null)
         .where('doc.status', '=', 'valid')
-        .where('doc.document_kind', 'in', [...HR_TODAY_MANDATORY_DOCUMENT_KINDS])
+        .where('doc.document_kind', 'in', [...mandatoryKinds])
         .where('e.erased_at', 'is', null)
         .where('e.status', '=', 'active')
         .where(leFilterSql('doc.legal_entity_id', legalEntityId))
@@ -2284,8 +2312,7 @@ async function hrActionFeedForManager(
       }
       let missingMandatoryEmployees = 0;
       for (const emp of lifecycle.activeEmployees) {
-        const held = validByEmp.get(emp.id);
-        if (HR_TODAY_MANDATORY_DOCUMENT_KINDS.some((k) => !held?.has(k))) {
+        if (missingMandatoryDocumentCountForPack(validByEmp.get(emp.id) ?? EMPTY_DOC_KINDS, localizationPack) > 0) {
           missingMandatoryEmployees += 1;
         }
       }

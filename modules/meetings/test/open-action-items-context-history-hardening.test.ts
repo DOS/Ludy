@@ -38,6 +38,7 @@ import {
   canReadFilterTargets,
   openActionItemsList,
   resolveDealTitlesBatch,
+  resolveMeetingLinksAndPresenceBatch,
   resolveMeetingLinksBatch,
   resolvePartyNamesBatch,
   resolveProjectTitlesBatch,
@@ -425,6 +426,132 @@ describe('open-action-items.ts and context-history.ts hardening (#11491)', () =>
       expect(linkLimits).toEqual([MEETING_LINKS_BATCH_LIMIT, MEETING_LINKS_BATCH_LIMIT, MEETING_LINKS_BATCH_LIMIT]);
       expect(crmCalls).toBe(1);
       expect(harness.getMaxInFlight()).toBe(1);
+    });
+
+    it('computes aggregate hasCrmLink and hasProjectLink past the 10-badge cap and honors RLS (#12554)', async () => {
+      const partyIds = Array.from({ length: 10 }, (_, i) => makeUuid('9001', i + 1));
+      const partyRows = partyIds.map((id, i) => ({ id, name: `Khách ${i + 1}` }));
+      const dealId = makeUuid('9002', 1);
+      const readableProjectId = makeUuid('9003', 1);
+      const unreadableProjectId = makeUuid('9003', 2);
+
+      const harness = createQueryHarness({
+        execute: (sqlText) => {
+          if (sqlText.includes('from ludy_meetings.meeting_link')) {
+            return [
+              ...partyIds.map((pid) => ({ meeting_id: MEETING_A, party_id: pid, deal_id: null, project_id: null })),
+              { meeting_id: MEETING_A, party_id: null, deal_id: dealId, project_id: null },
+              { meeting_id: MEETING_A, party_id: null, deal_id: null, project_id: readableProjectId },
+              ...partyIds.map((pid) => ({ meeting_id: MEETING_B, party_id: pid, deal_id: null, project_id: null })),
+              { meeting_id: MEETING_B, party_id: null, deal_id: null, project_id: unreadableProjectId },
+            ];
+          }
+          if (sqlText.includes('from ludy_kernel.party')) {
+            return partyRows;
+          }
+          return [];
+        },
+        queryHandler: async (name) => {
+          if (name === 'crm.deal.titles') {
+            return { status: 'ok', value: [{ id: dealId, title: 'Thương vụ sau mốc 10', partyName: 'Khách 1' }] };
+          }
+          if (name === 'projects.project.titles') {
+            return { status: 'ok', value: [{ id: readableProjectId, name: 'Dự án sau mốc 10' }] };
+          }
+          return { status: 'not_installed', module: 'unknown' };
+        },
+      });
+
+      const res = await resolveMeetingLinksAndPresenceBatch(harness.ctx, [MEETING_A, MEETING_B]);
+      expect(res.links.get(MEETING_A)).toHaveLength(10);
+      expect(res.links.get(MEETING_A)?.every((l) => l.kind === 'party')).toBe(true);
+      expect(res.presence.get(MEETING_A)).toEqual({ hasCrmLink: true, hasProjectLink: true });
+      expect(res.links.get(MEETING_B)).toHaveLength(10);
+      expect(res.presence.get(MEETING_B)).toEqual({ hasCrmLink: true, hasProjectLink: false });
+      expect(harness.getMaxInFlight()).toBe(1);
+      // Fast path (< MEETING_LINKS_BATCH_LIMIT): only one meeting_link query ran.
+      expect(harness.queries.filter((q) => q.sql.toLowerCase().includes('meeting_link'))).toHaveLength(1);
+    });
+
+    it('resolves overflow presence flags past MEETING_LINKS_BATCH_LIMIT and stops on MODULE_OFF (#12554)', async () => {
+      const fillerParties = Array.from({ length: MEETING_LINKS_BATCH_LIMIT }, (_, i) => makeUuid('9101', i + 1));
+      const overflowDealId = makeUuid('9102', 1);
+      const overflowProjectId = makeUuid('9103', 1);
+      const overflowMeetingIds: string[] = [MEETING_A, MEETING_B, MEETING_C];
+
+      const execute = (sqlText: string, compiled: CompiledQuery) => {
+        if (sqlText.includes('from pg_catalog.unnest') && sqlText.includes('where exists')) {
+          expect(compiled.parameters).toContain(ORG_ID);
+          return [{ meeting_id: MEETING_C.toUpperCase() }];
+        }
+        if (sqlText.includes('select meeting_id, deal_id from ludy_meetings.meeting_link')) {
+          expect(compiled.parameters).toContain(ORG_ID);
+          return [{ meeting_id: MEETING_A, deal_id: overflowDealId.toUpperCase() }];
+        }
+        if (sqlText.includes('select meeting_id, project_id from ludy_meetings.meeting_link')) {
+          expect(compiled.parameters).toContain(ORG_ID);
+          return [{ meeting_id: MEETING_A, project_id: overflowProjectId.toUpperCase() }];
+        }
+        if (sqlText.includes('from ludy_meetings.meeting_link')) {
+          return fillerParties.map((pid) => ({ meeting_id: MEETING_B, party_id: pid, deal_id: null, project_id: null }));
+        }
+        if (sqlText.includes('from ludy_kernel.party')) {
+          // Only filler party rows for MEETING_B are erased/empty.
+          return [];
+        }
+        return [];
+      };
+
+      const harness = createQueryHarness({
+        execute,
+        queryHandler: async (name, input) => {
+          if (name === 'crm.deal.titles') {
+            expect((input as { dealIds: string[] }).dealIds).toEqual([overflowDealId]);
+            return { status: 'ok', value: [{ id: overflowDealId, title: 'Cơ hội vượt mốc', partyName: 'Khách' }] };
+          }
+          if (name === 'projects.project.titles') {
+            expect((input as { projectIds: string[] }).projectIds).toEqual([overflowProjectId]);
+            return { status: 'ok', value: [{ id: overflowProjectId, name: 'Dự án vượt mốc' }] };
+          }
+          return { status: 'not_installed', module: 'unknown' };
+        },
+      });
+
+      const res = await resolveMeetingLinksAndPresenceBatch(harness.ctx, overflowMeetingIds);
+      expect(res.presence.get(MEETING_A)).toEqual({ hasCrmLink: true, hasProjectLink: true });
+      expect(res.presence.get(MEETING_B)).toBeUndefined();
+      expect(res.presence.get(MEETING_C)).toEqual({ hasCrmLink: true, hasProjectLink: false });
+      expect(harness.getMaxInFlight()).toBe(1);
+
+      // resolveMeetingLinksBatch wrapper skips overflow presence queries entirely.
+      const wrapperHarness = createQueryHarness({ execute });
+      await resolveMeetingLinksBatch(wrapperHarness.ctx, overflowMeetingIds);
+      expect(
+        wrapperHarness.queries.filter((q) => q.sql.toLowerCase().includes('meeting_link')),
+      ).toHaveLength(1);
+
+      // MODULE_OFF during overflow stops further CRM/Projects lookups cleanly.
+      let crmOverflowCalls = 0;
+      let projectOverflowCalls = 0;
+      const offHarness = createQueryHarness({
+        execute,
+        queryHandler: async (name) => {
+          if (name === 'crm.deal.titles') {
+            crmOverflowCalls += 1;
+            throw new DomainError('MODULE_OFF', 404, 'CRM off');
+          }
+          if (name === 'projects.project.titles') {
+            projectOverflowCalls += 1;
+            throw new DomainError('FORBIDDEN', 403, 'Projects forbidden');
+          }
+          return { status: 'not_installed', module: 'unknown' };
+        },
+      });
+      const offRes = await resolveMeetingLinksAndPresenceBatch(offHarness.ctx, overflowMeetingIds);
+      expect(offRes.presence.get(MEETING_A)).toBeUndefined();
+      expect(offRes.presence.get(MEETING_C)).toEqual({ hasCrmLink: true, hasProjectLink: false });
+      expect(crmOverflowCalls).toBe(1);
+      expect(projectOverflowCalls).toBe(1);
     });
 
     it('chunks resolveSavedTodosBatch by TITLE_BATCH_MAX (50), stops on MODULE_OFF, continues on NOT_FOUND, and rethrows unexpected errors', async () => {

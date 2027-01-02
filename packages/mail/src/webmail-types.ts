@@ -183,6 +183,8 @@ export interface WebmailWritebackMovedMessage {
 export interface WebmailWritebackResult {
   movedMessages: WebmailWritebackMovedMessage[];
   hasDeferredMessages?: boolean;
+  /** Moves that succeeded on the provider server without a discoverable destination UID/ID. */
+  hasUnlocatedMovedMessages?: boolean;
 }
 
 /**

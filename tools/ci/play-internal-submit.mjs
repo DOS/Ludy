@@ -17,6 +17,11 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 const EDIT_ID_RE = /^[A-Za-z0-9_-]+$/;
 const VERSION_CODE_RE = /^[1-9]\d*$/;
 const IP_LITERAL_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const PLAY_ERROR_STATUS_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const ALLOWED_ERROR_CONTENT_TYPE_RE = /^(?:application\/json|application\/[\w.+-]*\+json|text\/plain)(?:;|$)/i;
+const MAX_ERROR_BYTES = 16 * 1024;
+const MAX_ERROR_MESSAGE_CHARS = 200;
+const EXPO_SUBDOMAIN_SUFFIX = '.expo.dev';
 
 /**
  * Reject ASCII control characters (0x00-0x1f and 0x7f) without regex control-range lint hits.
@@ -106,13 +111,21 @@ export function validateReleaseName(raw) {
  */
 export function isAllowedArtifactHost(hostname) {
   const host = hostname.toLowerCase();
-  if (host === '' || host.endsWith('.') || host.includes('[') || host.includes(']') || IP_LITERAL_RE.test(host)) {
+  if (
+    host === '' ||
+    host.startsWith('.') ||
+    host.endsWith('.') ||
+    host.includes('..') ||
+    host.includes('[') ||
+    host.includes(']') ||
+    IP_LITERAL_RE.test(host)
+  ) {
     return false;
   }
   if (host === 'storage.googleapis.com' || host === 'expo.dev') {
     return true;
   }
-  return host.endsWith('.expo.dev');
+  return host.length > EXPO_SUBDOMAIN_SUFFIX.length && host.endsWith(EXPO_SUBDOMAIN_SUFFIX);
 }
 
 /**
@@ -735,6 +748,116 @@ export function buildPlayRequests(opts) {
 }
 
 /**
+ * Replace ASCII control characters with spaces and scrub likely sensitive substrings
+ * from a Google Play error message before surfacing it in logs or thrown errors.
+ * @param {string} raw
+ * @param {string} [secretToken]
+ * @returns {string}
+ */
+function sanitizePlayErrorMessage(raw, secretToken = '') {
+  let msg = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    msg += code < 0x20 || code === 0x7f ? ' ' : raw[i];
+  }
+  if (secretToken !== '') {
+    msg = msg.replaceAll(secretToken, '[REDACTED]');
+  }
+  msg = msg
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\bya29\.[A-Za-z0-9._-]+/g, '[REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\b/g, '[REDACTED]')
+    .replace(/https?:\/\/[^\s'"]+/gi, '[REDACTED_URL]')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]')
+    .replace(/\bprojects\/[^\s'"]+/gi, 'projects/[REDACTED]')
+    .replace(/\bproject\s+[^\s'"]*\d[^\s'"]*/gi, 'project [REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (msg.length > MAX_ERROR_MESSAGE_CHARS) {
+    return `${msg.slice(0, MAX_ERROR_MESSAGE_CHARS)}...`;
+  }
+  return msg;
+}
+
+/**
+ * Read a bounded, redacted `error.status` / `error.message` suffix from a failed
+ * Google Play v3 API response. Always cancels unconsumed or oversized bodies.
+ * @param {Response} res
+ * @param {string} [secretToken]
+ * @returns {Promise<string>}
+ */
+export async function readRedactedPlayError(res, secretToken = '') {
+  const contentType = (res.headers.get('content-type') ?? '').trim();
+  if (contentType !== '' && !ALLOWED_ERROR_CONTENT_TYPE_RE.test(contentType)) {
+    await res.body?.cancel().catch(() => {});
+    return '';
+  }
+  const declaredLen = res.headers.get('content-length');
+  if (declaredLen !== null && /^\d+$/.test(declaredLen) && Number(declaredLen) > MAX_ERROR_BYTES) {
+    await res.body?.cancel().catch(() => {});
+    return '';
+  }
+  if (!res.body) {
+    return '';
+  }
+
+  const reader = res.body.getReader();
+  /** @type {Uint8Array[]} */
+  const chunks = [];
+  let total = 0;
+  let completed = false;
+  let cancelled = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        completed = true;
+        break;
+      }
+      total += value.byteLength;
+      if (total > MAX_ERROR_BYTES) {
+        cancelled = true;
+        await reader.cancel('error body exceeds max size').catch(() => {});
+        return '';
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return '';
+  } finally {
+    if (!completed && !cancelled) {
+      await reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
+  }
+
+  /** @type {unknown} */
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
+  } catch {
+    return '';
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return '';
+  }
+  const errorObj = /** @type {Record<string, unknown>} */ (parsed)['error'];
+  if (typeof errorObj !== 'object' || errorObj === null || Array.isArray(errorObj)) {
+    return '';
+  }
+  const errorRec = /** @type {Record<string, unknown>} */ (errorObj);
+  const rawStatus = typeof errorRec['status'] === 'string' ? errorRec['status'].trim() : '';
+  const status = PLAY_ERROR_STATUS_RE.test(rawStatus) ? rawStatus : '';
+  const rawMessage = typeof errorRec['message'] === 'string' ? errorRec['message'] : '';
+  const message = sanitizePlayErrorMessage(rawMessage, secretToken);
+
+  if (status !== '' && message !== '') return ` (${status}: ${message})`;
+  if (status !== '') return ` (${status})`;
+  if (message !== '') return ` (${message})`;
+  return '';
+}
+
+/**
  * Execute the Google Play Android Publisher v3 upload sequence for the internal track.
  * Never logs or includes the access token in errors or return values.
  * @param {{
@@ -769,7 +892,8 @@ export async function submitAabToPlayInternal(opts) {
     signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
   });
   if (!editRes.ok) {
-    throw new Error(`Google Play edits.insert failed with HTTP ${editRes.status}`);
+    const detail = await readRedactedPlayError(editRes, token);
+    throw new Error(`Google Play edits.insert failed with HTTP ${editRes.status}${detail}`);
   }
   const editBody = await editRes.json();
   const editJson = typeof editBody === 'object' && editBody !== null && !Array.isArray(editBody)
@@ -800,7 +924,8 @@ export async function submitAabToPlayInternal(opts) {
       signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     });
     if (!uploadRes.ok) {
-      throw new Error(`Google Play edits.bundles.upload failed with HTTP ${uploadRes.status}`);
+      const detail = await readRedactedPlayError(uploadRes, token);
+      throw new Error(`Google Play edits.bundles.upload failed with HTTP ${uploadRes.status}${detail}`);
     }
     const bundleBody = await uploadRes.json();
     const bundleJson = typeof bundleBody === 'object' && bundleBody !== null && !Array.isArray(bundleBody)
@@ -829,8 +954,10 @@ export async function submitAabToPlayInternal(opts) {
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     });
     if (!trackRes.ok) {
-      throw new Error(`Google Play edits.tracks.update failed with HTTP ${trackRes.status}`);
+      const detail = await readRedactedPlayError(trackRes, token);
+      throw new Error(`Google Play edits.tracks.update failed with HTTP ${trackRes.status}${detail}`);
     }
+    await trackRes.body?.cancel().catch(() => {});
 
     // 4. Commit edit transaction.
     const commitRes = await fetchFn(trackPlan.commitEdit.url, {
@@ -839,8 +966,10 @@ export async function submitAabToPlayInternal(opts) {
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
     });
     if (!commitRes.ok) {
-      throw new Error(`Google Play edits.commit failed with HTTP ${commitRes.status}`);
+      const detail = await readRedactedPlayError(commitRes, token);
+      throw new Error(`Google Play edits.commit failed with HTTP ${commitRes.status}${detail}`);
     }
+    await commitRes.body?.cancel().catch(() => {});
     committed = true;
 
     return {
@@ -860,7 +989,9 @@ export async function submitAabToPlayInternal(opts) {
         method: cleanupPlan.deleteEdit.method,
         headers: authHeader,
         signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
-      }).catch(() => {});
+      })
+        .then((res) => res.body?.cancel().catch(() => {}))
+        .catch(() => {});
     }
   }
 }

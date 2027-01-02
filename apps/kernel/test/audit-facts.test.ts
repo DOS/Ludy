@@ -303,7 +303,10 @@ interface Wrapper {
 }
 
 function scan(file: string, text: string, classified: Set<string>): Finding[] {
+  // Fast pre-filter: every rule in scan() targets either `audit` or `ctx` (including `ctx[...]` even across comments).
+  if (!text.includes('audit') && !text.includes('ctx')) return [];
   const code = blank(text);
+  if (!code.includes('audit') && !/\bctx\s*\[/.test(code)) return [];
   const allowed = ALLOWED[file] ?? {};
   const findings: Finding[] = [];
   const isClassified = (name: string) => classified.has(name) || classified.has(snake(name));
@@ -314,50 +317,151 @@ function scan(file: string, text: string, classified: Set<string>): Finding[] {
   // The string literal at offset `at` (`code` blanks its text, so it is read from `text`).
   const literalAt = (at: number) => /^\s*(['"])([^'"\n]*)\1/.exec(text.slice(at))?.[2];
 
-  // The functions of this file: `function name(...) {`, and arrows with a block body (`const name = (...) => {`).
-  const functions: Fn[] = [];
-  const params = (list: string) => splitTop(list.slice(1, -1)).map((p) => p.trim().replace(/^\.\.\./, '').split(/[:=?]/)[0]?.trim() ?? '');
-  for (const m of code.matchAll(/\bfunction\b\s*\*?\s*([A-Za-z_$][\w$]*)?\s*(?:<[^>]*>)?\s*\(/g)) {
-    const open = (m.index ?? 0) + m[0].length - 1;
-    const list = balanced(code, open);
-    const brace = /^\s*(?::[^{]*)?\{/.exec(code.slice(open + list.length));
-    if (!brace) continue;
-    const start = open + list.length + brace[0].length - 1;
-    functions.push({ name: m[1] ?? '', params: params(list), start, end: start + balanced(code, start).length });
+  // Collect raw audit call/property sites before building bracket tables, function lists, or declaration indexes.
+  const ctxAuditMatches = [...code.matchAll(/\bctx\s*(?:\?\.|\.)\s*audit\s*\(/g)];
+  const auditPropMatches = [...code.matchAll(/[{,]\s*audit\s*:\s*/g)];
+  const otherAuditMatches = [...code.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:\?\.|\.)\s*audit\s*\(/g)];
+  const bareCtxAuditMatches = [...code.matchAll(/\bctx\s*(?:(?:\?\.|\.)\s*audit\b(?!\s*\()|\[)/g)];
+  const bareAuditMatches = [...code.matchAll(/(?<![\w$.])audit\s*\(/g)];
+  if (
+    ctxAuditMatches.length === 0 &&
+    auditPropMatches.length === 0 &&
+    otherAuditMatches.length === 0 &&
+    bareCtxAuditMatches.length === 0 &&
+    bareAuditMatches.length === 0
+  ) {
+    return [];
   }
-  for (const m of code.matchAll(/=>\s*\{/g)) {
-    const start = (m.index ?? 0) + m[0].length - 1;
-    const before = code.slice(0, m.index);
-    let head: number;
-    let list: string[];
-    const close = before.search(/\)\s*(?::[^()=;]*)?\s*$/);
-    if (close !== -1) {
-      let depth = 0;
-      head = close;
-      for (; head >= 0; head--) {
-        if (code[head] === ')') depth++;
-        else if (code[head] === '(' && --depth === 0) break;
-      }
-      list = params(code.slice(head, close + 1));
+
+  // Precompute bracket matches and enclosing brace once in O(N) to avoid repeated scans on large files.
+  const matchClose = new Int32Array(code.length);
+  matchClose.fill(-1);
+  const enclosingBrace = new Int32Array(code.length);
+  enclosingBrace.fill(-1);
+  const stackPos: number[] = [];
+  const stackEnd: string[] = [];
+  const braceStack: number[] = [];
+  for (let i = 0; i < code.length; i++) {
+    enclosingBrace[i] = braceStack.length > 0 ? braceStack[braceStack.length - 1]! : -1;
+    const c = code[i];
+    if (c === '(') {
+      stackPos.push(i);
+      stackEnd.push(')');
+    } else if (c === '[') {
+      stackPos.push(i);
+      stackEnd.push(']');
+    } else if (c === '{') {
+      stackPos.push(i);
+      stackEnd.push('}');
+      braceStack.push(i);
     } else {
-      const single = /([A-Za-z_$][\w$]*)\s*$/.exec(before);
-      if (!single) continue;
-      head = single.index;
-      list = [single[1] as string];
+      if (c === '}' && braceStack.length > 0) braceStack.pop();
+      if (c === stackEnd[stackEnd.length - 1]) {
+        stackEnd.pop();
+        matchClose[stackPos.pop()!] = i;
+      }
     }
-    const name = /\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=\s*(?:async\s*)?$/.exec(code.slice(0, head))?.[1] ?? '';
-    functions.push({ name, params: list, start, end: start + balanced(code, start).length });
   }
-  const enclosingAll = (at: number) => functions.filter((f) => f.start <= at && at < f.end).sort((a, b) => b.start - a.start);
+  const closeAt = (open: number) => {
+    const c = matchClose[open];
+    return c === undefined || c === -1 ? code.length : c + 1;
+  };
+  const balancedCode = (open: number) => code.slice(open, closeAt(open));
+
+  const isPrecededByFunction = (idx: number) => {
+    let p = idx - 1;
+    if (p < 0 || !/\s/.test(code[p]!)) return false;
+    while (p >= 0 && /\s/.test(code[p]!)) p--;
+    return p >= 7 && code.slice(p - 7, p + 1) === 'function' && (p - 7 === 0 || !/[\w$]/.test(code[p - 8]!));
+  };
+
+  // The functions of this file: `function name(...) {`, and arrows with a block body (`const name = (...) => {`).
+  // Built lazily and parsed backward from each arrow without slicing the file prefix.
+  const params = (list: string) => splitTop(list.slice(1, -1)).map((p) => p.trim().replace(/^\.\.\./, '').split(/[:=?]/)[0]?.trim() ?? '');
+  let functionsCache: Fn[] | undefined;
+  let fnByNameCache: Map<string, Fn> | undefined;
+  const getFunctions = (): Fn[] => {
+    if (functionsCache) return functionsCache;
+    const functions: Fn[] = [];
+    const braceRe = /\s*(?::[^{]*)?\{/y;
+    for (const m of code.matchAll(/\bfunction\b\s*\*?\s*([A-Za-z_$][\w$]*)?\s*(?:<[^>]*>)?\s*\(/g)) {
+      const open = (m.index ?? 0) + m[0].length - 1;
+      const listEnd = closeAt(open);
+      braceRe.lastIndex = listEnd;
+      const brace = braceRe.exec(code);
+      if (!brace) continue;
+      const start = listEnd + brace[0].length - 1;
+      functions.push({ name: m[1] ?? '', params: params(code.slice(open, listEnd)), start, end: closeAt(start) });
+    }
+    for (const m of code.matchAll(/=>\s*\{/g)) {
+      const mIdx = m.index ?? 0;
+      const start = mIdx + m[0].length - 1;
+      let p = mIdx - 1;
+      while (p >= 0 && /\s/.test(code[p]!)) p--;
+      let close = -1;
+      if (p >= 0 && code[p] === ')') {
+        close = p;
+      } else {
+        let q = p;
+        let colon = -1;
+        while (q >= 0) {
+          const ch = code[q]!;
+          if (ch === '(' || ch === ')' || ch === '=' || ch === ';') break;
+          if (ch === ':') colon = q;
+          q--;
+        }
+        if (colon !== -1) {
+          let r = colon - 1;
+          while (r >= 0 && /\s/.test(code[r]!)) r--;
+          if (r >= 0 && code[r] === ')') close = r;
+        }
+      }
+      let head: number;
+      let list: string[];
+      if (close !== -1) {
+        let depth = 0;
+        head = close;
+        for (; head >= 0; head--) {
+          if (code[head] === ')') depth++;
+          else if (code[head] === '(' && --depth === 0) break;
+        }
+        list = params(code.slice(head, close + 1));
+      } else {
+        const endId = p + 1;
+        let startId = endId;
+        while (startId > 0 && /[\w$]/.test(code[startId - 1]!)) startId--;
+        while (startId < endId && !/[A-Za-z_$]/.test(code[startId]!)) startId++;
+        if (startId === endId) continue;
+        head = startId;
+        list = [code.slice(startId, endId)];
+      }
+      const prevEq = head > 0 ? code.lastIndexOf('=', head - 1) : -1;
+      let name = '';
+      if (prevEq !== -1 && /^\s*(?:async\s*)?$/.test(code.slice(prevEq + 1, head))) {
+        const eqBefore = prevEq > 0 ? code.lastIndexOf('=', prevEq - 1) : -1;
+        const beforeEq = code.slice(eqBefore === -1 ? 0 : eqBefore + 1, prevEq);
+        name = /\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]*)?$/.exec(beforeEq)?.[1] ?? '';
+      }
+      functions.push({ name, params: list, start, end: closeAt(start) });
+    }
+    functionsCache = functions;
+    return functions;
+  };
+  const findFunctionByName = (name: string): Fn | undefined => {
+    if (!fnByNameCache) {
+      fnByNameCache = new Map();
+      for (const fn of getFunctions()) {
+        if (fn.name && !fnByNameCache.has(fn.name)) fnByNameCache.set(fn.name, fn);
+      }
+    }
+    return fnByNameCache.get(name);
+  };
+  const enclosingAll = (at: number) => getFunctions().filter((f) => f.start <= at && at < f.end).sort((a, b) => b.start - a.start);
   // A declaration at `decl` is in scope at `at` when the innermost block around it (a function body, an if, a loop)
   // also holds `at`.
   const inScope = (decl: number, at: number) => {
-    let depth = 0;
-    for (let i = decl - 1; i >= 0; i--) {
-      if (code[i] === '}') depth++;
-      else if (code[i] === '{' && depth-- === 0) return at < i + balanced(code, i).length;
-    }
-    return true;
+    const brace = enclosingBrace[decl]!;
+    return brace === -1 || at < closeAt(brace);
   };
   // Declarations already traced for the facts being read, so a name met again (or a chain of names) is read once per call.
   const traced = new Set<string>();
@@ -365,15 +469,50 @@ function scan(file: string, text: string, classified: Set<string>): Finding[] {
   const spreadRead = new Set<Fn>();
   // Where the facts being read are written (the ctx.audit call, or a wrapper's call).
   let useAt = 0;
+  // Pre-indexed declarations of this file, built lazily on first lookup.
+  interface DeclEntry {
+    index: number;
+    from: number;
+    hasEq: boolean;
+  }
+  let declIndex: Map<string, DeclEntry[]> | undefined;
+  const getDeclIndex = () => {
+    if (declIndex) return declIndex;
+    declIndex = new Map();
+    for (const m of code.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?(?:=(?![=>])\s*|(?=;))/g)) {
+      const idx = m.index ?? 0;
+      const ident = m[1] as string;
+      let list = declIndex.get(ident);
+      if (!list) {
+        list = [];
+        declIndex.set(ident, list);
+      }
+      list.push({ index: idx, from: idx + m[0].length, hasEq: m[0].includes('=') });
+    }
+    return declIndex;
+  };
+  let destructuredDecls: Array<{ index: number; open: number }> | undefined;
+  const getDestructuredDecls = () => {
+    if (destructuredDecls) return destructuredDecls;
+    destructuredDecls = [];
+    for (const d of code.matchAll(/\b(?:const|let|var)\s*\{/g)) {
+      const idx = d.index ?? 0;
+      destructuredDecls.push({ index: idx, open: idx + d[0].length - 1 });
+    }
+    return destructuredDecls;
+  };
   // The declaration of `name` in scope at `at`: where its initializer starts, and the initializer.
   // A declaration with no initializer (`let facts;`) holds nothing until it is assigned.
   const declaration = (name: string, at: number) => {
-    const decl = [...code.slice(0, at).matchAll(new RegExp(`\\b(?:const|let|var)\\s+${escape(name)}\\s*(?::[^=;]+)?(?:=(?![=>])\\s*|(?=;))`, 'g'))]
-      .filter((d) => inScope(d.index ?? 0, at))
-      .at(-1);
-    if (!decl) return undefined;
-    const from = (decl.index ?? 0) + decl[0].length;
-    return { index: decl.index ?? 0, from, init: decl[0].includes('=') ? valueAt(code, from).trim() : '' };
+    const list = getDeclIndex().get(name);
+    if (!list) return undefined;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const d = list[i]!;
+      if (d.from > at) continue;
+      if (!inScope(d.index, at)) continue;
+      return { index: d.index, from: d.from, init: d.hasEq ? valueAt(code, d.from).trim() : '' };
+    }
+    return undefined;
   };
   const isRow = (name: string, at: number) => {
     const decl = declaration(name, at);
@@ -484,9 +623,10 @@ function scan(file: string, text: string, classified: Set<string>): Finding[] {
     }
     const decl = declaration(name, at);
     if (!decl) {
-      for (const d of code.slice(0, at).matchAll(/\b(?:const|let|var)\s*\{/g)) {
-        if (!inScope(d.index ?? 0, at)) continue;
-        const pattern = balanced(code, (d.index ?? 0) + d[0].length - 1);
+      for (const d of getDestructuredDecls()) {
+        if (d.open >= at) break;
+        if (!inScope(d.index, at)) continue;
+        const pattern = balancedCode(d.open);
         const renamed = new RegExp(`([A-Za-z_$][\\w$]*)\\s*:\\s*${escape(name)}\\b(?!\\s*[:{])`).exec(pattern)?.[1];
         if (renamed && isClassified(renamed)) {
           flag(`${name} is the classified column ${renamed}, renamed by destructuring`);
@@ -523,11 +663,12 @@ function scan(file: string, text: string, classified: Set<string>): Finding[] {
     // (`fill(facts)`, whose parameter is the same object).
     readWrites(name, from, end, ours, flag, depth);
     for (const call of scope.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g)) {
-      const fn = functions.find((f) => f.name === call[1]);
+      const fn = findFunctionByName(call[1] as string);
+      const callAbs = from + (call.index ?? 0);
       // A call, not the function's own definition (`function fill(facts) {`).
-      if (!fn || !ours(call.index ?? 0) || /\bfunction\s*$/.test(code.slice(0, from + (call.index ?? 0)))) continue;
-      const open = from + (call.index ?? 0) + call[0].length - 1;
-      splitTop(balanced(code, open).slice(1, -1)).forEach((arg, i) => {
+      if (!fn || !ours(call.index ?? 0) || isPrecededByFunction(callAbs)) continue;
+      const open = callAbs + call[0].length - 1;
+      splitTop(balancedCode(open).slice(1, -1)).forEach((arg, i) => {
         const param = fn.params[i];
         if (arg.trim() !== name || param === undefined || !/^[A-Za-z_$][\w$]*$/.test(param)) return;
         // Only the helper's own parameter: not a same-named parameter or variable of a function or block inside it.
@@ -735,7 +876,7 @@ function scan(file: string, text: string, classified: Set<string>): Finding[] {
     const open = spread.indexOf('(');
     const bodies: Array<{ text: string; at: number }> = [];
     let fnParams: string[] = [];
-    const fn = functions.find((f) => f.name === name);
+    const fn = findFunctionByName(name);
     if (fn) {
       spreadRead.add(fn);
       fnParams = fn.params;
@@ -774,13 +915,13 @@ function scan(file: string, text: string, classified: Set<string>): Finding[] {
   // names a variable (`{ audit: facts }`, a DomainError's or an options object's), and any other `audit:` value inside a
   // DomainError's arguments (#1821). An `audit:` holding a type, a route or a function (the runtime's own) is none.
   const sites: Array<{ at: number; arg: string }> = [];
-  for (const m of code.matchAll(/\bctx\s*(?:\?\.|\.)\s*audit\s*\(/g)) {
+  for (const m of ctxAuditMatches) {
     const open = (m.index ?? 0) + m[0].length - 1;
-    sites.push({ at: open, arg: balanced(code, open) });
+    sites.push({ at: open, arg: balancedCode(open) });
   }
   const errorArgs = [...code.matchAll(/\bnew\s+DomainError\s*\(/g)].map((e) => {
     const open = (e.index ?? 0) + e[0].length - 1;
-    return { start: open, end: open + balanced(code, open).length };
+    return { start: open, end: closeAt(open) };
   });
   // The object around a property is a type when a type alias, an interface, a generic or an annotation opens it.
   // The innermost bracket open at `pos` (`pos` itself when it opens one).
@@ -802,33 +943,36 @@ function scan(file: string, text: string, classified: Set<string>): Finding[] {
     // A parameter's annotation: `name:` (or `name?:`) inside a parameter list, not a property inside an object.
     return /[(,]\s*[\w$]+\??\s*:\s*$/.test(before) && code[openerOf(opener - 1)] === '(';
   };
-  for (const m of code.matchAll(/[{,]\s*audit\s*:\s*/g)) {
+  for (const m of auditPropMatches) {
     const at = (m.index ?? 0) + m[0].length;
     if (inType(m.index ?? 0)) continue;
     const value = valueAt(code, at).trim();
     const inError = errorArgs.some((e) => e.start < at && at < e.end);
-    if (code[at] === '{') sites.push({ at, arg: `(${balanced(code, at)})` });
+    if (code[at] === '{') sites.push({ at, arg: `(${balancedCode(at)})` });
     else if (/^[A-Za-z_$][\w$]*$/.test(value) && !/^(?:boolean|string|number|bigint|unknown|any|never|object)$/.test(value)) sites.push({ at, arg: `(${value})` });
     else if (inError) sites.push({ at, arg: `(${value})` });
   }
   // The audit log is written through a call of ctx.audit only. Another receiver (`c.audit(...)`), ctx.audit reached
   // without a call (`ctx['audit']`, `ctx.audit.call(...)`, `const w = ctx.audit`) or a bare `audit(...)` that is no
   // function of this file (a destructured `audit`) writes facts this scan never reads (#1821).
-  for (const m of code.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:\?\.|\.)\s*audit\s*\(/g)) {
+  for (const m of otherAuditMatches) {
     if (m[1] !== 'ctx') reporter(m.index ?? 0, `${m[1]}.audit(...)`)('audit facts are written through ctx.audit(...), which the scan reads; call that');
   }
-  for (const m of code.matchAll(/\bctx\s*(?:(?:\?\.|\.)\s*audit\b(?!\s*\()|\[)/g)) {
+  for (const m of bareCtxAuditMatches) {
     // A bracket read of another member (`ctx['trx']`) is no audit; one of audit or of a computed key may be.
     const key = m[0].endsWith('[') ? literalAt((m.index ?? 0) + m[0].length) : undefined;
     if (key !== undefined && key !== 'audit') continue;
     reporter(m.index ?? 0, 'ctx.audit')('ctx.audit is reached without a call the scan reads; call ctx.audit(...)');
   }
-  for (const m of code.matchAll(/(?<![\w$.])audit\s*\(/g)) {
-    const open = (m.index ?? 0) + m[0].length - 1;
+  const afterBareAuditRe = /\s*(?::|\{)/y;
+  for (const m of bareAuditMatches) {
+    const idx = m.index ?? 0;
+    const open = idx + m[0].length - 1;
+    afterBareAuditRe.lastIndex = closeAt(open);
     // A function of this file named audit (a helper read below), its definition, or a method signature.
-    if (/\bfunction\s+$/.test(code.slice(0, m.index)) || /^\s*(?::|\{)/.test(code.slice(open + balanced(code, open).length))) continue;
-    if (functions.some((f) => f.name === 'audit')) continue;
-    reporter(m.index ?? 0, 'audit(...)')('a bare audit(...) writes facts the scan does not read; call ctx.audit(...)');
+    if (isPrecededByFunction(idx) || afterBareAuditRe.test(code)) continue;
+    if (findFunctionByName('audit')) continue;
+    reporter(idx, 'audit(...)')('a bare audit(...) writes facts the scan does not read; call ctx.audit(...)');
   }
   const wrappers: Wrapper[] = [];
   for (const site of sites) {
@@ -860,10 +1004,11 @@ function scan(file: string, text: string, classified: Set<string>): Finding[] {
   for (const w of wrappers) {
     let calls = 0;
     for (const call of code.matchAll(new RegExp(`(?<![\\w$.])${escape(w.fn.name)}\\s*\\(`, 'g'))) {
-      if (/\bfunction\s*$/.test(code.slice(0, call.index))) continue;
+      const idx = call.index ?? 0;
+      if (isPrecededByFunction(idx)) continue;
       calls++;
-      const open = (call.index ?? 0) + call[0].length - 1;
-      const arg = splitTop(balanced(code, open).slice(1, -1))[w.param]?.trim() ?? '';
+      const open = idx + call[0].length - 1;
+      const arg = splitTop(balancedCode(open).slice(1, -1))[w.param]?.trim() ?? '';
       const at = arg === '' ? open : code.indexOf(arg, open);
       useAt = at;
       traced.clear();

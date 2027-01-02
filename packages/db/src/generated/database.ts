@@ -11723,6 +11723,7 @@ export interface ProjectsProjectEquipmentAssetsTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  maintenance_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_projects.project_equipment_checkouts */

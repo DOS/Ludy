@@ -227,6 +227,68 @@ describe('meeting-hub-views smart chips & O(N) live counts (#12523)', () => {
       ),
     ).toEqual([makeUuid(1), makeUuid(2)]);
   });
+
+  it('reads aggregate hasCrmLink / hasProjectLink beyond the 10-badge cap and falls back cleanly to links (#12554)', () => {
+    const tenPartyLinks = Array.from({ length: 10 }, (_, i) => ({
+      kind: 'party' as const,
+      id: makeUuid(100 + i),
+      name: `Khách ${i + 1}`,
+    }));
+    const projectBeyondCap = makeMeeting({
+      id: makeUuid(1),
+      links: tenPartyLinks,
+      hasCrmLink: true,
+      hasProjectLink: true,
+      openActionCount: 0,
+    });
+    const crmBeyondCap = makeMeeting({
+      id: makeUuid(2),
+      links: [{ kind: 'project', id: PROJECT_ID, name: 'Dự án A' }],
+      hasCrmLink: true,
+      hasProjectLink: true,
+      openActionCount: 0,
+    });
+    const legacyFallback = makeMeeting({
+      id: makeUuid(3),
+      links: [{ kind: 'deal', id: DEAL_ID, name: 'Deal cũ' }],
+      hasCrmLink: undefined,
+      hasProjectLink: undefined,
+      openActionCount: 0,
+    });
+    const explicitFalse = makeMeeting({
+      id: makeUuid(4),
+      links: [{ kind: 'party', id: PARTY_ID, name: 'Khách stale' }],
+      hasCrmLink: false,
+      hasProjectLink: false,
+      openActionCount: 2,
+    });
+
+    const items = [projectBeyondCap, crmBeyondCap, legacyFallback, explicitFalse];
+    const opts = { currentUserId: USER_A, now: FIXED_NOW };
+
+    expect(filterMeetingsBySmartChip(items, 'linked_project', opts).map((m) => m.id)).toEqual([
+      makeUuid(1),
+      makeUuid(2),
+    ]);
+    expect(filterMeetingsBySmartChip(items, 'linked_crm', opts).map((m) => m.id)).toEqual([
+      makeUuid(1),
+      makeUuid(2),
+      makeUuid(3),
+    ]);
+    expect(filterMeetingsBySmartChip(items, 'unlinked', opts).map((m) => m.id)).toEqual([makeUuid(4)]);
+    expect(filterMeetingsBySmartChip(items, 'needs_attention', opts).map((m) => m.id)).toEqual([makeUuid(4)]);
+
+    const counts = computeSmartChipCounts(items, opts);
+    expect(counts.linked_crm).toBe(3);
+    expect(counts.linked_project).toBe(2);
+    expect(counts.unlinked).toBe(1);
+    expect(counts.needs_attention).toBe(1);
+
+    expect(groupMeetingsForHub(items, 'link_status').map((g) => [g.key, g.items.map((m) => m.id)])).toEqual([
+      ['linked', [makeUuid(1), makeUuid(2), makeUuid(3)]],
+      ['unlinked', [makeUuid(4)]],
+    ]);
+  });
 });
 
 describe('meeting-hub-views grouping (#12523)', () => {

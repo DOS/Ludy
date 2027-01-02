@@ -4407,4 +4407,548 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
     expect(await countRows('ludy_kernel.mail_message', orgId)).toBe(beforeMail);
   });
+
+  it('Wave 51-4: dispatches reconciliation_requests_and_sync_health_pack with aggregate counts, VN-only 04/SS-HDDT skipping on global, zero PII/free-text leaks, #14310 redaction, RBAC/cross-org/kill-switch safety, and zero side effects (#14413)', async () => {
+    const owner = await person('w51-owner');
+    const member = await person('w51-member');
+    const viewer = await person('w51-viewer');
+    const otherOwner = await person('w51-other-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `W51Org ${randomUUID().slice(0, 6)}`);
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(otherOwner), `W51Other ${randomUUID().slice(0, 6)}`);
+    const { orgId: globalOrgId } = await createOrg(rt, asUser(owner), `W51Global ${randomUUID().slice(0, 6)}`);
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.tenant SET localization_pack = 'global', base_currency = 'USD', country_code = 'US' WHERE org_id = $1`,
+        [globalOrgId],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
+        [orgId, member, viewer],
+      ),
+    );
+    const getDefaultEntity = async (targetOrgId: string) =>
+      admin(
+        async (c) =>
+          (
+            await c.query<{ id: string }>(
+              `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+              [targetOrgId],
+            )
+          ).rows[0]!.id,
+      );
+    const entityId = await getDefaultEntity(orgId);
+    const otherEntityId = await getDefaultEntity(otherOrgId);
+    const globalEntityId = await getDefaultEntity(globalOrgId);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'us_gaap', '2026.1', '2026-01-01')`,
+        [globalOrgId, globalEntityId],
+      ),
+    );
+
+    const dbToday = await admin(
+      async (c) =>
+        (
+          await c.query<{ d: string }>(
+            `SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS d`,
+          )
+        ).rows[0]!.d,
+    );
+    const currentMonth = dbToday.slice(0, 7);
+
+    // Fail-closed while Ly is unhired.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'reconciliation_requests_and_sync_health_pack',
+          legalEntityId: entityId,
+          idempotencyKey: 'w51-rs-unhired-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LY_NOT_HIRED', status: 403 });
+
+    await setLyEntitlement(orgId, 'active', true);
+    await setLyEntitlement(globalOrgId, 'active', true);
+
+    // Rejects stale/past asOfDate on live snapshot pack.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'reconciliation_requests_and_sync_health_pack',
+          asOfDate: '2026-11-30',
+          legalEntityId: entityId,
+          idempotencyKey: 'w51-rs-past-date-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toBeDefined();
+
+    // Member & viewer rejected.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'reconciliation_requests_and_sync_health_pack',
+          legalEntityId: entityId,
+          idempotencyKey: 'w51-rs-member-01',
+        },
+        { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'reconciliation_requests_and_sync_health_pack',
+          legalEntityId: entityId,
+          idempotencyKey: 'w51-rs-viewer-01',
+        },
+        { actor: asUser(viewer), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Cross-org entity rejected.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'reconciliation_requests_and_sync_health_pack',
+          legalEntityId: otherEntityId,
+          idempotencyKey: 'w51-rs-cross-org-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+
+    // Empty org returns status: 'empty'.
+    const emptyRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'reconciliation_requests_and_sync_health_pack',
+        legalEntityId: entityId,
+        idempotencyKey: 'w51-rs-empty-01',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(emptyRes.status).toBe('empty');
+    expect(emptyRes.itemCount).toBe(0);
+    expect(emptyRes.createdProposalIds).toHaveLength(0);
+
+    // Distinct PII/free-text canary tokens that must NEVER appear in payload or title.
+    const canaries = [
+      'CANARY_PARTY_NAME_W51',
+      '0109998887',
+      'CANARY_RESPONDER_W51',
+      'CANARY_DISPUTE_NOTE_W51',
+      'CANARY_DOC_RECIPIENT_W51',
+      'canary-doc@secret.test',
+      'CANARY_DOC_NOTE_W51',
+      'CANARY_CORRECT_TEXT_W51',
+      'CANARY_MISA_REFNO',
+      'CANARY_MISA_REASON_W51',
+      'CANARY_MISA_PARAM_W51',
+    ];
+    const bcTokenHash = randomBytes(32).toString('hex');
+    const docTokenHash = randomBytes(32).toString('hex');
+    canaries.push(bcTokenHash, docTokenHash);
+
+    const partyId = randomUUID();
+    const bcAgedId = randomUUID();
+    const bcDisputedId = randomUUID();
+    const bcConfirmedId = randomUUID();
+    const bankLine1 = randomUUID();
+    const bankLine2 = randomUUID();
+    const bankLine3 = randomUUID();
+    const bankLine4 = randomUUID();
+    const docReqOverdueId = randomUUID();
+    const docReqDraftRemindId = randomUUID();
+    const docReqCompletedId = randomUUID();
+    const draftId = randomUUID();
+    const noticePendingId = randomUUID();
+    const noticeDoneId = randomUUID();
+    const channelId = randomUUID();
+    const misaConnId = randomUUID();
+    const misaPushAmbId = randomUUID();
+    const misaPushRefusedId = randomUUID();
+    const misaPushAcceptedId = randomUUID();
+    canaries.push(bcAgedId, bcDisputedId, docReqOverdueId, noticePendingId, misaPushAmbId, misaPushRefusedId, misaConnId, partyId);
+
+    const countRows = async (table: string, targetOrgId: string) =>
+      admin(
+        async (c) =>
+          Number(
+            (
+              await c.query<{ n: string }>(
+                `SELECT count(*)::text AS n FROM ${table} WHERE org_id = $1`,
+                [targetOrgId],
+              )
+            ).rows[0]!.n,
+          ),
+      );
+    const beforeJournal = await countRows('ludy_finance.journal_entry', orgId);
+    const beforeVouchers = await countRows('ludy_finance.cash_voucher', orgId);
+    const beforeMail = await countRows('ludy_kernel.mail_message', orgId);
+
+    // Seed all 4 tables in VN org.
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'CANARY_PARTY_NAME_W51')`,
+        [orgId, partyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.balance_confirmation_request (
+           org_id, id, legal_entity_id, party_id, direction, from_date, as_of_date, currency,
+           entity_name, party_name, party_tax_code, status, triage_status, link_token_hash,
+           responder_name, dispute_note, note, created_at
+         ) VALUES
+         ($1, $2, $3, $4, '131', '2026-11-01', '2026-11-30', 'VND',
+          'W51 Entity', 'CANARY_PARTY_NAME_W51', '0109998887', 'sent', 'none', $5,
+          NULL, NULL, 'CANARY_DISPUTE_NOTE_W51', pg_catalog.now() - interval '10 days'),
+         ($1, $6, $3, $4, '131', '2026-11-01', '2026-11-30', 'VND',
+          'W51 Entity', 'CANARY_PARTY_NAME_W51', '0109998887', 'disputed', 'pending', NULL,
+          'CANARY_RESPONDER_W51', 'CANARY_DISPUTE_NOTE_W51', NULL, pg_catalog.now() - interval '2 days'),
+         ($1, $7, $3, $4, '331', '2026-11-01', '2026-11-30', 'VND',
+          'W51 Entity', 'CANARY_PARTY_NAME_W51', '0109998887', 'confirmed', 'none', NULL,
+          'CANARY_RESPONDER_W51', NULL, NULL, pg_catalog.now() - interval '2 days')`,
+        [orgId, bcAgedId, entityId, partyId, bcTokenHash, bcDisputedId, bcConfirmedId],
+      );
+
+      // Bank lines + document requests (including a draft request with reminder due and open item).
+      await c.query(
+        `INSERT INTO ludy_finance.bank_line (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, amount, description)
+         VALUES
+           ($1, $2, $3, '1121', $5, 1, CURRENT_DATE - 10, -1000000, 'SECRET BANK 1'),
+           ($1, $4, $3, '1121', $5, 2, CURRENT_DATE - 9, -2000000, 'SECRET BANK 2'),
+           ($1, $6, $3, '1121', $5, 3, CURRENT_DATE - 8, -3000000, 'SECRET BANK 3'),
+           ($1, $7, $3, '1121', $5, 4, CURRENT_DATE - 7, -4000000, 'SECRET BANK 4')`,
+        [orgId, bankLine1, entityId, bankLine2, randomUUID(), bankLine3, bankLine4],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.document_request (
+           org_id, id, legal_entity_id, recipient_name, recipient_email, channel, status,
+           due_date, next_remind_at, note, link_token_hash, created_by
+         ) VALUES
+           ($1, $2, $3, 'CANARY_DOC_RECIPIENT_W51', 'canary-doc@secret.test', 'email', 'partially_received',
+            ($8::date - 2), pg_catalog.now() - interval '1 hour', 'CANARY_DOC_NOTE_W51', $4, $5),
+           ($1, $6, $3, 'CANARY_DOC_RECIPIENT_W51', 'canary-doc@secret.test', 'link', 'draft',
+            ($8::date + 3), pg_catalog.now() - interval '30 minutes', 'CANARY_DOC_NOTE_W51', NULL, $5),
+           ($1, $7, $3, 'CANARY_DOC_RECIPIENT_W51', 'canary-doc@secret.test', 'link', 'completed',
+            ($8::date - 5), NULL, NULL, NULL, $5)`,
+        [orgId, docReqOverdueId, entityId, docTokenHash, owner, docReqDraftRemindId, docReqCompletedId, dbToday],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.document_request_item (org_id, legal_entity_id, request_id, bank_line_id, status)
+         VALUES
+           ($1, $2, $3, $4, 'pending'),
+           ($1, $2, $3, $5, 'received'),
+           ($1, $2, $6, $7, 'pending'),
+           ($1, $2, $8, $9, 'matched')`,
+        [orgId, entityId, docReqOverdueId, bankLine1, bankLine2, docReqDraftRemindId, bankLine4, docReqCompletedId, bankLine3],
+      );
+
+      // Issued e-invoice draft + two 04/SS-HDDT notices (1 pending, 1 completed).
+      // einvoice_draft_guard() rejects non-draft inserts even for superuser, so seed under replica mode.
+      await c.query('BEGIN');
+      try {
+        await c.query("SET LOCAL session_replication_role = 'replica'");
+        await c.query(
+          `INSERT INTO ludy_finance.einvoice_draft (
+             org_id, id, legal_entity_id, state, invoice_date, currency, buyer_kind,
+             buyer_name, subtotal, vat_amount, total, provider_ref, issued_number,
+             issued_at, submitted_at, created_by
+           ) VALUES (
+             $1, $2, $3, 'issued', CURRENT_DATE, 'VND', 'business',
+             'CANARY_PARTY_NAME_W51', 1000000, 100000, 1100000, 'PROV-REF-W51', '0000101',
+             pg_catalog.now(), pg_catalog.now(), $4
+           )`,
+          [orgId, draftId, entityId, owner],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.einvoice_notice (
+             org_id, id, legal_entity_id, draft_id, field, correct_text, created_by
+           ) VALUES
+             ($1, $2, $3, $4, 'buyer_name', 'CANARY_CORRECT_TEXT_W51', $5),
+             ($1, $6, $3, $4, 'buyer_address', 'CANARY_CORRECT_TEXT_W51', $5)`,
+          [orgId, noticePendingId, entityId, draftId, owner, noticeDoneId],
+        );
+        await c.query(
+          `UPDATE ludy_finance.einvoice_notice
+           SET buyer_notice_state = 'sent', buyer_notified_at = pg_catalog.now(),
+               form_state = 'filed', form_filed_at = pg_catalog.now()
+           WHERE org_id = $1 AND id = $2`,
+          [orgId, noticeDoneId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+
+      // MISA AMIS connection + 3 push rows (1 aged ambiguous >3d, 1 refused, 1 accepted).
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'accounting_misa_amis', $3, 'W51 MISA', $4)`,
+        [orgId, channelId, entityId, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.misa_amis_connection (org_id, id, legal_entity_id, channel_connection_id, product, last_test_state, last_tested_at)
+         VALUES ($1, $2, $3, $4, 'amis', 'works', pg_catalog.now())`,
+        [orgId, misaConnId, entityId, channelId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.misa_amis_push (
+           org_id, id, legal_entity_id, connection_id, source_type, source_id, voucher_type,
+           org_refid, org_refno, payload_digest, params, state, reason, updated_at
+         ) VALUES
+           ($1, $2, $3, $4, 'cash_voucher', $5, 4, $6, 'CANARY_MISA_REFNO', $7,
+            '{"secret":"CANARY_MISA_PARAM_W51"}'::jsonb, 'ambiguous', 'CANARY_MISA_REASON_W51', pg_catalog.now() - interval '4 days'),
+           ($1, $8, $3, $4, 'cash_voucher', $9, 4, $10, 'CANARY_MISA_REFNO2', $7,
+            '{"secret":"CANARY_MISA_PARAM_W51"}'::jsonb, 'refused', 'CANARY_MISA_REASON_W51', pg_catalog.now()),
+           ($1, $11, $3, $4, 'cash_voucher', $12, 4, $13, 'CANARY_MISA_REFNO3', $7,
+            '{}'::jsonb, 'accepted', NULL, pg_catalog.now())`,
+        [
+          orgId,
+          misaPushAmbId,
+          entityId,
+          misaConnId,
+          randomUUID(),
+          randomUUID(),
+          'c'.repeat(64),
+          misaPushRefusedId,
+          randomUUID(),
+          randomUUID(),
+          misaPushAcceptedId,
+          randomUUID(),
+          randomUUID(),
+        ],
+      );
+    });
+
+    // 1. Dispatch VN org.
+    const vnRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'reconciliation_requests_and_sync_health_pack',
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'w51-rs-vn-001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(vnRes.status).toBe('prepared');
+    expect(vnRes.postedEntriesCreated).toBe(0);
+    expect(vnRes.outboundSendsCreated).toBe(0);
+    expect(vnRes.bankTransfersCreated).toBe(0);
+    expect(vnRes.totalAmount).toBe('0');
+    expect(vnRes.tainted).toBe(true);
+
+    const detail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: vnRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(detail.vyLyDraft).not.toBeNull();
+    expect(() => zInboxVyLyDraftPreview.parse(detail.vyLyDraft)).not.toThrow();
+    if (detail.vyLyDraft?.draftType === 'reconciliation_requests_and_sync_health_pack') {
+      expect(detail.vyLyDraft.localizationPack).toBe('vn');
+      expect(detail.vyLyDraft.asOfDate).toBe(dbToday);
+      expect(detail.vyLyDraft.balanceConfirmations).toEqual({
+        totalCount: 3,
+        draftCount: 0,
+        sentCount: 1,
+        viewedCount: 0,
+        confirmedCount: 1,
+        disputedCount: 1,
+        cancelledCount: 0,
+        triageNoneCount: 2,
+        triagePendingCount: 1,
+        triageCompletedCount: 0,
+        triageFailedCount: 0,
+        agedOver7dCount: 1,
+      });
+      expect(detail.vyLyDraft.documentRequests).toEqual({
+        totalCount: 3,
+        openCount: 2,
+        overdueCount: 1,
+        reminderDueCount: 2,
+        completedCount: 1,
+        cancelledCount: 0,
+        totalItemCount: 4,
+        pendingItemCount: 2,
+        receivedPendingReviewCount: 1,
+        matchedItemCount: 1,
+        waivedItemCount: 0,
+      });
+      expect(detail.vyLyDraft.einvoiceNotices).toEqual({
+        applies: true,
+        totalCount: 2,
+        pendingAnyCount: 1,
+        buyerNoticeTodoCount: 1,
+        formTodoCount: 1,
+        completedCount: 1,
+      });
+      expect(detail.vyLyDraft.misaAmisSync).toEqual({
+        totalCount: 3,
+        queuedCount: 0,
+        sendingCount: 0,
+        sentCount: 0,
+        acceptedCount: 1,
+        refusedCount: 1,
+        ambiguousCount: 1,
+        failedCount: 0,
+        agedAmbiguousOver3dCount: 1,
+      });
+      // itemCount = (1 aged + 1 disputed) + (1 overdue + 1 received review) + 1 04/SS + (1 refused + 1 ambiguous) = 7.
+      expect(detail.vyLyDraft.itemCount).toBe(7);
+      expect(vnRes.itemCount).toBe(7);
+
+      const serialized = JSON.stringify(detail.vyLyDraft);
+      for (const canary of canaries) {
+        expect(serialized, `leaked canary ${canary} in draft`).not.toContain(canary);
+        expect(detail.title, `leaked canary ${canary} in title`).not.toContain(canary);
+      }
+    }
+
+    // #14310 non-admin redaction verified for both member and viewer.
+    await assertVyLyDraftRedacted(orgId, member, vnRes.createdProposalIds[0]!, owner);
+    await assertVyLyDraftRedacted(orgId, viewer, vnRes.createdProposalIds[0]!, owner);
+
+    // Idempotent replay.
+    const replayRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'reconciliation_requests_and_sync_health_pack',
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'w51-rs-vn-001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(replayRes.status).toBe('reused');
+    expect(replayRes.reusedProposalIds).toEqual([vnRes.createdProposalIds[0]!]);
+
+    // 2. Global org skips VN-only 04/SS-HDDT even when an einvoice_notice row exists.
+    const globalPartyId = randomUUID();
+    const globalDraftId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Global Party')`,
+        [globalOrgId, globalPartyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.balance_confirmation_request (
+           org_id, legal_entity_id, party_id, direction, from_date, as_of_date, currency,
+           entity_name, party_name, status, triage_status
+         ) VALUES ($1, $2, $3, '131', '2026-11-01', '2026-11-30', 'USD', 'Global Co', 'Global Party', 'sent', 'none')`,
+        [globalOrgId, globalEntityId, globalPartyId],
+      );
+      await c.query('BEGIN');
+      try {
+        await c.query("SET LOCAL session_replication_role = 'replica'");
+        await c.query(
+          `INSERT INTO ludy_finance.einvoice_draft (
+             org_id, id, legal_entity_id, state, invoice_date, currency, buyer_kind,
+             buyer_name, subtotal, vat_amount, total, provider_ref, issued_number,
+             issued_at, submitted_at, created_by
+           ) VALUES (
+             $1, $2, $3, 'issued', CURRENT_DATE, 'USD', 'business',
+             'Global Party', 100, 0, 100, 'GLB-1', '0000102',
+             pg_catalog.now(), pg_catalog.now(), $4
+           )`,
+          [globalOrgId, globalDraftId, globalEntityId, owner],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.einvoice_notice (
+             org_id, legal_entity_id, draft_id, field, correct_text, created_by
+           ) VALUES ($1, $2, $3, 'buyer_name', 'Should not be read on global pack', $4)`,
+          [globalOrgId, globalEntityId, globalDraftId, owner],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    const globalRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'reconciliation_requests_and_sync_health_pack',
+        legalEntityId: globalEntityId,
+        lang: 'en',
+        idempotencyKey: 'w51-rs-global-001',
+      },
+      { actor: asUser(owner), orgId: globalOrgId, idempotencyKey: randomUUID() },
+    );
+    expect(globalRes.status).toBe('prepared');
+    const globalDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: globalRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId: globalOrgId },
+    );
+    expect(() => zInboxVyLyDraftPreview.parse(globalDetail.vyLyDraft)).not.toThrow();
+    if (globalDetail.vyLyDraft?.draftType === 'reconciliation_requests_and_sync_health_pack') {
+      expect(globalDetail.vyLyDraft.localizationPack).toBe('global');
+      expect(globalDetail.vyLyDraft.einvoiceNotices).toEqual({
+        applies: false,
+        totalCount: 0,
+        pendingAnyCount: 0,
+        buyerNoticeTodoCount: 0,
+        formTodoCount: 0,
+        completedCount: 0,
+      });
+      expect(globalDetail.vyLyDraft.balanceConfirmations.sentCount).toBe(1);
+    }
+
+    // 3. Kill switch skips AI and routes deterministically.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+         VALUES ($1, 'module', 'finance', 'wave51-test', $2)`,
+        [orgId, owner],
+      ),
+    );
+    const killOut = await orchestrateVyToLyDispatch(
+      {
+        runtime: {
+          query: (name, qInput) => rt.query(name, qInput, { actor: asUser(owner), orgId }),
+          execute: (name, cInput, key) =>
+            rt.execute(name, cInput, { actor: asUser(owner), orgId, idempotencyKey: key ?? randomUUID() }),
+        },
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        generator: async () => {
+          throw new Error('AI generator must not run when kill switch is engaged');
+        },
+      },
+      {
+        taskText: 'Tổng hợp xác nhận công nợ và kiểm tra sức khỏe đồng bộ MISA AMIS',
+        idempotencyKey: 'w51-rs-killsw-01',
+        legalEntityId: entityId,
+        todayIso: dbToday,
+        defaultMonth: currentMonth,
+      },
+    );
+    expect(killOut.status).toBe('prepared');
+    expect(killOut.dispatched).toBe(true);
+    expect(killOut.ai).toBe('off');
+    if (killOut.dispatched) {
+      expect(killOut.killSwitched).toBe(true);
+      expect(killOut.result.kind).toBe('reconciliation_requests_and_sync_health_pack');
+      expect(killOut.result.postedEntriesCreated).toBe(0);
+      expect(killOut.result.outboundSendsCreated).toBe(0);
+      expect(killOut.result.bankTransfersCreated).toBe(0);
+    }
+
+    // Zero side-effect writes.
+    expect(await countRows('ludy_finance.journal_entry', orgId)).toBe(beforeJournal);
+    expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
+    expect(await countRows('ludy_kernel.mail_message', orgId)).toBe(beforeMail);
+  });
 });

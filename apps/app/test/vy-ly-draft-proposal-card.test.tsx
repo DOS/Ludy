@@ -820,3 +820,112 @@ describe('VyLyDraftProposalCard close intelligence & cap guard (#14335)', () => 
     expect(no1381Html).not.toContain('vy-ly-close-intel-1381-warning');
   });
 });
+
+type ReconcileSyncDraft = Extract<InboxVyLyDraftPreview, { draftType: 'reconciliation_requests_and_sync_health_pack' }>;
+
+function makeReconcileSyncDraft(overrides: Partial<ReconcileSyncDraft> = {}): ReconcileSyncDraft {
+  return {
+    draftType: 'reconciliation_requests_and_sync_health_pack',
+    legalEntityId: '11111111-1111-4111-8111-111111111111',
+    dispatchKey: 'rs-pack-ui-001',
+    asOfDate: '2026-12-31',
+    currency: 'VND',
+    localizationPack: 'vn',
+    regime: 'tt99',
+    balanceConfirmations: {
+      totalCount: 4,
+      draftCount: 1,
+      sentCount: 1,
+      viewedCount: 1,
+      confirmedCount: 0,
+      disputedCount: 1,
+      cancelledCount: 0,
+      triageNoneCount: 3,
+      triagePendingCount: 1,
+      triageCompletedCount: 0,
+      triageFailedCount: 0,
+      agedOver7dCount: 2,
+    },
+    documentRequests: {
+      totalCount: 2,
+      openCount: 1,
+      overdueCount: 1,
+      reminderDueCount: 1,
+      completedCount: 1,
+      cancelledCount: 0,
+      totalItemCount: 3,
+      pendingItemCount: 1,
+      receivedPendingReviewCount: 1,
+      matchedItemCount: 1,
+      waivedItemCount: 0,
+    },
+    einvoiceNotices: {
+      applies: true,
+      totalCount: 2,
+      pendingAnyCount: 1,
+      buyerNoticeTodoCount: 1,
+      formTodoCount: 1,
+      completedCount: 1,
+    },
+    misaAmisSync: {
+      totalCount: 5,
+      queuedCount: 1,
+      sendingCount: 0,
+      sentCount: 1,
+      acceptedCount: 1,
+      refusedCount: 1,
+      ambiguousCount: 1,
+      failedCount: 0,
+      agedAmbiguousOver3dCount: 1,
+    },
+    reviewBrief: null,
+    totalAmount: '0',
+    itemCount: 7,
+    taintedAiInput: false,
+    ...overrides,
+  };
+}
+
+describe('VyLyDraftProposalCard reconciliation requests & sync health (#14413)', () => {
+  it('renders all 4 sections in VI/EN for VN org and hides VN-only 04/SS-HDDT on global pack', () => {
+    const viHtml = renderCard('vi', makeReconcileSyncDraft());
+    expect(viHtml).toContain('vy-ly-reconcile-sync-section');
+    expect(viHtml).toContain('vy-ly-reconcile-sync-einvoice-section');
+    expect(viHtml).toContain('/$slug/customers');
+    expect(viHtml).toContain('/$slug/bank');
+    expect(viHtml).toContain('/$slug/sales-invoices');
+    expect(viHtml).toContain('/$slug/settings/connections');
+    expect(viHtml).not.toContain('\u2014');
+    expect(viHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const enHtml = renderCard('en', makeReconcileSyncDraft());
+    expect(enHtml).toContain('Balance confirmations');
+    expect(enHtml).toContain('Bank-line document requests');
+    expect(enHtml).toContain('Form 04/SS-HDDT notices (VN)');
+    expect(enHtml).toContain('MISA AMIS sync health');
+    expect(enHtml).not.toContain('\u2014');
+    expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const globalHtml = renderCard(
+      'en',
+      makeReconcileSyncDraft({
+        currency: 'USD',
+        localizationPack: 'global',
+        regime: 'us_gaap',
+        einvoiceNotices: {
+          applies: false,
+          totalCount: 0,
+          pendingAnyCount: 0,
+          buyerNoticeTodoCount: 0,
+          formTodoCount: 0,
+          completedCount: 0,
+        },
+      }),
+    );
+    expect(globalHtml).toContain('vy-ly-reconcile-sync-section');
+    expect(globalHtml).not.toContain('vy-ly-reconcile-sync-einvoice-section');
+    expect(globalHtml).not.toContain('/$slug/sales-invoices');
+    expect(globalHtml).not.toContain('\u2014');
+    expect(globalHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+  });
+});
