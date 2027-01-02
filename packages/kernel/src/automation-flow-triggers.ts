@@ -733,6 +733,33 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'bankFeed.hasData': { kind: 'boolean' },
     },
   },
+  'finance.einvoice_draft.stuck_or_failed': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'einvoiceDraft.legalEntityId': { kind: 'string' },
+      'einvoiceDraft.asOfDate': { kind: 'string' },
+      'einvoiceDraft.period': { kind: 'string' },
+      'einvoiceDraft.bucket': { kind: 'string' },
+      'einvoiceDraft.bucketLabel': { kind: 'string' },
+      'einvoiceDraft.bucketDraftCount': { kind: 'number' },
+      'einvoiceDraft.attentionTotalCount': { kind: 'number' },
+      'einvoiceDraft.failedOrRejectedCount': { kind: 'number' },
+      'einvoiceDraft.failedCount': { kind: 'number' },
+      'einvoiceDraft.rejectedCount': { kind: 'number' },
+      'einvoiceDraft.releasedWithErrorCount': { kind: 'number' },
+      'einvoiceDraft.stuckSubmittingOrPendingCount': { kind: 'number' },
+      'einvoiceDraft.stuckSubmittingCount': { kind: 'number' },
+      'einvoiceDraft.stuckPendingCount': { kind: 'number' },
+      'einvoiceDraft.issuedMissingFilesCount': { kind: 'number' },
+      'einvoiceDraft.missingXmlCount': { kind: 'number' },
+      'einvoiceDraft.missingPdfCount': { kind: 'number' },
+      'einvoiceDraft.maxDaysPending': { kind: 'number' },
+      'einvoiceDraft.oldestPendingDate': { kind: 'string' },
+      'einvoiceDraft.needsReview': { kind: 'boolean' },
+      'einvoiceDraft.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -2031,6 +2058,39 @@ export function normalizeTriggerEvent(
         rawBucket === 'action_required' ||
         rawBucket === 'transient_failure' ||
         rawBucket === 'stale_or_never_synced'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.einvoice_draft.stuck_or_failed': {
+      // Strictly exclude caller-supplied counts, buyer tax codes, names, addresses, emails,
+      // identities, amounts, error codes/messages, issued numbers, provider refs, or draft/series/file UUIDs.
+      // Aggregate draft health facts are always hydrated authoritatively via finance.flow.einvoice_draft_health_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'failed_or_rejected' ||
+        rawBucket === 'stuck_submitting_or_pending' ||
+        rawBucket === 'issued_missing_files'
           ? rawBucket
           : null;
       return {

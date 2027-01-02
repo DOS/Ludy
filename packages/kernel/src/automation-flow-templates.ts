@@ -2499,6 +2499,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
     ],
   },
+  {
+    templateKey: 'einvoice_draft_attention_review',
+    titleVi: 'HĐĐT bán ra lỗi hoặc kẹt -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Sales e-invoice drafts stuck or failed -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện hóa đơn điện tử bán ra (VN) bị lỗi/từ chối, bản nháp bị trả về kèm mã lỗi, kẹt gửi/chờ quá 30 phút hoặc đã phát hành quá 6 giờ nhưng thiếu XML đã ký. AI và bản dự phòng chỉ dùng số lượng tổng hợp (không nêu MST, tên/email người mua, số tiền, mã lỗi chi tiết hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động phát hành hay thử lại.',
+    descriptionEn:
+      'Automatically detects VN sales e-invoice drafts that are failed/rejected, released back to draft with an error code, stuck submitting/pending >30 minutes, or issued >6 hours missing signed XML. AI and deterministic fallback use aggregate counts only (zero tax codes, buyer names/emails, amounts, error codes, or UUIDs), create an R1 review task, and send a link-only notice. Zero auto-issue or auto-retry.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.einvoice_draft.stuck_or_failed',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_einv_draft_health',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng hóa đơn điện tử bán ra (VN) cần rà soát chỉ dựa trên kỳ, nhóm mức độ ưu tiên và số lượng tổng hợp. Tuyệt đối không nêu mã số thuế, tên/địa chỉ/email người mua, số tiền, mã lỗi chi tiết, số hóa đơn, mã UUID hay đề xuất tự động phát hành lại.',
+        },
+      },
+      {
+        id: 'create_einv_draft_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát HĐĐT bán ra ({{trigger.einvoiceDraft.bucketLabel}})',
+          description:
+            '{{steps.summarize_einv_draft_health.summary}}\nMở Ludy Tài chính (Hóa đơn bán ra) để kiểm tra và xử lý thủ công. Hệ thống không tự động phát hành hay thử lại hóa đơn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
 ];
 
 export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(
