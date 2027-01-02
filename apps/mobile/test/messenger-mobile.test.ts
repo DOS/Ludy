@@ -735,6 +735,103 @@ describe('mobile Messenger older-message pagination (#11124)', () => {
     expect(afterReset.nextCursor).toBe('m-088');
   });
 
+  it('folds overlapping polls arriving during first in-flight loadOlder and resets on in-flight jump', async () => {
+    const scopeKey = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-1',
+    });
+
+    const mk = (n: number) =>
+      makeMessage({
+        id: `m-${String(n).padStart(3, '0')}`,
+        channelId: 'ch-1',
+        createdAt: `2026-12-21T10:${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}Z`,
+        body: `Message ${n}`,
+      });
+
+    // Scenario A: overlapping poll arrives during the first in-flight loadOlder,
+    // then the next poll overlaps only with that mid-flight poll -> no false gap reset.
+    const deferredA = createDeferred<MessengerMessageListResult>();
+    const controllerA = createMessengerPaginationController({
+      initialScopeKey: scopeKey,
+      fetchPage: () => deferredA.promise,
+    });
+
+    const initialLatest: MessengerMessageListResult = {
+      items: [mk(6), mk(5), mk(4)],
+      nextCursor: 'm-004',
+      hasMore: true,
+    };
+    const pendingA = controllerA.loadOlder({ scopeKey, channelId: 'ch-1', latestPage: initialLatest });
+
+    const midFlightPoll: MessengerMessageListResult = {
+      items: [mk(8), mk(7), mk(6)],
+      nextCursor: 'm-006',
+      hasMore: true,
+    };
+    expect(controllerA.syncLatestPage({ scopeKey, channelId: 'ch-1', latestPage: midFlightPoll })).toBe('folded');
+
+    deferredA.resolve({ items: [mk(3), mk(2), mk(1)], nextCursor: null, hasMore: false });
+    expect(await pendingA).toBe('loaded');
+
+    const nextPoll: MessengerMessageListResult = {
+      items: [mk(10), mk(9), mk(8), mk(7)],
+      nextCursor: 'm-007',
+      hasMore: true,
+    };
+    expect(controllerA.syncLatestPage({ scopeKey, channelId: 'ch-1', latestPage: nextPoll })).toBe('folded');
+    expect(
+      resolveMessengerThreadTimeline(nextPoll, controllerA.getState(), scopeKey, 'ch-1').messages.map((m) => m.id),
+    ).toEqual(['m-001', 'm-002', 'm-003', 'm-004', 'm-005', 'm-006', 'm-007', 'm-008', 'm-009', 'm-010']);
+
+    // Scenario B: a >1-page jump arriving during the first in-flight loadOlder aborts and resets.
+    const deferredB = createDeferred<MessengerMessageListResult>();
+    const signalsB: AbortSignal[] = [];
+    const controllerB = createMessengerPaginationController({
+      initialScopeKey: scopeKey,
+      fetchPage: (_input, opts) => {
+        signalsB.push(opts.signal);
+        return deferredB.promise;
+      },
+    });
+    const pendingB = controllerB.loadOlder({ scopeKey, channelId: 'ch-1', latestPage: initialLatest });
+    const jumpedPoll: MessengerMessageListResult = {
+      items: [mk(90), mk(89), mk(88)],
+      nextCursor: 'm-088',
+      hasMore: true,
+    };
+    expect(controllerB.syncLatestPage({ scopeKey, channelId: 'ch-1', latestPage: jumpedPoll })).toBe('reset');
+    expect(signalsB[0]?.aborted).toBe(true);
+    deferredB.resolve({ items: [mk(3), mk(2), mk(1)], nextCursor: null, hasMore: false });
+    expect(await pendingB).toBe('aborted');
+    expect(controllerB.getState()).toEqual(createInitialMessengerOlderPagesState(scopeKey));
+
+    // Scenario C: cancelInFlight aborts in-flight load while preserving previously loaded older items.
+    const deferredC = createDeferred<MessengerMessageListResult>();
+    let attemptC = 0;
+    const controllerC = createMessengerPaginationController({
+      initialScopeKey: scopeKey,
+      fetchPage: () => {
+        attemptC += 1;
+        if (attemptC === 1) {
+          return Promise.resolve({ items: [mk(3)], nextCursor: 'm-003', hasMore: true });
+        }
+        return deferredC.promise;
+      },
+    });
+    expect(await controllerC.loadOlder({ scopeKey, channelId: 'ch-1', latestPage: initialLatest })).toBe('loaded');
+    const pendingC = controllerC.loadOlder({ scopeKey, channelId: 'ch-1', latestPage: initialLatest });
+    controllerC.cancelInFlight();
+    expect(controllerC.getState().loading).toBe(false);
+    expect(controllerC.getState().items.map((m) => m.id)).toEqual(['m-003', 'm-004', 'm-005', 'm-006']);
+    expect(controllerC.getState().nextCursor).toBe('m-003');
+    deferredC.resolve({ items: [mk(2), mk(1)], nextCursor: null, hasMore: false });
+    expect(await pendingC).toBe('aborted');
+    expect(controllerC.getState().items.map((m) => m.id)).toEqual(['m-003', 'm-004', 'm-005', 'm-006']);
+  });
+
   it('reports active-scope errors, suppresses aborted errors, and fails closed on access refusal', async () => {
     const scopeA = buildMessengerThreadScopeKey({
       serverUrl: 'https://app.ludy.vn',

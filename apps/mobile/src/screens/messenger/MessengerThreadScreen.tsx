@@ -11,6 +11,7 @@ import {
   Text,
   TextInput,
   View,
+  type ScrollViewInstance,
 } from 'react-native';
 import { deviceCrypto } from '../../platform/crypto.ts';
 import { clientFor, session, t } from '../../runtime.ts';
@@ -76,7 +77,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
   const lastMarkedRef = useRef<string | null>(null);
   const draftIdempotencyKeyRef = useRef<string | null>(null);
   const locallySentIdsRef = useRef<Set<string>>(new Set());
-  const scrollViewRef = useRef<ScrollView | null>(null);
+  const scrollViewRef = useRef<ScrollViewInstance | null>(null);
   const mountedRef = useRef(true);
 
   const scopeKey = useMemo(

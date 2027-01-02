@@ -128,14 +128,17 @@ export function createMessengerPaginationController(
     };
 
     if (!state.initialized) {
-      if (
-        inFlight &&
-        inFlightSeedItems &&
-        hasMessengerHistoryGap(inFlightSeedItems, scopedLatestPage, params.excludeOverlapIds)
-      ) {
-        reset(params.scopeKey);
-        lastSyncedLatestPage = params.latestPage;
-        return 'reset';
+      if (inFlight && inFlightSeedItems) {
+        if (hasMessengerHistoryGap(inFlightSeedItems, scopedLatestPage, params.excludeOverlapIds)) {
+          reset(params.scopeKey);
+          lastSyncedLatestPage = params.latestPage;
+          return 'reset';
+        }
+        if (channelLatestItems.length > 0) {
+          inFlightSeedItems = mergeMessengerMessages(inFlightSeedItems, channelLatestItems);
+          lastSyncedLatestPage = params.latestPage;
+          return 'folded';
+        }
       }
       lastSyncedLatestPage = params.latestPage;
       return 'noop';
@@ -225,9 +228,7 @@ export function createMessengerPaginationController(
         },
         beforeId,
       );
-      const baseItems = state.initialized
-        ? mergeMessengerMessages(seedItems, state.items)
-        : seedItems;
+      const baseItems = state.initialized ? state.items : (inFlightSeedItems ?? seedItems);
       const mergedItems = mergeOlderMessengerPage(baseItems, channelItems);
 
       inFlight = false;
