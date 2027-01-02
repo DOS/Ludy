@@ -68,9 +68,9 @@ function makeMemoryBlobStore(): {
       blobs.set(key, copy);
       return `content:${sha256Hex(copy)}`;
     },
-    get: async (ref) => {
-      const hit = blobs.get(ref.key);
-      if (!hit) throw new BlobNotFoundError(ref.key);
+    get: async (key) => {
+      const hit = blobs.get(key);
+      if (!hit) throw new BlobNotFoundError(key);
       return hit;
     },
     delete: async (key) => {
@@ -137,13 +137,14 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
     const staffA = await person('staffa', 'Alice Vault');
     const staffB = await person('staffb', 'Bob Vault');
     const unlinked = await person('unlinked', 'Unlinked Member');
+    const endedMember = await person('ended', 'Ended Employee');
     const viewer = await person('viewer', 'Vault Viewer');
 
     const { orgId, slug } = await createOrg(rt, asUser(owner), `Org Inv HR Vault ${tag}`);
     await adminPool.query(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-       VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'viewer')`,
-      [orgId, admin, staffA, staffB, unlinked, viewer],
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'viewer')`,
+      [orgId, admin, staffA, staffB, unlinked, endedMember, viewer],
     );
 
     const exec = <O>(
@@ -155,7 +156,7 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
     const query = <O>(userId: string, name: string, input: unknown = {}) =>
       rt.query<O>(name, input, { actor: asUser(userId), orgId });
 
-    return { orgId, slug, owner, admin, staffA, staffB, unlinked, viewer, exec, query };
+    return { orgId, slug, owner, admin, staffA, staffB, unlinked, endedMember, viewer, exec, query };
   }
 
   function makeApp(store: BlobStore, userMap: Map<string, AuthUser>) {
@@ -284,10 +285,10 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
         WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid`,
       [
         fnSig,
-        ids.roleName('auth_reader'),
-        ids.roleName('prober'),
-        ids.roleName('reporter'),
-        ids.roleName('tenant'),
+        ids.role('auth_reader'),
+        ids.role('prober'),
+        ids.role('reporter'),
+        ids.role('tenant'),
       ],
     );
 
@@ -314,7 +315,7 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
         ORDER BY 1`,
       [fnSig],
     );
-    expect(directAcl.rows.map((r) => [r.grantee, r.grantable])).toEqual([[ids.roleName('tenant'), false]]);
+    expect(directAcl.rows.map((r) => [r.grantee, r.grantable])).toEqual([[ids.role('tenant'), false]]);
   });
 
   it('isolates real HTTP hr_self_document uploads from Finance AI, recent files, other members, and erases them on PDPL erase', async () => {
@@ -340,23 +341,41 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
       },
       asMfa(o.owner),
     );
+    const empEnded = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Ended Employee',
+        jobTitle: 'Former Operator',
+        employment: { effectiveFrom: '2024-01-10', contractType: 'indefinite', region: 'I', baseWage: '11000000' },
+      },
+      asMfa(o.owner),
+    );
     const empAId = empA.employeeId as string;
     const empBId = empB.employeeId as string;
+    const empEndedId = empEnded.employeeId as string;
     await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empAId, userId: o.staffA }, asMfa(o.owner));
     await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empBId, userId: o.staffB }, asMfa(o.owner));
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: empEndedId, userId: o.endedMember }, asMfa(o.owner));
+    await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: empEndedId, endedOn: today });
 
     const { store, blobs, staged } = makeMemoryBlobStore();
     const tokens = new Map<string, AuthUser>([
       ['tok-owner', authUserOf(o.owner, 'owner@hrvault.test')],
       ['tok-admin', authUserOf(o.admin, 'admin@hrvault.test')],
       ['tok-staffa', authUserOf(o.staffA, 'staffa@hrvault.test')],
+      ['tok-staffa-ext', {
+        ...authUserOf(o.staffA, 'staffa@hrvault.test'),
+        extension: { tokenId: randomUUID(), orgId: o.orgId, scopes: ['meetings'], client: 'extension' },
+      }],
       ['tok-staffb', authUserOf(o.staffB, 'staffb@hrvault.test')],
       ['tok-unlinked', authUserOf(o.unlinked, 'unlinked@hrvault.test')],
+      ['tok-ended', authUserOf(o.endedMember, 'ended@hrvault.test')],
       ['tok-viewer', authUserOf(o.viewer, 'viewer@hrvault.test')],
     ]);
     const app = makeApp(store, tokens);
 
-    const postDirect = (token: string, purpose: string, bytes: Uint8Array, filename: string) => {
+    const postDirect = (token: string, purpose: string, bytes: Uint8Array<ArrayBuffer>, filename: string) => {
       const form = new FormData();
       form.append('purpose', purpose);
       form.append('file', new File([bytes], filename, { type: 'application/octet-stream' }));
@@ -372,10 +391,12 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
     const cccd2 = new Uint8Array([...new TextEncoder().encode('%PDF-1.4 cccd-2-'), ...randomBytes(16)]);
     expect((await postDirect('tok-staffa', 'hr_evidence', cccd1, 'cccd-1.pdf')).status).toBe(403);
 
-    // 2. Unlinked member and viewer are rejected BEFORE writing bytes to storage.
+    // 2. Unlinked member, ended employee member, viewer, and extension token are rejected BEFORE writing bytes to storage.
     const blobsBeforeDenied = blobs.size;
     expect((await postDirect('tok-unlinked', 'hr_self_document', cccd1, 'unlinked.pdf')).status).toBe(403);
+    expect((await postDirect('tok-ended', 'hr_self_document', cccd1, 'ended.pdf')).status).toBe(403);
     expect((await postDirect('tok-viewer', 'hr_self_document', cccd1, 'viewer.pdf')).status).toBe(403);
+    expect((await postDirect('tok-staffa-ext', 'hr_self_document', cccd1, 'ext.pdf')).status).toBe(403);
     expect(blobs.size).toBe(blobsBeforeDenied);
 
     // 3. Real HTTP direct upload for linked active member succeeds and stores as source = 'hr_evidence'.
@@ -402,7 +423,8 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
     const up2 = (await completeRes.json()) as { fileId: string; duplicate: boolean };
     expect(up2.duplicate).toBe(false);
 
-    // Mismatched staged pairing (hr_self_document vs hr_evidence) is refused 400 INVALID_PURPOSE.
+    // Role check blocks member completing hr_self_document grant as hr_evidence (403);
+    // admin exercises the staged pairing mismatch check (400 INVALID_PURPOSE).
     const badBegin = await app.request('/api/files/uploads', {
       method: 'POST',
       headers: { authorization: 'Bearer tok-staffa', [ORG_HEADER]: o.slug, 'content-type': 'application/json' },
@@ -628,12 +650,16 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
       ),
     ).rejects.toMatchObject({ code: '42501' });
 
-    // Turning off the 'hr' app makes hr_self_document return 404.
+    // Turning off the 'hr' app makes hr_self_document return 404 and denies member read on employee_document.
     await adminPool.query(
       `UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'hr') WHERE org_id = $1`,
       [o.orgId],
     );
     await expect(o.exec(o.staffB, 'kernel.file.upload.begin', { purpose: 'hr_self_document' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      status: 404,
+    });
+    await expect(o.query(o.staffB, 'kernel.file.get', { id: attachedToB.fileId })).rejects.toMatchObject({
       code: 'NOT_FOUND',
       status: 404,
     });

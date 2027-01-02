@@ -212,15 +212,26 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     if (existing.source === 'hr_evidence' && existing.erased_at !== null) {
       throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này không còn khả dụng trong tổ chức; hãy tải lên tệp khác');
     }
-    // Member self-uploads never collide silently with another user's hr_evidence file (#14515 Option B).
+    // Member self-uploads never collide silently with another user's, wrong-entity, or other-employee hr_evidence file (#14515 Option B).
     if (
       input.uploadPurpose === 'hr_self_document' &&
       hrSelfUploader?.role === 'member' &&
       ctx.actor.type === 'user' &&
-      existing.source === 'hr_evidence' &&
-      existing.created_by !== ctx.actor.userId
+      existing.source === 'hr_evidence'
     ) {
-      throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này không còn khả dụng trong tổ chức; hãy tải lên tệp khác');
+      if (
+        existing.created_by !== ctx.actor.userId ||
+        existing.upload_entity_id === null ||
+        existing.upload_entity_id !== hrSelfUploader.legalEntityId
+      ) {
+        throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này không còn khả dụng trong tổ chức; hãy tải lên tệp khác');
+      }
+      const otherAttached = await sql<{ attached: boolean }>`
+        SELECT ludy_hr.is_file_attached_to_other_employee(${existing.id}::uuid) AS attached
+      `.execute(ctx.trx);
+      if (otherAttached.rows[0]?.attached !== false) {
+        throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này không còn khả dụng trong tổ chức; hãy tải lên tệp khác');
+      }
     }
     // Isolated user_avatar files (#13783) never collide with direct uploads, social media, imports, or other purposes.
     if (existing.source === 'user_avatar' && input.source !== 'email') {

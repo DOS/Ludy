@@ -1980,7 +1980,9 @@ async function canReadHrEvidenceFile(
 
   // Attached evidence: rely on ludy_hr.employee_certificate and ludy_hr.employee_document RLS
   // (owner/admin in le_scope, or member linked to that exact employee via ludy_hr.is_self_employee),
-  // plus an explicit defense-in-depth le_scope check on legal_entity_id.
+  // plus an explicit defense-in-depth le_scope check on legal_entity_id. For members, employee_document
+  // self-read also requires the HR app to be enabled for the org (ADR-0053).
+  const isMember = member.role === 'member';
   const attached = await sql<{ ok: boolean }>`
     SELECT (
       EXISTS (
@@ -1990,13 +1992,16 @@ async function canReadHrEvidenceFile(
            AND c.file_id = ${file.id}::uuid
            AND ('*' = ANY (${leScope}::text[]) OR c.legal_entity_id::text = ANY (${leScope}::text[]))
       )
-      OR EXISTS (
-        SELECT 1
-          FROM ludy_hr.employee_document d
-         WHERE d.org_id = ${ctx.orgId}::uuid
-           AND d.file_id = ${file.id}::uuid
-           AND d.erased_at IS NULL
-           AND ('*' = ANY (${leScope}::text[]) OR d.legal_entity_id::text = ANY (${leScope}::text[]))
+      OR (
+        (${!isMember}::boolean OR ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr'))
+        AND EXISTS (
+          SELECT 1
+            FROM ludy_hr.employee_document d
+           WHERE d.org_id = ${ctx.orgId}::uuid
+             AND d.file_id = ${file.id}::uuid
+             AND d.erased_at IS NULL
+             AND ('*' = ANY (${leScope}::text[]) OR d.legal_entity_id::text = ANY (${leScope}::text[]))
+        )
       )
     ) AS ok
   `.execute(ctx.trx);
