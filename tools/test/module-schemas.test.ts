@@ -187,6 +187,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['finance', 'hr', 'sign'],
     why: 'kernel.file.get checks crove_sign.can_read_sign_file for sign_document, sign_sealed, sign_certificate, sign_attachment and sign_deposit_qr rows (#3553, #3818, #4723) whatever is installed now, so a confidential HR contract PDF, certificate, signer attachment or org deposit QR stored by an earlier install of sign stays restricted to its allowed roles even when sign is off; checks ludy_hr.employee_certificate RLS for hr_evidence rows (#13235) whatever is installed now so HR certificate/training/skill evidence stays restricted to HR managers in scope and the linked employee even when hr is off; and kernel.inbox.get checks ludy_finance.recurring_expense_generation for expired finance.voucher.record proposals (#8255) whatever is installed now so superseded recurring voucher drafts never advertise canResubmit',
   },
+  'packages/kernel/src/user-avatar.ts': {
+    modules: ['notes'],
+    why: 'kernel.member.avatar.set and kernel.member.avatar.clear call ludy_notes.file_has_link(uuid) (boolean-only keeping-duty definer checking ludy_notes.link) after locking the caller-owned user_avatar row FOR UPDATE, whether or not notes is enabled, so legacy note/to-do links including private ones are never cascade-deleted via link_file_fk on avatar reclaim (#14406, ADR-0031, ADR-0053)',
+  },
   'apps/kernel/src/mail-worker.ts': {
     modules: ['mail'],
     why: 'Ludy Mail incremental sync, crash-safe outbound send, and member-removal credential revocation worker (#13487): queries worker-only definer ludy_mail.mailboxes_due_for_sync during the 5-minute sweep, worked and scheduled only when mail is installed (worker.ts)',

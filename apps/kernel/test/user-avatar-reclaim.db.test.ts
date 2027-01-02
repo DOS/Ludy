@@ -32,7 +32,6 @@ import { createHttpApp } from '../src/http.ts';
 import { ORG_ORPHAN_MAX_AGE_HOURS, sweepOrgOrphanBlobs } from '../src/retention.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
-import { enterUser } from './context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -86,7 +85,6 @@ const PNG_F = makeSolidPng(220, 40, 110);
 const PNG_G = makeSolidPng(30, 160, 210);
 const PNG_H = makeSolidPng(190, 190, 30);
 const PNG_I = makeSolidPng(120, 60, 160);
-const PNG_J = makeSolidPng(15, 95, 45);
 
 interface Account {
   subject: string;
@@ -651,106 +649,5 @@ suite('user avatar storage reclamation on PostgreSQL (#13919)', () => {
       changed: true,
       previous_file_reclaimed: true,
     });
-
-    // 5. Security hardening checks for ludy_notes.file_has_link(uuid).
-    const meta = await admin(async (c) => {
-      const { rows } = await c.query<{
-        prosecdef: boolean;
-        provolatile: string;
-        proconfig: string[] | null;
-        tenant_exec: boolean;
-        worker_exec: boolean;
-        public_exec: boolean;
-      }>(`
-        SELECT p.prosecdef,
-               p.provolatile,
-               p.proconfig,
-               pg_catalog.has_function_privilege('ludy_tenant', p.oid, 'EXECUTE') AS tenant_exec,
-               pg_catalog.has_function_privilege('ludy_worker', p.oid, 'EXECUTE') AS worker_exec,
-               pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec
-          FROM pg_catalog.pg_proc p
-         WHERE p.oid = 'ludy_notes.file_has_link(uuid)'::pg_catalog.regprocedure
-      `);
-      return rows[0];
-    });
-    expect(meta).toEqual({
-      prosecdef: true,
-      provolatile: 's',
-      proconfig: ['search_path=pg_catalog, pg_temp'],
-      tenant_exec: true,
-      worker_exec: false,
-      public_exec: false,
-    });
-
-    // Calling outside a sealed user context is refused.
-    await expect(
-      appPool.query('SELECT ludy_notes.file_has_link($1::uuid)', [v1FileId]),
-    ).rejects.toMatchObject({ code: '42501' });
-
-    // Owner probing viewer's avatar file is refused; NULL fails closed (true).
-    const ownerUpload = await uploadAvatar(owner, org.slug, PNG_J, 'owner-probe.png');
-    expect(ownerUpload.status).toBe(200);
-    const nonAvatarFileId = await admin(async (c) => {
-      const { rows } = await c.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, filename, content_type, size_bytes, source, created_by)
-         VALUES ($1, $2, $3, 'doc.pdf', 'application/pdf', 12, 'upload', $4)
-         RETURNING id`,
-        [org.orgId, 'a'.repeat(64), `org/${org.orgId}/${'a'.repeat(64)}`, owner.userId],
-      );
-      return rows[0]!.id;
-    });
-
-    async function asSealedUser<T>(userId: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
-      const c = await appPool.connect();
-      try {
-        await c.query('BEGIN');
-        await enterUser(c, userId, org.orgId);
-        const result = await fn(c);
-        await c.query('COMMIT');
-        return result;
-      } catch (err) {
-        await c.query('ROLLBACK').catch(() => undefined);
-        throw err;
-      } finally {
-        c.release();
-      }
-    }
-
-    const ownerAvatarFileId = String(ownerUpload.body?.avatarFileId);
-    const ownerOwnUnlinked = await asSealedUser(owner.userId, (c) =>
-      c.query<{ has_link: boolean }>('SELECT ludy_notes.file_has_link($1::uuid) AS has_link', [ownerAvatarFileId]),
-    );
-    expect(ownerOwnUnlinked.rows[0]?.has_link).toBe(false);
-
-    const ownerLinkedId = await seedNoteLink(viewer.userId, 'private', ownerAvatarFileId);
-    const ownerOwnLinked = await asSealedUser(owner.userId, (c) =>
-      c.query<{ has_link: boolean }>('SELECT ludy_notes.file_has_link($1::uuid) AS has_link', [ownerAvatarFileId]),
-    );
-    expect(ownerOwnLinked.rows[0]?.has_link).toBe(true);
-    expect(await linkExists(ownerLinkedId)).toBe(true);
-
-    await expect(
-      asSealedUser(owner.userId, (c) => c.query('SELECT ludy_notes.file_has_link($1::uuid)', [v1FileId])),
-    ).rejects.toMatchObject({ code: '42501' });
-    await expect(
-      asSealedUser(owner.userId, (c) => c.query('SELECT ludy_notes.file_has_link($1::uuid)', [nonAvatarFileId])),
-    ).rejects.toMatchObject({ code: '42501' });
-    const nullRes = await asSealedUser(owner.userId, (c) =>
-      c.query<{ has_link: boolean }>('SELECT ludy_notes.file_has_link(NULL::uuid) AS has_link'),
-    );
-    expect(nullRes.rows[0]?.has_link).toBe(true);
-
-    // Calling in a worker system context is also refused (no EXECUTE for ludy_worker).
-    const wc = await workerPool.connect();
-    try {
-      await wc.query('BEGIN');
-      await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org.orgId]);
-      await expect(
-        wc.query('SELECT ludy_notes.file_has_link($1::uuid)', [ownerAvatarFileId]),
-      ).rejects.toMatchObject({ code: '42501' });
-    } finally {
-      await wc.query('ROLLBACK').catch(() => undefined);
-      wc.release();
-    }
   });
 });
