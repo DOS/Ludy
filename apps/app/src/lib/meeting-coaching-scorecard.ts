@@ -300,7 +300,7 @@ function normalizeDiacriticText(raw: string): string {
   return raw
     .normalize('NFC')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}%$?]+/gu, ' ')
+    .replace(/[^\p{L}\p{N}%$]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -799,8 +799,10 @@ function buildChecklist(
   }
 
   let hasConfirmedOwnerAndDue = false;
+  let confirmedCitation: ScorecardCitation | null = null;
   let hasOwnerOnly = false;
-  let actionItemCitation: ScorecardCitation | null = null;
+  let ownerOnlyCitation: ScorecardCitation | null = null;
+  let fallbackActionItemCitation: ScorecardCitation | null = null;
   for (const actionItem of minutes.items) {
     const hasOwner =
       (typeof actionItem.whoUserId === 'string' && actionItem.whoUserId.trim() !== '') ||
@@ -808,42 +810,57 @@ function buildChecklist(
     const hasDue =
       (typeof actionItem.whenDate === 'string' && actionItem.whenDate.trim() !== '') ||
       sanitizeInlineText(actionItem.when) !== '';
-    if (hasOwner && hasDue) {
-      hasConfirmedOwnerAndDue = true;
-    } else if (hasOwner) {
-      hasOwnerOnly = true;
-    }
-    if (
-      actionItemCitation === null &&
+    const itemCitation: ScorecardCitation | null =
       typeof actionItem.transcriptSeconds === 'number' &&
       Number.isFinite(actionItem.transcriptSeconds) &&
       actionItem.transcriptSeconds >= 0
-    ) {
-      actionItemCitation = {
-        segmentId: null,
-        startSeconds: actionItem.transcriptSeconds,
-        speaker: sanitizeInlineText(actionItem.who) || null,
-      };
+        ? {
+            segmentId: null,
+            startSeconds: actionItem.transcriptSeconds,
+            speaker: sanitizeInlineText(actionItem.who) || null,
+          }
+        : null;
+    if (hasOwner && hasDue) {
+      hasConfirmedOwnerAndDue = true;
+      if (confirmedCitation === null && itemCitation !== null) {
+        confirmedCitation = itemCitation;
+      }
+    } else if (hasOwner) {
+      hasOwnerOnly = true;
+      if (ownerOnlyCitation === null && itemCitation !== null) {
+        ownerOnlyCitation = itemCitation;
+      }
+    }
+    if (fallbackActionItemCitation === null && itemCitation !== null) {
+      fallbackActionItemCitation = itemCitation;
     }
   }
 
   const matchedNextStepInMinutes =
     minutes.items.length > 0 || matchesAny(minutes.corpus, NEXT_STEP_PATTERNS);
 
+  // Owner-only action items without a due date remain partial unless corroborated by a next-step
+  // transcript cue, and citations stay paired with the qualifying item (never an unrelated unowned item).
   let nextStepStatus: ScorecardChecklistStatus = 'missing';
-  if (
-    hasConfirmedOwnerAndDue ||
-    (hasOwnerOnly && (nextStepSegmentCount >= 1 || actionItemCitation !== null))
-  ) {
+  let nextStepCitation: ScorecardCitation | null = null;
+  if (hasConfirmedOwnerAndDue) {
     nextStepStatus = 'covered';
+    nextStepCitation = confirmedCitation ?? nextStepTranscriptCitation;
+  } else if (hasOwnerOnly && nextStepSegmentCount >= 1) {
+    nextStepStatus = 'covered';
+    nextStepCitation = ownerOnlyCitation ?? nextStepTranscriptCitation;
+  } else if (hasOwnerOnly) {
+    nextStepStatus = 'partial';
+    nextStepCitation = ownerOnlyCitation ?? nextStepTranscriptCitation;
   } else if (minutes.items.length > 0 || nextStepSegmentCount >= 1 || matchedNextStepInMinutes) {
     nextStepStatus = 'partial';
+    nextStepCitation = fallbackActionItemCitation ?? nextStepTranscriptCitation;
   }
 
   items.push({
     id: 'next_step',
     status: nextStepStatus,
-    citation: actionItemCitation ?? nextStepTranscriptCitation,
+    citation: nextStepCitation,
     matchedSegments: nextStepSegmentCount,
     matchedInMinutes: matchedNextStepInMinutes,
   });
