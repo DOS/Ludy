@@ -603,12 +603,14 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
 
     it('refuses replays on both Ads and conversations sides for a shared Meta app, including joined and linked requests (#5508)', async () => {
       const o = await org();
-      const userHash = platformUserHash(SECRET, '8201');
+      // A long numeric id (as Meta's are), so a hex hash cannot contain it by chance (#7204).
+      const person = '820100000000000001';
+      const userHash = platformUserHash(SECRET, person);
       await rows('UPDATE ludy_kernel.channel_connection SET granted_by_hash = $1 WHERE org_id = $2', [userHash, o.orgId]);
       await thread(o, 'replay-1', 'Bình luận ban đầu', 'u-replay-1');
       const nowSec = Math.floor(Date.now() / 1000);
-      const req1 = form(signed('8201', SECRET, nowSec - 120));
-      const req2 = form(signed('8201', SECRET, nowSec - 60));
+      const req1 = form(signed(person, SECRET, nowSec - 120));
+      const req2 = form(signed(person, SECRET, nowSec - 60));
       const accepted1 = await acceptMetaDeletion(rt, { ads: SECRET, conversations: SECRET }, req1);
       expect(accepted1.status).toBe(200);
       const code = (accepted1 as { code: string }).code;
@@ -621,7 +623,7 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
           conversationSignedRequestHash(new URLSearchParams(req2).get('signed_request') as string, SECRET),
         ].sort(),
       );
-      expect(JSON.stringify(storedHashes)).not.toContain('8201');
+      expect(JSON.stringify(storedHashes)).not.toContain(person);
 
       // Complete both sides.
       expect(await runConversationDeletions({ runtime: worker, workerDb })).toBeGreaterThanOrEqual(1);
@@ -642,7 +644,7 @@ suite('conversation retention, erasure and the Meta deletion callback on Postgre
       expect(await threads(relinked)).toEqual(['replay-keep']);
 
       // A fresh signed request (new issued_at) is not a replay and erases the re-linked thread.
-      const req3 = form(signed('8201', SECRET, nowSec - 30));
+      const req3 = form(signed(person, SECRET, nowSec - 30));
       const fresh = await acceptMetaDeletion(rt, { ads: SECRET, conversations: SECRET }, req3);
       expect(fresh.status).toBe(200);
       expect((fresh as { code: string }).code).not.toBe(code);
