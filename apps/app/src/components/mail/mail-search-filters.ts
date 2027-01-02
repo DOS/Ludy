@@ -259,7 +259,7 @@ export function insertMailSearchToken(currentQuery: string, token: string): stri
 export function removeMailSearchToken(currentQuery: string, token: MailSearchToken): string {
   const before = currentQuery.slice(0, token.start);
   const after = currentQuery.slice(token.end);
-  const safeBefore = after.trim().length > 0 ? before.replace(/(^|\s)from:\s*$/i, '$1') : before;
+  const safeBefore = after.trim().length > 0 ? before.replace(/(^|\s)(?:from:\s+)*from:\s*$/i, '$1') : before;
   return `${safeBefore} ${after}`.replace(/\s+/g, ' ').trim();
 }
 

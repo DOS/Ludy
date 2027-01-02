@@ -419,6 +419,10 @@ describe('Mail Wave B search filter chips & composition (#13864)', () => {
     expect(parseMailSearchQuery(afterRemoveUnread).fromTerms).toEqual([]);
     expect(parseMailSearchQuery(afterRemoveUnread).freeText).toBe('hoa don lan');
 
+    const repeatedBareFrom = 'from: from: is:unread lan';
+    const repeatedUnreadToken = parseMailSearchQuery(repeatedBareFrom).tokens.find((t) => t.kind === 'is_unread')!;
+    expect(removeMailSearchToken(repeatedBareFrom, repeatedUnreadToken)).toBe('lan');
+
     const beforeFromOperator = parseMailSearchQuery('from: from: minh');
     expect(beforeFromOperator.fromTerms).toEqual(['minh']);
     expect(beforeFromOperator.freeText).toBe('');
