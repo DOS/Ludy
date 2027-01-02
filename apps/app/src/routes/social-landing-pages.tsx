@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Marketing campaign landing pages & lead forms (/p/<slug>) feeding CRM pipelines with optional Uy copy draft (#12123).
 // Works 100% with AI off and default CRM pipeline wiring; Uy drafts tainted copy inside the editor and a human approves Publish.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -472,6 +472,7 @@ function LandingPageEditor({
       },
     }),
     enabled: Boolean(page?.id),
+    placeholderData: keepPreviousData,
     retry: false,
   });
   const waitlistItems = restockWaitlistQuery.data?.items ?? [];
@@ -845,6 +846,17 @@ function LandingPageEditor({
     setWaitlistDraftTainted(false);
     setWaitlistDraftStatus(null);
   };
+
+  const invalidatePendingWaitlistDraft = () => {
+    waitlistDraftRequestSeqRef.current += 1;
+    setWaitlistDraftSeq(waitlistDraftRequestSeqRef.current);
+  };
+
+  const isCurrentWaitlistDraft =
+    Boolean(waitlistSendTarget) &&
+    waitlistDraftNoticeMutation.variables?.waitlistId === waitlistSendTarget?.id &&
+    waitlistDraftNoticeMutation.variables?.requestSeq === waitlistDraftSeq;
+  const isCurrentWaitlistDraftPending = isCurrentWaitlistDraft && waitlistDraftNoticeMutation.isPending;
 
   const waitlistCancelMutation = useMutation({
     mutationFn: (waitlistId: string) => client.crm.restockWaitlist.cancel({ waitlistId }),
@@ -2022,14 +2034,14 @@ function LandingPageEditor({
                     {t('waitlistTitle', { count: String(restockWaitlistQuery.data?.waitingCount ?? 0) })}
                   </p>
                   {(waitlistItemOptions.length > 0 || Boolean(waitlistCatalogItemId)) && (
-                    <div className="flex items-center gap-2">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                       <Label htmlFor="wl-item-filter" className="text-xs text-muted-foreground">
                         {t('waitlistFilterItemLabel')}
                       </Label>
                       <NativeSelect
                         id="wl-item-filter"
                         size="sm"
-                        className="max-md:min-h-11"
+                        className="min-w-0 max-w-full sm:max-w-56 max-md:min-h-11"
                         data-testid="waitlist-item-filter"
                         value={waitlistCatalogItemId}
                         onChange={(e) => {
@@ -2052,6 +2064,23 @@ function LandingPageEditor({
                 </div>
                 {restockWaitlistQuery.isLoading ? (
                   <Spinner />
+                ) : restockWaitlistQuery.isError ? (
+                  <div className="space-y-2">
+                    <ErrorText>{errorMessage(restockWaitlistQuery.error)}</ErrorText>
+                    {waitlistOffset > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="max-md:min-h-11"
+                        disabled={restockWaitlistQuery.isFetching}
+                        data-testid="waitlist-prev-page"
+                        onClick={() => setWaitlistOffset((prev) => Math.max(0, prev - RESTOCK_WAITLIST_PAGE_SIZE))}
+                      >
+                        {t('waitlistPrevPage')}
+                      </Button>
+                    )}
+                  </div>
                 ) : waitlistItems.length === 0 ? (
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs text-muted-foreground">
@@ -2648,7 +2677,7 @@ function LandingPageEditor({
           <Dialog
             open={Boolean(waitlistSendTarget)}
             onOpenChange={(open) => {
-              if (!open) closeWaitlistDialog();
+              if (!open && !waitlistSendNoticeMutation.isPending) closeWaitlistDialog();
             }}
           >
             <DialogContent closeLabel={t('waitlistCancelDialog')}>
@@ -2674,17 +2703,8 @@ function LandingPageEditor({
                     size="sm"
                     variant="outline"
                     className="max-md:min-h-11"
-                    loading={
-                      waitlistDraftNoticeMutation.isPending &&
-                      waitlistDraftNoticeMutation.variables?.waitlistId === waitlistSendTarget.id &&
-                      waitlistDraftNoticeMutation.variables?.requestSeq === waitlistDraftSeq
-                    }
-                    disabled={
-                      (waitlistDraftNoticeMutation.isPending &&
-                        waitlistDraftNoticeMutation.variables?.waitlistId === waitlistSendTarget.id &&
-                        waitlistDraftNoticeMutation.variables?.requestSeq === waitlistDraftSeq) ||
-                      waitlistSendNoticeMutation.isPending
-                    }
+                    loading={isCurrentWaitlistDraftPending}
+                    disabled={isCurrentWaitlistDraftPending || waitlistSendNoticeMutation.isPending}
                     onClick={() => {
                       waitlistDraftRequestSeqRef.current += 1;
                       const requestSeq = waitlistDraftRequestSeqRef.current;
@@ -2711,7 +2731,10 @@ function LandingPageEditor({
                     maxLength={160}
                     disabled={waitlistSendNoticeMutation.isPending}
                     value={waitlistSubject}
-                    onChange={(e) => setWaitlistSubject(e.target.value)}
+                    onChange={(e) => {
+                      if (isCurrentWaitlistDraftPending) invalidatePendingWaitlistDraft();
+                      setWaitlistSubject(e.target.value);
+                    }}
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -2722,9 +2745,15 @@ function LandingPageEditor({
                     maxLength={1200}
                     disabled={waitlistSendNoticeMutation.isPending}
                     value={waitlistBody}
-                    onChange={(e) => setWaitlistBody(e.target.value)}
+                    onChange={(e) => {
+                      if (isCurrentWaitlistDraftPending) invalidatePendingWaitlistDraft();
+                      setWaitlistBody(e.target.value);
+                    }}
                   />
                 </div>
+                {isCurrentWaitlistDraft && waitlistDraftNoticeMutation.error && (
+                  <ErrorText>{errorMessage(waitlistDraftNoticeMutation.error)}</ErrorText>
+                )}
                 {waitlistSendNoticeMutation.error && (
                   <ErrorText>{errorMessage(waitlistSendNoticeMutation.error)}</ErrorText>
                 )}

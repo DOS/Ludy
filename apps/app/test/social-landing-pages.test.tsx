@@ -278,6 +278,10 @@ describe('restock waitlist dialog guard, pagination/filter, and toast copy (#130
 
     expect(PAGE_SRC).toContain('shouldApplyWaitlistDraftResponse');
     expect(PAGE_SRC).toContain('shouldCloseWaitlistDialogAfterSend');
+    expect(PAGE_SRC).toContain('placeholderData: keepPreviousData');
+    expect(PAGE_SRC).toContain('restockWaitlistQuery.isError');
+    expect(PAGE_SRC).toContain('invalidatePendingWaitlistDraft');
+    expect(PAGE_SRC).toContain('waitlistDraftNoticeMutation.error');
     expect(PAGE_SRC).toContain('waitlist-item-filter');
     expect(PAGE_SRC).toContain('waitlist-prev-page');
     expect(PAGE_SRC).toContain('waitlist-next-page');

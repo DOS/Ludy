@@ -56676,7 +56676,7 @@ export const en = {
       dropActiveFlashBadge: 'Flash sale live',
       restockAddLabel: 'Add quantity slots',
       restockButton: 'Restock item',
-      restockDone: 'Item reopened. Emails not sent yet: send from the waitlist table below (unless an MCP workflow handles it).',
+      restockDone: 'Item reopened. Emails not sent yet: use "Send restock email" below (unless an MCP workflow handles it).',
       restockDoneNoNotice: 'Item restocked (already available; no new waitlist alert queued).',
       restockStillSoldOut: 'Item is still sold out. Add more quantity slots to reopen sales.',
       flashAiTitle: '{coworker} flash sale & drop copy draft',
