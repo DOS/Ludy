@@ -8,6 +8,8 @@ name: ludy
 services:
   db:
     image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+    # Run tini as PID 1 so orphaned or timed-out pg_isready healthchecks are reaped without crashing postmaster (#14458).
+    init: true
     # pg_stat_statements (#2175): the slowest queries, normalized (a SELECT or UPDATE keeps no value, only $1, $2), from
     # `CREATE EXTENSION IF NOT EXISTS pg_stat_statements` once per database; docs/runbooks/observability.md. Needs this
     # preload and a restart to load. track_utility=off: a utility statement is kept as written, and `migrate` sets the
@@ -19,9 +21,9 @@ services:
     volumes:
       - db-data:/var/lib/postgresql/data
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U postgres']
+      test: ['CMD-SHELL', 'pg_isready -U postgres -t 2']
       interval: 2s
-      timeout: 3s
+      timeout: 10s
       retries: 30
 
   migrate:
