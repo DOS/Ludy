@@ -18482,8 +18482,21 @@ async function evaluateFlowScheduleCandidates(
           idempotency_key: string;
           status: string;
           reason_code: string | null;
+          next_step_index: number;
+          has_completed_step: boolean;
         }>`
-          SELECT r.idempotency_key, r.status, r.reason_code
+          SELECT
+            r.idempotency_key,
+            r.status,
+            r.reason_code,
+            r.next_step_index,
+            EXISTS (
+              SELECT 1
+              FROM ludy_kernel.automation_flow_step_run s
+              WHERE s.org_id = r.org_id
+                AND s.run_id = r.id
+                AND s.status IN ('succeeded', 'waiting_approval')
+            ) AS has_completed_step
           FROM ludy_kernel.automation_flow_run r
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.flow_id = ${flow.id}::uuid
@@ -18509,13 +18522,16 @@ async function evaluateFlowScheduleCandidates(
           const baseKey = match[1]!;
           const bucket = match[2]!;
           const suffixNum = match[3] ? Number.parseInt(match[3], 10) : 0;
-          // Short-lived stuck_queued_or_sending rows that clear before dispatch finish
-          // blocked/RECORD_UNREADABLE; avoid consuming the monthly dedup key until a
-          // genuine run executes or the bounded retry cap is reached (#14452).
+          // Short-lived stuck_queued_or_sending rows that clear before step 0 hydrates finish
+          // blocked/RECORD_UNREADABLE with zero completed steps; avoid consuming the monthly
+          // dedup key until a genuine run executes, a step completes (including on resume /
+          // action-before-AI flows), or the bounded retry cap is reached (#14452).
           const isStuckUnreadable =
             bucket === 'stuck_queued_or_sending' &&
             runRow.status === 'blocked' &&
-            runRow.reason_code === 'RECORD_UNREADABLE';
+            runRow.reason_code === 'RECORD_UNREADABLE' &&
+            runRow.next_step_index === 0 &&
+            !runRow.has_completed_step;
           if (!isStuckUnreadable) {
             consumedBaseKeys.add(baseKey);
             continue;

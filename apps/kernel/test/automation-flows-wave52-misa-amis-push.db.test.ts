@@ -1256,6 +1256,86 @@ suite('Ludy Flows Wave 52-2 finance.misa_amis_push.attention_needed (#14433)', (
     );
     expect(afterSuccessSweep.candidates).toEqual([]);
 
+    // Verify schedule_candidates consumes blocked/RECORD_UNREADABLE after a step has already completed
+    // (e.g., customized action-before-AI flow that blocked on resume) so duplicate tasks never fire.
+    const capOrg = (await createOrg(app, asUser(ownerDedup), 'MISA Push MidRun Block Org')).orgId;
+    const capEntity = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [capOrg],
+        )
+      ).rows[0]!.id,
+    );
+    const capConn = await seedMisaConnection(capOrg, capEntity, ownerDedup);
+    await seedMisaPush({
+      orgId: capOrg,
+      legalEntityId: capEntity,
+      connectionId: capConn,
+      sourceType: 'cash_voucher',
+      state: 'queued',
+      requestedAtSql: "pg_catalog.now() - interval '45 minutes'",
+      updatedAtSql: "pg_catalog.now() - interval '45 minutes'",
+      requestedBy: ownerDedup,
+    });
+    const capInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      {
+        templateKey: 'misa_amis_push_attention_review',
+        enable: false,
+        legalEntityId: capEntity,
+      },
+      { orgId: capOrg, actor: asUser(ownerDedup) },
+    );
+    const capFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: capInstalled.id },
+      { orgId: capOrg, actor: asUser(ownerDedup) },
+    );
+    const capBaseKey = compactMisaAmisPushAttentionRunKey(
+      capEntity,
+      'stuck_queued_or_sending',
+      periodYm,
+    );
+    await admin(async (c) => {
+      const runId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.automation_flow_run (
+           org_id, id, flow_id, flow_version, trigger_event_id, trigger_event_type,
+           idempotency_key, causation_root_event_id, acting_user_id, next_step_index,
+           status, reason_code, finished_at
+         ) VALUES (
+           $1, $2, $3, 1, $4, 'finance.misa_amis_push.attention_needed',
+           $5, $4, $6, 1,
+           'blocked', 'RECORD_UNREADABLE', pg_catalog.now()
+         )`,
+        [
+          capOrg,
+          runId,
+          capFlow.id,
+          randomUUID(),
+          `sched:${capFlow.id}:misapush:${capBaseKey}`,
+          ownerDedup,
+        ],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.automation_flow_step_run (
+           org_id, id, run_id, step_index, step_id, step_kind, action_type, risk_tier,
+           execution_mode, status, step_idempotency_key, started_at, finished_at
+         ) VALUES (
+           $1, $2, $3, 0, 'create_task_before_ai', 'action', 'kernel.flow.create_task', 'R1',
+           'auto_executed', 'succeeded', $4, pg_catalog.now(), pg_catalog.now()
+         )`,
+        [capOrg, randomUUID(), runId, `step:${runId}:0`],
+      );
+    });
+    const afterMidRunBlockSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: capFlow.id, limit: 10 },
+      { orgId: capOrg, actor: asSystem },
+    );
+    expect(afterMidRunBlockSweep.candidates).toEqual([]);
+
     // Conversely, blocked/RECORD_UNREADABLE on sent_over_24h STILL consumes its monthly dedup key.
     const sentBaseKey = compactMisaAmisPushAttentionRunKey(dedupEntity, 'sent_over_24h', periodYm);
     const sentBlockedKey = `sched:${dedupFlow.id}:misapush:${sentBaseKey}`;
