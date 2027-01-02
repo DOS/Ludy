@@ -39,7 +39,6 @@ function BrowserNotificationsToggle({ denied, onDenied }: { denied: boolean; onD
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      attemptSeqRef.current += 1;
     };
   }, []);
 
@@ -64,13 +63,14 @@ function BrowserNotificationsToggle({ denied, onDenied }: { denied: boolean; onD
       return;
     }
     const attemptSeq = ++attemptSeqRef.current;
-    const isCurrentAttempt = () => mountedRef.current && attemptSeq === attemptSeqRef.current;
+    // Do not cancel on unmount so closing the notification popover mid-prompt/activation still persists opt-in.
+    const isCurrentAttempt = () => attemptSeq === attemptSeqRef.current;
     if (Notification.permission === 'granted') {
       setBusy(true);
       setSwError(false);
       void activateBrowserNotifications({ shouldEnable: isCurrentAttempt })
         .then((result) => {
-          if (isCurrentAttempt() && result === 'sw_failed') setSwError(true);
+          if (mountedRef.current && isCurrentAttempt() && result === 'sw_failed') setSwError(true);
         })
         .finally(() => {
           if (mountedRef.current) setBusy(false);
@@ -97,9 +97,9 @@ function BrowserNotificationsToggle({ denied, onDenied }: { denied: boolean; onD
         if (!isCurrentAttempt()) return;
         if (permission === 'granted') {
           const result = await activateBrowserNotifications({ shouldEnable: isCurrentAttempt });
-          if (isCurrentAttempt() && result === 'sw_failed') setSwError(true);
+          if (mountedRef.current && isCurrentAttempt() && result === 'sw_failed') setSwError(true);
         } else {
-          if (permission === 'denied') onDenied();
+          if (permission === 'denied' && mountedRef.current) onDenied();
           setBrowserNotificationsEnabled(false);
         }
       })

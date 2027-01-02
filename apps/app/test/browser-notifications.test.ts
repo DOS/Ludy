@@ -1941,4 +1941,120 @@ describe('createBackgroundBrowserNotifier', () => {
     expect(showNotification).not.toHaveBeenCalled();
     expect(created).toHaveLength(1);
   });
+
+  it('waits past 200ms for a cold-starting Android SW capability ping instead of dropping on new Notification()', async () => {
+    vi.useFakeTimers();
+    try {
+      const showNotification = vi.fn(() => Promise.resolve());
+      const slowWorker = {
+        postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+          if (msg.type === SW_CAPABILITY_PING_MESSAGE) {
+            const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+            setTimeout(() => {
+              port?.postMessage?.({ version: 2, notifications: true });
+            }, 600);
+          }
+        },
+      };
+
+      class ThrowingNotification {
+        static permission: NotificationPermission = 'granted';
+        onclick: (() => unknown) | null = null;
+        constructor() {
+          throw new TypeError('Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead.');
+        }
+      }
+
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        isAndroid: () => true,
+        isEnabled: () => true,
+        getVisibilityState: () => 'hidden',
+        getNotificationApi: () => ThrowingNotification,
+        getServiceWorkerContainer: () => ({
+          getRegistration: async () => ({ active: slowWorker, showNotification }),
+        }),
+        onNavigate: vi.fn(),
+        now: () => 1_000,
+      });
+
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'vi', settled: true });
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'vi', settled: true });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(showNotification).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(400);
+      expect(showNotification).toHaveBeenCalledTimes(1);
+      notifier.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('awaits SW update and retries showNotification on Android when the active worker is outdated', async () => {
+    vi.useFakeTimers();
+    try {
+      const oldShowNotification = vi.fn(() => Promise.resolve());
+      const newShowNotification = vi.fn(() => Promise.resolve());
+      const oldWorker = { postMessage: vi.fn() };
+      const newWorker = {
+        postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+          if (msg.type === SW_CAPABILITY_PING_MESSAGE) {
+            const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+            port?.postMessage?.({ version: 2, notifications: true });
+          }
+        },
+      };
+      let updated = false;
+      const update = vi.fn(async () => {
+        updated = true;
+      });
+      const ensureServiceWorker = vi.fn(async () => ({
+        active: updated ? newWorker : oldWorker,
+        showNotification: updated ? newShowNotification : oldShowNotification,
+        update,
+      }));
+
+      class ThrowingNotification {
+        static permission: NotificationPermission = 'granted';
+        onclick: (() => unknown) | null = null;
+        constructor() {
+          throw new TypeError('Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead.');
+        }
+      }
+
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        isAndroid: () => true,
+        isEnabled: () => true,
+        getVisibilityState: () => 'hidden',
+        getNotificationApi: () => ThrowingNotification,
+        getServiceWorkerContainer: () => ({
+          getRegistration: async () => ({ active: oldWorker, showNotification: oldShowNotification, update }),
+        }),
+        ensureServiceWorker,
+        onNavigate: vi.fn(),
+        now: () => 1_000,
+      });
+
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'en', settled: true });
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
+      await vi.advanceTimersByTimeAsync(4_100);
+
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(ensureServiceWorker).toHaveBeenCalledTimes(1);
+      expect(oldShowNotification).not.toHaveBeenCalled();
+      expect(newShowNotification).toHaveBeenCalledTimes(1);
+      expect(newShowNotification).toHaveBeenCalledWith('Ludy', {
+        body: 'You have new notifications waiting in Ludy',
+        tag: 'ludy-unread-acme',
+        icon: '/assets/icon-192.png',
+        renotify: true,
+        data: { path: '/acme/notifications' },
+      });
+      notifier.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
