@@ -1616,4 +1616,123 @@ suite('meetings entity filters and open action items (#8773)', () => {
     expect(byOutsideAssignee.rows).toEqual([]);
     expect(byOutsideAssignee).toMatchObject({ totalOpen: 0, overdueCount: 0, todayCount: 0, thisWeekCount: 0 });
   });
+
+  it('exposes RLS- and tenant-filtered hasCrmLink / hasProjectLink flags past the 10-badge cap (#12554)', async () => {
+    const partyNames = Array.from({ length: 11 }, (_, i) => `Khách hàng Vượt 10 #${String(i + 1).padStart(2, '0')}`);
+    const partyIds: string[] = [];
+    for (const name of partyNames) {
+      partyIds.push(await addParty(name));
+    }
+    const erasedPartyIds: string[] = [];
+    for (let i = 0; i < 11; i += 1) {
+      const id = await addParty(`Khách hàng Đã Xóa #${i + 1}`);
+      await sqlAdmin('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [orgId, id]);
+      erasedPartyIds.push(id);
+    }
+    const dealParty = await addParty('Khách hàng Thương Vụ');
+    const dealOk = (
+      await exec<Deal>('rec', 'crm.deal.create', { partyId: dealParty, title: 'Cơ hội sau 11 khách đã xóa', amount: '5000000', expectedClose: '2026-12-31' })
+    ).id;
+    const projectPublic = (await exec<{ projectId: string }>('rec', 'projects.project.create', { name: 'Dự án Sau Mốc 10', visibility: 'org' })).projectId;
+    const projectPrivate = (
+      await exec<{ projectId: string }>('owner', 'projects.project.create', { name: 'Dự án Kín Sau Mốc 10', visibility: 'private', memberUserIds: [] })
+    ).projectId;
+
+    const mPublicBeyond10 = await seedMeeting('rec', -120, { visibility: 'org', title: 'Họp 12 liên kết công khai' });
+    const mPrivateBeyond10 = await seedMeeting('owner', -110, { visibility: 'org', title: 'Họp 12 liên kết kín' });
+    const mErasedPlusDeal = await seedMeeting('rec', -100, { visibility: 'org', title: 'Họp khách đã xóa kèm deal' });
+    const mErasedOnly = await seedMeeting('rec', -90, { visibility: 'org', title: 'Họp chỉ có khách đã xóa' });
+    const mNoLinks = await seedMeeting('rec', -80, { visibility: 'org', title: 'Họp chưa gắn hồ sơ' });
+    const mCrossOrgOnly = await seedMeeting('rec', -70, { visibility: 'org', title: 'Họp trỏ sai org' });
+
+    for (const pid of partyIds) {
+      await addLinkRaw(mPublicBeyond10, 'party_id', pid, 'rec');
+      await addLinkRaw(mPrivateBeyond10, 'party_id', pid, 'owner');
+    }
+    await addLinkRaw(mPublicBeyond10, 'project_id', projectPublic, 'rec');
+    await addLinkRaw(mPrivateBeyond10, 'project_id', projectPrivate, 'owner');
+
+    for (const pid of erasedPartyIds) {
+      await addLinkRaw(mErasedPlusDeal, 'party_id', pid, 'rec');
+      await addLinkRaw(mErasedOnly, 'party_id', pid, 'rec');
+    }
+    await addLinkRaw(mErasedPlusDeal, 'deal_id', dealOk, 'rec');
+
+    // Cross-org isolation: link rows in orgId pointing to deal/project belonging to another org must never flip flags.
+    const otherStamp = Date.now();
+    const otherOrgOwner = await upsertIdentity(db, {
+      issuer: 'open-act',
+      subject: `other-owner-${otherStamp}`,
+      email: `other-owner-${otherStamp}@open-act.test`,
+      name: 'Other Org Owner',
+    });
+    const otherOrgId = (await createOrg(rt, { type: 'user', userId: otherOrgOwner, aal: 'aal1' }, 'Công ty Khác 12554')).orgId;
+    try {
+      const otherExec = <O = unknown>(name: string, input: unknown) =>
+        rt.execute<O>(name, input, { actor: { type: 'user', userId: otherOrgOwner, aal: 'aal1' }, orgId: otherOrgId });
+      await otherExec('crm.pipeline.setup', {});
+      const otherParty = (
+        await sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Khách Org Khác', 'organization') RETURNING id", [
+          otherOrgId,
+        ])
+      ).rows[0]!.id;
+      const otherDeal = (
+        await otherExec<Deal>('crm.deal.create', { partyId: otherParty, title: 'Deal Org Khác', amount: '9000000', expectedClose: '2026-12-31' })
+      ).id;
+      const otherProject = (
+        await otherExec<{ projectId: string }>('projects.project.create', { name: 'Dự án Org Khác', visibility: 'org' })
+      ).projectId;
+
+      await addLinkRaw(mCrossOrgOnly, 'deal_id', otherDeal, 'rec');
+      await addLinkRaw(mCrossOrgOnly, 'project_id', otherProject, 'rec');
+
+      const forLan = await listMeetings('lan');
+      const lanPublic = forLan.find((m) => m.id === mPublicBeyond10);
+      expect(lanPublic?.links).toHaveLength(10);
+      expect(lanPublic?.links?.every((l) => l.kind === 'party')).toBe(true);
+      expect(lanPublic?.hasCrmLink).toBe(true);
+      expect(lanPublic?.hasProjectLink).toBe(true);
+
+      const lanPrivate = forLan.find((m) => m.id === mPrivateBeyond10);
+      expect(lanPrivate?.links).toHaveLength(10);
+      expect(lanPrivate?.hasCrmLink).toBe(true);
+      expect(lanPrivate?.hasProjectLink).toBe(false);
+
+      const lanErasedDeal = forLan.find((m) => m.id === mErasedPlusDeal);
+      expect(lanErasedDeal?.links).toEqual([{ kind: 'deal', id: dealOk, name: 'Cơ hội sau 11 khách đã xóa' }]);
+      expect(lanErasedDeal?.hasCrmLink).toBe(true);
+      expect(lanErasedDeal?.hasProjectLink).toBe(false);
+
+      const lanErasedOnly = forLan.find((m) => m.id === mErasedOnly);
+      expect(lanErasedOnly?.links).toEqual([]);
+      expect(lanErasedOnly?.hasCrmLink).toBe(false);
+      expect(lanErasedOnly?.hasProjectLink).toBe(false);
+
+      const lanNoLinks = forLan.find((m) => m.id === mNoLinks);
+      expect(lanNoLinks?.links).toEqual([]);
+      expect(lanNoLinks?.hasCrmLink).toBe(false);
+      expect(lanNoLinks?.hasProjectLink).toBe(false);
+
+      const lanCrossOrg = forLan.find((m) => m.id === mCrossOrgOnly);
+      expect(lanCrossOrg?.links).toEqual([]);
+      expect(lanCrossOrg?.hasCrmLink).toBe(false);
+      expect(lanCrossOrg?.hasProjectLink).toBe(false);
+
+      const forOwner = await listMeetings('owner');
+      const ownerPrivate = forOwner.find((m) => m.id === mPrivateBeyond10);
+      expect(ownerPrivate?.links).toHaveLength(10);
+      expect(ownerPrivate?.hasCrmLink).toBe(true);
+      expect(ownerPrivate?.hasProjectLink).toBe(true);
+
+      // Without CRM/Projects installed, party links still set hasCrmLink while project stays false.
+      const barePublic = (await listMeetings('lan', {}, rtNoExtras)).find((m) => m.id === mPublicBeyond10);
+      expect(barePublic?.links).toHaveLength(10);
+      expect(barePublic?.hasCrmLink).toBe(true);
+      expect(barePublic?.hasProjectLink).toBe(false);
+    } finally {
+      await sqlAdmin('DELETE FROM ludy_projects.project WHERE org_id = $1', [otherOrgId]);
+      await sqlAdmin('DELETE FROM ludy_crm.deal WHERE org_id = $1', [otherOrgId]);
+      await sqlAdmin('DELETE FROM ludy_kernel.party WHERE org_id = $1', [otherOrgId]);
+    }
+  });
 });

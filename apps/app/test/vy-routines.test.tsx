@@ -750,7 +750,7 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     expect(mockState.archiveHandler).toHaveBeenCalledWith({ routineId: 'r-paused' });
   });
 
-  it('renders all 6 starters, activates in 1 click, gates /$slug/agents and private HR starter strictly to owner/admin', async () => {
+  it('renders all starters with dynamic heading count, activates in 1 click, gates /$slug/agents and private HR starter strictly to owner/admin', async () => {
     // 1. Owner/admin sees /$slug/agents link for starters with unhired Dy/Uy.
     const ownerContainer = await mountNode(
       <VyRoutinesPanel
@@ -764,6 +764,11 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
         onInspectRoutineRun={vi.fn()}
       />,
     );
+
+    const startersHeading = ownerContainer.querySelector('#vy-routines-starters-heading')?.textContent ?? '';
+    expect(startersHeading).toBe(`${String(VY_ROUTINE_STARTERS.length)} mẫu lịch chạy gợi ý (bật nhanh trong 30 giây)`);
+    expect(startersHeading).toContain('11');
+    expect(startersHeading).not.toMatch(/^6\b/);
 
     for (const starter of VY_ROUTINE_STARTERS) {
       expect(ownerContainer.querySelector(`[data-testid="vy-starter-card-${starter.starterKind}"]`)).not.toBeNull();

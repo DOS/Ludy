@@ -9,8 +9,8 @@
 //   whether another sender holds the domain, and three instants (verified, last checked, failing since). Never: the proof-of-control token, the DKIM selector or public key, a DNS error text, the sealed key, or who added it.
 // - templates: the id, kind, slot, locale, name and subject (plain lines), whether a version is published and the day it changed. Never the blocks, the versions, the allowed fields or who made it.
 // - topics: the id, the name (a plain line) and whether it is the default. Never the preference text shown to contacts, an archived topic or who made it.
-// - audiences: the id, kind (list or segment), name and description (plain lines), the member COUNT as the screen shows it, the structured filter of a segment (topic, source trust, verified only, kind of party)
-//   WITHOUT its free-text search (a person's name or an address can be typed there) and two instants. Never a member, a contact point, an address, a party name, an archived audience or who made it.
+// - audiences: the id, kind (list or segment), name and description (plain lines), the member COUNT as the screen shows it (masked to 0 below EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE for behaviour segments and by distinct canonical party count for loyalty segments), the structured filter of a segment (topic, source trust, verified only, kind of party, behaviour)
+//   WITHOUT its free-text search (a person's name or an address can be typed there) or loyalty filter fields and two instants. Never a member, a contact point, an address, a party name, an archived audience or who made it.
 // - campaigns: the id, name and subject (plain lines), status, the approval state worked out from the status (never a decision, a reason or who decided), topic and audience (id and plain-line name; a campaign keeps the name of one archived since, as the screen shows it), locale, whether an
 //   AI drafted it, the revision, the plan and run instants, the pause reason, the recipient, queued and skipped counts, and (on the list, once) whether click tracking is on and whether the org's marketing guard
 //   paused sending and why. Never the blocks, the preheader, the reply-to or sender address, the content hash, who wrote or changed it, the lint issues, a recipient, an approval row or an estimate that needs the mail tables.
@@ -46,7 +46,7 @@ import {
   type EngageWakeEmailFacts,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
-import { AUDIENCE_COLS, computeAudienceCounts, countBehaviourPresetContacts, parseSegmentFilter, type AudienceRow } from './audiences.ts';
+import { AUDIENCE_COLS, computeAudienceStats, countBehaviourPresetContacts, parseSegmentFilter, type AudienceRow } from './audiences.ts';
 import { effectiveSpfInclude, effectiveSpfOk } from './domain.ts';
 import { mcpLatestDecisions } from './mcp-decisions.ts';
 
@@ -308,11 +308,21 @@ export const mcpEmailAudiences = defineQuery({
       .limit(MCP_EMAIL_AUDIENCES_MAX + 1)
       .execute()) as AudienceRow[];
     const kept = rows.slice(0, MCP_EMAIL_AUDIENCES_MAX);
-    const counts = await computeAudienceCounts(ctx, kept);
+    const stats = await computeAudienceStats(ctx, kept);
     const audiences = kept.map((a): McpEmailAudience => {
       const parsed: EmailSegmentFilter = a.kind === 'segment' ? parseSegmentFilter(a.filter) : {};
-      const rawCount = counts.get(a.id) ?? 0;
-      const maskedCount = parsed.behaviour !== undefined && rawCount < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE ? 0 : rawCount;
+      const entry = stats.get(a.id);
+      const rawCount = entry?.memberCount ?? 0;
+      const distinctPartyCount = entry?.distinctPartyCount ?? 0;
+      const hasLoyaltyFilter =
+        (parsed.loyaltyTiers !== undefined && parsed.loyaltyTiers.length > 0) ||
+        parsed.minLtv !== undefined ||
+        typeof parsed.repeatBuyer === 'boolean';
+      const maskedCount =
+        (parsed.behaviour !== undefined && rawCount < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE) ||
+        (hasLoyaltyFilter && distinctPartyCount < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE)
+          ? 0
+          : rawCount;
       return {
         id: a.id,
         kind: a.kind,

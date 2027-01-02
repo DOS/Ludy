@@ -25,7 +25,7 @@ export interface AttachmentErrorStashEntry extends SessionAttachmentFailureState
 export interface AttachmentErrorStashState {
   /** Unresolved attachment failures for the currently active composer session. */
   readonly active: SessionAttachmentFailureState | null;
-  /** Parked failures keyed by `draft:<id>` or `mailbox:<id>`. */
+  /** Parked failures keyed by `draft:<id>`, `mailbox:<id>:chain:<token>`, or `mailbox:<id>:session:<id>`. */
   readonly parked: ReadonlyMap<string, AttachmentErrorStashEntry>;
   /** Session ids explicitly discarded by the user (FIFO-capped at 64). */
   readonly discardedSessions: ReadonlySet<number>;
@@ -78,7 +78,8 @@ export type AttachmentErrorStashAction =
        */
       clearIfEmpty: boolean;
       /**
-       * When true, allows parking an unsaved draft (`draftId == null`) under `mailbox:<mailboxId>`.
+       * When true, allows parking an unsaved draft (`draftId == null`) under a lineage-scoped
+       * `mailbox:<mailboxId>:chain:<token>` or `mailbox:<mailboxId>:session:<id>` key.
        */
       allowMailboxFallback: boolean;
     }
@@ -122,8 +123,9 @@ export type AttachmentErrorStashAction =
       mailboxId: string | null | undefined;
       chainToken?: number | null | undefined;
       /**
-       * When true, allows claiming `mailbox:<mailboxId>` alongside or in place of `draft:<id>`.
-       * Must stay false when directly opening a saved draft via `openMessageInComposer`.
+       * When true, allows claiming matching mailbox-scoped fallback entries alongside or in place of
+       * `draft:<id>`. Must stay false when directly opening a saved draft or unrelated failed-send
+       * message (`draftId: null`) via `openMessageInComposer`.
        */
       allowMailboxFallback: boolean;
     }
@@ -279,11 +281,56 @@ function setParkedEntry(
   }
 }
 
+function mailboxScopeKey(
+  mailboxId: string | null | undefined,
+  sessionId: number,
+  chainToken: number | null | undefined,
+): string | null {
+  const baseKey = attachmentStashKey(null, mailboxId);
+  if (!baseKey) return null;
+  if (chainToken !== null && chainToken !== undefined) {
+    return `${baseKey}:chain:${chainToken}`;
+  }
+  return `${baseKey}:session:${sessionId}`;
+}
+
+function isMailboxParkedKey(key: string, mbBaseKey: string): boolean {
+  if (key === mbBaseKey) return true;
+  if (!key.startsWith(mbBaseKey)) return false;
+  return /^:(?:chain|session):-?\d+$/.test(key.slice(mbBaseKey.length));
+}
+
+function collectMatchingMailboxEntries(
+  state: AttachmentErrorStashState,
+  mbBaseKey: string,
+  predicate: (entry: AttachmentErrorStashEntry, key: string) => boolean,
+): (readonly [string, AttachmentErrorStashEntry])[] {
+  const matched: (readonly [string, AttachmentErrorStashEntry])[] = [];
+  for (const [key, entry] of state.parked) {
+    if (isMailboxParkedKey(key, mbBaseKey) && predicate(entry, key)) {
+      matched.push([key, entry]);
+    }
+  }
+  return matched;
+}
+
+function mergeMatchingMailboxEntries(
+  entries: readonly (readonly [string, AttachmentErrorStashEntry])[],
+  fallbackChain: number | null,
+): AttachmentErrorStashEntry | undefined {
+  let merged: AttachmentErrorStashEntry | undefined;
+  for (const [, entry] of entries) {
+    merged = merged ? mergeStashEntries(merged, entry, fallbackChain) : entry;
+  }
+  return merged;
+}
+
 function canClaimMailboxEntry(
   state: AttachmentErrorStashState,
   mbEntry: AttachmentErrorStashEntry,
   hasDraftId: boolean,
   targetChainToken: number | null,
+  isLegacyBaseKey: boolean,
 ): boolean {
   const mbChain = resolveChainToken(state, mbEntry.sessionId, mbEntry.chainToken);
   if (hasDraftId) {
@@ -295,8 +342,9 @@ function canClaimMailboxEntry(
   if (targetChainToken !== null) {
     return mbChain !== null && mbChain === targetChainToken;
   }
-  // If the incoming unsaved draft has no chain token, refuse claiming a chained entry.
-  return mbChain === null;
+  // Without a chain token, only allow legacy unscoped mailbox:<id> entries that are chainless;
+  // never sweep isolated mailbox:<id>:session:<n> entries from other closed unsaved drafts.
+  return isLegacyBaseKey && mbChain === null;
 }
 
 /**
@@ -345,16 +393,18 @@ export function reduceAttachmentErrorStash(
         }
       }
       const originChain = resolveChainToken(state, action.sessionId, action.chainToken);
-      const mbKey = attachmentStashKey(null, action.mailboxId);
-      if (mbKey) {
-        const entry = state.parked.get(mbKey);
-        if (entry && entryMatchesLineage(state, entry, action.sessionId, originChain)) {
+      const mbBaseKey = attachmentStashKey(null, action.mailboxId);
+      if (mbBaseKey) {
+        const matching = collectMatchingMailboxEntries(state, mbBaseKey, (entry) =>
+          entryMatchesLineage(state, entry, action.sessionId, originChain),
+        );
+        for (const [key, entry] of matching) {
           const cleared = clearSessionAttachmentFailure(entry, entry.sessionId, action.file);
           const map = ensureParked();
           if (cleared) {
-            setParkedEntry(map, mbKey, toStashEntry(cleared, entry.chainToken));
+            setParkedEntry(map, key, toStashEntry(cleared, entry.chainToken));
           } else {
-            map.delete(mbKey);
+            map.delete(key);
           }
         }
       }
@@ -414,19 +464,14 @@ export function reduceAttachmentErrorStash(
       if (draftKey && state.parked.has(draftKey)) {
         ensureParked().delete(draftKey);
       }
-      const mbKey = attachmentStashKey(null, action.mailboxId);
-      if (mbKey) {
-        const mbEntry = state.parked.get(mbKey);
-        if (
-          mbEntry &&
-          entryMatchesLineage(
-            { ...state, sessionChains: nextSessionChains },
-            mbEntry,
-            action.sessionId,
-            resolvedChain,
-          )
-        ) {
-          ensureParked().delete(mbKey);
+      const mbBaseKey = attachmentStashKey(null, action.mailboxId);
+      if (mbBaseKey) {
+        const updatedState = { ...state, sessionChains: nextSessionChains };
+        const matching = collectMatchingMailboxEntries(updatedState, mbBaseKey, (entry) =>
+          entryMatchesLineage(updatedState, entry, action.sessionId, resolvedChain),
+        );
+        for (const [key] of matching) {
+          ensureParked().delete(key);
         }
       }
       return {
@@ -446,7 +491,8 @@ export function reduceAttachmentErrorStash(
         resolvedChain,
       );
       const draftKey = attachmentStashKey(action.draftId, null);
-      const mbKey = attachmentStashKey(null, action.mailboxId);
+      const mbBaseKey = attachmentStashKey(null, action.mailboxId);
+      const mbKey = mailboxScopeKey(action.mailboxId, action.outgoingSessionId, resolvedChain);
       const targetKey = draftKey ?? (action.allowMailboxFallback ? mbKey : null);
       const hasOutgoingFailures = Boolean(
         state.active &&
@@ -466,33 +512,47 @@ export function reduceAttachmentErrorStash(
 
       if (hasOutgoingFailures && targetKey && state.active) {
         const map = ensureParked();
-        let incoming = toStashEntry(state.active, resolvedChain);
-        // When draftId is now known, fold in any mailbox-scoped entry from the same lineage.
-        if (draftKey && mbKey) {
-          const mbEntry = state.parked.get(mbKey);
-          if (mbEntry && entryMatchesLineage(updatedState, mbEntry, action.outgoingSessionId, resolvedChain)) {
-            incoming = mergeStashEntries(mbEntry, incoming, resolvedChain);
-            map.delete(mbKey);
+        const incoming = toStashEntry(state.active, resolvedChain);
+        // Merge in chronological order so precedence is always active > targetKey existing > otherMbEntries.
+        let olderBase: AttachmentErrorStashEntry | undefined;
+        if (mbBaseKey) {
+          const matchingMbEntries = collectMatchingMailboxEntries(
+            updatedState,
+            mbBaseKey,
+            (entry) =>
+              entryMatchesLineage(updatedState, entry, action.outgoingSessionId, resolvedChain),
+          );
+          const otherMbEntries = matchingMbEntries.filter(([key]) => key !== targetKey);
+          if (otherMbEntries.length > 0) {
+            olderBase = mergeMatchingMailboxEntries(otherMbEntries, resolvedChain);
+            for (const [key] of otherMbEntries) {
+              map.delete(key);
+            }
           }
         }
         const existing = map.get(targetKey);
-        if (
-          targetKey === mbKey &&
-          existing &&
-          !entryMatchesLineage(updatedState, existing, action.outgoingSessionId, resolvedChain)
-        ) {
-          setParkedEntry(map, targetKey, incoming);
-        } else {
-          setParkedEntry(map, targetKey, mergeStashEntries(existing, incoming, resolvedChain));
-        }
-      } else if (!hasOutgoingFailures && action.clearIfEmpty && targetKey) {
-        const existing = state.parked.get(targetKey);
-        if (
+        const usableExisting =
           existing &&
           (targetKey === draftKey ||
             entryMatchesLineage(updatedState, existing, action.outgoingSessionId, resolvedChain))
-        ) {
-          ensureParked().delete(targetKey);
+            ? existing
+            : undefined;
+        const base =
+          olderBase && usableExisting
+            ? mergeStashEntries(olderBase, usableExisting, resolvedChain)
+            : (usableExisting ?? olderBase);
+        setParkedEntry(map, targetKey, mergeStashEntries(base, incoming, resolvedChain));
+      } else if (!hasOutgoingFailures && action.clearIfEmpty && targetKey) {
+        if (draftKey && state.parked.has(draftKey)) {
+          ensureParked().delete(draftKey);
+        }
+        if (targetKey !== draftKey && mbBaseKey) {
+          const matching = collectMatchingMailboxEntries(updatedState, mbBaseKey, (entry) =>
+            entryMatchesLineage(updatedState, entry, action.outgoingSessionId, resolvedChain),
+          );
+          for (const [key] of matching) {
+            ensureParked().delete(key);
+          }
         }
       }
 
@@ -544,30 +604,46 @@ export function reduceAttachmentErrorStash(
         return state;
       }
 
-      const key = attachmentStashKey(action.draftId, action.mailboxId);
+      const mbBaseKey = attachmentStashKey(null, action.mailboxId);
+      const key = action.draftId
+        ? attachmentStashKey(action.draftId, null)
+        : mailboxScopeKey(action.mailboxId, action.startSessionId, startChain);
       if (!key) return state;
-      const existing = state.parked.get(key);
       const isMbKey = action.draftId == null;
-      const reuseExisting =
-        existing &&
-        (!isMbKey || entryMatchesLineage(state, existing, action.startSessionId, startChain));
-      let updated: SessionAttachmentFailureState | null = reuseExisting ? existing : null;
+      const nextParked = new Map(state.parked);
+      let existing: AttachmentErrorStashEntry | undefined = nextParked.get(key);
+      if (isMbKey && mbBaseKey) {
+        const matching = collectMatchingMailboxEntries(state, mbBaseKey, (entry) =>
+          entryMatchesLineage(state, entry, action.startSessionId, startChain),
+        );
+        if (matching.length > 0) {
+          existing = mergeMatchingMailboxEntries(matching, startChain);
+          for (const [matchedKey] of matching) {
+            if (matchedKey !== key) nextParked.delete(matchedKey);
+          }
+        } else if (
+          existing &&
+          !entryMatchesLineage(state, existing, action.startSessionId, startChain)
+        ) {
+          existing = undefined;
+        }
+      }
+      let updated: SessionAttachmentFailureState | null = existing ?? null;
       const targetSessionId = updated?.sessionId ?? action.startSessionId;
       for (const file of action.files) {
         updated = addSessionAttachmentFailure(updated, targetSessionId, file, action.reason);
       }
       if (!updated) return state;
-      const nextParked = new Map(state.parked);
       setParkedEntry(
         nextParked,
         key,
-        toStashEntry(updated, startChain ?? (reuseExisting ? existing.chainToken : null)),
+        toStashEntry(updated, startChain ?? existing?.chainToken ?? null),
       );
       return { ...state, parked: nextParked };
     }
 
     case 'promote': {
-      const mbKey = attachmentStashKey(null, action.mailboxId);
+      const mbBaseKey = attachmentStashKey(null, action.mailboxId);
       const draftKey = attachmentStashKey(action.draftId, null);
       if (!draftKey) return state;
 
@@ -590,27 +666,35 @@ export function reduceAttachmentErrorStash(
                 (originChain !== null && activeChain !== null && originChain === activeChain)))),
       );
 
-      const mbEntry = mbKey ? state.parked.get(mbKey) : undefined;
-      const matchesOrigin = mbEntry
-        ? entryMatchesLineage(state, mbEntry, action.originSessionId, originChain)
-        : false;
       const isDiscarded =
         action.originSessionId !== undefined &&
         isLineageDiscarded(state, action.originSessionId, originChain);
 
-      if (mbEntry && isDiscarded) {
-        if (!matchesOrigin || !mbKey) return state;
+      if (isDiscarded) {
+        if (!mbBaseKey) return state;
+        const discardedMatches = collectMatchingMailboxEntries(state, mbBaseKey, (entry) =>
+          entryMatchesLineage(state, entry, action.originSessionId, originChain),
+        );
+        if (discardedMatches.length === 0) return state;
         const nextParked = new Map(state.parked);
-        nextParked.delete(mbKey);
+        for (const [key] of discardedMatches) {
+          nextParked.delete(key);
+        }
         return { ...state, parked: nextParked };
       }
 
-      if (isDiscarded) return state;
-
-      // Treat a missing or non-matching mailbox: entry as absent so an unrelated mailbox entry
+      // Treat missing or non-matching mailbox entries as absent so an unrelated mailbox entry
       // never blocks folding an already-populated draft:<id> into the live composer.
-      const usableMbEntry =
-        mbEntry && (!action.requireMatchingSession || matchesOrigin) ? mbEntry : undefined;
+      const usableMbEntries = mbBaseKey
+        ? collectMatchingMailboxEntries(
+            state,
+            mbBaseKey,
+            (entry) =>
+              !action.requireMatchingSession ||
+              entryMatchesLineage(state, entry, action.originSessionId, originChain),
+          )
+        : [];
+      const usableMbEntry = mergeMatchingMailboxEntries(usableMbEntries, originChain);
 
       if (!usableMbEntry) {
         const existingDraftEntry = state.parked.get(draftKey);
@@ -631,7 +715,9 @@ export function reduceAttachmentErrorStash(
       }
 
       const nextParked = new Map(state.parked);
-      if (mbKey) nextParked.delete(mbKey);
+      for (const [key] of usableMbEntries) {
+        nextParked.delete(key);
+      }
       const existingDraftEntry = nextParked.get(draftKey);
       const merged = mergeStashEntries(
         existingDraftEntry,
@@ -663,25 +749,23 @@ export function reduceAttachmentErrorStash(
         action.chainToken,
       );
       const draftKey = attachmentStashKey(action.draftId, null);
-      const mbKey = attachmentStashKey(null, action.mailboxId);
-      const targetChain = resolveChainToken(
-        { ...state, sessionChains: nextSessionChains },
-        action.nextSessionId,
-        action.chainToken,
-      );
+      const mbBaseKey = attachmentStashKey(null, action.mailboxId);
+      const updatedState = { ...state, sessionChains: nextSessionChains };
+      const targetChain = resolveChainToken(updatedState, action.nextSessionId, action.chainToken);
       const draftEntry = draftKey ? state.parked.get(draftKey) : undefined;
-      const mbCandidate =
-        mbKey && (!draftKey || action.allowMailboxFallback) ? state.parked.get(mbKey) : undefined;
-      const claimedMbEntry =
-        mbCandidate &&
-        canClaimMailboxEntry(
-          { ...state, sessionChains: nextSessionChains },
-          mbCandidate,
-          Boolean(draftKey),
-          targetChain,
-        )
-          ? mbCandidate
-          : undefined;
+      const claimedMbEntries =
+        mbBaseKey && action.allowMailboxFallback
+          ? collectMatchingMailboxEntries(updatedState, mbBaseKey, (entry, key) =>
+              canClaimMailboxEntry(
+                updatedState,
+                entry,
+                Boolean(draftKey),
+                targetChain,
+                key === mbBaseKey,
+              ),
+            )
+          : [];
+      const claimedMbEntry = mergeMatchingMailboxEntries(claimedMbEntries, targetChain);
 
       let nextParked: Map<string, AttachmentErrorStashEntry> | null = null;
       const ensureParked = () => {
@@ -689,7 +773,9 @@ export function reduceAttachmentErrorStash(
         return nextParked;
       };
       if (draftKey && draftEntry) ensureParked().delete(draftKey);
-      if (mbKey && claimedMbEntry) ensureParked().delete(mbKey);
+      for (const [key] of claimedMbEntries) {
+        ensureParked().delete(key);
+      }
 
       const merged =
         draftEntry && claimedMbEntry
@@ -713,7 +799,7 @@ export function reduceAttachmentErrorStash(
       );
       const prevActive = state.active?.sessionId === action.fromSessionId ? state.active : null;
       const draftKey = attachmentStashKey(action.draftId, null);
-      const mbKey = attachmentStashKey(null, action.mailboxId);
+      const mbBaseKey = attachmentStashKey(null, action.mailboxId);
       let nextParked: Map<string, AttachmentErrorStashEntry> | null = null;
       const ensureParked = () => {
         if (!nextParked) nextParked = new Map(state.parked);
@@ -729,19 +815,14 @@ export function reduceAttachmentErrorStash(
           ensureParked().delete(draftKey);
         }
       }
-      if (mbKey) {
-        const mbEntry = state.parked.get(mbKey);
-        if (
-          mbEntry &&
-          entryMatchesLineage(
-            { ...state, sessionChains: nextSessionChains },
-            mbEntry,
-            action.fromSessionId,
-            resolvedChain,
-          )
-        ) {
+      if (mbBaseKey) {
+        const updatedState = { ...state, sessionChains: nextSessionChains };
+        const matching = collectMatchingMailboxEntries(updatedState, mbBaseKey, (entry) =>
+          entryMatchesLineage(updatedState, entry, action.fromSessionId, resolvedChain),
+        );
+        for (const [key, mbEntry] of matching) {
           parkedCombined = mergeFailureStates(parkedCombined, mbEntry, action.nextSessionId);
-          ensureParked().delete(mbKey);
+          ensureParked().delete(key);
         }
       }
       const combined = mergeFailureStates(parkedCombined, prevActive, action.nextSessionId);
@@ -754,15 +835,16 @@ export function reduceAttachmentErrorStash(
     }
 
     case 'dropOrphanedMailbox': {
-      const mbKey = attachmentStashKey(null, action.mailboxId);
-      if (!mbKey) return state;
-      const mbEntry = state.parked.get(mbKey);
-      if (!mbEntry) return state;
-      if (!entryMatchesLineage(state, mbEntry, action.originSessionId, action.chainToken)) {
-        return state;
-      }
+      const mbBaseKey = attachmentStashKey(null, action.mailboxId);
+      if (!mbBaseKey) return state;
+      const matching = collectMatchingMailboxEntries(state, mbBaseKey, (entry) =>
+        entryMatchesLineage(state, entry, action.originSessionId, action.chainToken),
+      );
+      if (matching.length === 0) return state;
       const nextParked = new Map(state.parked);
-      nextParked.delete(mbKey);
+      for (const [key] of matching) {
+        nextParked.delete(key);
+      }
       return { ...state, parked: nextParked };
     }
   }

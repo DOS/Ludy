@@ -90,6 +90,9 @@ describe('meeting label text (#4955)', () => {
       updatedAt: '2026-11-23T02:00:00.000Z',
     };
     expect(zMeetingListItem.safeParse({ ...row, labels: [] }).success).toBe(true);
+    expect(zMeetingListItem.safeParse({ ...row, labels: [], hasCrmLink: true, hasProjectLink: false }).success).toBe(true);
+    expect(zMeetingListItem.safeParse({ ...row, labels: [], hasCrmLink: 'yes' }).success).toBe(false);
+    expect(zMeetingListItem.safeParse({ ...row, labels: [], hasProjectLink: 1 }).success).toBe(false);
     expect(zMeetingListItem.safeParse({ ...row, labels: ['A', 'B', 'C', 'D', 'E'] }).success).toBe(true);
     expect(zMeetingListItem.safeParse({ ...row, labels: ['A', 'B', 'C', 'D', 'E', 'F'] }).success).toBe(false);
     // A label of 40 code points with an emoji is 41 UTF-16 units: the row must hold it, as labelProblem and the database do (#5010 review).

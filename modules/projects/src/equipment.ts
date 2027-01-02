@@ -382,6 +382,7 @@ interface RawAssetRow {
   created_by: string;
   created_at: Date | string;
   updated_at: Date | string;
+  maintenance_started_at: Date | string | null;
 }
 
 interface RawCheckoutRow {
@@ -440,6 +441,7 @@ const ASSET_SELECT_COLS = [
   'created_by',
   'created_at',
   'updated_at',
+  'maintenance_started_at',
 ] as const;
 
 const CHECKOUT_SELECT_COLS = [
@@ -1002,6 +1004,7 @@ export const projectEquipmentAssetCreate = defineCommand({
       'created_by',
       'created_at',
       'updated_at',
+      'maintenance_started_at',
     ]),
   ],
   handler: async (ctx, input): Promise<ProjectEquipmentAssetMutateResult> => {
@@ -1030,6 +1033,7 @@ export const projectEquipmentAssetCreate = defineCommand({
           created_by: userId,
           created_at: ctx.now,
           updated_at: ctx.now,
+          maintenance_started_at: input.status === 'maintenance' ? ctx.now : null,
         })
         .returning(ASSET_SELECT_COLS)
         .executeTakeFirstOrThrow()) as RawAssetRow;
@@ -1088,6 +1092,7 @@ export const projectEquipmentAssetUpdate = defineCommand({
       'currency',
       'status',
       'notes',
+      'maintenance_started_at',
       'updated_at',
     ]),
   ],
@@ -1127,6 +1132,15 @@ export const projectEquipmentAssetUpdate = defineCommand({
         ? parseDailyRate(input.dailyRentalRate ?? existing.daily_rental_rate, nextCurrency)
         : formatMoney2(money(existing.daily_rental_rate));
 
+    const nextStatus = input.status ?? existing.status;
+    const nextUpdatedAt = nextMonotonicTimestamp(ctx.now, existing.updated_at);
+    const nextMaintenanceStartedAt =
+      nextStatus === 'maintenance'
+        ? existing.status === 'maintenance'
+          ? (existing.maintenance_started_at ?? existing.updated_at)
+          : nextUpdatedAt
+        : null;
+
     let updated: RawAssetRow;
     try {
       updated = (await ctx.trx
@@ -1140,9 +1154,10 @@ export const projectEquipmentAssetUpdate = defineCommand({
           vendor_name: input.vendorName ?? existing.vendor_name,
           daily_rental_rate: nextDailyRate,
           currency: nextCurrency,
-          status: input.status ?? existing.status,
+          status: nextStatus,
           notes: input.notes ?? existing.notes,
-          updated_at: nextMonotonicTimestamp(ctx.now, existing.updated_at),
+          maintenance_started_at: nextMaintenanceStartedAt,
+          updated_at: nextUpdatedAt,
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
@@ -1479,7 +1494,11 @@ export const projectEquipmentCheckoutCreate = defineCommand({
   sideEffect: 'internal',
   access: WRITERS,
   writes: [
-    tableWrite(TABLES, 'ludy_projects', 'project_equipment_assets', ['status', 'updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_equipment_assets', [
+      'status',
+      'maintenance_started_at',
+      'updated_at',
+    ]),
     tableWrite(TABLES, 'ludy_projects', 'project_equipment_checkouts', [
       'org_id',
       'project_id',
@@ -1621,6 +1640,7 @@ export const projectEquipmentCheckoutCreate = defineCommand({
       .updateTable('ludy_projects.project_equipment_assets')
       .set({
         status: 'checked_out',
+        maintenance_started_at: null,
         updated_at: nextMonotonicTimestamp(ctx.now, asset.updated_at),
       })
       .where('org_id', '=', ctx.orgId)
@@ -1833,7 +1853,11 @@ export const projectEquipmentCheckoutReturn = defineCommand({
   sideEffect: 'internal',
   access: WRITERS,
   writes: [
-    tableWrite(TABLES, 'ludy_projects', 'project_equipment_assets', ['status', 'updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_equipment_assets', [
+      'status',
+      'maintenance_started_at',
+      'updated_at',
+    ]),
     tableWrite(TABLES, 'ludy_projects', 'project_equipment_checkouts', [
       'status',
       'returned_at',
@@ -2038,11 +2062,19 @@ export const projectEquipmentCheckoutReturn = defineCommand({
       .returning(CHECKOUT_SELECT_COLS)
       .executeTakeFirstOrThrow()) as RawCheckoutRow;
 
+    const nextAssetUpdatedAt = nextMonotonicTimestamp(ctx.now, asset.updated_at);
+    const nextAssetMaintenanceStartedAt =
+      nextAssetStatus === 'maintenance'
+        ? asset.status === 'maintenance'
+          ? (asset.maintenance_started_at ?? asset.updated_at)
+          : nextAssetUpdatedAt
+        : null;
     const updatedAsset = (await ctx.trx
       .updateTable('ludy_projects.project_equipment_assets')
       .set({
         status: nextAssetStatus,
-        updated_at: nextMonotonicTimestamp(ctx.now, asset.updated_at),
+        maintenance_started_at: nextAssetMaintenanceStartedAt,
+        updated_at: nextAssetUpdatedAt,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', asset.id)
@@ -2111,7 +2143,11 @@ export const projectEquipmentCheckoutCancel = defineCommand({
   sideEffect: 'internal',
   access: WRITERS,
   writes: [
-    tableWrite(TABLES, 'ludy_projects', 'project_equipment_assets', ['status', 'updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_equipment_assets', [
+      'status',
+      'maintenance_started_at',
+      'updated_at',
+    ]),
     tableWrite(TABLES, 'ludy_projects', 'project_equipment_checkouts', [
       'status',
       'rental_days',
@@ -2184,6 +2220,7 @@ export const projectEquipmentCheckoutCancel = defineCommand({
       .updateTable('ludy_projects.project_equipment_assets')
       .set({
         status: 'available',
+        maintenance_started_at: null,
         updated_at: nextMonotonicTimestamp(ctx.now, asset.updated_at),
       })
       .where('org_id', '=', ctx.orgId)

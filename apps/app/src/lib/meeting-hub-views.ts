@@ -377,6 +377,32 @@ function validLinksOf(meeting: MeetingListItem): readonly MeetingListLink[] {
   return valid;
 }
 
+/**
+ * Resolves CRM/Project link presence using server aggregate flags (`hasCrmLink`, `hasProjectLink`)
+ * when provided (#12554), falling back cleanly to the capped `links` array when undefined.
+ */
+function linkPresenceOf(meeting: MeetingListItem): {
+  readonly hasCrm: boolean;
+  readonly hasProject: boolean;
+  readonly hasAny: boolean;
+} {
+  const hasCrmFlag = typeof meeting.hasCrmLink === 'boolean' ? meeting.hasCrmLink : undefined;
+  const hasProjectFlag = typeof meeting.hasProjectLink === 'boolean' ? meeting.hasProjectLink : undefined;
+  let hasCrm = hasCrmFlag ?? false;
+  let hasProject = hasProjectFlag ?? false;
+  if (hasCrmFlag === undefined || hasProjectFlag === undefined) {
+    for (const link of validLinksOf(meeting)) {
+      if (hasCrmFlag === undefined && (link.kind === 'party' || link.kind === 'deal')) hasCrm = true;
+      else if (hasProjectFlag === undefined && link.kind === 'project') hasProject = true;
+    }
+  }
+  return {
+    hasCrm,
+    hasProject,
+    hasAny: hasCrm || hasProject,
+  };
+}
+
 function finiteOpenActionCount(meeting: MeetingListItem): number {
   const count = meeting.openActionCount;
   return typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
@@ -426,16 +452,16 @@ function matchesChipWithContext(
   }
   if (chip === 'needs_attention') {
     if (isAttentionStatus(meeting.status)) return true;
-    return finiteOpenActionCount(meeting) > 0 && validLinksOf(meeting).length === 0;
+    return finiteOpenActionCount(meeting) > 0 && !linkPresenceOf(meeting).hasAny;
   }
   if (chip === 'linked_crm') {
-    return validLinksOf(meeting).some((l) => l.kind === 'party' || l.kind === 'deal');
+    return linkPresenceOf(meeting).hasCrm;
   }
   if (chip === 'linked_project') {
-    return validLinksOf(meeting).some((l) => l.kind === 'project');
+    return linkPresenceOf(meeting).hasProject;
   }
   if (chip === 'unlinked') {
-    return validLinksOf(meeting).length === 0;
+    return !linkPresenceOf(meeting).hasAny;
   }
   return isExpiringAudioDay(meeting, ctx.today, ctx.maxExpiringDay);
 }
@@ -506,18 +532,12 @@ export function computeSmartChipCounts(
       if (openCount >= 3) highPriorityFollowup += 1;
     }
 
-    const links = validLinksOf(meeting);
-    let hasCrm = false;
-    let hasProject = false;
-    for (const link of links) {
-      if (link.kind === 'party' || link.kind === 'deal') hasCrm = true;
-      else if (link.kind === 'project') hasProject = true;
-    }
+    const { hasCrm, hasProject, hasAny } = linkPresenceOf(meeting);
     if (hasCrm) linkedCrm += 1;
     if (hasProject) linkedProject += 1;
-    if (links.length === 0) unlinked += 1;
+    if (!hasAny) unlinked += 1;
 
-    if (isAttentionStatus(meeting.status) || (openCount > 0 && links.length === 0)) {
+    if (isAttentionStatus(meeting.status) || (openCount > 0 && !hasAny)) {
       needsAttention += 1;
     }
 
@@ -562,7 +582,7 @@ export function groupMeetingsForHub<T extends MeetingListItem>(
     const linked: T[] = [];
     const unlinked: T[] = [];
     for (const m of meetings) {
-      if (validLinksOf(m).length > 0) linked.push(m);
+      if (linkPresenceOf(m).hasAny) linked.push(m);
       else unlinked.push(m);
     }
     const groups: MeetingHubGroup<T>[] = [];

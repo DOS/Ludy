@@ -329,6 +329,13 @@ export function VyLyDispatchPanel({
         idempotencyKey: intentKey,
         ...entityField,
       };
+    } else if (selectedKind === 'reconciliation_requests_and_sync_health_pack') {
+      explicitRequest = {
+        kind: 'reconciliation_requests_and_sync_health_pack',
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
     } else {
       if (!ISO_DATE_RE.test(asOfDate)) {
         setValidationError(t('errors.invalidDate'));

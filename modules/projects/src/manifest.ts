@@ -773,6 +773,7 @@ export const projectsManifest = defineModule({
           'created_by',
           'created_at',
           'updated_at',
+          'maintenance_started_at',
         ],
         {
           name: 'pii',

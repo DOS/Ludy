@@ -3,15 +3,19 @@ name: mobile-play-internal-submit
 # Ludy Mobile (@ludy/mobile) manual, keyless Google Play Internal Testing submit workflow (#14151):
 # - Triggered strictly by hand (`workflow_dispatch`). No push, pull_request, or schedule triggers.
 # - Hard-restricted to `refs/heads/main`, GitHub Environment `mobile-release`, and the `internal` testing track ONLY.
-# - Strict OIDC isolation across 3 jobs:
+# - Strict OIDC isolation across 4 jobs:
 #   1. `validate`: secret-free input and branch guard check (no environment, no `id-token`).
 #   2. `fetch-aab`: installs `@ludy/mobile` deps, runs `eas build:view`, downloads and verifies the `.aab`
 #      (package `vn.ludy.app`, `BundleConfig.pb`, `production` + `STORE`), and hands it off with a SHA-256 digest.
 #      Has NO `id-token: write`, so third-party npm code (`eas-cli`) can never request an OIDC token.
 #   3. `submit`: skipped when `dry_run=true`. Runs on a fresh runner with zero npm installs and zero `eas-cli`,
 #      verifies the `.aab` SHA-256 digest, authenticates via keyless Google Cloud OIDC Workload Identity Federation
-#      (`id-token: write`, `google-github-actions/auth`, `create_credentials_file: false`), and uploads to the
-#      `internal` track using zero-dependency `tools/ci/play-internal-submit.mjs`.
+#      (`id-token: write`, `google-github-actions/auth`, `create_credentials_file: false`,
+#      `export_environment_variables: false`), and uploads to the `internal` track using zero-dependency
+#      `tools/ci/play-internal-submit.mjs`.
+#   4. `cleanup-artifact`: runs with `if: always()` after `fetch-aab`/`submit` on non-dry-run `main` dispatches
+#      and deletes the short-lived `verified-play-internal-aab` workflow artifact (keeping `actions: write`
+#      isolated away from the OIDC `submit` job; retry a failed submit via "Re-run all jobs").
 # - Zero static service-account `.json` keys, zero secrets/IDs/emails in repo, and never touches `apps/mobile/eas.json`
 #   (`submit.production` stays `{}`) or `mobile-eas-build.yml`.
 
@@ -296,6 +300,7 @@ jobs:
           access_token_scopes: 'https://www.googleapis.com/auth/androidpublisher'
           access_token_lifetime: '600s'
           create_credentials_file: false
+          export_environment_variables: false
 
       - name: Upload AAB to Google Play internal track
         env:
@@ -327,3 +332,42 @@ jobs:
       - name: Remove temporary AAB
         if: always()
         run: rm -f "$RUNNER_TEMP/ludy-internal.aab"
+
+  cleanup-artifact:
+    name: Delete short-lived AAB handoff artifact
+    needs: [fetch-aab, submit]
+    if: >-
+      always() &&
+      needs.fetch-aab.result != 'skipped' &&
+      inputs.dry_run != true &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete verified-play-internal-aab artifact
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const targetName = 'verified-play-internal-aab';
+            const artifacts = await github.paginate(
+              github.rest.actions.listWorkflowRunArtifacts,
+              { owner, repo, run_id: context.runId, per_page: 100 },
+            );
+            for (const artifact of artifacts) {
+              if (artifact.name !== targetName || artifact.expired) continue;
+              try {
+                await github.rest.actions.deleteArtifact({
+                  owner,
+                  repo,
+                  artifact_id: artifact.id,
+                });
+                core.info(`Deleted artifact ${artifact.name} (id=${artifact.id}).`);
+              } catch (err) {
+                if (err?.status !== 404) throw err;
+                core.info(`Artifact ${artifact.name} (id=${artifact.id}) already deleted.`);
+              }
+            }

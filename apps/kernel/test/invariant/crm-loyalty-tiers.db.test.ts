@@ -20,6 +20,7 @@ import { AiBudgetExhaustedError } from '@ludy/agent';
 import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE } from '@ludy/kernel-contract';
 import type {
   ContactPage,
   CrmSegmentLoyaltyPartiesResult,
@@ -33,6 +34,8 @@ import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
 import { loyaltyAi, suggestLoyaltyCampaignForOrg, suggestLoyaltyMessageForParty } from '../../src/loyalty-ai.ts';
+import { toolsFor } from '../../src/mcp-endpoint.ts';
+import { McpWriteBudget } from '../../src/mcp-write-limit.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
@@ -833,5 +836,275 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
         .then((r) => r.rows[0]),
     );
     expect(keeperReasonAfterDupErase?.manual_override_reason).toBeNull();
+  });
+
+  it('scopes crm.segment.loyalty_parties to owner/admin company MCP grants, preserves human member preview, excludes erased duplicates, and masks small loyalty segments in email.mcp.audiences (#14389)', async () => {
+    const companyCatalog = toolsFor(
+      {} as unknown as Runtime,
+      {
+        type: 'user',
+        userId: 'u-company',
+        aal: 'aal1',
+        mcp: { grantId: 'g-c', clientId: 'c', clientName: 'Test', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
+      },
+      'org',
+      new DraftBudget(),
+      new McpWriteBudget(),
+    ).map((t) => t.name);
+    const memberCatalog = toolsFor(
+      {} as unknown as Runtime,
+      {
+        type: 'user',
+        userId: 'u-member',
+        aal: 'aal1',
+        mcp: { grantId: 'g-m', clientId: 'c', clientName: 'Test', scopes: ['ludy.read', 'ludy.member.read'], kind: 'member' },
+      },
+      'org',
+      new DraftBudget(),
+      new McpWriteBudget(),
+    ).map((t) => t.name);
+    expect(companyCatalog).toContain('ludy_email_audiences');
+    expect(memberCatalog).not.toContain('ludy_email_audiences');
+    for (const name of [...companyCatalog, ...memberCatalog]) {
+      expect(name).not.toMatch(/loyalty_parties/);
+    }
+
+    const orgA = await setupOrg('SegMcpA', { currency: 'VND', pack: 'vn' });
+    const orgB = await setupOrg('SegMcpB', { currency: 'VND', pack: 'vn' });
+
+    await rt.execute(
+      'crm.loyalty.tiers.save',
+      {
+        windowMode: 'rolling_12m',
+        tiers: [
+          { code: 'member', name: 'Thành viên', minSpend: '0', accentColor: 'slate' },
+          { code: 'silver', name: 'Bạc', minSpend: '5000000', accentColor: 'sky' },
+          { code: 'gold', name: 'Vàng', minSpend: '20000000', accentColor: 'amber' },
+          { code: 'vip', name: 'VIP', minSpend: '50000000', accentColor: 'violet' },
+        ],
+      },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Seed 11 silver buyers (>= EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE = 10) and 1 VIP repeat buyer (< 10).
+    const silverBuyers: string[] = [];
+    for (let i = 0; i < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE + 1; i += 1) {
+      const { partyId } = await rt.execute<{ partyId: string }>(
+        'kernel.party.create',
+        { kind: 'person', name: `Silver Buyer ${i}`, email: `silver-${i}-14389@loyalty-inv.test` },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      );
+      await rt.execute<SalesOrder>(
+        'crm.sales_order.create_direct',
+        {
+          partyId,
+          currency: 'VND',
+          lines: [{ kind: 'item', description: 'Gói bạc', unit: 'gói', quantity: '1', unitPrice: '6000000', vatRate: '0%' }],
+        },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      );
+      silverBuyers.push(partyId);
+    }
+
+    const { partyId: vipBuyer } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: BUYER_CANARY, email: 'vip-14389@loyalty-inv.test' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const erasedDupEmail = 'vip-erased-dup-14389@loyalty-inv.test';
+    const { partyId: erasedDup } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Erased Dup 14389', email: erasedDupEmail },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.party.mark_duplicate',
+      { partyId: erasedDup, keepId: vipBuyer },
+      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    for (let o = 0; o < 2; o += 1) {
+      await rt.execute<SalesOrder>(
+        'crm.sales_order.create_direct',
+        {
+          partyId: vipBuyer,
+          currency: 'VND',
+          lines: [{ kind: 'item', description: `Gói VIP ${o}`, unit: 'gói', quantity: '1', unitPrice: '30000000', vatRate: '0%' }],
+        },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      );
+    }
+    await rt.execute(
+      'kernel.personal_data.erase',
+      { value: erasedDupEmail },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Seed 9 gold buyers with 10 email contact points (one live merged duplicate) to verify privacy masking counts distinct canonical parties.
+    const goldBuyers: string[] = [];
+    for (let i = 0; i < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE - 1; i += 1) {
+      const { partyId } = await rt.execute<{ partyId: string }>(
+        'kernel.party.create',
+        { kind: 'person', name: `Gold Buyer ${i}`, email: `gold-${i}-14389@loyalty-inv.test` },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      );
+      await rt.execute<SalesOrder>(
+        'crm.sales_order.create_direct',
+        {
+          partyId,
+          currency: 'VND',
+          lines: [{ kind: 'item', description: 'Gói vàng', unit: 'gói', quantity: '1', unitPrice: '25000000', vatRate: '0%' }],
+        },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      );
+      goldBuyers.push(partyId);
+    }
+    const { partyId: goldLiveDup } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Gold Live Dup 14389', email: 'gold-live-dup-14389@loyalty-inv.test' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.party.mark_duplicate',
+      { partyId: goldLiveDup, keepId: goldBuyers[0]! },
+      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const { partyId: buyerB } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Org B Silver 14389', email: 'orgb-14389@loyalty-inv.test' },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute<SalesOrder>(
+      'crm.sales_order.create_direct',
+      {
+        partyId: buyerB,
+        currency: 'VND',
+        lines: [{ kind: 'item', description: 'Org B order', unit: 'gói', quantity: '1', unitPrice: '6000000', vatRate: '0%' }],
+      },
+      { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 1. Authorization gates on crm.segment.loyalty_parties.
+    const ownerMemberGrant = await orgA.grant(orgA.owner, ['ludy.read'], 'member');
+    const memberBoundErr = await refusal(
+      rt.query(
+        'crm.segment.loyalty_parties',
+        { loyaltyTiers: ['silver'] },
+        { actor: orgA.mcpActor(orgA.owner, ownerMemberGrant, ['ludy.read'], 'member'), orgId: orgA.orgId },
+      ),
+    );
+    expect(memberBoundErr.status).toBe(403);
+
+    const memberRoleGrant = await orgA.grant(orgA.member, ['ludy.read'], 'company');
+    const memberRoleErr = await refusal(
+      rt.query(
+        'crm.segment.loyalty_parties',
+        { loyaltyTiers: ['silver'] },
+        { actor: orgA.mcpActor(orgA.member, memberRoleGrant, ['ludy.read'], 'company'), orgId: orgA.orgId },
+      ),
+    );
+    expect(memberRoleErr.status).toBe(401);
+
+    const ownerGrantA = await orgA.grant(orgA.owner, ['ludy.read'], 'company');
+    const noScopeErr = await refusal(
+      rt.query(
+        'crm.segment.loyalty_parties',
+        { loyaltyTiers: ['silver'] },
+        { actor: orgA.mcpActor(orgA.owner, ownerGrantA, [], 'company'), orgId: orgA.orgId },
+      ),
+    );
+    expect(noScopeErr.status).toBe(403);
+    expect(noScopeErr.details).toMatchObject({ rule: 'mcp_scope' });
+
+    // Human member session continues to work for in-app loyalty segment previews.
+    const humanMemberSeg = await rt.query<CrmSegmentLoyaltyPartiesResult>(
+      'crm.segment.loyalty_parties',
+      { loyaltyTiers: ['silver'] },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    expect(humanMemberSeg.partyIds.sort()).toEqual([...silverBuyers].sort());
+
+    // Owner and admin company grants succeed, return UUIDs only (zero PII), exclude erased duplicates, and stay org-isolated.
+    const adminGrantA = await orgA.grant(orgA.admin, ['ludy.read'], 'company');
+    const ownerGrantB = await orgB.grant(orgB.owner, ['ludy.read'], 'company');
+
+    const ownerVipSeg = await rt.query<CrmSegmentLoyaltyPartiesResult>(
+      'crm.segment.loyalty_parties',
+      { loyaltyTiers: ['vip'] },
+      { actor: orgA.mcpActor(orgA.owner, ownerGrantA, ['ludy.read'], 'company'), orgId: orgA.orgId },
+    );
+    expect(Object.keys(ownerVipSeg).sort()).toEqual(['nextAfterPartyId', 'partyIds']);
+    expect(ownerVipSeg.partyIds).toEqual([vipBuyer]);
+    expect(ownerVipSeg.partyIds).not.toContain(erasedDup);
+    expect(JSON.stringify(ownerVipSeg)).not.toContain(BUYER_CANARY);
+    expect(JSON.stringify(ownerVipSeg)).not.toContain('vip-14389@loyalty-inv.test');
+
+    const adminSilverSeg = await rt.query<CrmSegmentLoyaltyPartiesResult>(
+      'crm.segment.loyalty_parties',
+      { loyaltyTiers: ['silver'] },
+      { actor: orgA.mcpActor(orgA.admin, adminGrantA, ['ludy.read'], 'company'), orgId: orgA.orgId },
+    );
+    expect(adminSilverSeg.partyIds.sort()).toEqual([...silverBuyers].sort());
+    expect(adminSilverSeg.partyIds).not.toContain(buyerB);
+
+    const crossOrgSeg = await rt.query<CrmSegmentLoyaltyPartiesResult>(
+      'crm.segment.loyalty_parties',
+      { loyaltyTiers: ['vip'] },
+      { actor: orgB.mcpActor(orgB.owner, ownerGrantB, ['ludy.read'], 'company'), orgId: orgB.orgId },
+    );
+    expect(crossOrgSeg.partyIds).toEqual([]);
+
+    // 2. End-to-end email.mcp.audiences resolves loyalty segment counts, masks < 10, and omits loyalty filter keys.
+    const silverSeg = await rt.execute<{ id: string }>(
+      'email.audience.create',
+      { kind: 'segment', name: 'Hạng Bạc 14389', filter: { loyaltyTiers: ['silver'] } },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const goldSeg = await rt.execute<{ id: string }>(
+      'email.audience.create',
+      { kind: 'segment', name: 'Hạng Vàng 9 người 10 email 14389', filter: { loyaltyTiers: ['gold'] } },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const vipSeg = await rt.execute<{ id: string }>(
+      'email.audience.create',
+      { kind: 'segment', name: 'Hạng VIP nhỏ 14389', filter: { loyaltyTiers: ['vip'] } },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const ltvSeg = await rt.execute<{ id: string }>(
+      'email.audience.create',
+      { kind: 'segment', name: 'LTV cao nhỏ 14389', filter: { minLtv: '50000000' } },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    const repeatSeg = await rt.execute<{ id: string }>(
+      'email.audience.create',
+      { kind: 'segment', name: 'Mua lặp lại nhỏ 14389', filter: { repeatBuyer: true } },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const mcpAudiences = await rt.query<{ audiences: Array<{ id: string; memberCount: number; filter: Record<string, unknown> }> }>(
+      'email.mcp.audiences',
+      {},
+      { actor: orgA.mcpActor(orgA.owner, ownerGrantA, ['ludy.read'], 'company'), orgId: orgA.orgId },
+    );
+    const byId = new Map(mcpAudiences.audiences.map((a) => [a.id, a]));
+    expect(byId.get(silverSeg.id)?.memberCount).toBe(EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE + 1);
+    expect(byId.get(goldSeg.id)?.memberCount).toBe(0);
+    expect(byId.get(vipSeg.id)?.memberCount).toBe(0);
+    expect(byId.get(ltvSeg.id)?.memberCount).toBe(0);
+    expect(byId.get(repeatSeg.id)?.memberCount).toBe(0);
+
+    for (const segId of [silverSeg.id, goldSeg.id, vipSeg.id, ltvSeg.id, repeatSeg.id]) {
+      const f = byId.get(segId)?.filter ?? {};
+      expect(Object.hasOwn(f, 'loyaltyTiers')).toBe(false);
+      expect(Object.hasOwn(f, 'minLtv')).toBe(false);
+      expect(Object.hasOwn(f, 'repeatBuyer')).toBe(false);
+    }
+
+    const crossOrgAudiences = await rt.query<{ audiences: Array<{ id: string }> }>(
+      'email.mcp.audiences',
+      {},
+      { actor: orgB.mcpActor(orgB.owner, ownerGrantB, ['ludy.read'], 'company'), orgId: orgB.orgId },
+    );
+    expect(crossOrgAudiences.audiences.some((a) => a.id === silverSeg.id)).toBe(false);
   });
 });

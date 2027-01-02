@@ -3889,4 +3889,119 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       'ci-pack-orch-0001',
     );
   });
+
+  it('Wave 51-4: routes reconciliation_requests_and_sync_health_pack in VI/EN with collision guard and AI rationale validation (#14413)', async () => {
+    const baseFacts = {
+      todayIso: '2027-01-02',
+      defaultMonth: '2027-01',
+      currency: 'VND',
+    };
+
+    const viPhrases = [
+      'Tổng hợp xác nhận công nợ đang chờ',
+      'Kiểm tra yêu cầu chứng từ sao kê quá hạn',
+      'Theo dõi thông báo 04/SS-HDDT chờ nộp',
+      'Kiểm tra sức khỏe đồng bộ MISA AMIS',
+    ];
+    for (const taskText of viPhrases) {
+      const res = deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        language: 'vi',
+        taskText,
+      });
+      expect(res.kind, taskText).toBe('reconciliation_requests_and_sync_health_pack');
+      expect(res.readTools).toEqual(['ly_finance_overview']);
+    }
+
+    const enPhrases = [
+      'Summarize balance confirmations aged over 7 days',
+      'Check bank-line document requests overdue',
+      'Review MISA AMIS sync health and ambiguous pushes',
+    ];
+    for (const taskText of enPhrases) {
+      const res = deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        language: 'en',
+        taskText,
+      });
+      expect(res.kind, taskText).toBe('reconciliation_requests_and_sync_health_pack');
+    }
+
+    // Collision with explicit month-end close returns null to ask for clarification.
+    const collision = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      language: 'vi',
+      taskText: 'Khóa sổ cuối tháng và kiểm tra đồng bộ MISA AMIS',
+    });
+    expect(collision.kind).toBeNull();
+
+    // AI rationale allows 04, 3, and 7 tokens cleanly.
+    const validated = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'reconciliation_requests_and_sync_health_pack',
+        month: null,
+        stage: null,
+        readTools: ['ly_finance_overview'],
+        rationale:
+          'Summarize balance confirmations (>7 days), document requests, 04/SS notices, and MISA AMIS pushes (>3 days ambiguous); review only.',
+      },
+      {
+        ...baseFacts,
+        language: 'en',
+        taskText: 'Check sync health and balance confirmations',
+      },
+    );
+    expect(validated.kind).toBe('ok');
+    if (validated.kind === 'ok') {
+      expect(validated.plan.kind).toBe('reconciliation_requests_and_sync_health_pack');
+    }
+
+    // Orchestration dispatches with asOfDate = todayIso and zero side effects.
+    const execute = vi.fn(async () => ({
+      kind: 'reconciliation_requests_and_sync_health_pack' as const,
+      status: 'prepared' as const,
+      legalEntityId: '11111111-1111-4111-8111-111111111111',
+      idempotencyKey: 'rs-pack-orch-0001',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 3,
+      totalAmount: '0',
+      createdProposalIds: ['22222222-2222-4222-8222-222222222222'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0 as const,
+      outboundSendsCreated: 0 as const,
+      bankTransfersCreated: 0 as const,
+      requiresHumanApproval: true as const,
+      tainted: true as const,
+    }));
+    await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        executeReadTool: vi.fn(async () => ({ ok: true })),
+        config: null,
+      },
+      {
+        taskText: 'Review balance confirmations and MISA AMIS sync health',
+        idempotencyKey: 'rs-pack-orch-0001',
+        language: 'en',
+        todayIso: '2027-01-02',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'reconciliation_requests_and_sync_health_pack',
+      }),
+      'rs-pack-orch-0001',
+    );
+    expect(
+      (execute.mock.calls[0] as unknown as [string, Record<string, unknown>])[1],
+    ).not.toHaveProperty('asOfDate');
+  });
 });

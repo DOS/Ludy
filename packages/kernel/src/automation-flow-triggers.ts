@@ -143,6 +143,29 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'sealCert.hasData': { kind: 'boolean' },
     },
   },
+  'sign.scheduled_send.missed': {
+    module: 'sign',
+    confidential: true,
+    fields: {
+      'scheduledSend.asOfDate': { kind: 'string' },
+      'scheduledSend.period': { kind: 'string' },
+      'scheduledSend.bucket': { kind: 'string' },
+      'scheduledSend.bucketLabel': { kind: 'string' },
+      'scheduledSend.totalAffectedCount': { kind: 'number' },
+      'scheduledSend.missedCount': { kind: 'number' },
+      'scheduledSend.stuckOverdueCount': { kind: 'number' },
+      'scheduledSend.missedFailedCount': { kind: 'number' },
+      'scheduledSend.failedOtherCount': { kind: 'number' },
+      'scheduledSend.oldestAgeHours': { kind: 'number' },
+      'scheduledSend.lt24hCount': { kind: 'number' },
+      'scheduledSend.h24_72Count': { kind: 'number' },
+      'scheduledSend.d3_7Count': { kind: 'number' },
+      'scheduledSend.d7PlusCount': { kind: 'number' },
+      'scheduledSend.truncated': { kind: 'boolean' },
+      'scheduledSend.needsReview': { kind: 'boolean' },
+      'scheduledSend.hasData': { kind: 'boolean' },
+    },
+  },
   'sign.obligation.renewal_due': {
     module: 'sign',
     confidential: true,
@@ -600,6 +623,57 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'documentRequest.oldestDueDate': { kind: 'string' },
       'documentRequest.needsReview': { kind: 'boolean' },
       'documentRequest.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.balance_confirmation.disputed_unhandled': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'balanceConfirmation.legalEntityId': { kind: 'string' },
+      'balanceConfirmation.asOfDate': { kind: 'string' },
+      'balanceConfirmation.period': { kind: 'string' },
+      'balanceConfirmation.bucket': { kind: 'string' },
+      'balanceConfirmation.bucketLabel': { kind: 'string' },
+      'balanceConfirmation.bucketRequestCount': { kind: 'number' },
+      'balanceConfirmation.disputedTotalCount': { kind: 'number' },
+      'balanceConfirmation.triageFailedCount': { kind: 'number' },
+      'balanceConfirmation.triagePendingStaleCount': { kind: 'number' },
+      'balanceConfirmation.disputedD4to7Count': { kind: 'number' },
+      'balanceConfirmation.disputedD8PlusCount': { kind: 'number' },
+      'balanceConfirmation.triageCompletedCount': { kind: 'number' },
+      'balanceConfirmation.direction131Count': { kind: 'number' },
+      'balanceConfirmation.direction331Count': { kind: 'number' },
+      'balanceConfirmation.maxDaysDisputed': { kind: 'number' },
+      'balanceConfirmation.oldestRespondedDate': { kind: 'string' },
+      'balanceConfirmation.needsReview': { kind: 'boolean' },
+      'balanceConfirmation.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.einvoice_notice.pending_followup': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'einvoiceNotice.legalEntityId': { kind: 'string' },
+      'einvoiceNotice.asOfDate': { kind: 'string' },
+      'einvoiceNotice.period': { kind: 'string' },
+      'einvoiceNotice.bucket': { kind: 'string' },
+      'einvoiceNotice.bucketLabel': { kind: 'string' },
+      'einvoiceNotice.bucketNoticeCount': { kind: 'number' },
+      'einvoiceNotice.pendingTotalCount': { kind: 'number' },
+      'einvoiceNotice.buyerNoticeTodoCount': { kind: 'number' },
+      'einvoiceNotice.buyerNoticeMailLinkedCount': { kind: 'number' },
+      'einvoiceNotice.formTodoCount': { kind: 'number' },
+      'einvoiceNotice.bothTodoCount': { kind: 'number' },
+      'einvoiceNotice.fieldBuyerNameCount': { kind: 'number' },
+      'einvoiceNotice.fieldBuyerAddressCount': { kind: 'number' },
+      'einvoiceNotice.fieldAmountInWordsCount': { kind: 'number' },
+      'einvoiceNotice.bucketD1to3Count': { kind: 'number' },
+      'einvoiceNotice.bucketD4to7Count': { kind: 'number' },
+      'einvoiceNotice.bucketD8PlusCount': { kind: 'number' },
+      'einvoiceNotice.maxDaysPending': { kind: 'number' },
+      'einvoiceNotice.oldestCreatedDate': { kind: 'string' },
+      'einvoiceNotice.needsReview': { kind: 'boolean' },
+      'einvoiceNotice.hasData': { kind: 'boolean' },
     },
   },
   'projects.task.created': {
@@ -1407,6 +1481,39 @@ export function normalizeTriggerEvent(
         scalars: { asOfDate, period, bucket },
       };
     }
+    case 'sign.scheduled_send.missed': {
+      // Strictly exclude caller-supplied counts, envelope IDs, titles, signer emails, error codes,
+      // or free text. Aggregate counts and age buckets are always hydrated authoritatively via
+      // sign.flow.scheduled_send_missed_eval.
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'd7_plus' ||
+        rawBucket === 'h72_168' ||
+        rawBucket === 'h24_72' ||
+        rawBucket === 'failed_recent'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: null,
+        ids: {},
+        scalars: { asOfDate, period, bucket },
+      };
+    }
     case 'sign.obligation.renewal_due': {
       const obligationId = readUuid(rawPayload, 'obligationId', 'obligation_id');
       const envelopeId = readUuid(rawPayload, 'envelopeId', 'envelope_id');
@@ -1734,6 +1841,73 @@ export function normalizeTriggerEvent(
         rawBucket === 'overdue_d8_plus' ||
         rawBucket === 'overdue_d4_7' ||
         rawBucket === 'overdue_d1_3'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.balance_confirmation.disputed_unhandled': {
+      // Strictly exclude caller-supplied counts, party/entity names, tax codes, responder names,
+      // dispute notes, claimed amounts, request IDs, or token hashes.
+      // Aggregate disputed facts are always hydrated authoritatively via finance.flow.balance_confirmation_disputed_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'triage_failed' ||
+        rawBucket === 'disputed_unhandled_d8_plus' ||
+        rawBucket === 'triage_pending_stale' ||
+        rawBucket === 'disputed_unhandled_d4_7'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.einvoice_notice.pending_followup': {
+      // Strictly exclude caller-supplied counts, correct_text, party/buyer names or addresses,
+      // tax codes, invoice numbers, draft IDs, notice IDs, mail IDs, or created_by UUIDs.
+      // Aggregate pending notice facts are always hydrated authoritatively via finance.flow.einvoice_notice_pending_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'pending_d8_plus' ||
+        rawBucket === 'pending_d4_7' ||
+        rawBucket === 'pending_d1_3'
           ? rawBucket
           : null;
       return {
