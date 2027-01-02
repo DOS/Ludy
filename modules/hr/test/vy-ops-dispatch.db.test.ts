@@ -4962,7 +4962,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
          ($1, $2, $6, 'Secret Cert Emp One', 'active', NULL, NULL, $7),
          ($1, $3, $6, 'Secret Cert Emp Two', 'active', NULL, NULL, $7),
          ($1, $4, $6, 'Secret Cert Emp Three', 'active', NULL, NULL, $7),
-         ($1, $5, $6, 'Erased Cert Emp', 'ended', '2020-01-01'::date, NULL, $7)`,
+         ($1, $5, $6, 'Erased Cert Emp', 'ended', '2010-01-01'::date, NULL, $7)`,
       [orgId, e1, e2, e3, eErased, entityId, owner],
     );
 
@@ -5256,6 +5256,36 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(res2Comp.pack.discipline.active.employeeCount).toBe(3);
       expect(res2Comp.pack.discipline.missingHearingMetadata.suppressed).toBe(true);
       expect(res2Comp.pack.discipline.missingHearingMetadata.recordCount).toBeNull();
+    }
+
+    // Multi-cert delta contributor check (Codex P1): both a1 and a2 already expire in 30d;
+    // adding one extra cert for a1 only at +45d must suppress expiring60d and expiringWithinHorizon(60).
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES ($1, $2, $3, $4, 'ehs_safety', 'certificate', 'completed', true, 'EHS Extra 45d', $5::date, $6::date, 'valid', $7)`,
+      [
+        org2Id,
+        randomUUID(),
+        entity2Id,
+        a1,
+        addDaysIso(todayVn, -200),
+        addDaysIso(todayVn, 45),
+        otherOwner,
+      ],
+    );
+    const res2Delta = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 60, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org2Id, idempotencyKey: `hr-vy-cd-delta-${randomUUID().slice(0, 8)}` },
+    );
+    if (res2Delta.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res2Delta.pack.certificates.expiring30d.suppressed).toBe(false);
+      expect(res2Delta.pack.certificates.expiring60d.suppressed).toBe(true);
+      expect(res2Delta.pack.certificates.expiringWithinHorizon.suppressed).toBe(true);
+      expect(
+        res2Delta.pack.certificates.categories.every((c) => c.expiringWithinHorizonCount === null),
+      ).toBe(true);
     }
 
     // RBAC: member 403, MCP 403, cross-org legal entity 404.

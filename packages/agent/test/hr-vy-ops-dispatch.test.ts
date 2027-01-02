@@ -1945,47 +1945,52 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(built.prompt).toContain('certificates_and_discipline_compliance_pack');
 
     // AI plan preserves extracted horizonDays = 60 and refuses model override to 30.
-    const accepted = await planHrVyOpsDispatch(
-      {
-        generator: async () => ({
-          output: {
-            kind: 'certificates_and_discipline_compliance_pack',
-            month: null,
-            baselineMonth: null,
-            horizonDays: 60,
-            journeyFilter: 'all',
-            rationale: 'Tổng hợp chứng chỉ và kỷ luật an toàn PDPL trong 60 ngày tới.',
-          },
-          usage: { inputTokens: 30, outputTokens: 15 },
-        }),
-      },
-      {
-        ...FACTS,
-        taskText: 'Kiểm tra chứng chỉ sắp hết hạn trong 60 ngày',
-      },
+    const meter: AiMeter = { admit: async () => {}, record: async () => {} };
+    const accepted = await withAiScope({ orgId: 'org-test', meter }, () =>
+      planHrVyOpsDispatch(
+        {
+          generator: async () => ({
+            output: {
+              kind: 'certificates_and_discipline_compliance_pack',
+              month: null,
+              baselineMonth: null,
+              horizonDays: 60,
+              journeyFilter: 'all',
+              rationale: 'Tổng hợp chứng chỉ và kỷ luật an toàn PDPL trong 60 ngày tới.',
+            },
+            usage: { inputTokens: 30, outputTokens: 15 },
+          }),
+        },
+        {
+          ...FACTS,
+          taskText: 'Kiểm tra chứng chỉ sắp hết hạn trong 60 ngày',
+        },
+      ),
     );
     expect(accepted.ai).toBe('used');
     expect(accepted.plan.kind).toBe('certificates_and_discipline_compliance_pack');
     expect(accepted.plan.horizonDays).toBe(60);
 
-    const rejectedOverride = await planHrVyOpsDispatch(
-      {
-        generator: async () => ({
-          output: {
-            kind: 'certificates_and_discipline_compliance_pack',
-            month: null,
-            baselineMonth: null,
-            horizonDays: 15,
-            journeyFilter: 'all',
-            rationale: 'Tổng hợp chứng chỉ và kỷ luật an toàn PDPL trong 15 ngày tới.',
-          },
-          usage: { inputTokens: 30, outputTokens: 15 },
-        }),
-      },
-      {
-        ...FACTS,
-        taskText: 'Kiểm tra chứng chỉ sắp hết hạn trong 60 ngày',
-      },
+    const rejectedOverride = await withAiScope({ orgId: 'org-test', meter }, () =>
+      planHrVyOpsDispatch(
+        {
+          generator: async () => ({
+            output: {
+              kind: 'certificates_and_discipline_compliance_pack',
+              month: null,
+              baselineMonth: null,
+              horizonDays: 15,
+              journeyFilter: 'all',
+              rationale: 'Tổng hợp chứng chỉ và kỷ luật an toàn PDPL trong 15 ngày tới.',
+            },
+            usage: { inputTokens: 30, outputTokens: 15 },
+          }),
+        },
+        {
+          ...FACTS,
+          taskText: 'Kiểm tra chứng chỉ sắp hết hạn trong 60 ngày',
+        },
+      ),
     );
     expect(rejectedOverride.ai).toBe('failed');
     expect(rejectedOverride.fallback).toBe(true);

@@ -137,7 +137,7 @@ import {
   type ComputedWorkbenchData,
 } from './attendance-workbench.ts';
 import { computeBhxhFundReconcile } from './bhxh-fund-reconcile.ts';
-import { computeCertificateExpiryState } from './certificates.ts';
+import { computeCertificateExpiryState, loadCertificateOrgContext } from './certificates.ts';
 import { loadQtt052Document } from './contractor-declarations.ts';
 import {
   buildD02LtListing,
@@ -5097,15 +5097,12 @@ const singleEmployeeCountCell = (count: number): HrVyOpsCertCountCell => {
 async function buildCertificatesDisciplinePack(
   ctx: CommandContext,
   legalEntityId: string,
-  asOf: string,
   horizonDays: number,
 ): Promise<HrVyOpsCertificatesDisciplinePack> {
-  const tenant = await ctx.trx
-    .selectFrom('ludy_kernel.tenant')
-    .select(['localization_pack'])
-    .where('org_id', '=', ctx.orgId)
-    .executeTakeFirst();
-  const isGlobalPack = tenant?.localization_pack === 'global';
+  // Match hr.certificates.* org-timezone calendar date so Global orgs never drift by 1 day vs VN.
+  const orgCtx = await loadCertificateOrgContext(ctx, new Date());
+  const isGlobalPack = orgCtx.localizationPack === 'global';
+  const asOf = orgCtx.asOfDate;
   const todayCal = parseIsoCalendarDate(asOf);
 
   // Strictly human owner/admin user actor executes these reads so employee_certificate and
@@ -5274,6 +5271,8 @@ async function buildCertificatesDisciplinePack(
     });
   }
 
+  const expiringDaysEntries: Array<{ employeeId: string; daysRemaining: number }> = [];
+
   for (const row of certRows) {
     const bucket = catAccs.get(row.category);
     if (!bucket) continue;
@@ -5284,7 +5283,10 @@ async function buildCertificatesDisciplinePack(
     const isEffectiveCompleted = row.completion_status === 'completed' && issuedOn <= asOf;
     const expiresOn = row.expires_on === null ? null : isoDate(row.expires_on);
     if (isEffectiveCompleted) {
-      const { expiryState } = computeCertificateExpiryState('valid', expiresOn, asOf, horizonDays);
+      const { expiryState, daysRemaining } = computeCertificateExpiryState('valid', expiresOn, asOf, horizonDays);
+      if (daysRemaining !== null && daysRemaining >= 0) {
+        expiringDaysEntries.push({ employeeId: row.employee_id, daysRemaining });
+      }
       if (expiryState === 'expired') {
         bumpCertAcc(expiredAcc, row.employee_id);
         bumpCertAcc(bucket.expired, row.employee_id);
@@ -5330,11 +5332,17 @@ async function buildCertificatesDisciplinePack(
   }
   for (let i = 0; i < sortedWindowDays.length; i += 1) {
     const innerDays = sortedWindowDays[i]!;
-    const innerSize = windowAccByDays.get(innerDays)!.employeeIds.size;
     for (let j = i + 1; j < sortedWindowDays.length; j += 1) {
       const outerDays = sortedWindowDays[j]!;
-      const outerSize = windowAccByDays.get(outerDays)!.employeeIds.size;
-      if (outerSize > innerSize && outerSize - innerSize === 1 && innerSize > 0) {
+      // Track distinct employees owning records strictly inside (innerDays, outerDays] so a single
+      // employee holding extra certs across windows is caught even when overall headcount matches.
+      const deltaEmployees = new Set<string>();
+      for (const item of expiringDaysEntries) {
+        if (item.daysRemaining > innerDays && item.daysRemaining <= outerDays) {
+          deltaEmployees.add(item.employeeId);
+        }
+      }
+      if (deltaEmployees.size === 1) {
         suppressedWindows.add(outerDays);
       }
     }
@@ -6593,7 +6601,7 @@ export const hrVyOpsDispatch = defineCommand({
       case 'certificates_and_discipline_compliance_pack': {
         const entity = await resolveScopedEntity(ctx, legalEntityId ?? undefined);
         effectiveLegalEntityId = entity.id;
-        pack = await buildCertificatesDisciplinePack(ctx, entity.id, asOf, input.horizonDays);
+        pack = await buildCertificatesDisciplinePack(ctx, entity.id, input.horizonDays);
         break;
       }
     }
