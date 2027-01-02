@@ -40,6 +40,7 @@ type ReminderDraftSnapshot = {
   orderId: string;
   loaded: boolean;
   paymentCode: string | null;
+  codeAllocated: boolean;
   total: string | null;
   hasMilestones: boolean;
   milestoneId: string | null;
@@ -92,6 +93,7 @@ export function OrderPaymentPanel({
     orderId,
     loaded: false,
     paymentCode: null,
+    codeAllocated: false,
     total: null,
     hasMilestones: false,
     milestoneId: milestoneId ?? null,
@@ -158,8 +160,10 @@ export function OrderPaymentPanel({
         return { stale: true as const };
       }
       // Legacy confirmed VND orders may have payment_code = null until createLink allocates one.
+      // Because refresh() runs asynchronously, allow info.paymentCode === null until the refetch lands.
       if (snapshot.loaded && snapshot.paymentCode === null && created.paymentCode !== null) {
         snapshot.paymentCode = created.paymentCode;
+        snapshot.codeAllocated = true;
       }
       const publicUrl = fullOrderUrl(created.path);
       const draft = await client.crm.salesOrders.draftPaymentReminder({
@@ -313,6 +317,7 @@ export function OrderPaymentPanel({
       orderId,
       loaded: info !== undefined,
       paymentCode: info?.paymentCode ?? null,
+      codeAllocated: false,
       total: info?.total ?? null,
       hasMilestones,
       milestoneId: targetMilestone?.id ?? milestoneId ?? null,
@@ -324,7 +329,9 @@ export function OrderPaymentPanel({
   const isDraftEligibleForState = (draft: OrderPaymentReminderDraft, snapshot: ReminderDraftSnapshot): boolean => {
     if (snapshot.orderId !== orderId || !canDraftReminder) return false;
     if (info && snapshot.loaded) {
-      if (info.paymentCode !== snapshot.paymentCode) return false;
+      if (info.paymentCode !== snapshot.paymentCode && !(snapshot.codeAllocated && info.paymentCode === null)) {
+        return false;
+      }
       if (snapshot.total !== null && info.total !== snapshot.total) return false;
       if (hasMilestones !== snapshot.hasMilestones) return false;
     }

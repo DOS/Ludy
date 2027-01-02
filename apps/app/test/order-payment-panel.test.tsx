@@ -146,6 +146,7 @@ const testState = vi.hoisted(() => ({
   draftCalls: 0,
   syncProposed: 0,
   allocatePaymentCodeOnCreateLink: null as string | null,
+  paymentInfoImpl: null as null | (() => Promise<OrderPaymentInfo>),
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -171,7 +172,9 @@ vi.mock('../src/lib/api.ts', async () => {
             queryKey: opts?.input !== undefined ? [...path, opts.input] : path,
             queryFn: async () => {
               const route = path.join('.');
-              if (route === 'crm.salesOrders.paymentInfo') return testState.paymentInfo;
+              if (route === 'crm.salesOrders.paymentInfo') {
+                return testState.paymentInfoImpl ? testState.paymentInfoImpl() : testState.paymentInfo;
+              }
               return {};
             },
           });
@@ -273,6 +276,7 @@ describe('OrderPaymentPanel stale reminderDraft guards (#12425)', () => {
     testState.draftCalls = 0;
     testState.syncProposed = 0;
     testState.allocatePaymentCodeOnCreateLink = null;
+    testState.paymentInfoImpl = null;
     testState.queryClient.clear();
     replyInsertEvents = [];
     setActiveLocale('vi');
@@ -509,9 +513,16 @@ describe('OrderPaymentPanel stale reminderDraft guards (#12425)', () => {
     expect(findByTestId(container, 'order-milestone-draft-reminder-1')).toBeNull();
   });
 
-  it('keeps the first reminder draft on a legacy VND order when createLink allocates paymentCode from null', async () => {
-    testState.paymentInfo = basePaymentInfo({ paymentCode: null, links: [] });
+  it('keeps the first reminder draft on a legacy VND order when createLink allocates paymentCode from null and refetch lags behind', async () => {
+    const initialInfo = basePaymentInfo({ paymentCode: null, links: [] });
+    testState.paymentInfo = initialInfo;
     testState.allocatePaymentCodeOnCreateLink = 'LDYDHNEW12345';
+    let infoCallCount = 0;
+    const laggedRefetch = createDeferred<OrderPaymentInfo>();
+    testState.paymentInfoImpl = () => {
+      infoCallCount += 1;
+      return infoCallCount === 1 ? Promise.resolve(initialInfo) : laggedRefetch.promise;
+    };
     testState.draftImpl = async () => sampleDraft({ paymentCode: 'LDYDHNEW12345' });
 
     await renderPanel();
@@ -520,8 +531,16 @@ describe('OrderPaymentPanel stale reminderDraft guards (#12425)', () => {
       await flushAsync();
     });
 
+    // Draft resolves while paymentInfo refetch is still pending (info.paymentCode === null).
     expect(testState.draftCalls).toBe(1);
     expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
     expect(replyInsertEvents).toHaveLength(1);
+
+    // Once refetch lands with the newly allocated paymentCode, the draft remains visible.
+    await act(async () => {
+      laggedRefetch.resolve(basePaymentInfo({ ...initialInfo, version: 2, paymentCode: 'LDYDHNEW12345' }));
+      await flushAsync();
+    });
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
   });
 });

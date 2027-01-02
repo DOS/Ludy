@@ -269,6 +269,9 @@ describe('payment-reminder external link filter (#12425)', () => {
       'Giao tại TP.HCM/bit.ly/abc',
       'Xem https://tp.hcm/pay',
       'Xem www.tp.hcm/pay',
+      'Xem evil.shop?pay=1',
+      'Xem evil.shop#pay',
+      'Mở evil.рф/pay',
       'Truy cập evil.xn--p1ai/pay',
       'Mở t.co/xyz',
       'Xem ｂｉｔ．ｌｙ／ａｂｃ',
@@ -296,6 +299,8 @@ describe('payment-reminder external link filter (#12425)', () => {
       'Phiên bản 2.1.0, điểm đánh giá 2.5/3.',
       'Giao tại TP.HCM/Hà Nội.',
       'Khu vực TP.HCM/Q1.',
+      'Cảm ơn quý khách.Anh/chị vui lòng thanh toán',
+      'Cảm ơn đơn hàng.Anh/chị kiểm tra giúp em.',
       'Anh/chị phản hồi giúp em trong ngày hôm nay ạ.',
     ];
     for (const message of allowed) {
