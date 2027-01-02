@@ -19,9 +19,12 @@
 //     `active.employeeCount - subset.employeeCount === 1`, while keeping `expunged` (k >= 2)
 //     independent of `discipline.suppressed`.
 // - `erased_at IS NULL` exclusion across certificates and discipline (and `erasedExcludedCount`),
-//   plus exclusion of `in_progress`/`renewed`/`revoked` certificates and `revoked` discipline rows.
+//   plus exclusion of `renewed`/`revoked` certificates (`in_progress` excluded from expired/expiring
+//   counts only; still counted in `validCount`) and `revoked` discipline rows.
 // - Global-pack (`localization_pack = 'global'`, `country_code = 'US'`) vs VN pack parity using
 //   org-timezone calendar date (`localDateInTimeZone(new Date(), resolveOrgTimezone(...))`).
+//   (Uses live wall-clock time to avoid fake-timer skew against PostgreSQL `now()`, so it verifies
+//   Global categories/flags/EN task staging without forcing a VN-vs-US midnight boundary.)
 // - Strict zero-PII boundary: zero employee names, issuers, certificate numbers, cert titles/notes,
 //   revoke reasons, evidence filenames/SHA-256 hashes, discipline titles/summaries/hearing
 //   references, sealed values, UUIDs, or suppressed counts.
@@ -68,6 +71,12 @@ type Pack12 = Extract<
   HrVyOpsDispatchResult['pack'],
   { kind: 'certificates_and_discipline_compliance_pack' }
 >;
+
+const SUPPRESSED_CELL = {
+  suppressed: true,
+  recordCount: null,
+  employeeCount: null,
+} as const;
 
 function addDaysIso(baseIso: string, delta: number): string {
   const [y, m, d] = baseIso.split('-').map(Number);
@@ -484,30 +493,14 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
     expect(pack.certificates.erasedExcludedCount).toBe(1);
     expect(pack.certificates.validSuppressed).toBe(false);
     expect(pack.certificates.validCount).toBe(4);
-    expect(pack.certificates.expired).toEqual({
-      suppressed: true,
-      recordCount: null,
-      employeeCount: null,
-    });
-    expect(pack.certificates.expiredMandatory).toEqual({
-      suppressed: true,
-      recordCount: null,
-      employeeCount: null,
-    });
-    expect(pack.certificates.expiring30d.suppressed).toBe(true);
-    expect(pack.certificates.expiring60d.suppressed).toBe(true);
-    expect(pack.certificates.expiringWithinHorizon.suppressed).toBe(true);
-    expect(pack.certificates.missingEvidence).toEqual({
-      suppressed: true,
-      recordCount: null,
-      employeeCount: null,
-    });
-    expect(pack.certificates.missingEvidenceMandatory).toEqual({
-      suppressed: true,
-      recordCount: null,
-      employeeCount: null,
-    });
-    expect(pack.certificates.employeesWithoutValidCert.suppressed).toBe(true);
+    expect(pack.certificates.expired).toEqual(SUPPRESSED_CELL);
+    expect(pack.certificates.expiredMandatory).toEqual(SUPPRESSED_CELL);
+    expect(pack.certificates.expiring30d).toEqual(SUPPRESSED_CELL);
+    expect(pack.certificates.expiring60d).toEqual(SUPPRESSED_CELL);
+    expect(pack.certificates.expiringWithinHorizon).toEqual(SUPPRESSED_CELL);
+    expect(pack.certificates.missingEvidence).toEqual(SUPPRESSED_CELL);
+    expect(pack.certificates.missingEvidenceMandatory).toEqual(SUPPRESSED_CELL);
+    expect(pack.certificates.employeesWithoutValidCert).toEqual(SUPPRESSED_CELL);
 
     // safety_atld & training_course omitted (union {e1, e2} size 2); fire_pccc visible with nulled sub-cells.
     expect(pack.certificates.suppressedCategoryCount).toBe(2);
@@ -526,14 +519,10 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
     // while expunged (k = 2 across e2, e3) remains visible.
     expect(pack.discipline.erasedExcludedCount).toBe(1);
     expect(pack.discipline.suppressed).toBe(true);
-    expect(pack.discipline.active).toEqual({
-      suppressed: true,
-      recordCount: null,
-      employeeCount: null,
-    });
-    expect(pack.discipline.expungementDueNow.recordCount).toBeNull();
-    expect(pack.discipline.expungementUpcoming.recordCount).toBeNull();
-    expect(pack.discipline.missingHearingMetadata.recordCount).toBeNull();
+    expect(pack.discipline.active).toEqual(SUPPRESSED_CELL);
+    expect(pack.discipline.expungementDueNow).toEqual(SUPPRESSED_CELL);
+    expect(pack.discipline.expungementUpcoming).toEqual(SUPPRESSED_CELL);
+    expect(pack.discipline.missingHearingMetadata).toEqual(SUPPRESSED_CELL);
     expect(pack.discipline.expunged).toEqual({
       suppressed: false,
       recordCount: 2,
@@ -611,11 +600,11 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
     );
     const packWin = expectPack12(resWin);
     expect(packWin.certificates.validCount).toBe(3);
-    expect(packWin.certificates.expired.suppressed).toBe(true);
-    expect(packWin.certificates.expiredMandatory.suppressed).toBe(true);
-    expect(packWin.certificates.expiringWithinHorizon.suppressed).toBe(true);
-    expect(packWin.certificates.expiring30d.suppressed).toBe(true);
-    expect(packWin.certificates.expiring60d.suppressed).toBe(true);
+    expect(packWin.certificates.expired).toEqual(SUPPRESSED_CELL);
+    expect(packWin.certificates.expiredMandatory).toEqual(SUPPRESSED_CELL);
+    expect(packWin.certificates.expiringWithinHorizon).toEqual(SUPPRESSED_CELL);
+    expect(packWin.certificates.expiring30d).toEqual(SUPPRESSED_CELL);
+    expect(packWin.certificates.expiring60d).toEqual(SUPPRESSED_CELL);
     expect(
       packWin.certificates.categories.every(
         (c) => c.expiredCount === null && c.expiringWithinHorizonCount === null,
@@ -680,9 +669,9 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
       recordCount: 3,
       employeeCount: 2,
     });
-    expect(packEv.certificates.expiredMandatory.suppressed).toBe(true);
-    expect(packEv.certificates.missingEvidence.suppressed).toBe(true);
-    expect(packEv.certificates.missingEvidenceMandatory.suppressed).toBe(true);
+    expect(packEv.certificates.expiredMandatory).toEqual(SUPPRESSED_CELL);
+    expect(packEv.certificates.missingEvidence).toEqual(SUPPRESSED_CELL);
+    expect(packEv.certificates.missingEvidenceMandatory).toEqual(SUPPRESSED_CELL);
     expect(
       packEv.certificates.categories.every((c) => c.missingEvidenceCount === null),
     ).toBe(true);
@@ -734,8 +723,7 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
       recordCount: 3,
       employeeCount: 2,
     });
-    expect(packNm.certificates.missingEvidenceMandatory.suppressed).toBe(true);
-    expect(packNm.certificates.missingEvidenceMandatory.recordCount).toBeNull();
+    expect(packNm.certificates.missingEvidenceMandatory).toEqual(SUPPRESSED_CELL);
 
     // 2d: 3-way union complement (valid - expired - expiringHorizon leaves only p1).
     const org3w = await createCaseOrg('Inv Pack12 Cert 3Way Union Org');
@@ -791,11 +779,62 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
       recordCount: 2,
       employeeCount: 2,
     });
-    expect(pack3w.certificates.expiring30d.suppressed).toBe(true);
-    expect(pack3w.certificates.expiring60d.suppressed).toBe(true);
-    expect(pack3w.certificates.expiringWithinHorizon.suppressed).toBe(true);
+    expect(pack3w.certificates.expiring30d).toEqual(SUPPRESSED_CELL);
+    expect(pack3w.certificates.expiring60d).toEqual(SUPPRESSED_CELL);
+    expect(pack3w.certificates.expiringWithinHorizon).toEqual(SUPPRESSED_CELL);
     expect(pack3w.certificates.categories[0]?.expiredCount).toBe(2);
     expect(pack3w.certificates.categories[0]?.expiringWithinHorizonCount).toBeNull();
+
+    // 2e: Isolate valid - expired binary complement with k = 2 expired employees (not direct solo).
+    // x1 and x2 both hold expired mandatory certs; only x1 also holds a non-expired cert (+120d).
+    const orgExpComp = await createCaseOrg('Inv Pack12 Cert Expired Comp Org');
+    const x1 = randomUUID();
+    const x2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $4, 'ExpComp Emp 1', 'active', $5),
+         ($1, $3, $4, 'ExpComp Emp 2', 'active', $5)`,
+      [orgExpComp.orgId, x1, x2, orgExpComp.entityId, orgExpComp.caseOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory,
+          title, issued_on, expires_on, status, created_by)
+       VALUES
+         ($1, $2, $5, $6, 'safety_atld', 'certificate', 'completed', true, 'ExpComp 1', $8::date, $9::date, 'valid', $11),
+         ($1, $3, $5, $7, 'safety_atld', 'certificate', 'completed', true, 'ExpComp 2', $8::date, $9::date, 'valid', $11),
+         ($1, $4, $5, $6, 'safety_atld', 'certificate', 'completed', true, 'NonExp x1 only', $8::date, $10::date, 'valid', $11)`,
+      [
+        orgExpComp.orgId,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        orgExpComp.entityId,
+        x1,
+        x2,
+        addDaysIso(todayVn, -400),
+        addDaysIso(todayVn, -5),
+        addDaysIso(todayVn, 120),
+        orgExpComp.caseOwner,
+      ],
+    );
+    const resExpComp = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      {
+        actor: asUser(orgExpComp.caseOwner),
+        orgId: orgExpComp.orgId,
+        idempotencyKey: `inv-p12-c2e-${randomUUID().slice(0, 8)}`,
+      },
+    );
+    const packExpComp = expectPack12(resExpComp);
+    expect(packExpComp.certificates.validCount).toBe(3);
+    expect(packExpComp.certificates.expired).toEqual(SUPPRESSED_CELL);
+    expect(packExpComp.certificates.expiredMandatory).toEqual(SUPPRESSED_CELL);
+    expect(
+      packExpComp.certificates.categories.every((c) => c.expiredCount === null),
+    ).toBe(true);
   }, 60_000);
 
   it('Case 3: suppresses nested expiring window on outer.employeeCount - inner.employeeCount === 1, single-contributor delta, and hidden-employee union across categories[] and byForm[]', async () => {
@@ -854,13 +893,15 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
       recordCount: 2,
       employeeCount: 2,
     });
-    expect(packDiff.certificates.expiring60d.suppressed).toBe(true);
-    expect(packDiff.certificates.expiringWithinHorizon.suppressed).toBe(true);
+    expect(packDiff.certificates.expiring60d).toEqual(SUPPRESSED_CELL);
+    expect(packDiff.certificates.expiringWithinHorizon).toEqual(SUPPRESSED_CELL);
     expect(
       packDiff.certificates.categories.every((c) => c.expiringWithinHorizonCount === null),
     ).toBe(true);
 
     // 3b: Multi-cert delta contributor (same 2 employees in 30d & 60d, 1 extra +45d cert for d1 only).
+    // Seed no-expiry certs for BOTH d1 and d2 so valid \ expiring30d and valid \ expiring60d both have
+    // size 2, keeping expiring30d visible and isolating the nested-window delta rule on 60d.
     const orgDelta = await createCaseOrg('Inv Pack12 Window Delta Org');
     const d1 = randomUUID();
     const d2 = randomUUID();
@@ -876,11 +917,15 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
          (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory,
           title, issued_on, expires_on, status, created_by)
        VALUES
-         ($1, $2, $5, $6, 'ehs_safety', 'certificate', 'completed', true, '30d d1', $8::date, $9::date, 'valid', $11),
-         ($1, $3, $5, $7, 'ehs_safety', 'certificate', 'completed', true, '30d d2', $8::date, $9::date, 'valid', $11),
-         ($1, $4, $5, $6, 'ehs_safety', 'certificate', 'completed', true, '45d d1 only', $8::date, $10::date, 'valid', $11)`,
+         ($1, $2, $7, $8, 'ehs_safety', 'certificate', 'completed', true, '30d d1', $10::date, $11::date, 'valid', $13),
+         ($1, $3, $7, $9, 'ehs_safety', 'certificate', 'completed', true, '30d d2', $10::date, $11::date, 'valid', $13),
+         ($1, $4, $7, $8, 'ehs_safety', 'certificate', 'completed', true, '45d d1 only', $10::date, $12::date, 'valid', $13),
+         ($1, $5, $7, $8, 'ehs_safety', 'certificate', 'completed', true, 'NoExp d1', $10::date, NULL, 'valid', $13),
+         ($1, $6, $7, $9, 'ehs_safety', 'certificate', 'completed', true, 'NoExp d2', $10::date, NULL, 'valid', $13)`,
       [
         orgDelta.orgId,
+        randomUUID(),
+        randomUUID(),
         randomUUID(),
         randomUUID(),
         randomUUID(),
@@ -903,13 +948,17 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
       },
     );
     const packDelta = expectPack12(resDelta);
+    expect(packDelta.certificates.validCount).toBe(5);
     expect(packDelta.certificates.expiring30d).toEqual({
       suppressed: false,
       recordCount: 2,
       employeeCount: 2,
     });
-    expect(packDelta.certificates.expiring60d.suppressed).toBe(true);
-    expect(packDelta.certificates.expiringWithinHorizon.suppressed).toBe(true);
+    expect(packDelta.certificates.expiring60d).toEqual(SUPPRESSED_CELL);
+    expect(packDelta.certificates.expiringWithinHorizon).toEqual(SUPPRESSED_CELL);
+    expect(
+      packDelta.certificates.categories.every((c) => c.expiringWithinHorizonCount === null),
+    ).toBe(true);
 
     // 3c: Union of hidden employees across 2 suppressed categories and 2 suppressed discipline forms.
     const orgUnion = await createCaseOrg('Inv Pack12 Union Hidden Emp Org');
@@ -984,7 +1033,7 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
     expect(packUnion.certificates.suppressedCategoryCount).toBe(3);
     expect(packUnion.discipline.byForm).toEqual([]);
     expect(packUnion.discipline.suppressedFormCount).toBe(3);
-    expect(packUnion.discipline.expungementDueNow.suppressed).toBe(true);
+    expect(packUnion.discipline.expungementDueNow).toEqual(SUPPRESSED_CELL);
   }, 60_000);
 
   it('Case 4: enforces discipline missingHearingMetadata complement, 3-way union complement (active - dueNow - upcoming), active.employeeCount - subset.employeeCount === 1, and per-form complements', async () => {
@@ -1041,8 +1090,7 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
       recordCount: 3,
       employeeCount: 2,
     });
-    expect(packMh.discipline.missingHearingMetadata.suppressed).toBe(true);
-    expect(packMh.discipline.missingHearingMetadata.recordCount).toBeNull();
+    expect(packMh.discipline.missingHearingMetadata).toEqual(SUPPRESSED_CELL);
     expect(packMh.discipline.expunged.recordCount).toBe(0);
     expect(resMh.draftTasks.find((t) => t.key === 'discipline.hearing_metadata_review')?.count).toBe(0);
     assertNoSecrets(resMh, [secretRevoke, 'REF-H1-ONLY', 'Revoked h2'], 'Case 4a revoked discipline');
@@ -1101,8 +1149,7 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
       recordCount: 2,
       employeeCount: 2,
     });
-    expect(packDu.discipline.expungementUpcoming.suppressed).toBe(true);
-    expect(packDu.discipline.expungementUpcoming.recordCount).toBeNull();
+    expect(packDu.discipline.expungementUpcoming).toEqual(SUPPRESSED_CELL);
     expect(
       packDu.discipline.byForm.every(
         (f) => f.expungementDueNowCount === 2 && f.expungementUpcomingCount === null,
@@ -1162,8 +1209,8 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
       recordCount: 4,
       employeeCount: 3,
     });
-    expect(packDdiff.discipline.expungementDueNow.suppressed).toBe(true);
-    expect(packDdiff.discipline.expungementUpcoming.suppressed).toBe(true);
+    expect(packDdiff.discipline.expungementDueNow).toEqual(SUPPRESSED_CELL);
+    expect(packDdiff.discipline.expungementUpcoming).toEqual(SUPPRESSED_CELL);
     expect(
       packDdiff.discipline.byForm.every(
         (f) => f.expungementDueNowCount === null && f.expungementUpcomingCount === null,
@@ -1329,7 +1376,7 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
       recordCount: 2,
       employeeCount: 2,
     });
-    expect(pack.certificates.employeesWithoutValidCert.suppressed).toBe(true);
+    expect(pack.certificates.employeesWithoutValidCert).toEqual(SUPPRESSED_CELL);
     expect(pack.certificates.suppressedCategoryCount).toBe(0);
     expect(pack.certificates.categories).toEqual([
       {
@@ -1380,11 +1427,21 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
     expect(taskRowEn.assignee_position_id).toBeNull();
     expect(taskRowEn.title).not.toMatch(/\d/);
     expect(taskRowEn.description).not.toMatch(/\d/);
-    assertNoSecrets(
-      resGlobal,
-      ['Global Staff 1 14435', 'Global EHS 1', 'Privacy Training 1', 'G-REF-1', 'G-EXP-1'],
-      'Case 5 global mode',
-    );
+    const globalSecrets = [
+      'Global Staff 1 14435',
+      'Global Staff 2 14435',
+      'Global Staff 3 14435',
+      'Global EHS',
+      'Privacy Training',
+      'Global Active',
+      'Global Expunged',
+      'G-REF-1',
+      'G-REF-2',
+      'G-EXP-1',
+      'G-EXP-2',
+    ];
+    assertNoSecrets(taskRowEn, globalSecrets, 'Case 5 staged EN task');
+    assertNoSecrets(resGlobal, globalSecrets, 'Case 5 global mode');
   }, 60_000);
 
   it('Case 6: denies member, viewer, cross-admin, NULL owner, company/member MCP, member_vy, cross-org entity, isolates same-org entities, and creates zero tasks when stageTasks is false', async () => {
@@ -1640,8 +1697,9 @@ suite('invariant: Vy-to-HR Pack #12 PDPL suppression and RBAC (#14435)', () => {
     expect(resA2.stagedTaskIds).toEqual([]);
     expect(packA2.certificates.activeEmployeeCount).toBe(1);
     expect(packA2.certificates.validSuppressed).toBe(true);
+    expect(packA2.certificates.validCount).toBeNull();
     expect(packA2.discipline.suppressed).toBe(true);
-    expect(packA2.discipline.active.recordCount).toBeNull();
+    expect(packA2.discipline.active).toEqual(SUPPRESSED_CELL);
     expect(packA2.discipline.byForm).toEqual([]);
     assertNoSecrets(
       resA2,
