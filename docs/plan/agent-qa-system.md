@@ -1,6 +1,6 @@
 # 3-Tier Agentic QA System (GCP Vertex AI / Gemini)
 
-Status: Slice 1 implemented (Tier 2 CLI + plan, issue [#14474](https://github.com/DOS/Ludy/issues/14474)). Companion Tier 1 deterministic sweep tracked in [#14473](https://github.com/DOS/Ludy/issues/14473).
+Status: Slice 1 (Tier 2 Vision UX Critic CLI) and Slice 2 (Tier 3 Gemini Computer Use Exploratory QA Runner + Midscene YAML export) implemented under `tools/qa-agent/` (issue [#14474](https://github.com/DOS/Ludy/issues/14474)). Companion Tier 1 deterministic sweep tracked in [#14473](https://github.com/DOS/Ludy/issues/14473).
 
 This plan defines Ludy's three-tier automated QA architecture for catching layout, visual UX, dark mode, accessibility, and multi-step workflow regressions across Web, Mobile, and Desktop by pairing deterministic browser checks with GCP Vertex AI / Gemini multimodal vision and agentic testing.
 
@@ -31,8 +31,8 @@ flowchart TD
 | Tier | Tool / Location | Cadence | Token Cost | What It Catches | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Tier 1** | Deterministic Playwright layout invariant sweep (`e2e/tests/layout-invariants-sweep.spec.ts`, [#14473](https://github.com/DOS/Ludy/issues/14473)) | Every PR | 0 tokens | Horizontal overflow, nested vertical scrollbars, clipped header buttons, console/page errors, failed HTTP requests, broken images | Companion issue |
-| **Tier 2** | `tools/qa-agent/` Gemini Vision UX Critic CLI ([cli.ts](../../tools/qa-agent/cli.ts)) | Staging / pre-release / on-demand (offline `--dry-run` in CI) | Bounded (`--max-calls`, default 18) | Double vertical scrollbars, unnecessary desktop sidebar collapse buttons outside Chat, prose bloat where `(i)` InfoPopover belongs, alignment drift, dark-mode contrast/balance issues, cross-app style drift, broken Vietnamese word wrapping | **Slice 1 (this PR)** |
-| **Tier 3** | **Midscene.js** + Vertex AI Gemini Computer Use (plus optional **Stagehand** for self-healing regression flows) | Nightly / pre-release | Nightly budget cap | Autonomous multi-step flows across Web, Mobile, and Electron Desktop (invoice upload to approval, CRM deal pipeline, eSign prepare studio, HR payroll preview) | Slice 2 roadmap |
+| **Tier 2** | `tools/qa-agent/` Gemini Vision UX Critic CLI ([cli.ts](../../tools/qa-agent/cli.ts)) | Staging / pre-release / on-demand (offline `--dry-run` in CI) | Bounded (`--max-calls`, default 18) | Double vertical scrollbars, unnecessary desktop sidebar collapse buttons outside Chat, prose bloat where `(i)` InfoPopover belongs, alignment drift, dark-mode contrast/balance issues, cross-app style drift, broken Vietnamese word wrapping | **Slice 1 (merged)** |
+| **Tier 3** | `tools/qa-agent/` Gemini Computer Use Exploratory Runner ([explorer.ts](../../tools/qa-agent/explorer.ts), [scenarios.ts](../../tools/qa-agent/scenarios.ts)) + Midscene.js YAML export | Nightly / pre-release / on-demand (offline `--dry-run` in CI) | Bounded (`--max-steps`, `--max-calls`) | Multi-step SME journeys (workspace shell & Calendar navigation, Finance invoices & approval queue, CRM pipeline & deal detail) with hard origin/org-slug lock, destructive trigger refusal, and per-step telemetry | **Slice 2 (Web runner built; WIF nightly & Mobile/Desktop next)** |
 
 ## Tier 2 Design (`tools/qa-agent/`, Slice 1)
 
@@ -52,6 +52,41 @@ All AI responses are treated as tainted data:
 2. Returned JSON is parsed inside a byte-size limit and validated with `zod` `strictObject` schemas (unknown keys, invalid severities, invalid categories, and oversized fields are rejected).
 3. HTML report rendering escapes every string and validates embedded screenshot payloads before insertion.
 4. GitHub issue payloads neutralize raw backticks/HTML and are written to `issues.json` without posting unless `--create-issues` is explicitly supplied.
+
+## Tier 3 Exploratory Runner (`tools/qa-agent/`, Slice 2)
+
+Slice 2 extends `tools/qa-agent/` with a zero-new-dependency bounded visual Computer Use exploratory runner and Midscene.js scenario export:
+
+- [scenarios.ts](../../tools/qa-agent/scenarios.ts): Typed catalog of 3 core Ludy SME journeys (`shell-calendar-nav`, `finance-invoices-approvals`, `crm-pipeline-deal`) plus `exportScenarioAsMidsceneYaml` / `exportScenarioAsMidsceneJson` so the same journeys can run in Midscene.js.
+- [explorer.ts](../../tools/qa-agent/explorer.ts): Bounded multi-step screenshot + interactive-element loop validating every AI action with strict `zod` (`strictObject` + discriminated union: `click`, `fill`, `press`, `scroll`, `navigate`, `assert`, `report_finding`, `done`), deterministic DOM telemetry at every step, and an offline `--dry-run` driver.
+- [dom-helpers.ts](../../tools/qa-agent/dom-helpers.ts): Shared browser DOM telemetry, readiness check, interactive element snapshot (`data-ludy-qa-ref`), and URL redaction helpers.
+- [report.ts](../../tools/qa-agent/report.ts): Adds `renderExplorerHtmlReport`, `formatExplorerJsonReport`, and `buildExplorerGitHubIssuePayloads` with full HTML escaping, CSP (`default-src 'none'; img-src data:; style-src 'unsafe-inline';`), and base64 screenshot sanitization.
+
+Deterministic guardrails (never overridable by the LLM):
+
+1. **Same-origin and org-slug prefix lock:** Rejects cross-origin URLs, protocol-relative URLs, non-HTTP(S) schemes (`javascript:`, `data:`, `file:`, `vbscript:`), path traversal (`..` / `%2e%2e`), auth/logout paths (`/login`, `/mfa`, `/logout`), and any path outside `/<orgSlug>/...`, both pre-action and post-action.
+2. **Destructive and payment trigger refusal:** Blocks clicking or filling delete, revoke, sign-out, payment, disbursement, billing upgrade, or e-invoice issuance controls (English and Vietnamese) by default unless `--allow-destructive` is explicitly passed on a disposable tenant; records refusals cleanly in the trace and stops after 3 consecutive blocked/invalid steps.
+3. **Hard step and call budgets:** Enforces `--max-steps` (default `12`, hard max `30`) per scenario and `--max-calls` globally across all scenarios (counting transient retries).
+
+### Tier 3 Exploratory CLI Usage
+
+```bash
+# Offline dry-run + Midscene YAML export (zero credentials, zero network)
+node tools/qa-agent/cli.ts explore --dry-run \
+  --scenario all \
+  --export-midscene .qa-agent-out/midscene \
+  --out-dir .qa-agent-out
+
+# Live Vertex AI exploratory run against synthetic staging
+node tools/qa-agent/cli.ts explore \
+  --base-url https://beta-app.ludy.vn \
+  --org-slug demo \
+  --scenario shell-calendar-nav,finance-invoices-approvals,crm-pipeline-deal \
+  --max-steps 12 \
+  --max-calls 24 \
+  --storage-state /path/to/staging-storage-state.json \
+  --out-dir .qa-agent-out
+```
 
 ## Tier 3 Framework Evaluation (Slice 2 Roadmap)
 
@@ -106,10 +141,9 @@ Use GitHub Actions OpenID Connect with GCP Workload Identity Federation (WIF) to
 - **Human-in-the-loop action:** The QA agent never auto-fixes code, never mutates production data, and never posts GitHub issues unless a person or approved workflow explicitly passes `--create-issues --repo <owner/repo>`.
 - **Retry discipline:** Requests time out after 45 seconds by default and retry at most once on transient HTTP `429` or `503` responses (no retry loops on `400`/`401`/`403` or quota exhaustion).
 
-## Slice 2 Milestones
+## Remaining Slice 2+ Milestones
 
-1. **Seeded Staging Auth Harness:** Add a reproducible synthetic tenant fixture and Playwright `storageState` generator for authenticated Tier 2 sweeps on `beta-app.ludy.vn`.
-2. **Midscene.js + Gemini Computer Use Pilot:** Prototype an exploratory runner under `tools/qa-agent/` covering three critical SME flows (invoice upload to approval review, CRM deal stage update, and eSign envelope preparation).
-3. **Stagehand Self-Healing Pilot:** Evaluate Stagehand on the highest-churn multi-step Playwright specs to reduce selector maintenance.
-4. **Nightly Workflow with WIF:** Add a scheduled GitHub Actions workflow authenticating via GCP Workload Identity Federation, enforcing per-night spend caps, and publishing HTML report artifacts.
-5. **Mobile and Electron Desktop Extension:** Reuse the rubric and report pipeline with Midscene.js adapters for Expo (`apps/mobile`) and Electron (`apps/desktop`) builds before major releases.
+1. **Seeded Staging Auth Harness:** Add a reproducible synthetic tenant fixture and Playwright `storageState` generator for authenticated Tier 2/3 sweeps on `beta-app.ludy.vn`.
+2. **Stagehand Self-Healing Pilot:** Evaluate Stagehand on the highest-churn multi-step Playwright specs to reduce selector maintenance.
+3. **Nightly Workflow with WIF:** Add a scheduled GitHub Actions workflow authenticating via GCP Workload Identity Federation, enforcing per-night spend caps, and publishing HTML report artifacts.
+4. **Mobile and Electron Desktop Extension:** Reuse the rubric, scenario catalog, and report pipeline with Midscene.js adapters for Expo (`apps/mobile`) and Electron (`apps/desktop`) builds before major releases.

@@ -81,19 +81,19 @@ const SEVERITY_RANK: Readonly<Record<Severity, number>> = {
   P3: 3,
 };
 
-interface ZodSafeParseSuccess<T> {
+export interface ZodSafeParseSuccess<T> {
   readonly success: true;
   readonly data: T;
 }
 
-interface ZodSafeParseFailure {
+export interface ZodSafeParseFailure {
   readonly success: false;
   readonly error: {
     readonly issues: readonly { readonly path: readonly PropertyKey[]; readonly message: string }[];
   };
 }
 
-interface ZodSchemaLike<T> {
+export interface ZodSchemaLike<T> {
   safeParse(input: unknown): ZodSafeParseSuccess<T> | ZodSafeParseFailure;
   min(n: number): ZodSchemaLike<T>;
   max(n: number): ZodSchemaLike<T>;
@@ -101,10 +101,15 @@ interface ZodSchemaLike<T> {
   int(): ZodSchemaLike<T>;
   finite(): ZodSchemaLike<T>;
   optional(): ZodSchemaLike<T | undefined>;
+  nullable(): ZodSchemaLike<T | null>;
 }
 
-interface ZodNamespaceLike {
+export interface ZodNamespaceLike {
   strictObject<Shape extends Record<string, ZodSchemaLike<unknown>>>(shape: Shape): ZodSchemaLike<Record<string, unknown>>;
+  discriminatedUnion<Discriminator extends string>(
+    discriminator: Discriminator,
+    options: readonly ZodSchemaLike<Record<string, unknown>>[],
+  ): ZodSchemaLike<Record<string, unknown>>;
   string(): ZodSchemaLike<string>;
   number(): ZodSchemaLike<number>;
   boolean(): ZodSchemaLike<boolean>;
@@ -122,12 +127,12 @@ interface ZodModuleLike {
 
 const requireFromContract = createRequire(new URL('../../packages/kernel-contract/package.json', import.meta.url));
 const zodModule = requireFromContract('zod') as ZodModuleLike;
-const z = zodModule.z;
+export const z = zodModule.z;
 
-const boundedString = (minLen: number, maxLen: number): ZodSchemaLike<string> =>
+export const boundedString = (minLen: number, maxLen: number): ZodSchemaLike<string> =>
   z.string().trim().min(minLen).max(maxLen);
 
-const boundedStringList = (maxItems: number, maxLen: number): ZodSchemaLike<string[]> =>
+export const boundedStringList = (maxItems: number, maxLen: number): ZodSchemaLike<string[]> =>
   z.array(boundedString(1, maxLen)).max(maxItems);
 
 export const SeveritySchema = z.enum(['P0', 'P1', 'P2', 'P3']);
@@ -203,7 +208,9 @@ export const QaReportSchema = z.strictObject({
   criticErrors: boundedStringList(200, 1000),
 });
 
-function formatZodIssues(issues: readonly { readonly path: readonly PropertyKey[]; readonly message: string }[]): string {
+export function formatZodIssues(
+  issues: readonly { readonly path: readonly PropertyKey[]; readonly message: string }[],
+): string {
   if (issues.length === 0) return 'Schema validation failed';
   return issues
     .slice(0, 8)

@@ -5,7 +5,6 @@
 // and writes XSS-escaped report.html, report.json, and issues.json (issue #14474).
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -29,24 +28,68 @@ import {
   type ScreenCapture,
 } from './schema.ts';
 import {
+  DOM_TELEMETRY_FN_SOURCE,
+  WAIT_FOR_READY_FN_SOURCE,
+  assertCaptureReady,
+  detectErrorPageState,
+  loadPlaywright,
+  redactUrlsInText,
+  stripUrlQuery,
+  type PlaywrightBrowserLike,
+  type RawDomMetrics,
+} from './dom-helpers.ts';
+import {
   buildDryRunCriticResponse,
   invokeGeminiCritic,
   resolveConfigFromEnv,
   type GeminiClientConfig,
 } from './vertex-gemini.ts';
-import { buildGitHubIssuePayloads, formatJsonReport, renderHtmlReport } from './report.ts';
+import {
+  buildExplorerGitHubIssuePayloads,
+  buildGitHubIssuePayloads,
+  formatExplorerJsonReport,
+  formatJsonReport,
+  renderExplorerHtmlReport,
+  renderHtmlReport,
+} from './report.ts';
+import { exportScenarioAsMidsceneYaml, resolveExplorerScenarios, type ExplorerScenario } from './scenarios.ts';
+import {
+  DEFAULT_EXPLORER_MAX_STEPS,
+  MAX_EXPLORER_MAX_STEPS,
+  createDryRunExplorerDriver,
+  createPlaywrightExplorerDriver,
+  runExplorerSuite,
+  type ExplorerDecisionProvider,
+  type ExplorerPageDriver,
+  type ExplorerReport,
+} from './explorer.ts';
+
+export {
+  DOM_TELEMETRY_FN_SOURCE,
+  assertCaptureReady,
+  detectErrorPageState,
+  redactUrlsInText,
+  stripUrlQuery,
+};
+
+export type CliMode = 'critic' | 'explore';
 
 export interface CliArgs {
+  readonly mode: CliMode;
   readonly baseUrl: string;
   readonly orgSlug: string;
   readonly locale: 'vi' | 'en';
   readonly dryRun: boolean;
   readonly outDir: string;
   readonly screens: readonly string[];
+  readonly scenarios: readonly string[];
   readonly viewports: readonly string[];
   readonly themes: readonly Theme[];
   readonly model?: string;
   readonly maxCalls: number;
+  readonly maxSteps: number;
+  readonly allowDestructive: boolean;
+  readonly exportMidsceneDir?: string;
   readonly storageState?: string;
   readonly createIssues: boolean;
   readonly repo?: string;
@@ -86,27 +129,47 @@ function splitCsv(raw: string): string[] {
 }
 
 export function parseCliArgs(argv: readonly string[]): CliArgs {
+  let mode: CliMode = 'critic';
+  let startIndex = 0;
+  if (argv[0] === 'explore' || argv[0] === 'critic') {
+    mode = argv[0];
+    startIndex = 1;
+  }
+
   let baseUrl = 'http://127.0.0.1:8080';
   let orgSlug = 'demo';
   let locale: 'vi' | 'en' = 'vi';
   let dryRun = false;
   let outDir = '.qa-agent-out';
   let screens: string[] = [];
+  let scenarios: string[] = [];
   let viewports: string[] = [];
   let themes: Theme[] = [...THEMES];
   let model: string | undefined;
   let maxCalls = 18;
+  let maxSteps = DEFAULT_EXPLORER_MAX_STEPS;
+  let allowDestructive = false;
+  let exportMidsceneDir: string | undefined;
   let storageState: string | undefined;
   let createIssues = false;
   let repo: string | undefined;
   let help = false;
 
-  for (let i = 0; i < argv.length; i += 1) {
+  for (let i = startIndex; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       help = true;
+    } else if (arg === '--mode') {
+      const rawMode = readFlagValue(argv, i, arg);
+      if (rawMode !== 'critic' && rawMode !== 'explore') {
+        throw new Error(`Invalid --mode "${rawMode}" (expected critic or explore)`);
+      }
+      mode = rawMode;
+      i += 1;
     } else if (arg === '--dry-run') {
       dryRun = true;
+    } else if (arg === '--allow-destructive') {
+      allowDestructive = true;
     } else if (arg === '--create-issues') {
       createIssues = true;
     } else if (arg === '--base-url') {
@@ -127,6 +190,9 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       i += 1;
     } else if (arg === '--screens') {
       screens = splitCsv(readFlagValue(argv, i, arg));
+      i += 1;
+    } else if (arg === '--scenario' || arg === '--scenarios') {
+      scenarios = splitCsv(readFlagValue(argv, i, arg));
       i += 1;
     } else if (arg === '--viewports') {
       viewports = splitCsv(readFlagValue(argv, i, arg));
@@ -157,6 +223,20 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       }
       maxCalls = num;
       i += 1;
+    } else if (arg === '--max-steps') {
+      const raw = readFlagValue(argv, i, arg);
+      if (!/^\d+$/.test(raw)) {
+        throw new Error(`Invalid --max-steps value "${raw}" (expected integer 1..${MAX_EXPLORER_MAX_STEPS})`);
+      }
+      const num = Number.parseInt(raw, 10);
+      if (num < 1 || num > MAX_EXPLORER_MAX_STEPS) {
+        throw new Error(`Invalid --max-steps value "${raw}" (expected integer 1..${MAX_EXPLORER_MAX_STEPS})`);
+      }
+      maxSteps = num;
+      i += 1;
+    } else if (arg === '--export-midscene') {
+      exportMidsceneDir = readFlagValue(argv, i, arg);
+      i += 1;
     } else if (arg === '--storage-state') {
       storageState = readFlagValue(argv, i, arg);
       i += 1;
@@ -180,16 +260,21 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   }
 
   return {
+    mode,
     baseUrl: normalizedUrl,
     orgSlug,
     locale,
     dryRun,
     outDir,
     screens,
+    scenarios,
     viewports,
     themes,
     ...(model !== undefined ? { model } : {}),
     maxCalls,
+    maxSteps,
+    allowDestructive,
+    ...(exportMidsceneDir !== undefined ? { exportMidsceneDir } : {}),
     ...(storageState !== undefined ? { storageState } : {}),
     createIssues,
     ...(repo !== undefined ? { repo } : {}),
@@ -268,50 +353,6 @@ export function createDryRunCapture(
   };
 }
 
-interface PlaywrightBrowserLike {
-  newContext(options: {
-    viewport: { width: number; height: number };
-    colorScheme: Theme;
-    locale: string;
-    storageState?: string;
-  }): Promise<PlaywrightContextLike>;
-  close(): Promise<void>;
-}
-
-interface PlaywrightContextLike {
-  newPage(): Promise<PlaywrightPageLike>;
-  addInitScript(script: string): Promise<void>;
-  close(): Promise<void>;
-}
-
-interface PlaywrightPageLike {
-  on(event: 'console', handler: (msg: { type(): string; text(): string }) => void): void;
-  on(event: 'pageerror', handler: (err: Error) => void): void;
-  on(event: 'response', handler: (res: { status(): number; url(): string }) => void): void;
-  on(event: 'requestfailed', handler: (req: { url(): string; failure(): { errorText?: string } | null }) => void): void;
-  url(): string;
-  goto(url: string, options: { waitUntil: 'networkidle' | 'domcontentloaded'; timeout: number }): Promise<unknown>;
-  waitForTimeout(ms: number): Promise<void>;
-  evaluate<R>(expression: string): Promise<R>;
-  screenshot(options: { path: string; fullPage: boolean }): Promise<Uint8Array>;
-}
-
-export function stripUrlQuery(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return `${parsed.origin}${parsed.pathname}`;
-    }
-    return parsed.protocol;
-  } catch {
-    return rawUrl.split('?')[0]?.split('#')[0] ?? rawUrl;
-  }
-}
-
-export function redactUrlsInText(text: string): string {
-  return text.replace(/https?:\/\/[^\s"'<>)]+/gi, (match) => stripUrlQuery(match));
-}
-
 const AUTH_REDIRECT_PREFIXES = ['/login', '/mfa', '/onboarding'] as const;
 
 function normalizePathname(pathname: string): string {
@@ -340,198 +381,6 @@ export function assertAuthenticatedNavigation(requestedUrl: string, finalUrl: st
     throw new Error(`Unexpected redirect from ${reqPath} to ${finPath} (module may be disabled or route unavailable)`);
   }
 }
-
-export function assertCaptureReady(state: { readonly ready: boolean; readonly textLen: number }, screenName: string): void {
-  if (!state.ready) {
-    throw new Error(`Screen "${screenName}" did not become ready within 15s (stuck loading, pending bar, or aria-busy)`);
-  }
-}
-
-const NOT_MEMBER_PATTERNS = [
-  /bạn không thuộc tổ chức này/i,
-  /not a member of this organization/i,
-  /không có quyền truy cập tổ chức/i,
-] as const;
-
-const NOT_FOUND_PATTERNS = [
-  /không tìm thấy trang/i,
-  /page not found/i,
-  /\b404\b.*not found/i,
-] as const;
-
-export function detectErrorPageState(bodyText: string): string | null {
-  for (const re of NOT_MEMBER_PATTERNS) {
-    if (re.test(bodyText)) return 'not-member';
-  }
-  for (const re of NOT_FOUND_PATTERNS) {
-    if (re.test(bodyText)) return 'not-found';
-  }
-  return null;
-}
-
-export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
-  const docEl = document.documentElement;
-  let horizontalOverflowPx = Math.max(0, docEl.scrollWidth - docEl.clientWidth);
-
-  const shellScroller = document.querySelector('[data-app-shell-scroller]');
-  const mainContent = document.querySelector('#main-content') || shellScroller;
-  const clipContainer = shellScroller || mainContent;
-  const xScrollCache = new Map();
-  const hasHorizontalScrollAncestor = (el, stopAt) => {
-    let cur = el.parentElement;
-    while (cur && cur !== stopAt && cur !== document.body) {
-      let cached = xScrollCache.get(cur);
-      if (cached === undefined) {
-        const ox = window.getComputedStyle(cur).overflowX;
-        cached = ox === 'auto' || ox === 'scroll' || ox === 'hidden' || ox === 'clip';
-        xScrollCache.set(cur, cached);
-      }
-      if (cached) return true;
-      cur = cur.parentElement;
-    }
-    return false;
-  };
-  if (clipContainer) {
-    horizontalOverflowPx = Math.max(horizontalOverflowPx, clipContainer.scrollWidth - clipContainer.clientWidth);
-    const cRect = clipContainer.getBoundingClientRect();
-    if (cRect.width > 0) {
-      const descendants = Array.from(clipContainer.querySelectorAll('*'));
-      for (const el of descendants) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) continue;
-        const delta = rect.right - cRect.right;
-        if (delta > 2 && !hasHorizontalScrollAncestor(el, clipContainer)) {
-          horizontalOverflowPx = Math.max(horizontalOverflowPx, delta);
-        }
-      }
-    }
-  }
-
-  const scrollCache = new Map();
-  const isVerticallyScrollable = (el) => {
-    const cached = scrollCache.get(el);
-    if (cached !== undefined) return cached;
-    const style = window.getComputedStyle(el);
-    const overflowY = style.overflowY;
-    const scrollable = (overflowY === 'auto' || overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 4;
-    scrollCache.set(el, scrollable);
-    return scrollable;
-  };
-
-  const rootScroller = document.scrollingElement || docEl;
-  const rootScrollable = rootScroller.scrollHeight > rootScroller.clientHeight + 4;
-
-  let nestedVerticalScrollbars = 0;
-  const allEls = Array.from(document.querySelectorAll('*'));
-  for (const el of allEls) {
-    if (el === docEl || el === document.body) continue;
-    if (!isVerticallyScrollable(el)) continue;
-    if (rootScrollable) {
-      nestedVerticalScrollbars += 1;
-      continue;
-    }
-    let parent = el.parentElement;
-    while (parent && parent !== document.body) {
-      if (isVerticallyScrollable(parent)) {
-        nestedVerticalScrollbars += 1;
-        break;
-      }
-      parent = parent.parentElement;
-    }
-  }
-
-  let clippedHeaderButtons = 0;
-  const viewportWidth = document.documentElement.clientWidth;
-  const headers = Array.from(document.querySelectorAll('header, [role="banner"]'));
-  for (const header of headers) {
-    const hRect = header.getBoundingClientRect();
-    if (hRect.width <= 0 || hRect.height <= 0) continue;
-    const controls = Array.from(header.querySelectorAll('button, a'));
-    for (const control of controls) {
-      const cRect = control.getBoundingClientRect();
-      if (cRect.width <= 0 || cRect.height <= 0) continue;
-      const isOffscreen = cRect.left >= viewportWidth || cRect.right <= 0;
-      if (!isOffscreen && (cRect.right > hRect.right + 2 || cRect.bottom > hRect.bottom + 2)) {
-        clippedHeaderButtons += 1;
-      }
-    }
-  }
-
-  const imgs = Array.from(document.querySelectorAll('img'));
-  let brokenImages = 0;
-  for (const img of imgs) {
-    if (img.complete && img.naturalWidth === 0) brokenImages += 1;
-  }
-
-  let hasUnexpectedSidebarCollapse = false;
-  if (opts.isDesktop && !opts.allowSidebarCollapse) {
-    const collapseCandidates = Array.from(
-      document.querySelectorAll(
-        'button[aria-label*="sidebar" i]:not([data-testid="sidebar-toggle-btn"]), button[aria-label*="thanh bên" i]:not([data-testid="sidebar-toggle-btn"])',
-      ),
-    );
-    for (const btn of collapseCandidates) {
-      const rect = btn.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        hasUnexpectedSidebarCollapse = true;
-        break;
-      }
-    }
-  }
-
-  const bodyText = document.body.innerText || '';
-  return {
-    horizontalOverflowPx,
-    nestedVerticalScrollbars,
-    clippedHeaderButtons,
-    brokenImages,
-    bodyTextLength: bodyText.length,
-    bodyTextSample: bodyText.slice(0, 2000),
-    hasUnexpectedSidebarCollapse,
-  };
-})`;
-
-interface RawDomMetrics {
-  readonly horizontalOverflowPx: number;
-  readonly nestedVerticalScrollbars: number;
-  readonly clippedHeaderButtons: number;
-  readonly brokenImages: number;
-  readonly bodyTextLength: number;
-  readonly bodyTextSample: string;
-  readonly hasUnexpectedSidebarCollapse: boolean;
-}
-
-interface PlaywrightModuleLike {
-  chromium: {
-    launch(options: { headless: boolean }): Promise<PlaywrightBrowserLike>;
-  };
-}
-
-function loadPlaywright(): PlaywrightModuleLike {
-  try {
-    const reqFromE2e = createRequire(new URL('../../e2e/package.json', import.meta.url));
-    return reqFromE2e('@playwright/test') as PlaywrightModuleLike;
-  } catch {
-    const reqLocal = createRequire(import.meta.url);
-    return reqLocal('playwright') as PlaywrightModuleLike;
-  }
-}
-
-const WAIT_FOR_READY_FN_SOURCE = `((timeoutMs) => new Promise((resolve) => {
-  const started = Date.now();
-  const check = () => {
-    const main = document.querySelector('#main-content') || document.querySelector('main');
-    const pendingBar = document.querySelector('[data-testid="route-pending-bar"]');
-    const busy = document.querySelector('[aria-busy="true"]');
-    const textLen = (document.body && document.body.innerText ? document.body.innerText.trim().length : 0);
-    if ((main && !pendingBar && !busy && textLen >= 20) || Date.now() - started >= timeoutMs) {
-      resolve({ ready: Boolean(main && !pendingBar && !busy), textLen });
-      return;
-    }
-    setTimeout(check, 200);
-  };
-  check();
-}))`;
 
 export function orderCapturesForCritic(captures: readonly ScreenCapture[]): ScreenCapture[] {
   const byScreen = new Map<string, ScreenCapture[]>();
@@ -855,6 +704,110 @@ export async function runQaPipeline(options: PipelineOptions): Promise<PipelineR
   };
 }
 
+export interface ExplorerPipelineOptions {
+  readonly args: CliArgs;
+  readonly clientConfig: GeminiClientConfig;
+  readonly createDriver?: (scenario: ExplorerScenario) => Promise<ExplorerPageDriver>;
+  readonly decisionProvider?: ExplorerDecisionProvider;
+}
+
+export interface ExplorerPipelineResult {
+  readonly report: ExplorerReport;
+  readonly htmlPath: string;
+  readonly jsonPath: string;
+  readonly issuesPath: string;
+  readonly exportedMidscenePaths: readonly string[];
+  readonly issuePayloads: ReturnType<typeof buildExplorerGitHubIssuePayloads>;
+  readonly issuePayloadsCount: number;
+}
+
+export async function runExplorerPipeline(options: ExplorerPipelineOptions): Promise<ExplorerPipelineResult> {
+  const { args, clientConfig } = options;
+  if (!args.dryRun && !options.createDriver && args.storageState !== undefined && !existsSync(args.storageState)) {
+    throw new Error(`--storage-state file does not exist: ${args.storageState}`);
+  }
+
+  const outDir = resolve(args.outDir);
+  mkdirSync(outDir, { recursive: true });
+
+  const scenarios = resolveExplorerScenarios(args.scenarios);
+  const exportedMidscenePaths: string[] = [];
+  if (args.exportMidsceneDir !== undefined) {
+    const midsceneDir = resolve(args.exportMidsceneDir);
+    mkdirSync(midsceneDir, { recursive: true });
+    for (const scenario of scenarios) {
+      const yaml = exportScenarioAsMidsceneYaml(scenario, {
+        baseUrl: args.baseUrl,
+        orgSlug: args.orgSlug,
+      });
+      const filePath = join(midsceneDir, `${scenario.id}.midscene.yaml`);
+      writeFileSync(filePath, yaml, 'utf8');
+      exportedMidscenePaths.push(filePath);
+    }
+  }
+
+  let browser: PlaywrightBrowserLike | null = null;
+  const screenshotsDir = join(outDir, 'explorer-screenshots');
+  const createDriver =
+    options.createDriver ??
+    (args.dryRun
+      ? async (scenario: ExplorerScenario): Promise<ExplorerPageDriver> =>
+          createDryRunExplorerDriver(scenario, args.baseUrl, args.orgSlug)
+      : async (scenario: ExplorerScenario): Promise<ExplorerPageDriver> => {
+          if (!browser) {
+            const pw = loadPlaywright();
+            browser = await pw.chromium.launch({ headless: true });
+          }
+          return createPlaywrightExplorerDriver({
+            browser,
+            scenario,
+            baseUrl: args.baseUrl,
+            orgSlug: args.orgSlug,
+            locale: args.locale,
+            screenshotsDir,
+            ...(args.storageState !== undefined ? { storageState: args.storageState } : {}),
+          });
+        });
+
+  let report: ExplorerReport;
+  try {
+    report = await runExplorerSuite({
+      scenarios,
+      baseUrl: args.baseUrl,
+      orgSlug: args.orgSlug,
+      maxSteps: args.maxSteps,
+      maxCalls: args.maxCalls,
+      allowDestructive: args.allowDestructive,
+      clientConfig,
+      createDriver,
+      ...(options.decisionProvider !== undefined ? { decisionProvider: options.decisionProvider } : {}),
+    });
+  } finally {
+    if (browser) {
+      await browser.close();
+    }
+  }
+
+  const htmlPath = join(outDir, 'explorer-report.html');
+  const jsonPath = join(outDir, 'explorer-report.json');
+  const issuesPath = join(outDir, 'explorer-issues.json');
+  const issuePayloads = buildExplorerGitHubIssuePayloads(report);
+
+  writeFileSync(htmlPath, renderExplorerHtmlReport(report), 'utf8');
+  writeFileSync(jsonPath, formatExplorerJsonReport(report), 'utf8');
+  writeFileSync(issuesPath, `${JSON.stringify(issuePayloads, null, 2)}\n`, 'utf8');
+
+  return {
+    report,
+    htmlPath,
+    jsonPath,
+    issuesPath,
+    exportedMidscenePaths,
+    issuePayloads,
+    issuePayloadsCount: issuePayloads.length,
+  };
+}
+
 function maybeCreateIssues(args: CliArgs, issuesPath: string, payloads: ReturnType<typeof buildGitHubIssuePayloads>): void {
   if (!args.createIssues) {
     console.log(`Dry-run issue plan (${payloads.length} payload(s)) written to ${issuesPath}. Pass --create-issues --repo <owner/repo> to post.`);
@@ -904,19 +857,28 @@ function maybeCreateIssues(args: CliArgs, issuesPath: string, payloads: ReturnTy
 function printHelp(): void {
   console.log(
     [
-      'Usage: node tools/qa-agent/cli.ts [options]',
+      'Usage: node tools/qa-agent/cli.ts [critic|explore] [options]',
+      '',
+      'Modes:',
+      '  critic (default)        Tier 2 Gemini Vision UX Critic sweep across screens',
+      '  explore                 Tier 3 Gemini Computer Use Exploratory QA Runner',
       '',
       'Options:',
+      '  --mode <critic|explore> Explicit mode selector (alternative to positional subcommand)',
       '  --base-url <url>        Target Ludy URL (default: http://127.0.0.1:8080)',
       '  --org-slug <slug>       Organization slug replacing {slug} (default: demo)',
       '  --locale <vi|en>        UI locale for captures and wrapping checks (default: vi)',
       '  --dry-run               Offline mode (no network, no Playwright, no GCP credentials)',
-      '  --out-dir <path>        Output directory for report.html, report.json, issues.json',
-      '  --screens <csv>         Filter default screen names or custom paths starting with "/"',
-      '  --viewports <csv>       Filter viewports: desktop,laptop,mobile',
-      '  --themes <csv>          Filter themes: light,dark',
+      '  --out-dir <path>        Output directory for HTML, JSON, and issues reports',
+      '  --screens <csv>         [critic] Filter default screen names or custom paths starting with "/"',
+      '  --scenario <id|all>     [explore] Scenario IDs (comma-separated) or "all" (default: all)',
+      '  --max-steps <n>         [explore] Hard per-scenario step cap (1..30, default: 12)',
+      '  --allow-destructive     [explore] Allow destructive/payment clicks (disposable staging only)',
+      '  --export-midscene <dir> [explore] Export selected scenarios as Midscene.js YAML files',
+      '  --viewports <csv>       [critic] Filter viewports: desktop,laptop,mobile',
+      '  --themes <csv>          [critic] Filter themes: light,dark',
       '  --model <id>            Model ID override (defaults to GEMINI_MODEL env var)',
-      '  --max-calls <n>         Per-run live Gemini call cap (default: 18)',
+      '  --max-calls <n>         Per-run live Gemini call cap (default: 18, max: 200)',
       '  --storage-state <path>  Optional Playwright storageState JSON path for staging auth',
       '  --create-issues         Post GitHub issues for eligible findings (requires --repo)',
       '  --repo <owner/repo>     Target GitHub repository when using --create-issues',
@@ -935,6 +897,20 @@ async function main(): Promise<void> {
     dryRun: args.dryRun,
     ...(args.model !== undefined ? { modelOverride: args.model } : {}),
   });
+  if (args.mode === 'explore') {
+    const result = await runExplorerPipeline({ args, clientConfig });
+    console.log(result.report.summary);
+    console.log(`Explorer HTML report: ${result.htmlPath}`);
+    console.log(`Explorer JSON report: ${result.jsonPath}`);
+    if (result.exportedMidscenePaths.length > 0) {
+      console.log(`Exported Midscene YAML: ${result.exportedMidscenePaths.join(', ')}`);
+    }
+    maybeCreateIssues(args, result.issuesPath, result.issuePayloads);
+    if (result.report.scenarios.some((s) => s.status !== 'pass')) {
+      process.exitCode = 1;
+    }
+    return;
+  }
   const result = await runQaPipeline({ args, clientConfig });
   console.log(result.report.summary);
   console.log(`HTML report: ${result.htmlPath}`);
