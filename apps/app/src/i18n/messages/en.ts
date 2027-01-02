@@ -68123,6 +68123,7 @@ export const en = {
           begin: 'Start a file upload',
           claim: 'Complete a file upload',
           release_reservation: 'Release a temporary storage quota reservation when an attachment is committed',
+          release_failed_reservation: 'Release a temporary storage quota reservation after a failed upload',
         },
       },
       files: {

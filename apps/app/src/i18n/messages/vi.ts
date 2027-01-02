@@ -68182,6 +68182,7 @@ export const vi = {
           begin: 'Bắt đầu tải tệp lên',
           claim: 'Hoàn tất tải tệp lên',
           release_reservation: 'Giải phóng hạn mức lưu trữ tạm khi tệp đính kèm được lưu',
+          release_failed_reservation: 'Giải phóng hạn mức lưu trữ tạm khi tải tệp lên thất bại',
         },
       },
       files: {
