@@ -766,7 +766,7 @@ suite('Ludy Flows Wave 50-2 sign.seal_cert.expiring_soon (#14385)', () => {
       },
       { orgId: orgOff, actor: asSystem },
     );
-    expect(offDispatch.status).toBe('blocked');
+    expect(offDispatch.status).toBe('skipped');
     expect(offDispatch.reasonCode).toBe('MODULE_DISABLED');
   });
 });
