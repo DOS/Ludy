@@ -140,10 +140,12 @@ const OFFBOARDING_EXPENSES_JOURNEY_COLLISION_RE =
   /(?:offboarding\s*,?\s+expenses?\s+(?:&|and)\s+commissions?|nghi\s+viec\s*,?\s+hoan\s+ung\s+(?:&|va)\s+hoa\s+hong|quyet\s+toan\s+nghi\s+viec|offboarding\s+settlement)/g;
 const CERTS_DISCIPLINE_RE =
   /(?:chung\s+chi|giay\s+phep\s+hanh\s+nghe|atld[- ]?vsld|\batld\b|\bpccc\b|\bvsattp\b|dao\s+tao\s+bat\s+buoc|thieu\s+(?:tep\s+)?minh\s+chung|mandatory\s+training|missing\s+evidence(?:\s+files?)?|certificates?|certifications?|practicing\s+licenses?|ky\s+luat(?:\s+lao\s+dong)?|xoa\s+(?:an\s+tich|ky\s+luat)|bien\s+ban\s+hop\s+ky\s+luat|dieu\s*12[46]\b|art\.?\s*12[46]\b|khien\s+trach|keo\s+dai\s+(?:thoi\s+han\s+)?nang\s+luong|cach\s+chuc|disciplinary|discipline|expungements?|expunge)/;
-// Strip pack #12 certificate expiry/renewal phrases that share generic words ("het han", "gia han", "renewal")
+// Strip pack #12 certificate/discipline expiry phrases that share generic words ("het han", "gia han", "renewal")
 // with PROBATION_CONTRACT_RE, while preventing the gap from swallowing probation/contract clauses.
 const CERTS_DISCIPLINE_PROBATION_COLLISION_RE =
-  /(?:(?:chung\s+chi|giay\s+phep\s+hanh\s+nghe|atld[- ]?vsld|\batld\b|\bpccc\b|\bvsattp\b)(?:(?!thu\s+viec|hop\s+dong|phu\s+luc|probation|contract)[^.\n,]){0,25}(?:sap\s+)?(?:het\s+han|gia\s+han)|(?:sap\s+)?(?:het\s+han|gia\s+han)\s+(?:chung\s+chi|giay\s+phep\s+hanh\s+nghe|atld[- ]?vsld|\batld\b|\bpccc\b|\bvsattp\b)|(?:certificates?|certifications?)\s+(?:expir(?:y|ing|ed)|renewal)|expir(?:y|ing|ed)\s+(?:certificates?|certifications?))/g;
+  /(?:(?:chung\s+chi|giay\s+phep\s+hanh\s+nghe|atld[- ]?vsld|\batld\b|\bpccc\b|\bvsattp\b|dao\s+tao\s+bat\s+buoc|ky\s+luat)(?:(?!thu\s+viec|hop\s+dong|phu\s+luc|probation|contract)[^.\n,]){0,60}(?:sap\s+)?(?:het\s+han|gia\s+han)|(?:sap\s+)?(?:het\s+han|gia\s+han)\s+(?:chung\s+chi|giay\s+phep\s+hanh\s+nghe|atld[- ]?vsld|\batld\b|\bpccc\b|\bvsattp\b|dao\s+tao\s+bat\s+buoc|ky\s+luat)|(?:certificates?|certifications?)\s+(?:expir(?:y|ing|ed)|renewal)|expir(?:y|ing|ed)\s+(?:certificates?|certifications?))/g;
+// Avoid stealing Pack #11 PIT/tax withholding certificate prompts (03/TNCN) into Pack #12.
+const WITHHOLDING_CERT_PACK11_COLLISION_RE = /(?:(?:pit|tax)\s+)?withholding\s+certificates?/g;
 const ATTENDANCE_EXPLICIT_NON_APPROVAL_RE =
   /(?:cham cong|nghi phep|tang ca|\bot\b|correction|don tu|duyet don|doi ca|cong tac(?!\s+vien)|triage|leave\s+requests?|overtime\s+requests?|time\s*off|attendance\s+correction|shift\s+swap|business\s+trip)/;
 
@@ -556,7 +558,8 @@ function extractSignals(
   if (matchedOffboardingExpenses) {
     matchedTopics.push('offboarding_expenses_and_commission_pack');
   }
-  if (CERTS_DISCIPLINE_RE.test(text)) {
+  const textWithoutWithholdingCerts = text.replace(WITHHOLDING_CERT_PACK11_COLLISION_RE, ' ');
+  if (CERTS_DISCIPLINE_RE.test(textWithoutWithholdingCerts)) {
     matchedTopics.push('certificates_and_discipline_compliance_pack');
   }
 

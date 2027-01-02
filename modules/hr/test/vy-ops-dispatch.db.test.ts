@@ -5116,6 +5116,8 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       const fireCat = res.pack.certificates.categories.find((c) => c.category === 'fire_pccc');
       expect(fireCat?.suppressed).toBe(true);
       expect(fireCat?.missingEvidenceCount).toBeNull();
+      // Codex P1: suppressed top-level expiringWithinHorizon must also null category sub-cells.
+      expect(fireCat?.expiringWithinHorizonCount).toBeNull();
 
       // Discipline: solo active employee -> suppressed & byForm empty (no form name leaked).
       expect(res.pack.discipline.erasedExcludedCount).toBe(1);
@@ -5214,6 +5216,46 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
         },
       ]);
       expect(res2.pack.discipline.suppressedFormCount).toBe(0);
+    }
+
+    // Discipline complement-of-one check: 3 active disciplined employees, 2 missing hearing metadata
+    // -> reveals 1 employee with complete metadata, so missingHearingMetadata must be suppressed.
+    const a4 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES ($1, $2, $3, 'Agg Emp 4', 'active', $4)`,
+      [org2Id, a4, entity2Id, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_recognition_discipline
+         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
+       VALUES
+         ($1, $2, $4, $5, 'discipline', 'khien_trach', 'Disc Missing 1', $8::date, NULL, NULL, NULL, 'active', $9),
+         ($1, $3, $4, $6, 'discipline', 'khien_trach', 'Disc Missing 2', $8::date, NULL, NULL, NULL, 'active', $9),
+         ($1, $7, $4, $10, 'discipline', 'khien_trach', 'Disc Complete 3', $8::date, $8::date, 'REF-COMPLETE', NULL, 'active', $9)`,
+      [
+        org2Id,
+        randomUUID(),
+        randomUUID(),
+        entity2Id,
+        a1,
+        a2,
+        randomUUID(),
+        addDaysIso(todayVn, -120),
+        otherOwner,
+        a4,
+      ],
+    );
+    const res2Comp = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org2Id, idempotencyKey: `hr-vy-cd-comp-${randomUUID().slice(0, 8)}` },
+    );
+    if (res2Comp.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res2Comp.pack.discipline.suppressed).toBe(false);
+      expect(res2Comp.pack.discipline.active.employeeCount).toBe(3);
+      expect(res2Comp.pack.discipline.missingHearingMetadata.suppressed).toBe(true);
+      expect(res2Comp.pack.discipline.missingHearingMetadata.recordCount).toBeNull();
     }
 
     // RBAC: member 403, MCP 403, cross-org legal entity 404.

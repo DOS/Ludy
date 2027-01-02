@@ -83640,7 +83640,7 @@ export const en = {
     },
     hrOpsDispatch: {
       heading: 'HR Operations Dispatch (PDPL-safe)',
-      subtitle: 'Run 12 anonymized packs. Zero individual salaries, payouts, expenses, commissions, IDs, BHXH, names, certificate issuers, discipline details, or receipt/candidate notes sent to AI.',
+      subtitle: 'Run 12 anonymized packs. Zero PII, salaries, or discipline text sent to AI.',
       pdplBadge: 'Anonymized counts only',
       adminOnlyBadge: 'Owner / admin only',
       hrUnavailable: 'The HR app is currently disabled or you do not have admin access.',

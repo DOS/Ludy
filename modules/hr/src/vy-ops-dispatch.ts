@@ -5438,7 +5438,16 @@ async function buildCertificatesDisciplinePack(
     empKey: 'expiredEmpCount' | 'soonEmpCount' | 'missEmpCount',
     topCell: HrVyOpsCertCountCell,
   ): HrVyOpsCertCountCell => {
-    if (topCell.suppressed) return topCell;
+    if (topCell.suppressed) {
+      // Never let visible category sub-cells reconstruct a suppressed top-level total.
+      for (const entry of visibleCategoryEntries) {
+        if (entry.summary[metricKey] !== null) {
+          entry.summary[metricKey] = null;
+          entry.summary.suppressed = true;
+        }
+      }
+      return topCell;
+    }
     const omittedHiddenCount = omittedCategories.filter((c) => c[omittedKey] > 0).length;
     const visibleHiddenCount = visibleCategoryEntries.filter((e) => e.summary[metricKey] === null).length;
     if (omittedHiddenCount + visibleHiddenCount === 1) {
@@ -5572,12 +5581,20 @@ async function buildCertificatesDisciplinePack(
     });
   }
 
-  let expungementDueNowCell = disciplineSuppressed
-    ? suppressedCertCountCell()
-    : toCertCountCell(expDueNowAcc);
-  let expungementUpcomingCell = disciplineSuppressed
-    ? suppressedCertCountCell()
-    : toCertCountCell(expUpcomingAcc);
+  const toDisciplineSubsetCell = (acc: CertCounterAcc): HrVyOpsCertCountCell => {
+    if (disciplineSuppressed) return suppressedCertCountCell();
+    if (
+      acc.employeeIds.size > 0 &&
+      activeDiscAcc.employeeIds.size - acc.employeeIds.size === 1
+    ) {
+      return suppressedCertCountCell();
+    }
+    return toCertCountCell(acc);
+  };
+
+  let expungementDueNowCell = toDisciplineSubsetCell(expDueNowAcc);
+  let expungementUpcomingCell = toDisciplineSubsetCell(expUpcomingAcc);
+  const missingHearingCell = toDisciplineSubsetCell(missingHearingAcc);
 
   const suppressFormSubColumn = (
     metricKey: 'expungementDueNowCount' | 'expungementUpcomingCount',
@@ -5585,7 +5602,17 @@ async function buildCertificatesDisciplinePack(
     empKey: 'dueNowEmpCount' | 'upcomingEmpCount',
     topCell: HrVyOpsCertCountCell,
   ): HrVyOpsCertCountCell => {
-    if (topCell.suppressed || disciplineSuppressed) return topCell;
+    if (disciplineSuppressed) return topCell;
+    if (topCell.suppressed) {
+      // Never let visible form sub-cells reconstruct a suppressed top-level total.
+      for (const entry of visibleFormEntries) {
+        if (entry.summary[metricKey] !== null) {
+          entry.summary[metricKey] = null;
+          entry.summary.suppressed = true;
+        }
+      }
+      return topCell;
+    }
     const omittedHiddenCount = omittedForms.filter((f) => f[omittedKey] > 0).length;
     const visibleHiddenCount = visibleFormEntries.filter((e) => e.summary[metricKey] === null).length;
     if (omittedHiddenCount + visibleHiddenCount === 1) {
@@ -5644,9 +5671,7 @@ async function buildCertificatesDisciplinePack(
       active: disciplineSuppressed ? suppressedCertCountCell() : toCertCountCell(activeDiscAcc),
       expungementDueNow: expungementDueNowCell,
       expungementUpcoming: expungementUpcomingCell,
-      missingHearingMetadata: disciplineSuppressed
-        ? suppressedCertCountCell()
-        : toCertCountCell(missingHearingAcc),
+      missingHearingMetadata: missingHearingCell,
       expunged: toCertCountCell(expungedAcc),
       byForm: visibleFormEntries.map((entry) => entry.summary),
       // Avoid leaking how many distinct forms a single active employee holds.

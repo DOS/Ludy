@@ -1894,6 +1894,35 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'Giấy phép hành nghề sắp gia hạn',
       }).kind,
     ).toBe('certificates_and_discipline_compliance_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kỷ luật sắp hết hạn trong 30 ngày',
+      }),
+    ).toMatchObject({
+      kind: 'certificates_and_discipline_compliance_pack',
+      horizonDays: 30,
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đào tạo bắt buộc sắp hết hạn',
+      }).kind,
+    ).toBe('certificates_and_discipline_compliance_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chứng chỉ ATLĐ của nhân viên phòng sản xuất sắp hết hạn',
+      }).kind,
+    ).toBe('certificates_and_discipline_compliance_pack');
+    // PIT/tax withholding certificates stay on Pack #11.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check offboarding settlement and PIT withholding certificates',
+        language: 'en',
+      }).kind,
+    ).toBe('offboarding_expenses_and_commission_pack');
     // Existing probation/contract routing remains intact.
     expect(
       deterministicHrVyOpsPlanFallback({

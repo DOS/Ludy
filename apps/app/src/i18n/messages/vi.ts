@@ -83646,7 +83646,7 @@ export const vi = {
     },
     hrOpsDispatch: {
       heading: 'Điều phối vận hành Nhân sự (an toàn PDPL)',
-      subtitle: 'Tổng hợp 12 gói ẩn danh. Không gửi lương cá nhân, khoản chi CTV, hoàn ứng, hoa hồng, CCCD, mã BHXH, tên, nơi cấp chứng chỉ, nội dung kỷ luật hay ghi chú hóa đơn/ứng viên cho AI.',
+      subtitle: 'Tổng hợp 12 gói ẩn danh. Không gửi PII, lương hay nội dung kỷ luật cho AI.',
       pdplBadge: 'Chỉ số đếm ẩn danh',
       adminOnlyBadge: 'Chỉ chủ sở hữu / quản trị viên',
       hrUnavailable: 'Ứng dụng Nhân sự hiện đang tắt hoặc bạn không có quyền quản trị.',
