@@ -30,7 +30,7 @@ export const crmWonDealsSignals = defineQuery({
   handler: async (ctx, input): Promise<CrmWonDealSignal[]> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
     const timeZone = canonicalIanaTimeZone(input.timeZone ?? DEFAULT_TIME_ZONE);
-    if (!timeZone) throw new DomainError('INVALID_TIME_ZONE', 422, 'Múi giờ không hợp lệ');
+    if (!timeZone) throw new DomainError('VALIDATION', 422, 'Múi giờ không hợp lệ');
     // Scope to the org's base_currency so downstream signal sums never mix different currencies (#11193).
     const baseCurrency = await loadOrgBaseCurrency(ctx);
     const { rows } = await sql<{ deal_id: string; party_id: string; won_on: string; amount: string }>`
