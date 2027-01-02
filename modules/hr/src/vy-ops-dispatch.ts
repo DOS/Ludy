@@ -5246,12 +5246,16 @@ async function buildCertificatesDisciplinePack(
 
   const validAcc = makeCertAcc();
   const expiredAcc = makeCertAcc();
+  const expiredComplementAcc = makeCertAcc();
   const expiredMandatoryAcc = makeCertAcc();
   const expiredNonMandatoryAcc = makeCertAcc();
   const expiringHorizonAcc = makeCertAcc();
+  const expiringHorizonComplementAcc = makeCertAcc();
+  const outsideExpAndHorizonAcc = makeCertAcc();
   const expiring30dAcc = makeCertAcc();
   const expiring60dAcc = makeCertAcc();
   const missingEvidenceAcc = makeCertAcc();
+  const missingEvidenceComplementAcc = makeCertAcc();
   const missingEvidenceMandatoryAcc = makeCertAcc();
   const missingEvidenceNonMandatoryAcc = makeCertAcc();
 
@@ -5260,20 +5264,29 @@ async function buildCertificatesDisciplinePack(
     {
       valid: CertCounterAcc;
       expired: CertCounterAcc;
+      expiredComplement: CertCounterAcc;
       expiringHorizon: CertCounterAcc;
+      expiringHorizonComplement: CertCounterAcc;
+      outsideExpAndHorizon: CertCounterAcc;
       missingEvidence: CertCounterAcc;
+      missingEvidenceComplement: CertCounterAcc;
     }
   >();
   for (const cat of HR_CERTIFICATE_CATEGORIES) {
     catAccs.set(cat, {
       valid: makeCertAcc(),
       expired: makeCertAcc(),
+      expiredComplement: makeCertAcc(),
       expiringHorizon: makeCertAcc(),
+      expiringHorizonComplement: makeCertAcc(),
+      outsideExpAndHorizon: makeCertAcc(),
       missingEvidence: makeCertAcc(),
+      missingEvidenceComplement: makeCertAcc(),
     });
   }
 
   const expiringDaysEntries: Array<{ employeeId: string; daysRemaining: number }> = [];
+  const validOutsideDaysEntries: Array<{ employeeId: string; effectiveDays: number | null }> = [];
 
   for (const row of certRows) {
     const bucket = catAccs.get(row.category);
@@ -5284,17 +5297,23 @@ async function buildCertificatesDisciplinePack(
     const issuedOn = isoDate(row.issued_on);
     const isEffectiveCompleted = row.completion_status === 'completed' && issuedOn <= asOf;
     const expiresOn = row.expires_on === null ? null : isoDate(row.expires_on);
+    let isExpired = false;
+    let isExpiringHorizon = false;
+    let effectiveDays: number | null = null;
     if (isEffectiveCompleted) {
       const { expiryState, daysRemaining } = computeCertificateExpiryState('valid', expiresOn, asOf, horizonDays);
+      effectiveDays = daysRemaining;
       if (daysRemaining !== null && daysRemaining >= 0) {
         expiringDaysEntries.push({ employeeId: row.employee_id, daysRemaining });
       }
       if (expiryState === 'expired') {
+        isExpired = true;
         bumpCertAcc(expiredAcc, row.employee_id);
         bumpCertAcc(bucket.expired, row.employee_id);
         if (row.is_mandatory) bumpCertAcc(expiredMandatoryAcc, row.employee_id);
         else bumpCertAcc(expiredNonMandatoryAcc, row.employee_id);
       } else if (expiryState === 'expiring_soon') {
+        isExpiringHorizon = true;
         bumpCertAcc(expiringHorizonAcc, row.employee_id);
         bumpCertAcc(bucket.expiringHorizon, row.employee_id);
       }
@@ -5310,19 +5329,36 @@ async function buildCertificatesDisciplinePack(
         }
       }
     }
+    if (!isExpired) {
+      bumpCertAcc(expiredComplementAcc, row.employee_id);
+      bumpCertAcc(bucket.expiredComplement, row.employee_id);
+      validOutsideDaysEntries.push({ employeeId: row.employee_id, effectiveDays });
+    }
+    if (!isExpiringHorizon) {
+      bumpCertAcc(expiringHorizonComplementAcc, row.employee_id);
+      bumpCertAcc(bucket.expiringHorizonComplement, row.employee_id);
+    }
+    if (!isExpired && !isExpiringHorizon) {
+      bumpCertAcc(outsideExpAndHorizonAcc, row.employee_id);
+      bumpCertAcc(bucket.outsideExpAndHorizon, row.employee_id);
+    }
 
     if (!row.has_evidence_file && (row.is_mandatory || row.record_kind === 'certificate')) {
       bumpCertAcc(missingEvidenceAcc, row.employee_id);
       bumpCertAcc(bucket.missingEvidence, row.employee_id);
       if (row.is_mandatory) bumpCertAcc(missingEvidenceMandatoryAcc, row.employee_id);
       else bumpCertAcc(missingEvidenceNonMandatoryAcc, row.employee_id);
+    } else {
+      bumpCertAcc(missingEvidenceComplementAcc, row.employee_id);
+      bumpCertAcc(bucket.missingEvidenceComplement, row.employee_id);
     }
   }
 
   const validSuppressed = validAcc.employeeIds.size === 1;
 
-  // Apply direct k-anonymity and any-pair complementary suppression across all nested
-  // expiring windows ({horizonDays, 30, 60}) so no difference between two windows isolates 1 employee.
+  // Apply direct k-anonymity, any-pair delta suppression, and 3-way residual suppression
+  // across all nested expiring windows ({horizonDays, 30, 60}) so no single-employee cohort
+  // can be reconstructed from window differences or from valid - expired - window.
   const windowAccByDays = new Map<number, CertCounterAcc>();
   windowAccByDays.set(30, expiring30dAcc);
   windowAccByDays.set(60, expiring60dAcc);
@@ -5331,6 +5367,15 @@ async function buildCertificatesDisciplinePack(
   const suppressedWindows = new Set<number>();
   for (const days of sortedWindowDays) {
     if (windowAccByDays.get(days)!.employeeIds.size === 1) {
+      suppressedWindows.add(days);
+    }
+    const outsideWinEmps = new Set<string>();
+    for (const item of validOutsideDaysEntries) {
+      if (item.effectiveDays === null || item.effectiveDays > days) {
+        outsideWinEmps.add(item.employeeId);
+      }
+    }
+    if (outsideWinEmps.size === 1 && windowAccByDays.get(days)!.employeeIds.size > 0) {
       suppressedWindows.add(days);
     }
   }
@@ -5354,13 +5399,17 @@ async function buildCertificatesDisciplinePack(
   const windowCellFor = (days: number): HrVyOpsCertCountCell =>
     suppressedWindows.has(days) ? suppressedCertCountCell() : toCertCountCell(windowAccByDays.get(days)!);
 
-  const expiringHorizonCell = windowCellFor(horizonDays);
+  let expiringHorizonCell = windowCellFor(horizonDays);
   const expiring30dCell = windowCellFor(30);
   const expiring60dCell = windowCellFor(60);
 
-  // Guard paired subset/superset cells (all vs mandatory) by counting distinct employees owning
-  // non-mandatory records directly so multi-cert employees cannot mask a solo non-mandatory contributor.
-  const expiredCellBase = toCertCountCell(expiredAcc);
+  // Guard binary complements against validCount (expired, expiringHorizon, missingEvidence)
+  // AND paired mandatory/non-mandatory subsets directly via contributor sets.
+  const expiredComplementSup =
+    expiredAcc.employeeIds.size > 0 && expiredComplementAcc.employeeIds.size === 1;
+  const expiredCellBase = expiredComplementSup
+    ? suppressedCertCountCell()
+    : toCertCountCell(expiredAcc);
   const expiredMandatorySup =
     expiredMandatoryAcc.employeeIds.size === 1 ||
     (expiredMandatoryAcc.employeeIds.size > 0 && expiredNonMandatoryAcc.employeeIds.size === 1);
@@ -5368,7 +5417,32 @@ async function buildCertificatesDisciplinePack(
     ? suppressedCertCountCell()
     : toCertCountCell(expiredMandatoryAcc);
 
-  const missingEvidenceCellBase = toCertCountCell(missingEvidenceAcc);
+  const expiringHorizonComplementSup =
+    expiringHorizonAcc.employeeIds.size > 0 && expiringHorizonComplementAcc.employeeIds.size === 1;
+  if (expiringHorizonComplementSup) {
+    expiringHorizonCell = suppressedCertCountCell();
+  }
+
+  // Guard 3-way union complement (valid - expired - expiringHorizon) globally.
+  let expiredCellInit = expiredCellBase;
+  if (
+    !validSuppressed &&
+    !expiredCellInit.suppressed &&
+    !expiringHorizonCell.suppressed &&
+    outsideExpAndHorizonAcc.employeeIds.size === 1
+  ) {
+    if (expiringHorizonAcc.recordCount > 0) {
+      expiringHorizonCell = suppressedCertCountCell();
+    } else if (expiredAcc.recordCount > 0) {
+      expiredCellInit = suppressedCertCountCell();
+    }
+  }
+
+  const missingEvidenceComplementSup =
+    missingEvidenceAcc.employeeIds.size > 0 && missingEvidenceComplementAcc.employeeIds.size === 1;
+  const missingEvidenceCellBase = missingEvidenceComplementSup
+    ? suppressedCertCountCell()
+    : toCertCountCell(missingEvidenceAcc);
   const missingEvidenceMandatorySup =
     missingEvidenceMandatoryAcc.employeeIds.size === 1 ||
     (missingEvidenceMandatoryAcc.employeeIds.size > 0 && missingEvidenceNonMandatoryAcc.employeeIds.size === 1);
@@ -5404,9 +5478,22 @@ async function buildCertificatesDisciplinePack(
       });
       continue;
     }
-    const expSup = bucket.expired.employeeIds.size === 1;
-    const soonSup = bucket.expiringHorizon.employeeIds.size === 1;
-    const missSup = bucket.missingEvidence.employeeIds.size === 1;
+    let expSup =
+      bucket.expired.employeeIds.size === 1 ||
+      (bucket.expired.employeeIds.size > 0 && bucket.expiredComplement.employeeIds.size === 1);
+    let soonSup =
+      bucket.expiringHorizon.employeeIds.size === 1 ||
+      (bucket.expiringHorizon.employeeIds.size > 0 &&
+        bucket.expiringHorizonComplement.employeeIds.size === 1);
+    // 3-way union complement inside each category (valid - expired - expiringWithinHorizon).
+    if (!expSup && !soonSup && bucket.outsideExpAndHorizon.employeeIds.size === 1) {
+      if (bucket.expiringHorizon.recordCount > 0) soonSup = true;
+      else if (bucket.expired.recordCount > 0) expSup = true;
+    }
+    const missSup =
+      bucket.missingEvidence.employeeIds.size === 1 ||
+      (bucket.missingEvidence.employeeIds.size > 0 &&
+        bucket.missingEvidenceComplement.employeeIds.size === 1);
     visibleCategoryEntries.push({
       category,
       empCount: bucket.valid.employeeIds.size,
@@ -5439,7 +5526,7 @@ async function buildCertificatesDisciplinePack(
 
   // Sub-column complementary suppression against visible top-level totals so subtracting visible
   // category cells from a global total never recovers a single hidden cell.
-  let expiredCell = expiredCellBase;
+  let expiredCell = expiredCellInit;
   let expiringWithinHorizonFinal = expiringHorizonCell;
   let missingEvidenceCell = missingEvidenceCellBase;
 
@@ -5495,6 +5582,7 @@ async function buildCertificatesDisciplinePack(
   const expUpcomingAcc = makeCertAcc();
   const expDueNowComplementAcc = makeCertAcc();
   const expUpcomingComplementAcc = makeCertAcc();
+  const expNeitherAcc = makeCertAcc();
   const missingHearingAcc = makeCertAcc();
   const missingHearingComplementAcc = makeCertAcc();
   const expungedAcc = makeCertAcc();
@@ -5507,6 +5595,7 @@ async function buildCertificatesDisciplinePack(
       upcoming: CertCounterAcc;
       dueNowComplement: CertCounterAcc;
       upcomingComplement: CertCounterAcc;
+      neither: CertCounterAcc;
     }
   >();
   for (const form of HR_DISCIPLINE_FORMS) {
@@ -5516,6 +5605,7 @@ async function buildCertificatesDisciplinePack(
       upcoming: makeCertAcc(),
       dueNowComplement: makeCertAcc(),
       upcomingComplement: makeCertAcc(),
+      neither: makeCertAcc(),
     });
   }
 
@@ -5565,6 +5655,10 @@ async function buildCertificatesDisciplinePack(
       bumpCertAcc(expUpcomingComplementAcc, row.employee_id);
       if (formBucket) bumpCertAcc(formBucket.upcomingComplement, row.employee_id);
     }
+    if (!isDueNow && !isUpcoming) {
+      bumpCertAcc(expNeitherAcc, row.employee_id);
+      if (formBucket) bumpCertAcc(formBucket.neither, row.employee_id);
+    }
   }
 
   const disciplineSuppressed = activeDiscAcc.employeeIds.size === 1;
@@ -5589,12 +5683,17 @@ async function buildCertificatesDisciplinePack(
       });
       continue;
     }
-    const dueNowSup =
+    let dueNowSup =
       fb.dueNow.employeeIds.size === 1 ||
       (fb.dueNow.employeeIds.size > 0 && fb.dueNowComplement.employeeIds.size === 1);
-    const upcomingSup =
+    let upcomingSup =
       fb.upcoming.employeeIds.size === 1 ||
       (fb.upcoming.employeeIds.size > 0 && fb.upcomingComplement.employeeIds.size === 1);
+    // Disjoint union complement inside each form (active - dueNow - upcoming).
+    if (!dueNowSup && !upcomingSup && fb.neither.employeeIds.size === 1) {
+      if (fb.upcoming.recordCount > 0) upcomingSup = true;
+      else if (fb.dueNow.recordCount > 0) dueNowSup = true;
+    }
     visibleFormEntries.push({
       form,
       empCount: fb.active.employeeIds.size,
@@ -5636,6 +5735,19 @@ async function buildCertificatesDisciplinePack(
 
   let expungementDueNowCell = toDisciplineSubsetCell(expDueNowAcc, expDueNowComplementAcc);
   let expungementUpcomingCell = toDisciplineSubsetCell(expUpcomingAcc, expUpcomingComplementAcc);
+  // Disjoint union complement globally (active - dueNow - upcoming).
+  if (
+    !disciplineSuppressed &&
+    !expungementDueNowCell.suppressed &&
+    !expungementUpcomingCell.suppressed &&
+    expNeitherAcc.employeeIds.size === 1
+  ) {
+    if (expUpcomingAcc.recordCount > 0) {
+      expungementUpcomingCell = suppressedCertCountCell();
+    } else if (expDueNowAcc.recordCount > 0) {
+      expungementDueNowCell = suppressedCertCountCell();
+    }
+  }
   const missingHearingCell = toDisciplineSubsetCell(
     missingHearingAcc,
     missingHearingComplementAcc,

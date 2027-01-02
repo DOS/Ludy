@@ -5106,8 +5106,9 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       // Complementary suppression: expiring60d (2 emps) minus expiring30d (1 emp) would reveal 1 emp in 31..60d.
       expect(res.pack.certificates.expiring60d.suppressed).toBe(true);
       expect(res.pack.certificates.expiringWithinHorizon.suppressed).toBe(true);
-      expect(res.pack.certificates.missingEvidence.suppressed).toBe(false);
-      expect(res.pack.certificates.missingEvidence.recordCount).toBe(3);
+      // e2 owns the sole non-missing-evidence record (in_progress training) -> missingEvidence suppressed.
+      expect(res.pack.certificates.missingEvidence.suppressed).toBe(true);
+      expect(res.pack.certificates.missingEvidence.recordCount).toBeNull();
       // e1 only has an expired cert -> employeesWithoutValidCert = 1 -> suppressed!
       expect(res.pack.certificates.employeesWithoutValidCert.suppressed).toBe(true);
       // safety_atld & training_course are solo (omitted), fire_pccc stays visible with sub-column complementary suppression.
@@ -5325,6 +5326,97 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(res4Form.pack.discipline.expungementDueNow.suppressed).toBe(false);
       expect(
         res4Form.pack.discipline.byForm.every((f) => f.expungementDueNowCount === null),
+      ).toBe(true);
+    }
+
+    // Holistic certificate binary complement & discipline union complement checks (Codex P1):
+    // - Org 5A: c1 and c2 both have expired certs in safety_atld; c1 also has 1 non-expired cert
+    //   (validCount=3, expiredCount=2 -> reveals 1 non-expired cert held solely by c1 -> expired suppressed!).
+    // - Org 5B: c1 and c2 each have 1 dueNow + 1 upcoming record; c1 also has 1 record outside both
+    //   windows (active=5, dueNow=2, upcoming=2 -> reveals 1 residual record held solely by c1 -> upcoming suppressed!).
+    const { orgId: org5Id } = await createOrg(rt, asUser(otherOwner), 'Vy Pack12 Disjoint Partitions Org');
+    const entity5Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org5Id],
+      )
+    ).rows[0]!.id;
+    const c1 = randomUUID();
+    const c2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $4, 'Part Emp 1', 'active', $5),
+         ($1, $3, $4, 'Part Emp 2', 'active', $5)`,
+      [org5Id, c1, c2, entity5Id, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES
+         ($1, $2, $5, $6, 'safety_atld', 'certificate', 'completed', true, 'Exp 1', $8::date, $9::date, 'valid', $11),
+         ($1, $3, $5, $7, 'safety_atld', 'certificate', 'completed', true, 'Exp 2', $8::date, $9::date, 'valid', $11),
+         ($1, $4, $5, $6, 'safety_atld', 'certificate', 'completed', true, 'Still Valid c1', $8::date, $10::date, 'valid', $11)`,
+      [
+        org5Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity5Id,
+        c1,
+        c2,
+        addDaysIso(todayVn, -400),
+        addDaysIso(todayVn, -5),
+        addDaysIso(todayVn, 120),
+        otherOwner,
+      ],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_recognition_discipline
+         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
+       VALUES
+         ($1, $2, $7, $8, 'discipline', 'khien_trach', 'Due 1', $10::date, $10::date, 'H1', $11::date, 'active', $14),
+         ($1, $3, $7, $9, 'discipline', 'khien_trach', 'Due 2', $10::date, $10::date, 'H2', $11::date, 'active', $14),
+         ($1, $4, $7, $8, 'discipline', 'khien_trach', 'Up 1', $10::date, $10::date, 'H3', $12::date, 'active', $14),
+         ($1, $5, $7, $9, 'discipline', 'khien_trach', 'Up 2', $10::date, $10::date, 'H4', $12::date, 'active', $14),
+         ($1, $6, $7, $8, 'discipline', 'khien_trach', 'Neither c1', $10::date, $10::date, 'H5', $13::date, 'active', $14)`,
+      [
+        org5Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity5Id,
+        c1,
+        c2,
+        addDaysIso(todayVn, -120),
+        addDaysIso(todayVn, -1),
+        addDaysIso(todayVn, 15),
+        addDaysIso(todayVn, 90),
+        otherOwner,
+      ],
+    );
+    const res5Part = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org5Id, idempotencyKey: `hr-vy-cd-part-${randomUUID().slice(0, 8)}` },
+    );
+    if (res5Part.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      // Certificate binary complement: validCount=3, expiredCount=2 -> non-expired belongs solely to c1.
+      expect(res5Part.pack.certificates.validCount).toBe(3);
+      expect(res5Part.pack.certificates.expired.suppressed).toBe(true);
+      expect(res5Part.pack.certificates.expired.recordCount).toBeNull();
+      expect(
+        res5Part.pack.certificates.categories.every((c) => c.expiredCount === null),
+      ).toBe(true);
+      // Discipline union complement: active=5, dueNow=2, upcoming=2 -> residual belongs solely to c1.
+      expect(res5Part.pack.discipline.active.recordCount).toBe(5);
+      expect(res5Part.pack.discipline.expungementDueNow.suppressed).toBe(false);
+      expect(res5Part.pack.discipline.expungementUpcoming.suppressed).toBe(true);
+      expect(res5Part.pack.discipline.expungementUpcoming.recordCount).toBeNull();
+      expect(
+        res5Part.pack.discipline.byForm.every((f) => f.expungementUpcomingCount === null),
       ).toBe(true);
     }
 
