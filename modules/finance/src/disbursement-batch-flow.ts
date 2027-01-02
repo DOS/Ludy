@@ -9,7 +9,9 @@
 //   - ambiguous: status = 'ambiguous' (unknown bank outcome; highest double-pay risk)
 //   - failed: status = 'failed' with at least one unresolved failed item (supplier_payment
 //     still 'approved' with no other live/succeeded item for the same payment or invoice, OR
-//     durable LATE_*_DUPLICATE evidence requiring manual resolution)
+//     durable LATE_*_DUPLICATE evidence requiring manual resolution), OR status IN ('submitted',
+//     'submitting') carrying durable LATE_*_DUPLICATE evidence (for a stuck 'submitting' batch
+//     the submitting item amount is added too, and runKey rotates when crossing the 30m cutoff)
 //   - partial: status = 'partial' with at least one unresolved failed item (same rule);
 //     sums ONLY unresolved failed item amounts, never already-paid items
 //   - stuck_queued_or_submitting:
@@ -324,7 +326,7 @@ function disbursementBatchAttentionWhereSql(
         AND GREATEST(item_agg.failed_entry_at, COALESCE(item_agg.succeeded_settled_at, item_agg.failed_entry_at)) <= ${base}
       )
       OR (
-        b.status = 'submitted'
+        b.status IN ('submitted', 'submitting')
         AND item_agg.late_dup_count > 0
         AND item_agg.late_dup_entry_at <= ${base}
       )
@@ -438,6 +440,8 @@ async function evaluateEntityDisbursementBatchAttention(
   }
   const itemAgg = batchItemAggLateralSql(settledDocIds);
   const whereClause = disbursementBatchAttentionWhereSql(asOfDate, useLiveCutoff);
+  const submittingLateDup = sql`(b.status = 'submitting' AND item_agg.late_dup_count > 0 AND item_agg.late_dup_entry_at <= ${base})`;
+  const submittingIsStuck = sql`(COALESCE(item_agg.submitting_entry_at, b.updated_at) <= (${base} - ${subInt}))`;
 
   // Aggregates strictly over supplier disbursement batches needing human attention.
   // Never returns id, proposal_id, provider, approved_by, approver_step_up_at,
@@ -454,8 +458,8 @@ async function evaluateEntityDisbursementBatchAttention(
       COALESCE(pg_catalog.sum(sub.at_risk_amount) FILTER (WHERE sub.effective_bucket = 'failed'), 0)::text AS failed_total_vnd,
       pg_catalog.count(*) FILTER (WHERE sub.effective_bucket = 'partial')::text AS partial_count,
       COALESCE(pg_catalog.sum(sub.at_risk_amount) FILTER (WHERE sub.effective_bucket = 'partial'), 0)::text AS partial_total_vnd,
-      pg_catalog.count(*) FILTER (WHERE sub.status = 'queued')::text AS stuck_queued_count,
-      pg_catalog.count(*) FILTER (WHERE sub.status = 'submitting')::text AS stuck_submitting_count,
+      pg_catalog.count(*) FILTER (WHERE sub.effective_bucket = 'stuck_queued_or_submitting' AND sub.status = 'queued')::text AS stuck_queued_count,
+      pg_catalog.count(*) FILTER (WHERE sub.effective_bucket = 'stuck_queued_or_submitting' AND sub.status = 'submitting')::text AS stuck_submitting_count,
       COALESCE(pg_catalog.sum(sub.at_risk_amount) FILTER (WHERE sub.effective_bucket = 'stuck_queued_or_submitting'), 0)::text AS stuck_total_vnd,
       COALESCE(pg_catalog.max(sub.hours_waiting), 0)::int AS max_hours_waiting,
       pg_catalog.min(sub.batch_date)::text AS oldest_batch_date,
@@ -508,7 +512,7 @@ async function evaluateEntityDisbursementBatchAttention(
         b.status,
         CASE
           WHEN b.status = 'ambiguous' THEN 'ambiguous'
-          WHEN b.status IN ('failed', 'submitted') THEN 'failed'
+          WHEN b.status IN ('failed', 'submitted') OR ${submittingLateDup} THEN 'failed'
           WHEN b.status = 'partial' THEN 'partial'
           ELSE 'stuck_queued_or_submitting'
         END AS effective_bucket,
@@ -518,6 +522,9 @@ async function evaluateEntityDisbursementBatchAttention(
             + item_agg.unresolved_failed_amount
           WHEN b.status = 'submitted' THEN
             item_agg.late_dup_amount
+          WHEN ${submittingLateDup} THEN
+            item_agg.late_dup_amount
+            + CASE WHEN ${submittingIsStuck} THEN item_agg.stuck_item_amount ELSE 0 END
           WHEN b.status IN ('failed', 'partial') THEN
             item_agg.unresolved_failed_amount
           ELSE
@@ -528,6 +535,15 @@ async function evaluateEntityDisbursementBatchAttention(
             (CASE
               WHEN b.status = 'ambiguous' THEN COALESCE(item_agg.ambiguous_entry_at, b.created_at)
               WHEN b.status = 'submitted' THEN item_agg.late_dup_entry_at
+              WHEN ${submittingLateDup} THEN
+                CASE
+                  WHEN ${submittingIsStuck}
+                    THEN GREATEST(
+                      item_agg.late_dup_entry_at,
+                      COALESCE(item_agg.submitting_entry_at, b.updated_at) + ${subInt}
+                    )
+                  ELSE item_agg.late_dup_entry_at
+                END
               WHEN b.status = 'partial' THEN GREATEST(item_agg.failed_entry_at, COALESCE(item_agg.succeeded_settled_at, item_agg.failed_entry_at))
               WHEN b.status = 'failed' THEN item_agg.failed_entry_at
               WHEN b.status = 'submitting' THEN COALESCE(item_agg.submitting_entry_at, b.updated_at) + ${subInt}
@@ -541,6 +557,15 @@ async function evaluateEntityDisbursementBatchAttention(
         ((CASE
           WHEN b.status = 'ambiguous' THEN COALESCE(item_agg.ambiguous_entry_at, b.created_at)
           WHEN b.status = 'submitted' THEN item_agg.late_dup_entry_at
+          WHEN ${submittingLateDup} THEN
+            CASE
+              WHEN ${submittingIsStuck}
+                THEN LEAST(
+                  item_agg.late_dup_entry_at,
+                  COALESCE(item_agg.submitting_entry_at, b.updated_at)
+                )
+              ELSE item_agg.late_dup_entry_at
+            END
           WHEN b.status = 'partial' THEN GREATEST(item_agg.failed_entry_at, COALESCE(item_agg.succeeded_settled_at, item_agg.failed_entry_at))
           WHEN b.status = 'failed' THEN item_agg.failed_entry_at
           WHEN b.status = 'submitting' THEN COALESCE(item_agg.submitting_entry_at, b.updated_at)
@@ -554,6 +579,15 @@ async function evaluateEntityDisbursementBatchAttention(
                 ${base} - (CASE
                   WHEN b.status = 'ambiguous' THEN COALESCE(item_agg.ambiguous_entry_at, b.created_at)
                   WHEN b.status = 'submitted' THEN item_agg.late_dup_entry_at
+                  WHEN ${submittingLateDup} THEN
+                    CASE
+                      WHEN ${submittingIsStuck}
+                        THEN LEAST(
+                          item_agg.late_dup_entry_at,
+                          COALESCE(item_agg.submitting_entry_at, b.updated_at)
+                        )
+                      ELSE item_agg.late_dup_entry_at
+                    END
                   WHEN b.status = 'partial' THEN GREATEST(item_agg.failed_entry_at, COALESCE(item_agg.succeeded_settled_at, item_agg.failed_entry_at))
                   WHEN b.status = 'failed' THEN item_agg.failed_entry_at
                   WHEN b.status = 'submitting' THEN COALESCE(item_agg.submitting_entry_at, b.updated_at)

@@ -1342,4 +1342,330 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
     );
     expect(sampleKey.length).toBeLessThanOrEqual(80);
   });
+
+  it('detects LATE_*_DUPLICATE while batch is still submitting (before and after 30m stuck threshold) and blocks disbursement totals in calendar leave_block_add titles (#14533)', async () => {
+    const entitySub = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Submitting Late Dup Branch', 'branch', $3)`,
+        [orgA, entitySub, ownerA],
+      );
+    });
+
+    const payLate1 = await seedPaymentDoc({
+      orgId: orgA, legalEntityId: entitySub, supplierId: supplierA,
+      bankAccountId: bankAccountA, numberHash: bankHashA, ownerId: ownerA,
+      amount: '275000.5000',
+    });
+    const paySub1 = await seedPaymentDoc({
+      orgId: orgA, legalEntityId: entitySub, supplierId: supplierA,
+      bankAccountId: bankAccountA, numberHash: bankHashA, ownerId: ownerA,
+      amount: '500000.0000',
+    });
+    const bSubFresh = await seedBatchWithItems({
+      orgId: orgA,
+      legalEntityId: entitySub,
+      status: 'submitting',
+      totalAmount: '775000.5000',
+      approvedBy: ownerA,
+      createdAtSql: `pg_catalog.now() - interval '25 minutes'`,
+      updatedAtSql: `pg_catalog.now() - interval '5 minutes'`,
+      items: [
+        {
+          supplierPaymentId: payLate1.paymentId,
+          purchaseDocumentId: payLate1.documentId,
+          amount: '275000.5000',
+          status: 'failed',
+          providerCode: 'LATE_IN_FLIGHT_DUPLICATE',
+          updatedAtSql: `pg_catalog.now() - interval '20 minutes'`,
+        },
+        {
+          supplierPaymentId: paySub1.paymentId,
+          purchaseDocumentId: paySub1.documentId,
+          amount: '500000.0000',
+          status: 'submitting',
+          submittingAtSql: `pg_catalog.now() - interval '5 minutes'`,
+          updatedAtSql: `pg_catalog.now() - interval '5 minutes'`,
+        },
+      ],
+    });
+
+    // Fresh submitting batch (< 30m) carrying LATE_IN_FLIGHT_DUPLICATE must surface immediately in failed bucket.
+    const freshEval = await worker.query<FlowDisbursementBatchAttentionCandidate[]>(
+      'finance.flow.disbursement_batch_attention_eval',
+      { legalEntityId: entitySub },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(freshEval).toHaveLength(1);
+    const fresh = freshEval[0]!;
+    expect(fresh.bucket).toBe('failed');
+    expect(fresh.matchingBuckets).toEqual(['failed']);
+    expect(fresh.attentionTotalCount).toBe(1);
+    expect(fresh.failedCount).toBe(1);
+    expect(fresh.stuckSubmittingCount).toBe(0);
+    expect(fresh.stuckTotalCount).toBe(0);
+    expect(fresh.failedTotalVnd).toBe('275000.5');
+    expect(fresh.attentionTotalVnd).toBe('275000.5');
+
+    // Sibling batch.updated_at bump must not rotate runKey while still < 30m.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.disbursement_batch SET updated_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`,
+        [orgA, bSubFresh.id],
+      );
+    });
+    const freshAfterBump = await worker.query<FlowDisbursementBatchAttentionCandidate[]>(
+      'finance.flow.disbursement_batch_attention_eval',
+      { legalEntityId: entitySub },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(freshAfterBump[0]?.runKey).toBe(fresh.runKey);
+
+    // Once the submitting sibling crosses 30m stuck (submitting_at + 30m = -15m > late_dup_entry_at = -20m),
+    // failedTotalVnd adds the stuck submitting item amount and runKey rotates without double-counting stuckSubmittingCount.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.disbursement_batch_item
+         SET submitting_at = pg_catalog.now() - interval '45 minutes',
+             updated_at = pg_catalog.now() - interval '45 minutes'
+         WHERE org_id = $1 AND batch_id = $2 AND status = 'submitting'`,
+        [orgA, bSubFresh.id],
+      );
+    });
+    const stuckSameBatch = await worker.query<FlowDisbursementBatchAttentionCandidate[]>(
+      'finance.flow.disbursement_batch_attention_eval',
+      { legalEntityId: entitySub },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(stuckSameBatch).toHaveLength(1);
+    expect(stuckSameBatch[0]!.bucket).toBe('failed');
+    expect(stuckSameBatch[0]!.attentionTotalCount).toBe(1);
+    expect(stuckSameBatch[0]!.failedCount).toBe(1);
+    expect(stuckSameBatch[0]!.stuckSubmittingCount).toBe(0);
+    expect(stuckSameBatch[0]!.failedTotalVnd).toBe('775000.5');
+    expect(stuckSameBatch[0]!.attentionTotalVnd).toBe('775000.5');
+    expect(stuckSameBatch[0]!.runKey).not.toBe(fresh.runKey);
+
+    // Adding a second stuck submitting batch with LATE_SUCCESS_DUPLICATE aggregates both without inflating stuck counts.
+    const payLate2 = await seedPaymentDoc({
+      orgId: orgA, legalEntityId: entitySub, supplierId: supplierA,
+      bankAccountId: bankAccountA, numberHash: bankHashA, ownerId: ownerA,
+      amount: '125000.2500',
+    });
+    const paySub2 = await seedPaymentDoc({
+      orgId: orgA, legalEntityId: entitySub, supplierId: supplierA,
+      bankAccountId: bankAccountA, numberHash: bankHashA, ownerId: ownerA,
+      amount: '800000.2500',
+    });
+    await seedBatchWithItems({
+      orgId: orgA,
+      legalEntityId: entitySub,
+      status: 'submitting',
+      totalAmount: '925000.5000',
+      approvedBy: ownerA,
+      createdAtSql: `pg_catalog.now() - interval '60 minutes'`,
+      updatedAtSql: `pg_catalog.now() - interval '45 minutes'`,
+      items: [
+        {
+          supplierPaymentId: payLate2.paymentId,
+          purchaseDocumentId: payLate2.documentId,
+          amount: '125000.2500',
+          status: 'failed',
+          providerCode: 'LATE_SUCCESS_DUPLICATE',
+          updatedAtSql: `pg_catalog.now() - interval '1 minute'`,
+        },
+        {
+          supplierPaymentId: paySub2.paymentId,
+          purchaseDocumentId: paySub2.documentId,
+          amount: '800000.2500',
+          status: 'submitting',
+          submittingAtSql: `pg_catalog.now() - interval '45 minutes'`,
+          updatedAtSql: `pg_catalog.now() - interval '45 minutes'`,
+        },
+      ],
+    });
+    const bothEval = await worker.query<FlowDisbursementBatchAttentionCandidate[]>(
+      'finance.flow.disbursement_batch_attention_eval',
+      { legalEntityId: entitySub },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(bothEval).toHaveLength(1);
+    expect(bothEval[0]!.attentionTotalCount).toBe(2);
+    expect(bothEval[0]!.failedCount).toBe(2);
+    expect(bothEval[0]!.stuckSubmittingCount).toBe(0);
+    expect(bothEval[0]!.failedTotalVnd).toBe('1700001');
+    expect(bothEval[0]!.attentionTotalVnd).toBe('1700001');
+    expect(bothEval[0]!.runKey).not.toBe(stuckSameBatch[0]!.runKey);
+
+    const rawPayload = {
+      legalEntityId: entitySub,
+      asOfDate: todayIso,
+      period: periodYm,
+      bucket: 'failed',
+    };
+
+    // Calendar leave_block_add sink guard: direct trigger interpolation is blocked.
+    const calLeakCreated = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Disbursement calendar title leak test',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.disbursement_batch.attention_needed',
+        triggerConfig: {},
+        conditions: { combinator: 'and', rules: [] },
+        steps: [
+          {
+            id: 'cal_leak',
+            kind: 'action',
+            actionType: 'kernel.calendar.leave_block_add',
+            config: {
+              userId: ownerA,
+              startsAt: `${todayIso}T09:00:00+07:00`,
+              endsAt: `${todayIso}T10:00:00+07:00`,
+              title: 'Disb {{trigger.disbursementBatch.attentionTotalVnd}}',
+              allDay: false,
+            },
+          },
+        ],
+      },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const calLeakFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: calLeakCreated.id },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const calLeakRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: calLeakFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.disbursement_batch.attention_needed',
+        idempotencyKey: `sched:${calLeakFlow.id}:disb:cal-leak-test`,
+        rawPayload,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(calLeakRes.status).toBe('failed');
+    expect(calLeakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
+
+    // Calendar leave_block_add sink guard: ai_fallback summary interpolation is blocked (treatAiFallbackAsDerived = true).
+    const calFallbackLeakCreated = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Disbursement calendar AI fallback leak test',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.disbursement_batch.attention_needed',
+        triggerConfig: {},
+        conditions: { combinator: 'and', rules: [] },
+        steps: [
+          {
+            id: 'ai_sum',
+            kind: 'ai',
+            actionType: 'ai.summarize',
+            onAiUnavailable: 'use_deterministic_fallback',
+            config: { coworkerKey: 'finance', language: 'vi' },
+          },
+          {
+            id: 'cal_fallback_leak',
+            kind: 'action',
+            actionType: 'kernel.calendar.leave_block_add',
+            config: {
+              userId: ownerA,
+              startsAt: `${todayIso}T10:00:00+07:00`,
+              endsAt: `${todayIso}T11:00:00+07:00`,
+              title: '{{steps.ai_sum.summary}}',
+              allDay: false,
+            },
+          },
+        ],
+      },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const calFallbackLeakFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: calFallbackLeakCreated.id },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const calFallbackLeakRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: calFallbackLeakFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.disbursement_batch.attention_needed',
+        idempotencyKey: `sched:${calFallbackLeakFlow.id}:disb:cal-fallback-leak-test`,
+        rawPayload,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(calFallbackLeakRes.status).toBe('partial');
+    expect(calFallbackLeakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
+
+    const leakedCalCount = await admin(async (c) =>
+      Number(
+        (
+          await c.query<{ n: string }>(
+            `SELECT pg_catalog.count(*)::text AS n FROM ludy_kernel.calendar_event WHERE org_id = $1`,
+            [orgA],
+          )
+        ).rows[0]!.n,
+      ),
+    );
+    expect(leakedCalCount).toBe(0);
+
+    // Static title (zero trigger/derived interpolation) remains allowed.
+    const calStaticCreated = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Disbursement calendar static title test',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.disbursement_batch.attention_needed',
+        triggerConfig: {},
+        conditions: { combinator: 'and', rules: [] },
+        steps: [
+          {
+            id: 'cal_static',
+            kind: 'action',
+            actionType: 'kernel.calendar.leave_block_add',
+            config: {
+              userId: ownerA,
+              startsAt: `${todayIso}T11:00:00+07:00`,
+              endsAt: `${todayIso}T12:00:00+07:00`,
+              title: 'Rà soát lô chi hộ',
+              allDay: false,
+            },
+          },
+        ],
+      },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const calStaticFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: calStaticCreated.id },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const calStaticRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: calStaticFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.disbursement_batch.attention_needed',
+        idempotencyKey: `sched:${calStaticFlow.id}:disb:cal-static-test`,
+        rawPayload,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(calStaticRes.status).toBe('succeeded');
+
+    const staticCalEvents = await admin(async (c) =>
+      (
+        await c.query<{ title: string }>(
+          `SELECT title FROM ludy_kernel.calendar_event WHERE org_id = $1 AND user_id = $2`,
+          [orgA, ownerA],
+        )
+      ).rows,
+    );
+    expect(staticCalEvents).toEqual([{ title: 'Rà soát lô chi hộ' }]);
+  });
 });

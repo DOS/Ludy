@@ -11911,6 +11911,13 @@ export const flowDispatch = defineCommand({
         }
 
         case 'kernel.calendar.leave_block_add': {
+          if (input.triggerEventType === 'finance.disbursement_batch.attention_needed') {
+            const derivedSteps = computeTriggerDerivedStepIds(steps, stepIndex, priorStepModes, true);
+            if (valueReferencesTriggerOrDerived(step.config.title, derivedSteps)) {
+              autoResult = { ok: false, errorCode: 'PRIVATE_SOURCE_VISIBILITY_LEAK' };
+              break;
+            }
+          }
           let employeeUserId =
             typeof step.config.userId === 'string'
               ? resolveStepString(step.config.userId, snapshot, taintedStepIds, 64).value
