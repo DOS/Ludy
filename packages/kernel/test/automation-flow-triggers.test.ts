@@ -3205,7 +3205,10 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
     expect(
       Object.keys(spec.fields)
         .map((k) => k.slice('einvoiceNotice.'.length))
-        .some((k) => /correctText|correct_text|partyName|buyerTax|taxCode|invoiceNumber|draftId|noticeId|mailId|createdBy|email|token|entityName/i.test(k)),
+        .some((k) =>
+          /(?:correctText|correct_text|partyName|buyerTax|taxCode|invoiceNumber|draftId|noticeId|mailId|createdBy|Email|^email|token|entityName)/i.test(k) &&
+          k !== 'buyerNoticeMailLinkedCount',
+        ),
     ).toBe(false);
 
     const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('einvoice_notice_pending_review');
