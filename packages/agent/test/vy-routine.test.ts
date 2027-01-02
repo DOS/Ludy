@@ -998,16 +998,44 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
         input,
       ),
     ).not.toBeNull();
-    // All-clear phrases are rejected when month_close_open_items > 0 and allowed only when === 0.
+    // Kernel's verbatim close-status wording with open items must be accepted.
+    expect(
+      validateVyRoutineSummary(
+        'Trạng thái chốt sổ (2026-12, needs_review): 2 nhóm lõi đang mở trong 5 nhóm đã kiểm (1 đề xuất, 3 sao kê chưa hạch toán).',
+        input,
+      ),
+    ).not.toBeNull();
+    // All-clear phrases are rejected when month_close_open_items > 0 or month_close_has_data !== true.
     expect(
       validateVyRoutineSummary('Tháng 2026-12: 5 nhóm lõi không có mục mở.', input),
     ).toBeNull();
-    const zeroOpenCloseInput = {
+    expect(
+      validateVyRoutineSummary('Đã kiểm tra 5 nhóm lõi không có mục mở.', input),
+    ).toBeNull();
+    const noDataCloseInput = {
       ...input,
-      deterministicCounts: { ...input.deterministicCounts, month_close_open_items: 0 },
+      deterministicCounts: {
+        ...input.deterministicCounts,
+        month_close_has_data: false,
+        month_close_open_items: 0,
+      },
       steps: input.steps.map((step) =>
         step.domainRead === 'finance_month_close_status' ? { ...step, recordsReadCount: 0 } : step,
       ),
+    };
+    expect(
+      validateVyRoutineSummary(
+        'Tháng 2026-12: 5 nhóm lõi không có mục mở, còn 6 nhóm chi tiết chưa kiểm tại đây.',
+        noDataCloseInput,
+      ),
+    ).toBeNull();
+    const zeroOpenCloseInput = {
+      ...noDataCloseInput,
+      deterministicCounts: {
+        ...noDataCloseInput.deterministicCounts,
+        month_close_has_data: true,
+        month_close_open_items: 0,
+      },
     };
     expect(
       validateVyRoutineSummary(
@@ -1018,7 +1046,7 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     expect(
       validateVyRoutineSummary('Chốt sổ có 99 nhóm lõi đang mở.', input),
     ).toBeNull();
-    // Strict allowlist must reject bare counts and intervening/leading/verb-prefixed open-group claims.
+    // Positive-lookahead allowlist must reject bare counts, filler-word open claims, and verb-prefixed bypasses.
     for (const rejected of [
       'Chốt sổ có 5 sao kê chưa hạch toán.',
       'Chốt sổ có 5 nhóm lõi đang mở.',
@@ -1026,9 +1054,12 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
       '5 nhóm lõi vẫn đang mở.',
       'Đang mở 5 nhóm lõi.',
       'Cần kiểm tra 5 nhóm lõi đang mở.',
+      'Kiểm tra 5 nhóm lõi đều đang mở.',
+      'Đã kiểm tra 5 nhóm lõi không có mục mở.',
       '5 core close groups remain open.',
       '5 core groups are still open.',
       'Review 5 core close groups still open.',
+      'Review 5 core close groups that are open.',
       'Chốt sổ có 5 trong 5 nhóm đã kiểm đang mở.',
     ]) {
       expect(validateVyRoutineSummary(rejected, input), rejected).toBeNull();

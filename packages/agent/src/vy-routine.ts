@@ -115,12 +115,14 @@ const SIGN_48H_WINDOW_REGEXES = makeScopedWindowRegexes(
 
 // Built-in close starters (monthly_finance_close_check, monthly_ops_close_pulse) and
 // finance_month_close_status step summaries literally refer to the 5 core close check groups
-// (and 6 unchecked detail groups when open_items === 0).
+// (and 6 unchecked detail groups when has_data === true and open_items === 0).
 const CLOSE_5_GROUPS_REGEXES: readonly RegExp[] = [
-  /((?<![\p{L}\p{N}])\d+[ \t]+trong[ \t]+)(5)([ \t]+nhóm[ \t]+(?:(?:chốt[ \t]+sổ[ \t]+)?lõi|đã[ \t]+kiểm)(?![\p{L}\p{N}]))/giu,
-  /((?<![\p{L}\p{N}])\d+[ \t]+(?:out[ \t]+of|of)[ \t]+)(5)([ \t]+(?:core[ \t]+)?(?:(?:month[- ]?close|close)[ \t]+)?(?:blocker[ \t]+)?groups?(?![\p{L}\p{N}]))/giu,
-  /((?<![\p{L}\p{N}])(?:tổng[ \t]+hợp|kiểm[ \t]+tra|rà[ \t]+soát)[ \t]+)(5)([ \t]+nhóm[ \t]+(?:chốt[ \t]+sổ[ \t]+)?(?:lõi|đã[ \t]+kiểm)(?![ \t]+(?:(?:vẫn|còn|đang|chưa|chờ)[ \t]+){0,3}(?:mở|lỗi|thiếu|quá[ \t]+hạn|cần[ \t]+xử[ \t]+lý))(?![\p{L}\p{N}]))/giu,
-  /((?<![\p{L}\p{N}])(?:checked|reviewed|summarized|check|review)[ \t]+)(5)([ \t]+(?:core[ \t]+)?(?:(?:month[- ]?close|close)[ \t]+)?(?:blocker[ \t]+)?groups?(?![ \t]+(?:(?:are|is|remain|still|currently)[ \t]+){0,3}(?:open|failing|blocked|overdue|incomplete))(?![\p{L}\p{N}]))/giu,
+  // Denominator forms, including kernel's verbatim "<n> nhóm lõi đang mở trong 5 nhóm đã kiểm".
+  /((?<![\p{L}\p{N}])\d+[ \t]+(?:nhóm[ \t]+lõi[ \t]+đang[ \t]+mở[ \t]+)?trong[ \t]+)(5)([ \t]+nhóm[ \t]+(?:(?:chốt[ \t]+sổ[ \t]+)?lõi|đã[ \t]+kiểm)(?![\p{L}\p{N}]))/giu,
+  /((?<![\p{L}\p{N}])\d+[ \t]+(?:(?:core[ \t]+groups?[ \t]+)?open[ \t]+)?(?:out[ \t]+of|of)[ \t]+)(5)([ \t]+(?:core[ \t]+)?(?:(?:month[- ]?close|close)[ \t]+)?(?:blocker[ \t]+)?groups?(?![\p{L}\p{N}]))/giu,
+  // Checking-verb prefix with positive lookahead (punctuation, end of text, or neutral connector only).
+  /((?<![\p{L}\p{N}])(?:tổng[ \t]+hợp|kiểm[ \t]+tra|rà[ \t]+soát)[ \t]+)(5)([ \t]+nhóm[ \t]+(?:chốt[ \t]+sổ[ \t]+)?(?:lõi|đã[ \t]+kiểm)(?=(?:[ \t]*(?:[.,;:!?)\]\n]|$)|[ \t]+(?:và|với|cùng|tháng|của|nhưng|từ|trên|để)(?![\p{L}\p{N}]))))/giu,
+  /((?<![\p{L}\p{N}])(?:checked|reviewed|summarized|check|review)[ \t]+)(5)([ \t]+(?:core[ \t]+)?(?:(?:month[- ]?close|close)[ \t]+)?(?:blocker[ \t]+)?groups?(?=(?:[ \t]*(?:[.,;:!?)\]\n]|$)|[ \t]+(?:and|with|for|of|from|across)(?![\p{L}\p{N}]))))/giu,
 ];
 const CLOSE_ALL_CLEAR_REGEXES: readonly RegExp[] = [
   /((?<![\d.,/-]))(5)([ \t]+nhóm[ \t]+lõi[ \t]+không[ \t]+có[ \t]+mục[ \t]+mở(?![\p{L}\p{N}]))/giu,
@@ -167,7 +169,10 @@ function stripScopedWindowTokens(normalizedText: string, input: VyRoutineSynthes
     for (const re of CLOSE_5_GROUPS_REGEXES) {
       out = out.replace(re, '$1 $3');
     }
-    if (input.deterministicCounts.month_close_open_items === 0) {
+    if (
+      input.deterministicCounts.month_close_has_data === true &&
+      input.deterministicCounts.month_close_open_items === 0
+    ) {
       for (const re of CLOSE_ALL_CLEAR_REGEXES) {
         out = out.replace(re, '$1 $3');
       }
