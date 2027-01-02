@@ -185,6 +185,9 @@ function stubBrowserGlobals(options: { hasWindow?: boolean; saveData?: boolean }
   vi.stubGlobal('localStorage', memoryStorage);
   vi.stubGlobal('sessionStorage', memoryStorage);
   vi.stubGlobal('navigator', {
+    userAgent: '',
+    platform: '',
+    maxTouchPoints: 0,
     connection: { saveData },
   });
 }

@@ -10,8 +10,6 @@ import {
   CALENDAR_LAYER_PREFS_PREFIX,
   addDaysYmd,
   addMonthsYmd,
-  calendarLayerPrefsKey,
-  formatYmd,
   isoWeekdayOfYmd,
   localMidnightUtcMs,
   monthGridDays,
@@ -24,7 +22,6 @@ import {
   zonedPartsOf,
   type CalendarLayerPrefsScope,
   type CalendarViewMode,
-  type CalendarVisibleRange,
 } from '../../lib/calendar-range.ts';
 import { fingerprintUserId } from '../../lib/shell-cache.ts';
 import { VIETNAM_ZONE, isVietnamZone, zonePlace } from '../../lib/booking.ts';
@@ -33,8 +30,6 @@ export {
   CALENDAR_LAYER_PREFS_PREFIX,
   addDaysYmd,
   addMonthsYmd,
-  calendarLayerPrefsKey,
-  formatYmd,
   isoWeekdayOfYmd,
   localMidnightUtcMs,
   monthGridDays,
@@ -47,7 +42,6 @@ export {
   zonedPartsOf,
   type CalendarLayerPrefsScope,
   type CalendarViewMode,
-  type CalendarVisibleRange,
 };
 
 export const PERSONAL_CALENDAR_LAYERS: readonly CalendarLayerId[] = [

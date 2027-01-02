@@ -20,7 +20,7 @@ export interface CalendarLayerPrefsScope {
   readonly slug?: string | undefined;
 }
 
-export function calendarLayerPrefsKey(scope: CalendarLayerPrefsScope | null | undefined): string | null {
+function calendarLayerPrefsKey(scope: CalendarLayerPrefsScope | null | undefined): string | null {
   if (!scope) return null;
   const orgPart = scope.orgId?.trim() || scope.slug?.trim() || '';
   if (!orgPart) return null;
@@ -80,7 +80,7 @@ export function writeCalendarLayerPrefs(
   }
 }
 
-export function formatYmd(year: number, month: number, day: number): string {
+function formatYmd(year: number, month: number, day: number): string {
   return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
@@ -213,7 +213,7 @@ export function localMidnightUtcMs(ymd: string, timeZone: string): number {
   return guess;
 }
 
-export interface CalendarVisibleRange {
+interface CalendarVisibleRange {
   readonly view: CalendarViewMode;
   readonly anchorYmd: string;
   readonly startYmd: string;
