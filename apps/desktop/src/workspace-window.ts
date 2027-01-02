@@ -745,9 +745,30 @@ export async function loadWorkspaceOauthCallback(
     if (target.username !== '' || target.password !== '') return false;
     if (!isExpectedUiOrigin(target.href, parsedConfig.origin)) return false;
 
+    const liveWin = getWorkspaceWindow();
+    const canDeliver =
+      liveWin !== null &&
+      workspaceWindowOrigin === parsedConfig.origin &&
+      !workspaceOfflineFallbackActive &&
+      isWindowAtOrigin(liveWin, parsedConfig.origin);
+    if (!canDeliver) {
+      // No live same-origin window means no sessionStorage (state/PKCE verifier); reopen cleanly instead of
+      // forwarding an unredeemable code/state or racing with a restarted sign-in flow (#14179).
+      await ensureWorkspaceWindow(config);
+      return false;
+    }
+
     await ensureWorkspaceWindow(config);
     const win = getWorkspaceWindow();
-    if (!win || workspaceWindowOrigin !== parsedConfig.origin) return false;
+    if (
+      !win ||
+      win !== liveWin ||
+      workspaceWindowOrigin !== parsedConfig.origin ||
+      workspaceOfflineFallbackActive ||
+      !isWindowAtOrigin(win, parsedConfig.origin)
+    ) {
+      return false;
+    }
     await win.loadURL(target.href);
     return true;
   } catch {
