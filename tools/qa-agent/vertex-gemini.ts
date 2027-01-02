@@ -27,6 +27,13 @@ export interface GeminiClientConfig {
   readonly fetchImpl?: typeof fetch;
 }
 
+export class TaintedModelOutputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TaintedModelOutputError';
+  }
+}
+
 export interface VertexEndpoint {
   readonly url: string;
   readonly headers: Readonly<Record<string, string>>;
@@ -326,7 +333,7 @@ export async function invokeGeminiJson(
     const text = extractCandidateText(envelope);
     const parsed = parseJsonFromModelText(text);
     if (!parsed.ok) {
-      throw new Error(`Tainted Gemini output rejected: ${parsed.error}`);
+      throw new TaintedModelOutputError(`Tainted Gemini output rejected: ${parsed.error}`);
     }
     return parsed.data;
   }

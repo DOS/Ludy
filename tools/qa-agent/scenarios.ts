@@ -237,12 +237,15 @@ export function exportScenarioAsMidsceneJson(
 }
 
 function yamlComment(text: string): string {
-  return text.replace(/[\r\n]+/g, ' ').trim();
+  return text.replace(/[\r\n\u0085\u2028\u2029]+/g, ' ').trim();
 }
 
 function yamlQuotedString(value: string): string {
-  // JSON double-quoted strings are valid YAML 1.2 scalars and prevent injection/newline breaks.
-  return JSON.stringify(value);
+  // JSON double-quoted strings are valid YAML 1.2 scalars; escape Unicode line separators for YAML 1.1 compatibility too.
+  return JSON.stringify(value)
+    .replaceAll('\u0085', '\\u0085')
+    .replaceAll('\u2028', '\\u2028')
+    .replaceAll('\u2029', '\\u2029');
 }
 
 export function exportScenarioAsMidsceneYaml(

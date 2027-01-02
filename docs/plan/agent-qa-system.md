@@ -64,8 +64,8 @@ Slice 2 extends `tools/qa-agent/` with a zero-new-dependency bounded visual Comp
 
 Deterministic guardrails (never overridable by the LLM):
 
-1. **Same-origin and org-slug prefix lock:** Rejects cross-origin URLs, protocol-relative URLs, non-HTTP(S) schemes (`javascript:`, `data:`, `file:`, `vbscript:`), path traversal (`..` / `%2e%2e`), auth/logout paths (`/login`, `/mfa`, `/logout`), and any path outside `/<orgSlug>/...`, both pre-action and post-action.
-2. **Destructive and payment trigger refusal:** Blocks clicking or filling delete, revoke, sign-out, payment, disbursement, billing upgrade, or e-invoice issuance controls (English and Vietnamese) by default unless `--allow-destructive` is explicitly passed on a disposable tenant; records refusals cleanly in the trace and stops after 3 consecutive blocked/invalid steps.
+1. **Same-origin and org-slug prefix lock:** Rejects cross-origin URLs, protocol-relative URLs, non-HTTP(S) schemes (`javascript:`, `data:`, `file:`, `vbscript:`), path traversal (`..` / `%2e%2e`), auth/logout paths (`/login`, `/mfa`, `/logout`), and any path outside `/<orgSlug>/...`, enforced pre-action, via Playwright `context.route` document abort + popup closing, and post-action before observing.
+2. **Default-deny mutation, approval, and payment refusal with live DOM re-verification:** Allows only safe in-org links, read-only tabs/filters/search controls, and safe text inputs by default; blocks destructive, approval, ledger posting, e-invoice issuance, payment, sign-out, and unfamiliar mutation buttons (English and Vietnamese, NFC-normalized) unless `--allow-destructive` is explicitly passed on a disposable tenant. Re-verifies live DOM targets immediately before clicks, fills, coordinate hits (`elementFromPoint`, fail-closed), and `Enter`/`Space` key activations (`document.activeElement`), and stops after 3 consecutive blocked/invalid steps.
 3. **Hard step and call budgets:** Enforces `--max-steps` (default `12`, hard max `30`) per scenario and `--max-calls` globally across all scenarios (counting transient retries).
 
 ### Tier 3 Exploratory CLI Usage

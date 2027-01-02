@@ -32,9 +32,26 @@ export interface PlaywrightPageLike {
   };
 }
 
+export interface PlaywrightRouteLike {
+  request(): {
+    url(): string;
+    isNavigationRequest(): boolean;
+    resourceType(): string;
+  };
+  abort(errorCode?: string): Promise<void>;
+  continue(): Promise<void>;
+}
+
+export interface PlaywrightPopupPageLike {
+  url(): string;
+  close(): Promise<void>;
+}
+
 export interface PlaywrightContextLike {
   newPage(): Promise<PlaywrightPageLike>;
   addInitScript(script: string): Promise<void>;
+  route?(url: string, handler: (route: PlaywrightRouteLike) => Promise<void> | void): Promise<void>;
+  on?(event: 'page', handler: (page: PlaywrightPopupPageLike) => void): void;
   close(): Promise<void>;
 }
 
@@ -261,6 +278,24 @@ export const COLLECT_INTERACTIVE_ELEMENTS_FN_SOURCE = `((maxElements) => {
   for (const el of prev) {
     el.removeAttribute('data-ludy-qa-ref');
   }
+  const combineLabels = (el) => {
+    const parts = [];
+    const seen = new Set();
+    const push = (val) => {
+      if (!val) return;
+      const cleaned = String(val).replace(/\\s+/g, ' ').trim();
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      parts.push(cleaned);
+    };
+    push(el.getAttribute('aria-label'));
+    push(el.getAttribute('title'));
+    push(el.getAttribute('placeholder'));
+    push(el.innerText || el.textContent || '');
+    return parts.join(' | ').slice(0, 200);
+  };
   const selector = 'a[href], button, input:not([type="hidden"]), textarea, select, [role="button"], [role="tab"], [role="menuitem"], [role="link"]';
   const candidates = Array.from(document.querySelectorAll(selector));
   const vw = window.innerWidth || document.documentElement.clientWidth || 1440;
@@ -277,13 +312,9 @@ export const COLLECT_INTERACTIVE_ELEMENTS_FN_SOURCE = `((maxElements) => {
     counter += 1;
     const ref = 'e' + counter;
     el.setAttribute('data-ludy-qa-ref', ref);
-    const rawLabel =
-      el.getAttribute('aria-label') ||
-      el.getAttribute('title') ||
-      el.getAttribute('placeholder') ||
-      (el.innerText || el.textContent || '');
-    const label = rawLabel.replace(/\\s+/g, ' ').trim().slice(0, 120);
-    const hrefAttr = el.tagName === 'A' ? (el.getAttribute('href') || '') : '';
+    const label = combineLabels(el);
+    const anchor = el.tagName === 'A' ? el : (el.closest ? el.closest('a[href]') : null);
+    const hrefAttr = anchor ? (anchor.getAttribute('href') || '') : '';
     const item = {
       ref,
       tag: el.tagName.toLowerCase(),
@@ -303,7 +334,71 @@ export const COLLECT_INTERACTIVE_ELEMENTS_FN_SOURCE = `((maxElements) => {
     if (testId) item.testId = testId.slice(0, 80);
     const typeAttr = el.getAttribute('type');
     if (typeAttr) item.type = typeAttr.slice(0, 40);
+    if (el.closest && el.closest('form')) item.inForm = true;
     out.push(item);
   }
+  return out;
+})`;
+
+export const INSPECT_LIVE_ELEMENT_FN_SOURCE = `((query) => {
+  const INTERACTIVE_SELECTOR = 'a[href], button, input, textarea, select, [role="button"], [role="tab"], [role="menuitem"], [role="link"], [role="checkbox"], [role="switch"], [role="option"]';
+  const combineLabels = (el) => {
+    const parts = [];
+    const seen = new Set();
+    const push = (val) => {
+      if (!val) return;
+      const cleaned = String(val).replace(/\\s+/g, ' ').trim();
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      parts.push(cleaned);
+    };
+    push(el.getAttribute('aria-label'));
+    push(el.getAttribute('title'));
+    push(el.getAttribute('placeholder'));
+    push(el.innerText || el.textContent || '');
+    return parts.join(' | ').slice(0, 200);
+  };
+  let el = null;
+  if (query.kind === 'ref') {
+    el = document.querySelector('[data-ludy-qa-ref="' + query.ref + '"]');
+  } else if (query.kind === 'point') {
+    const hit = document.elementFromPoint(query.x, query.y);
+    if (hit) {
+      el = hit.closest ? (hit.closest(INTERACTIVE_SELECTOR) || null) : null;
+    }
+  } else if (query.kind === 'active') {
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) {
+      el = active.closest ? (active.closest(INTERACTIVE_SELECTOR) || active) : active;
+    }
+  }
+  if (!el) return null;
+  const anchor = el.tagName === 'A' ? el : (el.closest ? el.closest('a[href]') : null);
+  const hrefAttr = anchor ? (anchor.getAttribute('href') || '') : '';
+  const form = el.closest ? el.closest('form') : null;
+  const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+  const out = {
+    tag: (el.tagName || '').toLowerCase(),
+    label: combineLabels(el) || (el.tagName || 'element').toLowerCase(),
+    disabled: Boolean(el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')),
+    inForm: Boolean(form),
+    bbox: {
+      x: Math.max(0, Math.round(rect.left)),
+      y: Math.max(0, Math.round(rect.top)),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    },
+  };
+  const role = el.getAttribute && el.getAttribute('role');
+  if (role) out.role = role.slice(0, 40);
+  if (hrefAttr) out.href = hrefAttr.slice(0, 500);
+  const testId = el.getAttribute && el.getAttribute('data-testid');
+  if (testId) out.testId = testId.slice(0, 80);
+  const typeAttr = el.getAttribute && el.getAttribute('type');
+  if (typeAttr) out.type = typeAttr.slice(0, 40);
+  const refAttr = el.getAttribute && el.getAttribute('data-ludy-qa-ref');
+  if (refAttr) out.ref = refAttr.slice(0, 32);
   return out;
 })`;

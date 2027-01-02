@@ -746,7 +746,7 @@ export async function runExplorerPipeline(options: ExplorerPipelineOptions): Pro
     }
   }
 
-  let browser: PlaywrightBrowserLike | null = null;
+  const browserRef: { current: PlaywrightBrowserLike | null } = { current: null };
   const screenshotsDir = join(outDir, 'explorer-screenshots');
   const createDriver =
     options.createDriver ??
@@ -754,12 +754,12 @@ export async function runExplorerPipeline(options: ExplorerPipelineOptions): Pro
       ? async (scenario: ExplorerScenario): Promise<ExplorerPageDriver> =>
           createDryRunExplorerDriver(scenario, args.baseUrl, args.orgSlug)
       : async (scenario: ExplorerScenario): Promise<ExplorerPageDriver> => {
-          if (!browser) {
+          if (!browserRef.current) {
             const pw = loadPlaywright();
-            browser = await pw.chromium.launch({ headless: true });
+            browserRef.current = await pw.chromium.launch({ headless: true });
           }
           return createPlaywrightExplorerDriver({
-            browser,
+            browser: browserRef.current,
             scenario,
             baseUrl: args.baseUrl,
             orgSlug: args.orgSlug,
@@ -783,8 +783,8 @@ export async function runExplorerPipeline(options: ExplorerPipelineOptions): Pro
       ...(options.decisionProvider !== undefined ? { decisionProvider: options.decisionProvider } : {}),
     });
   } finally {
-    if (browser) {
-      await browser.close();
+    if (browserRef.current) {
+      await browserRef.current.close();
     }
   }
 

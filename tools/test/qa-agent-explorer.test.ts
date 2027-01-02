@@ -18,7 +18,9 @@ import {
 import {
   buildExplorerPrompt,
   checkExplorerActionSafety,
+  checkLiveElementSafety,
   createDryRunExplorerDriver,
+  matchDangerousTriggerText,
   runExplorerScenario,
   runExplorerSuite,
   validateExplorerAction,
@@ -29,6 +31,7 @@ import {
   type ExplorerReport,
   type InteractiveElement,
 } from '../qa-agent/explorer.ts';
+import { TaintedModelOutputError } from '../qa-agent/vertex-gemini.ts';
 import {
   buildExplorerGitHubIssuePayloads,
   formatExplorerJsonReport,
@@ -261,6 +264,23 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       expect(res.allowed, target).toBe(true);
     }
 
+    // Relative, query-only, and hash links resolve cleanly against currentUrl inside the org prefix
+    expect(
+      validateSafeNavigationTarget('?tab=activity', BASE_URL, ORG_SLUG, `${BASE_URL}/${ORG_SLUG}/deals`).allowed,
+    ).toBe(true);
+    expect(
+      validateSafeNavigationTarget('#timeline', BASE_URL, ORG_SLUG, `${BASE_URL}/${ORG_SLUG}/deals`).allowed,
+    ).toBe(true);
+    expect(
+      validateSafeNavigationTarget('deal-001', BASE_URL, ORG_SLUG, `${BASE_URL}/${ORG_SLUG}/deals/`).allowed,
+    ).toBe(true);
+    // Non-root baseUrl path prefix is consistent between startUrl and navigation validator
+    const prefixedBase = 'https://staging.example.test/app';
+    const prefixedStart = buildScenarioStartUrl(prefixedBase, EXPLORER_SCENARIOS[0]!, ORG_SLUG);
+    expect(prefixedStart).toBe('https://staging.example.test/app/demo/overview');
+    expect(validateSafeNavigationTarget(prefixedStart, prefixedBase, ORG_SLUG).allowed).toBe(true);
+    expect(validateSafeNavigationTarget('/app/other/overview', prefixedBase, ORG_SLUG).allowed).toBe(false);
+
     const blockedTargets = [
       '',
       '   ',
@@ -311,6 +331,8 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
 
     // Coordinate click landing inside destructive button bbox is also blocked
     expect(checkExplorerActionSafety({ type: 'click', x: 920, y: 210 }, elements, opts)).toContain('Blocked');
+    // Coordinate click on empty / unknown point fails CLOSED (never blind clicks)
+    expect(checkExplorerActionSafety({ type: 'click', x: 50, y: 50 }, elements, opts)).toContain('no known safe interactive element');
     // Out-of-viewport coordinates blocked
     expect(checkExplorerActionSafety({ type: 'click', x: 2000, y: 100 }, elements, opts)).toContain('outside viewport');
 
@@ -320,12 +342,69 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
     );
     // Destructive click allowed ONLY when explicitly opted in
     expect(checkExplorerActionSafety({ type: 'click', ref: 'e2' }, elements, { ...opts, allowDestructive: true })).toBeNull();
+    // Sign-out button is ALWAYS blocked even with allowDestructive: true
+    expect(
+      checkLiveElementSafety(
+        { tag: 'button', label: 'Đăng xuất', disabled: false, bbox: { x: 0, y: 0, width: 80, height: 32 } },
+        'click',
+        { ...opts, allowDestructive: true },
+      ),
+    ).toContain('sign-out');
 
-    // Disabled element & password input refused
+    // Real Ludy i18n approval/issuance/ledger/payment labels, snake_case testIds, and NFD Vietnamese diacritics are all blocked
+    const realLudyDangerLabels = [
+      'Duyệt và phát hành',
+      'Duyệt và ghi sổ',
+      'Duyệt và cho phép chi tối đa 5.000.000đ',
+      'Duyệt bảng lương',
+      'Hạch toán & chi trả',
+      'Approve',
+      'Void',
+      'Post & pay',
+      'Gửi',
+      'Hủy',
+      'delete_invoice_btn',
+      'pay-now-btn',
+      'xo\u0301a hóa đơn',
+      'thanh toa\u0301n ngay',
+    ];
+    for (const label of realLudyDangerLabels) {
+      expect(matchDangerousTriggerText(label), `expected dangerous: ${label}`).not.toBeNull();
+    }
+
+    // Harmless read-only navigation/filter labels remain allowed
+    expect(matchDangerousTriggerText('Approval Queue')).toBeNull();
+    expect(matchDangerousTriggerText('Hàng đợi duyệt')).toBeNull();
+    expect(matchDangerousTriggerText('Chờ duyệt')).toBeNull();
+
+    // Default-deny blocks arbitrary non-read-only buttons even if label is unfamiliar
+    expect(
+      checkLiveElementSafety(
+        { tag: 'button', label: 'Execute batch sync', disabled: false, bbox: { x: 0, y: 0, width: 120, height: 32 } },
+        'click',
+        opts,
+      ),
+    ).toContain('Default-deny');
+
+    // Disabled element, password input, checkbox, and <select> refused for fill
     expect(checkExplorerActionSafety({ type: 'click', ref: 'e9' }, elements, opts)).toContain('disabled');
-    expect(checkExplorerActionSafety({ type: 'fill', ref: 'e6', text: 'secret' }, elements, opts)).toContain('password');
+    expect(checkExplorerActionSafety({ type: 'fill', ref: 'e6', text: 'secret' }, elements, opts)).toContain('non-text input');
+    expect(
+      checkLiveElementSafety(
+        { tag: 'select', label: 'Status filter', disabled: false, bbox: { x: 0, y: 0, width: 120, height: 32 } },
+        'fill',
+        opts,
+      ),
+    ).toContain('not a text-fillable');
+    expect(
+      checkLiveElementSafety(
+        { tag: 'input', type: 'checkbox', label: 'Select all', disabled: false, bbox: { x: 0, y: 0, width: 20, height: 20 } },
+        'fill',
+        opts,
+      ),
+    ).toContain('non-text input');
     // Non-fillable tag refused
-    expect(checkExplorerActionSafety({ type: 'fill', ref: 'e1', text: 'abc' }, elements, opts)).toContain('not a fillable');
+    expect(checkExplorerActionSafety({ type: 'fill', ref: 'e1', text: 'abc' }, elements, opts)).toContain('not a text-fillable');
   });
 
   it('escapes untrusted observation closing tags in explorer prompt and forbids em dashes', () => {
@@ -556,6 +635,149 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     });
     expect(p0Res.status).toBe('fail');
     expect(p0Res.findings.some((f) => f.severity === 'P0')).toBe(true);
+
+    // 6. Failed assert followed by done/pass MUST still downgrade scenario status to fail
+    const assertSteps = [
+      {
+        reasoning: 'Assertion fails on layout',
+        action: { type: 'assert', statement: 'No double scrollbar', passed: false, evidence: 'Two scrollbars seen.' },
+      },
+      {
+        reasoning: 'Finish scenario',
+        action: { type: 'done', status: 'pass', summary: 'Finished.' },
+      },
+    ];
+    let assertIdx = 0;
+    const failedAssertRes = await runExplorerScenario({
+      scenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 5,
+      driver: createDryRunExplorerDriver(scenario, BASE_URL, ORG_SLUG),
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 5, callsUsed: 0 },
+      decisionProvider: async () => assertSteps[assertIdx++],
+    });
+    expect(failedAssertRes.status).toBe('fail');
+    expect(failedAssertRes.summary).toContain('failed assertion');
+
+    // 7. Tab then Enter onto a dangerous approval button is blocked before pressKey('Enter') runs
+    const pressedKeys: string[] = [];
+    const dangerButton: InteractiveElement = {
+      ref: 'e99',
+      tag: 'button',
+      label: 'Duyệt và phát hành',
+      testId: 'approve-issue-btn',
+      disabled: false,
+      bbox: { x: 800, y: 200, width: 180, height: 36 },
+    };
+    let focusedDanger = false;
+    const tabEnterDriver: ExplorerPageDriver = {
+      async observe(): Promise<ExplorerObservation> {
+        return sampleObservation({ elements: [...sampleElements(), dangerButton] });
+      },
+      async inspectActiveElement() {
+        return focusedDanger ? dangerButton : null;
+      },
+      async clickByRef() {},
+      async clickAt() {},
+      async fillByRef() {},
+      async pressKey(key) {
+        pressedKeys.push(key);
+        if (key === 'Tab') focusedDanger = true;
+      },
+      async scroll() {},
+      async navigate() {},
+      async close() {},
+    };
+    const tabEnterActions = [
+      { reasoning: 'Tab to button', action: { type: 'press', key: 'Tab' } },
+      { reasoning: 'Activate with Enter', action: { type: 'press', key: 'Enter' } },
+      { reasoning: 'Done', action: { type: 'done', status: 'pass', summary: 'Checked safely.' } },
+    ];
+    let tabIdx = 0;
+    const tabEnterRes = await runExplorerScenario({
+      scenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 5,
+      driver: tabEnterDriver,
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 5, callsUsed: 0 },
+      decisionProvider: async () => tabEnterActions[tabIdx++],
+    });
+    expect(pressedKeys).toEqual(['Tab']);
+    expect(tabEnterRes.blockedActionsCount).toBe(1);
+    expect(tabEnterRes.steps[1]?.outcome).toBe('blocked');
+
+    // 8. Live pre-action re-verification blocks stale/mutated DOM node before clickByRef executes
+    let mutatedClicks = 0;
+    const mutatedDriver: ExplorerPageDriver = {
+      async observe(): Promise<ExplorerObservation> {
+        return sampleObservation();
+      },
+      async inspectElementByRef(ref: string) {
+        if (ref === 'e1') {
+          return {
+            ref: 'e1',
+            tag: 'button',
+            label: 'Duyệt và ghi sổ',
+            disabled: false,
+            bbox: { x: 16, y: 120, width: 160, height: 36 },
+          };
+        }
+        return null;
+      },
+      async clickByRef() {
+        mutatedClicks += 1;
+      },
+      async clickAt() {},
+      async fillByRef() {},
+      async pressKey() {},
+      async scroll() {},
+      async navigate() {},
+      async close() {},
+    };
+    const mutatedActions = [
+      { reasoning: 'Click calendar nav', action: { type: 'click', ref: 'e1', targetLabel: 'Calendar' } },
+      { reasoning: 'Done', action: { type: 'done', status: 'pass', summary: 'Recovered after stale node block.' } },
+    ];
+    let mutIdx = 0;
+    const mutatedRes = await runExplorerScenario({
+      scenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 5,
+      driver: mutatedDriver,
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 5, callsUsed: 0 },
+      decisionProvider: async () => mutatedActions[mutIdx++],
+    });
+    expect(mutatedClicks).toBe(0);
+    expect(mutatedRes.steps[0]?.outcome).toBe('blocked');
+    expect(mutatedRes.steps[0]?.detail).toContain('mutated');
+
+    // 9. TaintedModelOutputError (malformed JSON) routes to invalid_model_output and allows recovery
+    let malformedTurn = 0;
+    const malformedRes = await runExplorerScenario({
+      scenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 5,
+      driver: createDryRunExplorerDriver(scenario, BASE_URL, ORG_SLUG),
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 5, callsUsed: 0 },
+      decisionProvider: async () => {
+        malformedTurn += 1;
+        if (malformedTurn === 1) {
+          throw new TaintedModelOutputError('Tainted Gemini output rejected: Failed to parse model JSON');
+        }
+        return { reasoning: 'Recovered on next step', action: { type: 'done', status: 'pass', summary: 'Recovered.' } };
+      },
+    });
+    expect(malformedRes.status).toBe('pass');
+    expect(malformedRes.steps[0]?.outcome).toBe('invalid_model_output');
+    expect(malformedRes.steps[1]?.outcome).toBe('completed');
   });
 });
 
