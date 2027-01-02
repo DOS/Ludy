@@ -24,6 +24,7 @@ import {
   computePendingWrapupLinkSyncs,
   countWrapupCodePoints,
   createInitialWrapupState,
+  liftWrapupLinkBaselineOnServerMeeting,
   mergeWrapupStateWithRecording,
   normalizeWrapupCapturedNotes,
   sanitizeWrapupNextStepInput,
@@ -637,6 +638,219 @@ describe('Tenant-scoped chunked post-record wrap-up cache (#13105)', () => {
         projectId: PROJECT_1,
       }).status,
     ).toBe('in_progress');
+  });
+
+  it('lifts uploader-created partyId/projectId into the baseline when serverMeetingId first appears (#13131)', () => {
+    const PARTY_2 = '11111111-1111-4111-8111-111111111112';
+    const PROJECT_2 = '22222222-2222-4222-8222-222222222229';
+    const MEETING_2 = '33333333-3333-4333-8333-333333333334';
+
+    // Recording started with no targets; user selected PARTY_1 & PROJECT_1 offline.
+    const offlineState = makeRecord({
+      recordingId: 'rec-lift',
+      serverMeetingId: null,
+      partyId: PARTY_1,
+      projectId: PROJECT_1,
+      initialPartyId: null,
+      initialProjectId: null,
+      syncedPartyId: null,
+      syncedProjectId: null,
+      linksReconciled: false,
+    });
+
+    // Background uploader finishes and attaches PARTY_1 & PROJECT_1 on MEETING_1.
+    const lifted = liftWrapupLinkBaselineOnServerMeeting(offlineState, {
+      serverMeetingId: MEETING_1,
+      partyId: PARTY_1,
+      projectId: PROJECT_1,
+    });
+    expect(lifted.serverMeetingId).toBe(MEETING_1);
+    expect(lifted.initialPartyId).toBe(PARTY_1);
+    expect(lifted.initialProjectId).toBe(PROJECT_1);
+
+    // Clearing Customer A and switching Project A -> B now emit remove and replace!
+    expect(
+      computePendingWrapupLinkSyncs({
+        serverMeetingId: lifted.serverMeetingId,
+        partyId: null,
+        projectId: PROJECT_2,
+        initialPartyId: lifted.initialPartyId,
+        initialProjectId: lifted.initialProjectId,
+        syncedPartyId: lifted.syncedPartyId,
+        syncedProjectId: lifted.syncedProjectId,
+        linksReconciled: lifted.linksReconciled,
+      }),
+    ).toEqual([
+      { kind: 'party', action: 'remove', targetId: null, previousTargetId: PARTY_1 },
+      { kind: 'project', action: 'replace', targetId: PROJECT_2, previousTargetId: PROJECT_1 },
+    ]);
+
+    // mergeWrapupStateWithRecording also lifts on reopen after background upload.
+    const merged = mergeWrapupStateWithRecording(offlineState, {
+      id: 'rec-lift',
+      serverMeetingId: MEETING_1,
+      partyId: PARTY_1,
+      projectId: PROJECT_1,
+      pendingNotes: [],
+    });
+    expect(merged.serverMeetingId).toBe(MEETING_1);
+    expect(merged.initialPartyId).toBe(PARTY_1);
+    expect(merged.initialProjectId).toBe(PROJECT_1);
+
+    // Preserves a non-null initialPartyId if recording.partyId was cleared or switched mid-upload.
+    const preTagged = makeRecord({
+      recordingId: 'rec-pretagged',
+      serverMeetingId: null,
+      partyId: PARTY_2,
+      projectId: null,
+      initialPartyId: PARTY_1,
+      initialProjectId: PROJECT_1,
+      syncedPartyId: null,
+      syncedProjectId: null,
+      linksReconciled: false,
+    });
+    const keptBaseline = liftWrapupLinkBaselineOnServerMeeting(preTagged, {
+      serverMeetingId: MEETING_1,
+      partyId: PARTY_2,
+      projectId: null,
+    });
+    expect(keptBaseline.serverMeetingId).toBe(MEETING_1);
+    expect(keptBaseline.initialPartyId).toBe(PARTY_1);
+    expect(keptBaseline.initialProjectId).toBe(PROJECT_1);
+
+    // Once serverMeetingId is already set and unchanged, baseline is preserved.
+    const reconciled = {
+      ...lifted,
+      syncedPartyId: PARTY_2,
+      initialPartyId: PARTY_2,
+      linksReconciled: true,
+    };
+    expect(
+      liftWrapupLinkBaselineOnServerMeeting(reconciled, {
+        serverMeetingId: MEETING_1,
+        partyId: PARTY_1,
+        projectId: PROJECT_1,
+      }),
+    ).toBe(reconciled);
+
+    // When a brand new server meeting replaces an erased one, stale sync markers reset.
+    const replaced = liftWrapupLinkBaselineOnServerMeeting(reconciled, {
+      serverMeetingId: MEETING_2,
+      partyId: PARTY_1,
+      projectId: null,
+    });
+    expect(replaced.serverMeetingId).toBe(MEETING_2);
+    expect(replaced.initialPartyId).toBe(PARTY_1);
+    expect(replaced.initialProjectId).toBeNull();
+    expect(replaced.syncedPartyId).toBeNull();
+    expect(replaced.syncedProjectId).toBeNull();
+    expect(replaced.linksReconciled).toBe(false);
+  });
+
+  it('aborts saveRecord and removeRecord on transient SecureStore chunk read error without overwriting sibling records (#13131)', async () => {
+    const raw = new Map<string, string>();
+    let failChunkReads = false;
+    const kv: KeyValue = {
+      get: async (key) => {
+        if (failChunkReads && key.startsWith('ludy.meetings.postRecordWrapup.chunk.v1.')) {
+          throw new Error('KEYCHAIN_TEMPORARILY_UNAVAILABLE');
+        }
+        return raw.get(key) ?? null;
+      },
+      set: async (key, value) => {
+        raw.set(key, value);
+      },
+      remove: async (key) => {
+        raw.delete(key);
+      },
+    };
+    const cache = createPostRecordWrapupCache(kv);
+
+    await cache.saveRecord(SCOPE_A, makeRecord({ recordingId: 'rec-sibling-1' }));
+    await cache.saveRecord(SCOPE_A, makeRecord({ recordingId: 'rec-sibling-2' }));
+    const metaBefore = raw.get('ludy.meetings.postRecordWrapup.meta.v1');
+    expect(metaBefore).toBeDefined();
+
+    // Transient chunk read failure: saveRecord, removeRecord, and loadRecord must fail closed
+    // (loadRecord rejects so callers never mistake a read error for a missing record).
+    failChunkReads = true;
+    const failedSave = await cache.saveRecord(SCOPE_A, makeRecord({ recordingId: 'rec-new-3' }));
+    expect(failedSave).toBeNull();
+    expect(await cache.removeRecord(SCOPE_A, 'rec-sibling-1')).toBe(false);
+    await expect(cache.loadRecord(SCOPE_A, 'rec-sibling-1')).rejects.toThrow(
+      'KEYCHAIN_TEMPORARILY_UNAVAILABLE',
+    );
+    expect(await cache.loadAll(SCOPE_A)).toEqual({});
+    expect(raw.get('ludy.meetings.postRecordWrapup.meta.v1')).toBe(metaBefore);
+
+    // Transient failure on WIPE_PENDING_KEY or META_KEY also rejects loadRecord so callers
+    // never mistake a read error for an empty cache and overwrite saved records.
+    failChunkReads = false;
+    let failKey: string | null = 'ludy.meetings.postRecordWrapup.wipePending.v1';
+    const keyFailCache = createPostRecordWrapupCache({
+      get: async (key) => {
+        if (failKey && key === failKey) {
+          throw new Error('KEYCHAIN_KEY_UNAVAILABLE');
+        }
+        return raw.get(key) ?? null;
+      },
+      set: async (key, value) => {
+        raw.set(key, value);
+      },
+      remove: async (key) => {
+        raw.delete(key);
+      },
+    });
+    await expect(keyFailCache.loadRecord(SCOPE_A, 'rec-sibling-1')).rejects.toThrow(
+      'KEYCHAIN_KEY_UNAVAILABLE',
+    );
+    failKey = 'ludy.meetings.postRecordWrapup.meta.v1';
+    await expect(keyFailCache.loadRecord(SCOPE_A, 'rec-sibling-1')).rejects.toThrow(
+      'KEYCHAIN_KEY_UNAVAILABLE',
+    );
+    failKey = null;
+    expect((await keyFailCache.loadRecord(SCOPE_A, 'rec-sibling-1'))?.recordingId).toBe(
+      'rec-sibling-1',
+    );
+
+    // Once Keychain recovers, both sibling records are still intact and new save merges cleanly.
+    failChunkReads = false;
+    const afterRecoverySave = await cache.saveRecord(
+      SCOPE_A,
+      makeRecord({ recordingId: 'rec-new-3' }),
+    );
+    expect(afterRecoverySave?.recordingId).toBe('rec-new-3');
+    const all = await cache.loadAll(SCOPE_A);
+    expect(Object.keys(all).sort()).toEqual(['rec-new-3', 'rec-sibling-1', 'rec-sibling-2']);
+
+    // Other-scope cache still allows saveRecord cleanly (not confused with read_error).
+    const otherScope: PostRecordWrapupScope = {
+      serverUrl: SERVER_A,
+      orgSlug: ORG_B,
+      userId: USER_A,
+    };
+    const otherSaved = await cache.saveRecord(
+      otherScope,
+      makeRecord({ recordingId: 'rec-other-org' }),
+    );
+    expect(otherSaved?.recordingId).toBe('rec-other-org');
+    expect(await cache.loadRecord(otherScope, 'rec-other-org')).not.toBeNull();
+
+    // Corrupt JSON chunk does not permanently brick saveRecord (can recover with a fresh write).
+    const chunkKey = [...raw.keys()].find((k) =>
+      k.startsWith('ludy.meetings.postRecordWrapup.chunk.v1.'),
+    );
+    expect(chunkKey).toBeDefined();
+    raw.set(chunkKey!, '{broken-json');
+    expect(await cache.loadAll(otherScope)).toEqual({});
+    const recovered = await cache.saveRecord(
+      otherScope,
+      makeRecord({ recordingId: 'rec-recovered' }),
+    );
+    expect(recovered?.recordingId).toBe('rec-recovered');
+    expect((await cache.loadRecord(otherScope, 'rec-recovered'))?.recordingId).toBe(
+      'rec-recovered',
+    );
   });
 });
 

@@ -75,6 +75,8 @@ export interface PostRecordWrapupState {
   readonly syncedPartyId: string | null;
   readonly syncedProjectId: string | null;
   readonly linksReconciled: boolean;
+  readonly candidatePartyIds?: readonly string[];
+  readonly candidateProjectIds?: readonly string[];
   readonly capturedNotes: readonly WrapupCapturedNoteSnapshot[];
   readonly excludedNoteIds: readonly string[];
   readonly nextStepText: string;
@@ -758,6 +760,55 @@ export function createInitialWrapupState(
   };
 }
 
+/**
+ * Lifts the uploaded recording's attached partyId/projectId into the link baseline
+ * when `serverMeetingId` first becomes available (or changes to a new server meeting)
+ * before server links are reconciled, so clearing or switching a target selected while
+ * offline emits remove/replace sync actions instead of silently dropping them (#13131).
+ */
+export function liftWrapupLinkBaselineOnServerMeeting(
+  state: PostRecordWrapupState,
+  recording: Pick<QueuedMeetingRecording, 'serverMeetingId' | 'partyId' | 'projectId'>,
+): PostRecordWrapupState {
+  const liveServerId = normalizeWrapupUuid(recording.serverMeetingId);
+  if (!liveServerId) return state;
+
+  const prevServerId = normalizeWrapupUuid(state.serverMeetingId);
+  const serverIdChanged = prevServerId !== liveServerId;
+  if (prevServerId !== null && !serverIdChanged) {
+    return state;
+  }
+
+  if (prevServerId === null && state.linksReconciled) {
+    return { ...state, serverMeetingId: liveServerId };
+  }
+
+  const recordingPartyId = normalizeWrapupUuid(recording.partyId);
+  const recordingProjectId = normalizeWrapupUuid(recording.projectId);
+  if (prevServerId !== null && serverIdChanged) {
+    return {
+      ...state,
+      serverMeetingId: liveServerId,
+      initialPartyId: recordingPartyId,
+      initialProjectId: recordingProjectId,
+      syncedPartyId: null,
+      syncedProjectId: null,
+      linksReconciled: false,
+    };
+  }
+
+  return {
+    ...state,
+    serverMeetingId: liveServerId,
+    initialPartyId:
+      state.syncedPartyId === null ? (state.initialPartyId ?? recordingPartyId) : state.initialPartyId,
+    initialProjectId:
+      state.syncedProjectId === null
+        ? (state.initialProjectId ?? recordingProjectId)
+        : state.initialProjectId,
+  };
+}
+
 export function mergeWrapupStateWithRecording(
   persisted: PostRecordWrapupState | null,
   recording: Pick<
@@ -781,9 +832,9 @@ export function mergeWrapupStateWithRecording(
   const allowedIds = new Set(capturedNotes.map((n) => n.id));
   const partyId = persisted.partyId;
   const projectId = persisted.projectId;
+  const withBaseline = liftWrapupLinkBaselineOnServerMeeting(persisted, recording);
   return {
-    ...persisted,
-    serverMeetingId: normalizeWrapupUuid(recording.serverMeetingId) ?? persisted.serverMeetingId,
+    ...withBaseline,
     customerName: resolveWrapupTargetLabel(
       partyId,
       options?.partyTargets ?? [],
