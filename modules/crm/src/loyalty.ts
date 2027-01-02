@@ -1750,7 +1750,7 @@ export const crmSegmentLoyaltyParties = defineQuery({
 
     if (expandedRes.rows.length > LOYALTY_SEGMENT_EXPANDED_MAX_PARTIES) {
       throw new DomainError(
-        'SEGMENT_TOO_LARGE',
+        'VALIDATION',
         422,
         'Phân khúc hạng thành viên có quá nhiều hồ sơ trùng đã gộp để mở rộng đầy đủ trên một trang',
       );
