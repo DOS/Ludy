@@ -3663,7 +3663,8 @@ async function buildApiKeysTemplatesAndMessagingHealthPack(
       pg_catalog.count(*) FILTER (WHERE s.enabled = true)::int AS enabled_count,
       pg_catalog.count(*) FILTER (WHERE s.enabled = false)::int AS disabled_count,
       pg_catalog.count(*) FILTER (
-        WHERE s.credential_key_id IS NULL OR s.credential_ciphertext IS NULL
+        WHERE s.enabled = true
+          AND (s.credential_key_id IS NULL OR s.credential_ciphertext IS NULL)
       )::int AS missing_credential_count
     FROM ludy_sign.template_catalog_source AS s
     WHERE s.org_id = ${ctx.orgId}::uuid

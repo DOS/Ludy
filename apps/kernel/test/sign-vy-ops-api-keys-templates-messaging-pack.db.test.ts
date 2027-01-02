@@ -666,7 +666,7 @@ suite('sign.vy_ops.dispatch api_keys_templates_and_messaging_health_pack DB inte
           totalCount: 3,
           enabledCount: 2,
           disabledCount: 1,
-          missingCredentialCount: 2,
+          missingCredentialCount: 1,
         });
         expect(res.pack.messaging).toEqual({
           monthKey: currentMonthKey,

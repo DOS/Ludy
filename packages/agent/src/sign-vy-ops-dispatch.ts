@@ -66,6 +66,7 @@ const AMOUNT_RE =
   /\b\d{1,3}(?:[.,\s]\d{3})+(?:\s*(?:vnđ|vnd|đồng|dong|đ|tr|triệu|trieu|tỷ|ty|k|m))?(?![\p{L}\p{N}])|\b\d+(?:[.,]\d+)?\s*(?:vnđ|vnd|đồng|dong|đ|tr|triệu|trieu|tỷ|ty|k|m)(?![\p{L}\p{N}])/giu;
 const CONFIDENTIAL_HINT_RE =
   /\b(?:hr_contract|meeting_minutes|retained_org_visible|cccd|cmnd|so\s*can\s*cuoc|id_number|bank_account|so\s*tai\s*khoan|signing_token|access_token|webhook_secret|ca_secret|secret_envelope|cert_serial|credential_ciphertext|csc_api_secret|pkcs12_passphrase|p12_passphrase|api_key_sha256|key_sha256|provider_msg_id|sms_webhook_url)\b/giu;
+const API_KEY_TOKEN_RE = /\bludy_sk_[A-Za-z0-9_-]+/g;
 const AUTONOMOUS_SIGN_CLAIM_RE =
   /(?<![\p{L}])(?:auto[-_ ]?(?:send(?:ing)?|sign(?:ed|ing)?|mint(?:ed|ing)?)|automatically\s+(?:sent|signed|sealed|minted|reminded|emailed|voided|send|sign|seal|mint|remind|email|void)|already\s+(?:automatically\s+)?(?:sent|signed|sealed|minted|reminded|emailed|voided)|will\s+(?:automatically\s+|auto[-_ ]?)?(?:send|sign|seal|mint|remind|email|void)|tu\s+dong\s+(?:gui|ky|niem\s+phong|tao\s+link|nhac|huy)|da\s+(?:tu\s+dong\s+)?(?:gui|ky|niem\s+phong|tao\s+link|nhac)|se\s+(?:tu\s+dong\s+)?(?:gui|ky|niem\s+phong|tao\s+link))(?![\p{L}])/iu;
 
@@ -104,9 +105,10 @@ const SEAL_CERT_PHRASE_RE =
 const SEAL_CERT_EXPIRY_OVERLAP_RE =
   /(?:(?:het\s+han|sap\s+het\s+han|gia\s+han)(?:\s+cua)?\s+(?:chung\s+thu|chung\s+chi)(?:\s+niem\s+phong)?|(?:chung\s+thu|chung\s+chi)(?:\s+niem\s+phong)?(?:\s+(?:pdf|byo|pkcs#?12|csc|aatl|cua|da|sap|khi|nao|bao|nhieu|ngay|nua|gio|con|hieu|luc|hay|se|bi|co|chua)){0,6}\s+(?:het\s+han|sap\s+het\s+han|gia\s+han)|\b(?:expir(?:y|ing|ed)|renew(?:al)?)\s+(?:of\s+)?(?:(?:my|our|the)\s+)?(?:byo\s+)?(?:pdf\s+)?(?:seal(?:ing)?\s+)?(?:certs?|certificates?)\b|\b(?:seal(?:ing)?\s+)?(?:certs?|certificates?)(?:\s+(?:is|has|are|will|be|going|to|about|of|the|our|my|for|pdf|byo|pkcs#?12|csc|aatl|document|signing)){0,4}\s+(?:expir(?:y|ing|ed)|renew(?:al)?)\b|\b(?:byo\s+)?seal(?:ing)?\s+(?:expir(?:y|ing|ed)|renew(?:al)?)\b)/g;
 const API_KEYS_TEMPLATES_MESSAGING_RE =
-  /(?:\bapi[- ]?keys?\b|\bkhoa\s+api\b|\bludy_sk_|\btemplate\s+(?:health|status|catalog|sources?|inspect(?:ion)?|direct[- ]?links?)\b|\btemplates?\s+(?:health|status|catalog|pending\s+inspect(?:ion)?|failed\s+inspect(?:ion)?|direct[- ]?links?)\b|\bdirect[- ]?links?\s+(?:health|enabled|count|templates?)\b|\bmau\s+(?:hop\s+dong|tai\s+lieu|ky)(?:\s+(?:loi|cho\s+kiem\s+tra|kiem\s+tra|trang\s+thai|suc\s+khoe|danh\s+muc|lien\s+ket\s+truc\s+tiep))?\b|\b(?:nguon\s+)?danh\s+muc\s+mau\b|\blien\s+ket\s+(?:ky\s+)?truc\s+tiep\b|\b(?:zalo\s+)?zns\b|\bsms\s+(?:otp|deliver(?:y|ies)|health|status|settings?|cap|quota|cost|chi\s+phi|loi|thong\s+bao|gui|nhan\s+tin)\b|\b(?:nhan\s+tin|thong\s+bao)\s+(?:zns|sms)\b|\bmessaging\s+(?:health|status|deliver(?:y|ies)|settings?|cost)\b|\bzns\s*\/\s*sms\b)/;
+  /(?:\bapi[- ]?keys?\b|\bkhoa\s+api\b|\[redacted-api-key\]|\bludy_sk_|\btemplate\s+(?:health|status|catalog|sources?|inspect(?:ion)?|direct[- ]?links?)\b|\btemplates?\s+(?:health|status|catalog|pending\s+inspect(?:ion)?|failed\s+inspect(?:ion)?|direct[- ]?links?)\b|\bdirect[- ]?links?\s+(?:health|enabled|count|templates?)\b|\bmau\s+(?:hop\s+dong|tai\s+lieu|ky)\s+(?:loi|cho\s+kiem\s+tra|kiem\s+tra|trang\s+thai|suc\s+khoe|danh\s+muc|lien\s+ket\s+truc\s+tiep)\b|\b(?:nguon\s+)?danh\s+muc\s+mau\b|\blien\s+ket\s+(?:ky\s+)?truc\s+tiep\b|\b(?:zalo\s+)?zns\b|\bsms\s+(?:otp|deliver(?:y|ies)|health|status|settings?|cap|quota|cost|chi\s+phi|loi|thong\s+bao|gui|nhan\s+tin)\b|\b(?:nhan\s+tin|thong\s+bao)\s+(?:zns|sms)\b|\bmessaging\s+(?:health|status|deliver(?:y|ies)|settings?|cost)\b|\bzns\s*\/\s*sms\b)/;
+const TEMPLATE_BARE_WEAK_RE = /\bmau\s+(?:hop\s+dong|tai\s+lieu|ky)\b/;
 const API_KEY_EXPIRY_OVERLAP_RE =
-  /(?:(?:het\s+han|sap\s+het\s+han|gia\s+han)(?:\s+cua)?\s+(?:khoa\s+api|api[- ]?keys?)|(?:khoa\s+api|api[- ]?keys?)(?:\s+(?:esign|cua|da|sap|khi|nao|bao|nhieu|ngay|nua|con|hieu|luc|hay|se|bi|co|chua)){0,6}\s+(?:het\s+han|sap\s+het\s+han|gia\s+han)|\b(?:expir(?:y|ing|ed)|renew(?:al)?)\s+(?:of\s+)?(?:(?:my|our|the)\s+)?(?:esign\s+)?api[- ]?keys?\b|\bapi[- ]?keys?(?:\s+(?:is|has|are|will|be|going|to|about|of|the|our|my|for|esign|within|in|30|90|days?|d)){0,5}\s+(?:expir(?:y|ing|ed)|renew(?:al)?)\b)/g;
+  /(?:(?:het\s+han|sap\s+het\s+han|gia\s+han)(?:\s+cua)?\s+(?:khoa\s+api|api[- ]?keys?)|(?:khoa\s+api|api[- ]?keys?)(?:\s+(?:esign|cua|da|sap|khi|nao|bao|nhieu|ngay|nua|con|hieu|luc|hay|se|bi|co|chua)){0,6}\s+(?:het\s+han|sap\s+het\s+han|gia\s+han)|\b(?:expir(?:y|ing|ed|es?)|renew(?:al|s)?)(?:\s*(?:\/|,|\band\b|\bor\b)\s*(?:stale|unused|expired|expiring|inactive))*\s+(?:of\s+)?(?:(?:my|our|the)\s+)?(?:esign\s+)?api[- ]?keys?\b|\bapi[- ]?keys?(?:\s+(?:that|which|is|are|has|will|be|going|to|about|of|the|our|my|for|esign|soon|within|in|30|90|days?|d)){0,6}\s+(?:expir(?:y|ing|ed|es?)|renew(?:al|s)?)\b)/g;
 
 export const zSignVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(SIGN_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -201,6 +203,7 @@ export function sanitizeSignVyOpsTaskText(raw: string): string {
     .replace(AMOUNT_RE, '[redacted-amount]')
     .replace(SPACED_ID_RE, '[redacted-id]')
     .replace(LONG_ID_RE, '[redacted-id]')
+    .replace(API_KEY_TOKEN_RE, '[redacted-api-key]')
     .replace(CONFIDENTIAL_HINT_RE, '[redacted-field]');
 
   const restored = redacted.replace(/__ISO_DATE_(\d+)__/g, (_, i: string) => dates[Number(i)] ?? '');
@@ -305,6 +308,9 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
     matchedTopics.push('vault_seal_and_scheduled_send_health_pack');
   }
   if (matchedApiKeysTemplatesMessagingPack) {
+    matchedTopics.push('api_keys_templates_and_messaging_health_pack');
+  } else if (matchedTopics.length === 0 && TEMPLATE_BARE_WEAK_RE.test(text)) {
+    // Treat bare "mau hop dong/tai lieu/ky" as a weak signal so existing renewal/playbook prompts stay unambiguous.
     matchedTopics.push('api_keys_templates_and_messaging_health_pack');
   }
 
