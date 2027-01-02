@@ -137,7 +137,7 @@ export function compactStockCountDraftOverdueRunKey(
 function overdueCutoffDateSql(asOfDate: string): RawBuilder<unknown> {
   return sql`GREATEST(
     (${asOfDate}::date - 7),
-    (pg_catalog.date_trunc('month', ${asOfDate}::date)::date - 1)
+    (pg_catalog.date_trunc('month', ${asOfDate}::timestamp)::date - 1)
   )`;
 }
 
@@ -274,7 +274,7 @@ async function evaluateEntityStockCountDraftOverdue(
           pg_catalog.to_char(
             GREATEST(
               c.created_at,
-              ((pg_catalog.date_trunc('month', c.count_date) + interval '1 month') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+              ((pg_catalog.date_trunc('month', c.count_date::timestamp) + interval '1 month') AT TIME ZONE 'Asia/Ho_Chi_Minh')
             ) AT TIME ZONE 'UTC',
             'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
           ) || '|' ||
@@ -283,13 +283,13 @@ async function evaluateEntityStockCountDraftOverdue(
         ) AS entry_pm_key,
         c.count_date,
         GREATEST(0, (${asOfDate}::date - c.count_date)::int) AS days_old,
-        (c.count_date < pg_catalog.date_trunc('month', ${asOfDate}::date)::date) AS is_prior_month,
+        (c.count_date < pg_catalog.date_trunc('month', ${asOfDate}::timestamp)::date) AS is_prior_month,
         EXISTS (
           SELECT 1
           FROM ludy_finance.stock_period p
           WHERE p.org_id = c.org_id
             AND p.legal_entity_id = c.legal_entity_id
-            AND p.period_month >= pg_catalog.date_trunc('month', c.count_date)::date
+            AND p.period_month >= pg_catalog.date_trunc('month', c.count_date::timestamp)::date
         ) AS is_closed_month
       FROM ludy_finance.stock_count c
       WHERE c.org_id = ${ctx.orgId}::uuid

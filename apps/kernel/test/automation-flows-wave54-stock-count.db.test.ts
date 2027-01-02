@@ -779,7 +779,7 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
         flowId: flow.id,
         conditions: {
           combinator: 'and',
-          rules: [{ field: 'stockCount.bucket', op: 'eq', value: 'overdue_7d' }],
+          rules: [{ kind: 'rule', field: 'stockCount.bucket', op: 'eq', value: 'overdue_7d' }],
         },
       },
       { orgId: orgA, actor: asUser(ownerA) },
