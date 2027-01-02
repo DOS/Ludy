@@ -3635,4 +3635,138 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
       validateFlowTriggerConfig('finance.einvoice_draft.stuck_or_failed', { unknownKey: 1 }),
     ).not.toBeNull();
   });
+
+  it('normalizes finance.stock_count.draft_overdue strictly without PII and registers stock_count_draft_overdue_review (#14483)', () => {
+    const ENTITY_ID = '00000000-0000-4000-8000-000000000101';
+    const COUNT_ID = '00000000-0000-4000-8000-000000000202';
+    const WAREHOUSE_ID = '00000000-0000-4000-8000-000000000303';
+    const ITEM_ID = '00000000-0000-4000-8000-000000000404';
+    const VOUCHER_ID = '00000000-0000-4000-8000-000000000505';
+    const USER_ID = '00000000-0000-4000-8000-000000000606';
+    const res = normalizeTriggerEvent('finance.stock_count.draft_overdue', {
+      legalEntityId: ENTITY_ID,
+      countId: COUNT_ID,
+      stockCountId: COUNT_ID,
+      warehouseId: WAREHOUSE_ID,
+      itemId: ITEM_ID,
+      voucherId: VOUCHER_ID,
+      createdBy: USER_ID,
+      note: 'Secret shelf variance note 98765',
+      itemName: 'Premium Robusta Coffee 5kg',
+      countedQuantity: '125.5',
+      unitCost: '450000',
+      amount: '56475000',
+      lossNormPercent: '1.50',
+      asOfDate: '2027-01-15',
+      period: '2027-Q1',
+      bucket: 'bogus_bucket',
+      attentionTotalCount: 99,
+      overdue30dCount: 55,
+    });
+    expect(res).toEqual({
+      eventType: 'finance.stock_count.draft_overdue',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: { asOfDate: '2027-01-15', period: null, bucket: null },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '99',
+      '55',
+      COUNT_ID,
+      WAREHOUSE_ID,
+      ITEM_ID,
+      VOUCHER_ID,
+      USER_ID,
+      'Secret shelf variance note',
+      '98765',
+      'Premium Robusta Coffee',
+      '125.5',
+      '450000',
+      '56475000',
+      '1.50',
+      'attentionTotalCount',
+      'overdue30dCount',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalidDate = normalizeTriggerEvent('finance.stock_count.draft_overdue', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-02-31',
+      period: '2027-Q1',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
+
+    for (const validBucket of [
+      'overdue_30d',
+      'overdue_14d',
+      'overdue_7d',
+      'prior_month_draft',
+    ] as const) {
+      const valid = normalizeTriggerEvent('finance.stock_count.draft_overdue', {
+        legalEntityId: ENTITY_ID,
+        asOfDate: '2027-01-15',
+        period: '2027-01',
+        bucket: validBucket,
+      });
+      expect(valid.scalars).toEqual({
+        asOfDate: '2027-01-15',
+        period: '2027-01',
+        bucket: validBucket,
+      });
+    }
+
+    const spec = FLOW_TRIGGER_SPECS['finance.stock_count.draft_overdue'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('stockCount.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields)
+        .map((k) => k.slice('stockCount.'.length))
+        .some((k) => /note|amount|cost|price|quantity|item|warehouse|voucher|createdBy|confirmedBy|lossNorm|user|token|secret/i.test(k)),
+    ).toBe(false);
+
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('stock_count_draft_overdue_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.stock_count.draft_overdue');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.every((s) => s.id.length <= 40)).toBe(true);
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(steps[0]?.config.sourceText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('stockCount.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động xác nhận hay ghi nhận bút toán');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^finance\.(stock|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('finance.stock_count.draft_overdue')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.stock_count.draft_overdue', {})).toBeNull();
+    expect(
+      validateFlowTriggerConfig('finance.stock_count.draft_overdue', { unknownKey: 1 }),
+    ).not.toBeNull();
+  });
 });
