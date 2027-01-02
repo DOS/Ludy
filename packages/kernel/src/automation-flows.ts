@@ -2653,10 +2653,13 @@ function flowScheduledSendMissedFallbackSummary(
   const h24_72 = Number(triggerMap.get('scheduledSend.h24_72Count') ?? 0);
   const d3_7 = Number(triggerMap.get('scheduledSend.d3_7Count') ?? 0);
   const d7Plus = Number(triggerMap.get('scheduledSend.d7PlusCount') ?? 0);
+  const truncated = Boolean(triggerMap.get('scheduledSend.truncated'));
   if (language === 'en') {
-    return `eSign scheduled send review ${period} (${bucketLabel}, as of ${asOfDate}): ${totalAffected} non-confidential draft(s) need attention (${missedCount} missed: ${stuckOverdue} stuck overdue, ${missedFailed} missed event; ${failedOther} other failure; oldest ${oldestAgeHours}h). Age buckets: <24h=${lt24h}, 24-72h=${h24_72}, 3-7d=${d3_7}, >=7d=${d7Plus}. Excludes hr_contract, meeting_minutes, and retained_org_visible=false envelopes. Zero titles, emails, or IDs included. Human reviews and manually resends or reschedules; zero auto-send.`;
+    const truncNote = truncated ? ' Results truncated at scan limit.' : '';
+    return `eSign scheduled send review ${period} (${bucketLabel}, as of ${asOfDate}): ${totalAffected} non-confidential draft(s) need attention (${missedCount} missed: ${stuckOverdue} stuck overdue, ${missedFailed} missed event; ${failedOther} other failure; oldest ${oldestAgeHours}h). Age buckets: <24h=${lt24h}, 24-72h=${h24_72}, 3-7d=${d3_7}, >=7d=${d7Plus}.${truncNote} Excludes hr_contract, meeting_minutes, and retained_org_visible=false envelopes. Zero titles, emails, or IDs included. Human reviews and manually resends or reschedules; zero auto-send.`;
   }
-  return `Rà soát lịch gửi hồ sơ eSign kỳ ${period} (${bucketLabel}, chốt ${asOfDate}): ${totalAffected} hồ sơ nháp không mật cần kiểm tra (${missedCount} bị lỡ: ${stuckOverdue} kẹt quá hạn, ${missedFailed} sự kiện bỏ lỡ; ${failedOther} lỗi khác; lâu nhất ${oldestAgeHours} giờ). Nhóm tuổi: <24h=${lt24h}, 24-72h=${h24_72}, 3-7d=${d3_7}, >=7d=${d7Plus}. Đã loại trừ hr_contract, meeting_minutes và hồ sơ retained_org_visible=false. Không nêu tiêu đề, email hay ID. Người dùng duyệt và tự gửi lại hoặc hẹn giờ lại; hệ thống không tự động gửi.`;
+  const truncNote = truncated ? ' Kết quả đã bị cắt tại giới hạn quét.' : '';
+  return `Rà soát lịch gửi hồ sơ eSign kỳ ${period} (${bucketLabel}, chốt ${asOfDate}): ${totalAffected} hồ sơ nháp không mật cần kiểm tra (${missedCount} bị lỡ: ${stuckOverdue} kẹt quá hạn, ${missedFailed} sự kiện bỏ lỡ; ${failedOther} lỗi khác; lâu nhất ${oldestAgeHours} giờ). Nhóm tuổi: <24h=${lt24h}, 24-72h=${h24_72}, 3-7d=${d3_7}, >=7d=${d7Plus}.${truncNote} Đã loại trừ hr_contract, meeting_minutes và hồ sơ retained_org_visible=false. Không nêu tiêu đề, email hay ID. Người dùng duyệt và tự gửi lại hoặc hẹn giờ lại; hệ thống không tự động gửi.`;
 }
 
 async function fetchScheduledSendMissedCandidateForDispatch(

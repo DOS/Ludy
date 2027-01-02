@@ -282,18 +282,42 @@ async function evaluateScheduledSendMissed(
 
   const missedCount = stuckOverdueCount + missedFailedCount;
   const totalAffectedCount = missedCount + failedOtherCount;
-  const bucket = classifyScheduledSendMissedBucket(totalAffectedCount, oldestAgeHours);
-  if (!bucket) {
+  if (totalAffectedCount <= 0) {
     return null;
   }
 
-  if (input.preferredBucket != null && bucket !== input.preferredBucket) {
-    return null;
-  }
-
-  const runKey = compactScheduledSendMissedRunKey(ctx.orgId, bucket, period);
+  const bucketCounts: Readonly<Record<ScheduledSendMissedBucketKey, number>> = {
+    d7_plus: d7PlusCount,
+    h72_168: d3_7Count,
+    h24_72: h24_72Count,
+    failed_recent: lt24hCount,
+  };
   const excluded = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
-  if (excluded.has(runKey.toLowerCase())) {
+  let bucket: ScheduledSendMissedBucketKey | null = null;
+  let runKey = '';
+  if (input.preferredBucket != null) {
+    if (bucketCounts[input.preferredBucket] <= 0) {
+      return null;
+    }
+    const candidateKey = compactScheduledSendMissedRunKey(ctx.orgId, input.preferredBucket, period);
+    if (excluded.has(candidateKey.toLowerCase())) {
+      return null;
+    }
+    bucket = input.preferredBucket;
+    runKey = candidateKey;
+  } else {
+    // Pick the most severe non-empty bucket whose monthly run key has not fired yet,
+    // so an older unresolved d7_plus failure never hides newer failures in the same month.
+    for (const candidateBucket of SCHEDULED_SEND_MISSED_BUCKET_KEYS) {
+      if (bucketCounts[candidateBucket] <= 0) continue;
+      const candidateKey = compactScheduledSendMissedRunKey(ctx.orgId, candidateBucket, period);
+      if (excluded.has(candidateKey.toLowerCase())) continue;
+      bucket = candidateBucket;
+      runKey = candidateKey;
+      break;
+    }
+  }
+  if (!bucket) {
     return null;
   }
 

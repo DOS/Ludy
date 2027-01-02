@@ -574,13 +574,28 @@ suite('Ludy Flows Wave 50-3 sign.scheduled_send.missed (#14386)', () => {
       },
       { actor: asSignWorker, orgId: orgA },
     );
-    await admin(async (c) => {
-      await c.query(
-        `UPDATE ludy_sign.signing_event
-         SET payload_json = jsonb_set(payload_json, '{errorCode}', to_jsonb($1::text))
-         WHERE org_id = $2 AND envelope_id = $3 AND event_type = 'scheduled_send_failed'`,
-        [CANARY.rawErrorCode, orgA, recentFailEnvId],
-      );
+    // Append a seq+1 scheduled_send_failed event with a raw errorCode canary
+    // (ludy_sign.signing_event is append-only; never UPDATE it). DISTINCT ON (envelope_id)
+    // ORDER BY seq DESC must pick up this latest event without double-counting the envelope.
+    const latestEvt = await admin(async (c) =>
+      (
+        await c.query<{ seq: number; event_hash: string }>(
+          `SELECT seq, event_hash FROM ludy_sign.signing_event
+           WHERE org_id = $1 AND envelope_id = $2
+           ORDER BY seq DESC LIMIT 1`,
+          [orgA, recentFailEnvId],
+        )
+      ).rows[0]!,
+    );
+    await seedSigningEvent({
+      orgId: orgA,
+      envelopeId: recentFailEnvId,
+      seq: latestEvt.seq + 1,
+      eventType: 'scheduled_send_failed',
+      fileSha256: fileA.sha256,
+      payloadJson: { errorCode: CANARY.rawErrorCode, scheduledFor: recentFailAt.toISOString() },
+      occurredAt: new Date(now.getTime() - 3 * 3_600_000),
+      prevHash: latestEvt.event_hash,
     });
 
     const auditBefore = await admin(async (c) =>
@@ -926,6 +941,15 @@ suite('Ludy Flows Wave 50-3 sign.scheduled_send.missed (#14386)', () => {
     );
     expect(sweepD7.candidates).toHaveLength(1);
     expect(sweepD7.candidates[0]!.idempotencyKey).toContain(`:d7_plus:${periodYm}`);
+
+    // Unresolved d7_plus run key must not mask newer un-notified buckets in the same month.
+    const evalAfterD7 = await worker.query<FlowScheduledSendMissedCandidate | null>(
+      'sign.flow.scheduled_send_missed_eval',
+      { excludeRunKeys: [compactScheduledSendMissedRunKey(orgA, 'd7_plus', periodYm)] },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(evalAfterD7).not.toBeNull();
+    expect(evalAfterD7!.bucket).toBe('h72_168');
 
     // Member-owned flow fails closed on sweep and dispatch.
     await admin(async (c) => {
