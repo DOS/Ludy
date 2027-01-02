@@ -9,6 +9,7 @@ import {
   type HrEmployeeDocumentStatus,
 } from '@ludy/kernel-contract';
 import { buildMandatoryChecklistForEmployee } from '../src/employee-documents.ts';
+import { missingMandatoryDocumentCountForPack } from '../src/today.ts';
 
 function doc(args: {
   id: string;
@@ -99,5 +100,24 @@ describe('mandatoryOnboardingDocumentKindsForPack (#14293 item 2)', () => {
 
     const defaulted = buildMandatoryChecklistForEmployee(docs, today);
     expect(defaulted).toEqual(vn);
+  });
+
+  it('computes missingMandatoryDocumentCountForPack for global (2 kinds) vs vn/unset (4 kinds) (#14412)', () => {
+    expect(missingMandatoryDocumentCountForPack(new Set(['degree_certificate', 'health_check']), 'global')).toBe(0);
+    expect(missingMandatoryDocumentCountForPack(new Set(['cccd_id', 'tax_commitment_08']), 'global')).toBe(2);
+    expect(missingMandatoryDocumentCountForPack(new Set(['degree_certificate']), 'global')).toBe(1);
+
+    expect(missingMandatoryDocumentCountForPack(new Set(['degree_certificate', 'health_check']), 'vn')).toBe(2);
+    expect(
+      missingMandatoryDocumentCountForPack(new Set(['cccd_id', 'health_check', 'tax_commitment_08']), 'vn'),
+    ).toBe(1);
+    expect(
+      missingMandatoryDocumentCountForPack(
+        new Set(['cccd_id', 'degree_certificate', 'health_check', 'tax_commitment_08']),
+        'vn',
+      ),
+    ).toBe(0);
+    expect(missingMandatoryDocumentCountForPack(new Set(['degree_certificate', 'health_check']), null)).toBe(2);
+    expect(missingMandatoryDocumentCountForPack(new Set(['degree_certificate', 'health_check']), undefined)).toBe(2);
   });
 });

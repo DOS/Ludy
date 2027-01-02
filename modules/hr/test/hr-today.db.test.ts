@@ -17,6 +17,8 @@ import {
   todayCoworkerKey,
   vietnamToday,
   zTodayItems,
+  type HrActionFeedResult,
+  type HrEmployeeDocumentWriteResult,
   type HrLeaveRequestActionResult,
   type HrSelfLeaveSubmitResult,
   type HrWritten,
@@ -854,5 +856,140 @@ suite('HR Home Today alerts (#4444)', () => {
     expect(serialized).not.toContain('1993');
     expect(serialized).not.toContain('1990');
     expect(serialized).not.toContain('Canary');
+  });
+
+  it('uses pack-scoped mandatory onboarding document kinds in hr.today and hr.action_feed (#14412)', async () => {
+    const asOf = '2026-11-22T10:00:00+07:00';
+
+    // Global org: only degree_certificate + health_check are mandatory; VN-only cccd_id and tax_commitment_08 are not flagged.
+    const g = await setupOrg('Global HR Docs');
+    const gComplete = await g.exec<HrWritten>(g.owner, 'hr.payroll.employee.add', {
+      displayName: 'Global Complete',
+      employment: { effectiveFrom: '2026-06-01', contractType: 'indefinite', region: 'I', baseWage: '15000000' },
+    });
+    await g.exec(g.owner, 'hr.payroll.employee.link_member', { employeeId: gComplete.employeeId, userId: g.staffEng1 });
+    await g.exec<HrEmployeeDocumentWriteResult>(g.owner, 'hr.employee_document.upsert', {
+      employeeId: gComplete.employeeId,
+      documentKind: 'degree_certificate',
+      title: 'University Degree',
+      issuedOn: '2026-06-01',
+    });
+    await g.exec<HrEmployeeDocumentWriteResult>(g.owner, 'hr.employee_document.upsert', {
+      employeeId: gComplete.employeeId,
+      documentKind: 'health_check',
+      title: 'Medical Check',
+      issuedOn: '2026-06-01',
+      expiresOn: '2027-06-01',
+    });
+    await adminPool.query(`UPDATE ludy_kernel.tenant SET localization_pack = 'global' WHERE org_id = $1`, [g.orgId]);
+
+    const gOwnerBefore = await g.query<TodayItem[]>(g.owner, 'hr.today', { now: asOf });
+    const gStaffBefore = await g.query<TodayItem[]>(g.staffEng1, 'hr.today', { now: asOf });
+    const gFeedBefore = await g.query<HrActionFeedResult>(g.owner, 'hr.action_feed', { now: asOf });
+    expect(gOwnerBefore.find((i) => i.id === 'documents-missing-mandatory')).toBeUndefined();
+    expect(gStaffBefore.find((i) => i.id === 'self-documents-missing-mandatory')).toBeUndefined();
+    expect(gFeedBefore.items.find((i) => i.id === 'missing-onboarding-docs')).toBeUndefined();
+
+    // A second global employee holding only VN-only docs must still be flagged for the 2 missing global kinds.
+    const gMissing = await g.exec<HrWritten>(g.owner, 'hr.payroll.employee.add', {
+      displayName: 'Global Missing',
+      employment: { effectiveFrom: '2026-06-01', contractType: 'indefinite', region: 'I', baseWage: '15000000' },
+    });
+    await g.exec(g.owner, 'hr.payroll.employee.link_member', { employeeId: gMissing.employeeId, userId: g.staffEng2 });
+    await g.exec<HrEmployeeDocumentWriteResult>(g.owner, 'hr.employee_document.upsert', {
+      employeeId: gMissing.employeeId,
+      documentKind: 'cccd_id',
+      title: 'National ID',
+      issuedOn: '2026-06-01',
+    });
+    await g.exec<HrEmployeeDocumentWriteResult>(g.owner, 'hr.employee_document.upsert', {
+      employeeId: gMissing.employeeId,
+      documentKind: 'tax_commitment_08',
+      title: 'Tax Form 08',
+      issuedOn: '2026-06-01',
+    });
+
+    const gOwnerAfter = await g.query<TodayItem[]>(g.owner, 'hr.today', { now: asOf });
+    const gStaffMissing = await g.query<TodayItem[]>(g.staffEng2, 'hr.today', { now: asOf });
+    const gFeedAfter = await g.query<HrActionFeedResult>(g.owner, 'hr.action_feed', { now: asOf });
+    expect(gOwnerAfter.find((i) => i.id === 'documents-missing-mandatory')?.count).toBe(1);
+    expect(gStaffMissing.find((i) => i.id === 'self-documents-missing-mandatory')?.count).toBe(2);
+    expect(gFeedAfter.items.find((i) => i.id === 'missing-onboarding-docs')?.count).toBe(1);
+
+    // VN org: all 4 mandatory kinds remain enforced (cccd_id, degree_certificate, health_check, tax_commitment_08).
+    const v = await setupOrg('VN HR Docs');
+    const vEmp = await v.exec<HrWritten>(v.owner, 'hr.payroll.employee.add', {
+      displayName: 'VN Employee',
+      employment: { effectiveFrom: '2026-06-01', contractType: 'indefinite', region: 'I', baseWage: '15000000' },
+    });
+    await v.exec(v.owner, 'hr.payroll.employee.link_member', { employeeId: vEmp.employeeId, userId: v.staffEng1 });
+    await v.exec<HrEmployeeDocumentWriteResult>(v.owner, 'hr.employee_document.upsert', {
+      employeeId: vEmp.employeeId,
+      documentKind: 'degree_certificate',
+      title: 'Bang dai hoc',
+      issuedOn: '2026-06-01',
+    });
+    await v.exec<HrEmployeeDocumentWriteResult>(v.owner, 'hr.employee_document.upsert', {
+      employeeId: vEmp.employeeId,
+      documentKind: 'health_check',
+      title: 'Giay kham suc khoe',
+      issuedOn: '2026-06-01',
+      expiresOn: '2027-06-01',
+    });
+
+    const vOwnerPartial = await v.query<TodayItem[]>(v.owner, 'hr.today', { now: asOf });
+    const vStaffPartial = await v.query<TodayItem[]>(v.staffEng1, 'hr.today', { now: asOf });
+    const vFeedPartial = await v.query<HrActionFeedResult>(v.owner, 'hr.action_feed', { now: asOf });
+    expect(vOwnerPartial.find((i) => i.id === 'documents-missing-mandatory')?.count).toBe(1);
+    expect(vStaffPartial.find((i) => i.id === 'self-documents-missing-mandatory')?.count).toBe(2);
+    expect(vFeedPartial.items.find((i) => i.id === 'missing-onboarding-docs')?.count).toBe(1);
+
+    await v.exec<HrEmployeeDocumentWriteResult>(v.owner, 'hr.employee_document.upsert', {
+      employeeId: vEmp.employeeId,
+      documentKind: 'cccd_id',
+      title: 'CCCD',
+      issuedOn: '2026-06-01',
+    });
+    await v.exec<HrEmployeeDocumentWriteResult>(v.owner, 'hr.employee_document.upsert', {
+      employeeId: vEmp.employeeId,
+      documentKind: 'tax_commitment_08',
+      title: 'Cam ket 08',
+      issuedOn: '2026-06-01',
+    });
+
+    // Second VN employee holding 3/4 docs (missing only degree_certificate) is still flagged.
+    const vNoDegree = await v.exec<HrWritten>(v.owner, 'hr.payroll.employee.add', {
+      displayName: 'VN Missing Degree',
+      employment: { effectiveFrom: '2026-06-01', contractType: 'indefinite', region: 'I', baseWage: '15000000' },
+    });
+    await v.exec(v.owner, 'hr.payroll.employee.link_member', { employeeId: vNoDegree.employeeId, userId: v.staffEng2 });
+    await v.exec<HrEmployeeDocumentWriteResult>(v.owner, 'hr.employee_document.upsert', {
+      employeeId: vNoDegree.employeeId,
+      documentKind: 'cccd_id',
+      title: 'CCCD',
+      issuedOn: '2026-06-01',
+    });
+    await v.exec<HrEmployeeDocumentWriteResult>(v.owner, 'hr.employee_document.upsert', {
+      employeeId: vNoDegree.employeeId,
+      documentKind: 'health_check',
+      title: 'Giay kham suc khoe',
+      issuedOn: '2026-06-01',
+      expiresOn: '2027-06-01',
+    });
+    await v.exec<HrEmployeeDocumentWriteResult>(v.owner, 'hr.employee_document.upsert', {
+      employeeId: vNoDegree.employeeId,
+      documentKind: 'tax_commitment_08',
+      title: 'Cam ket 08',
+      issuedOn: '2026-06-01',
+    });
+
+    const vOwnerAfter = await v.query<TodayItem[]>(v.owner, 'hr.today', { now: asOf });
+    const vStaffComplete = await v.query<TodayItem[]>(v.staffEng1, 'hr.today', { now: asOf });
+    const vStaffNoDegree = await v.query<TodayItem[]>(v.staffEng2, 'hr.today', { now: asOf });
+    const vFeedAfter = await v.query<HrActionFeedResult>(v.owner, 'hr.action_feed', { now: asOf });
+    expect(vOwnerAfter.find((i) => i.id === 'documents-missing-mandatory')?.count).toBe(1);
+    expect(vStaffComplete.find((i) => i.id === 'self-documents-missing-mandatory')).toBeUndefined();
+    expect(vStaffNoDegree.find((i) => i.id === 'self-documents-missing-mandatory')?.count).toBe(1);
+    expect(vFeedAfter.items.find((i) => i.id === 'missing-onboarding-docs')?.count).toBe(1);
   });
 });

@@ -143,6 +143,22 @@ describe('HR Home Today copy', () => {
     const tEn = sayIn('en');
     expect(tEn('today.items.hr.probationEnding', { count: 1 })).toContain('1 employee finishes probation');
     expect(tEn('today.items.hr.deptLeave', { count: 1 })).toContain('1 department leave request is');
+
+    // Mandatory onboarding document copy stays pack-neutral across vi/en (#14412).
+    for (const locale of ['vi', 'en'] as const) {
+      const translate = sayIn(locale);
+      const packNeutral = [
+        translate('today.items.hr.documentsMissingMandatory', { count: 2 }),
+        translate('hrEmployees.documents.employeeProfileSubtitle'),
+        translate('hrMy.documents.subtitle'),
+      ];
+      for (const text of packNeutral) {
+        expect(text).not.toContain('08/CK-TNCN');
+        expect(text).not.toContain('CCCD');
+        expect(text).not.toContain('4 mandatory');
+        expect(text).not.toContain('4 loại hồ sơ');
+      }
+    }
   });
 
   it('renders HR Today items in TodayList attributed to Ly and linked to HR screens', () => {
