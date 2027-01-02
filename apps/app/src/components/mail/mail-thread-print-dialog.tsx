@@ -51,6 +51,8 @@ export interface MailThreadPrintLabels {
   attachmentsLabel: string;
   invoiceBadge: string;
   draftBadge: string;
+  queuedBadge: string;
+  sendingBadge: string;
   failedBadge: string;
   ambiguousBadge: string;
 }
@@ -73,6 +75,8 @@ const DEFAULT_PRINT_LABELS: MailThreadPrintLabels = {
   attachmentsLabel: 'Tệp đính kèm',
   invoiceBadge: 'Hóa đơn',
   draftBadge: 'Nháp',
+  queuedBadge: 'Đang chờ gửi',
+  sendingBadge: 'Đang gửi',
   failedBadge: 'Gửi lỗi',
   ambiguousBadge: 'Chưa rõ trạng thái',
 };
@@ -182,6 +186,8 @@ export function MailThreadPrintDialog({
                             {l.fromLabel}: {formatMailAddress(msg.from)}
                           </span>
                           {msg.status === 'draft' && <Badge variant="outline">{l.draftBadge}</Badge>}
+                          {msg.status === 'queued' && <Badge variant="secondary">{l.queuedBadge}</Badge>}
+                          {msg.status === 'sending' && <Badge variant="secondary">{l.sendingBadge}</Badge>}
                           {msg.status === 'failed' && <Badge variant="destructive">{l.failedBadge}</Badge>}
                           {msg.status === 'ambiguous' && <Badge variant="warning">{l.ambiguousBadge}</Badge>}
                         </div>
