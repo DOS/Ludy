@@ -635,6 +635,8 @@ const VALUE_MUTATING_ROLES = new Set([
   'radio',
   'menuitemradio',
   'switch',
+  'checkbox',
+  'menuitemcheckbox',
 ]);
 const ALLOWED_SEARCH_INPUT_TYPES = new Set(['', 'text', 'search']);
 const SEARCH_FILTER_TESTID_PATTERN = /(?:^|[-_])(?:search|filter)(?:[-_]|$)/i;
@@ -749,6 +751,16 @@ export function checkLiveElementSafety(
     if (inputType === 'submit') {
       return `Blocked form submit control "${el.label}" (pass --allow-destructive only on disposable synthetic tenants)`;
     }
+    if (
+      el.tag === 'select' ||
+      inputType === 'checkbox' ||
+      inputType === 'radio' ||
+      inputType === 'range' ||
+      inputType === 'file' ||
+      (el.role !== undefined && VALUE_MUTATING_ROLES.has(el.role))
+    ) {
+      return `Default-deny: refusing stateful control "${el.label}" (<${el.tag}${el.role ? ` role=${el.role}` : ''}>) without --allow-destructive`;
+    }
     if (intent === 'press_activate' && (el.tag === 'input' || el.tag === 'textarea')) {
       if (el.inForm || !isSafeSearchFilterInput(el)) {
         return `Blocked Enter/Space submission on non-search or form input "${el.label}"`;
@@ -847,6 +859,55 @@ export function checkExplorerActionSafety(
   return null;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function matchesCheckpointRoute(
+  pathname: string,
+  routeTemplate: string,
+  orgSlug: string,
+  baseUrl?: string,
+): boolean {
+  const normalizedPath = pathname.replace(/\/+$/, '') || '/';
+  const resolvedTemplate = resolveScenarioRoute(routeTemplate, orgSlug, baseUrl).replace(/\/+$/, '') || '/';
+  if (!resolvedTemplate.includes('{id}')) {
+    return normalizedPath === resolvedTemplate;
+  }
+  const pattern = `^${resolvedTemplate.split('{id}').map(escapeRegExp).join('[^/]+')}$`;
+  return new RegExp(pattern).test(normalizedPath);
+}
+
+function hasVisibleDealOpener(
+  elements: readonly InteractiveElement[],
+  orgSlug: string,
+  baseUrl: string,
+): boolean {
+  return elements.some((el) => {
+    if (el.testId === 'deal-card-open') return true;
+    if (!el.href) return false;
+    try {
+      const parsed = new URL(el.href, `${new URL(baseUrl).origin}/`);
+      return matchesCheckpointRoute(parsed.pathname, '/{slug}/deals/{id}', orgSlug, baseUrl);
+    } catch {
+      return false;
+    }
+  });
+}
+
+function formatCheckpointRouteHint(
+  cp: ExplorerScenario['checkpoints'][number],
+  orgSlug: string,
+  baseUrl: string,
+): string {
+  const routes = cp.assertRouteTemplates ?? (cp.targetRouteTemplate ? [cp.targetRouteTemplate] : []);
+  if (routes.length === 0) return '';
+  const resolved = routes.map((r) => resolveScenarioRoute(r, orgSlug, baseUrl));
+  if (cp.emptyStateFallbackRouteTemplate) {
+    resolved.push(`${resolveScenarioRoute(cp.emptyStateFallbackRouteTemplate, orgSlug, baseUrl)} (empty state only)`);
+  }
+  return ` (route: ${resolved.join(' or ')})`;
+}
 function liveElementMatchesSnapshot(snapshot: InteractiveElement, live: LiveElementDescriptor): boolean {
   if (live.tag !== snapshot.tag) return false;
   if (normalizeForMatch(live.label) !== normalizeForMatch(snapshot.label)) return false;
@@ -921,7 +982,7 @@ export function buildExplorerPrompt(input: {
   const checkpointsText = input.scenario.checkpoints
     .map(
       (cp, idx) =>
-        `${idx + 1}. [${cp.id}] ${cp.description}${cp.targetRouteTemplate ? ` (route: ${resolveScenarioRoute(cp.targetRouteTemplate, input.orgSlug, input.baseUrl)})` : ''}`,
+        `${idx + 1}. [${cp.id}] ${cp.description}${formatCheckpointRouteHint(cp, input.orgSlug, input.baseUrl)}`,
     )
     .join('\n');
 
@@ -1048,8 +1109,8 @@ export function createDryRunExplorerDriver(
         ref: 'e7',
         tag: 'a',
         label: 'Synthetic SME Deal #001',
-        href: `/${slug}/deals/deal-001`,
-        testId: 'deal-card-001',
+        href: resolveScenarioRoute('/{slug}/deals/deal-001', orgSlug, baseUrl),
+        testId: 'deal-card-open',
         disabled: false,
         bbox: { x: 240, y: 160, width: 320, height: 84 },
       });
@@ -1137,7 +1198,25 @@ export function buildDryRunExplorerDecision(
       },
     };
   }
-  if (checkpoint.targetRouteTemplate) {
+  if (checkpoint.assertRouteTemplates && checkpoint.assertRouteTemplates.length > 0) {
+    const currentPath = new URL(observation.url).pathname.replace(/\/+$/, '') || '/';
+    const onAcceptedRoute = checkpoint.assertRouteTemplates.some((tpl) =>
+      matchesCheckpointRoute(currentPath, tpl, orgSlug, baseUrl),
+    );
+    if (!onAcceptedRoute) {
+      const opener = observation.elements.find((el) => el.testId === 'deal-card-open');
+      if (opener) {
+        return {
+          reasoning: `Dry-run checkpoint "${checkpoint.id}": clicking ${opener.ref} (${opener.label}) to open detail view.`,
+          action: {
+            type: 'click',
+            ref: opener.ref,
+            targetLabel: opener.label,
+          },
+        };
+      }
+    }
+  } else if (checkpoint.targetRouteTemplate) {
     const targetPath = resolveScenarioRoute(checkpoint.targetRouteTemplate, orgSlug, baseUrl);
     const currentPath = new URL(observation.url).pathname.replace(/\/+$/, '') || '/';
     if (currentPath !== targetPath) {
@@ -1885,13 +1964,29 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
       if (action.type === 'assert') {
         if (action.checkpointId) {
           const matchedCheckpoint = scenario.checkpoints.find((cp) => cp.id === action.checkpointId);
-          if (matchedCheckpoint?.targetRouteTemplate) {
-            const expectedPath = resolveScenarioRoute(matchedCheckpoint.targetRouteTemplate, orgSlug, baseUrl);
+          const expectedTemplates =
+            matchedCheckpoint?.assertRouteTemplates ??
+            (matchedCheckpoint?.targetRouteTemplate ? [matchedCheckpoint.targetRouteTemplate] : []);
+          if (matchedCheckpoint && expectedTemplates.length > 0) {
             const currentPath = new URL(observation.url).pathname.replace(/\/+$/, '') || '/';
-            if (currentPath !== expectedPath) {
+            let routeMatched = expectedTemplates.some((tpl) =>
+              matchesCheckpointRoute(currentPath, tpl, orgSlug, baseUrl),
+            );
+            if (
+              !routeMatched &&
+              matchedCheckpoint.emptyStateFallbackRouteTemplate &&
+              matchesCheckpointRoute(currentPath, matchedCheckpoint.emptyStateFallbackRouteTemplate, orgSlug, baseUrl) &&
+              !hasVisibleDealOpener(observation.elements, orgSlug, baseUrl)
+            ) {
+              routeMatched = true;
+            }
+            if (!routeMatched) {
               blockedActionsCount += 1;
               consecutiveBlocked += 1;
-              const wrongRouteReason = `Blocked assertion for checkpoint "${action.checkpointId}": current route ${currentPath} does not match expected route ${expectedPath}`;
+              const expectedLabel = expectedTemplates
+                .map((tpl) => resolveScenarioRoute(tpl, orgSlug, baseUrl))
+                .join(' or ');
+              const wrongRouteReason = `Blocked assertion for checkpoint "${action.checkpointId}": current route ${currentPath} does not match expected route ${expectedLabel}`;
               steps.push({
                 stepIndex: stepIndex + 1,
                 url: stripUrlQuery(observation.url),

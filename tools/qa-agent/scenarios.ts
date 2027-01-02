@@ -9,6 +9,8 @@ export interface ExplorerCheckpoint {
   readonly id: string;
   readonly description: string;
   readonly targetRouteTemplate?: string;
+  readonly assertRouteTemplates?: readonly string[];
+  readonly emptyStateFallbackRouteTemplate?: string;
   readonly midsceneAction?: string;
   readonly midsceneAssert: string;
 }
@@ -144,7 +146,8 @@ export const EXPLORER_SCENARIOS: readonly ExplorerScenario[] = [
       {
         id: 'open-deal-detail',
         description: 'Open the first visible synthetic deal (or verify clean empty state if no synthetic deals exist).',
-        targetRouteTemplate: '/{slug}/deals',
+        assertRouteTemplates: ['/{slug}/deals/{id}'],
+        emptyStateFallbackRouteTemplate: '/{slug}/deals',
         midsceneAction: 'Click the first visible deal card or row in the CRM pipeline to open its detail view.',
         midsceneAssert:
           'Either a deal detail view opens with title, stage, value, and timeline, or a clear empty state is displayed with zero errors.',

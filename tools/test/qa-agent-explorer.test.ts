@@ -470,7 +470,20 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       ),
     ).toBeNull();
 
-    // Switches and options mutate state (e.g. Wiki sharing toggle) and must NOT be treated as read-only
+    // Switches and options mutate state (e.g. Wiki sharing toggle or Notifications switch) and must NOT be allowed even when label is in safe-label list
+    expect(
+      checkLiveElementSafety(
+        {
+          tag: 'button',
+          role: 'switch',
+          label: 'Notifications',
+          disabled: false,
+          bbox: { x: 0, y: 0, width: 120, height: 32 },
+        },
+        'click',
+        opts,
+      ),
+    ).toContain('Default-deny');
     expect(
       checkLiveElementSafety(
         {
@@ -1193,6 +1206,84 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     });
     expect(crmEarlyDone.status).toBe('fail');
     expect(crmEarlyDone.summary).toContain('unasserted checkpoint');
+
+    // 12b. CRM open-deal-detail rejects list-page assertion when deals exist, and accepts assertion on /demo/deals/<uuid> after clicking deal card
+    const dealUuid = '550e8400-e29b-41d4-a716-446655440000';
+    let crmUrl = `${BASE_URL}/${ORG_SLUG}/deals`;
+    const crmDealCard: InteractiveElement = {
+      ref: 'e7',
+      tag: 'a',
+      label: 'New website - Ký hợp đồng Q1',
+      href: `/${ORG_SLUG}/deals/${dealUuid}`,
+      testId: 'deal-card-open',
+      disabled: false,
+      bbox: { x: 240, y: 160, width: 320, height: 84 },
+    };
+    const crmDriver: ExplorerPageDriver = {
+      async observe(): Promise<ExplorerObservation> {
+        return sampleObservation({
+          url: crmUrl,
+          elements: crmUrl.endsWith('/deals') ? [...sampleElements(), crmDealCard] : sampleElements(),
+        });
+      },
+      async inspectElementByRef(ref: string) {
+        return ref === 'e7' ? crmDealCard : null;
+      },
+      async clickByRef(ref: string) {
+        if (ref === 'e7') {
+          crmUrl = `${BASE_URL}/${ORG_SLUG}/deals/${dealUuid}`;
+        }
+      },
+      async clickAt() {},
+      async fillByRef() {},
+      async pressKey() {},
+      async scroll() {},
+      async navigate(u: string) {
+        crmUrl = u;
+      },
+      async close() {},
+    };
+    const crmSteps = [
+      {
+        reasoning: 'Assert pipeline overview',
+        action: { type: 'assert', checkpointId: 'pipeline-overview', statement: 'Board ok', passed: true, evidence: 'Visible' },
+      },
+      {
+        reasoning: 'Try asserting open-deal-detail on list page while deals exist (must be blocked)',
+        action: { type: 'assert', checkpointId: 'open-deal-detail', statement: 'Skipped opening', passed: true, evidence: 'Still on list' },
+      },
+      {
+        reasoning: 'Open deal card',
+        action: { type: 'click', ref: 'e7', targetLabel: 'New website - Ký hợp đồng Q1' },
+      },
+      {
+        reasoning: 'Assert open-deal-detail on /demo/deals/<uuid>',
+        action: { type: 'assert', checkpointId: 'open-deal-detail', statement: 'Deal detail loaded', passed: true, evidence: 'Header and timeline visible' },
+      },
+      {
+        reasoning: 'Assert scroll check',
+        action: { type: 'assert', checkpointId: 'deal-detail-scroll-check', statement: 'Single scrollbar', passed: true, evidence: 'Zero nested' },
+      },
+      {
+        reasoning: 'Done',
+        action: { type: 'done', status: 'pass', summary: 'CRM deal detail verified.' },
+      },
+    ];
+    let crmStepIdx = 0;
+    const crmFlowRes = await runExplorerScenario({
+      scenario: crmScenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 10,
+      driver: crmDriver,
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 10, callsUsed: 0 },
+      decisionProvider: async () => crmSteps[crmStepIdx++],
+    });
+    expect(crmFlowRes.steps[1]?.outcome).toBe('blocked');
+    expect(crmFlowRes.steps[2]?.outcome).toBe('executed');
+    expect(crmFlowRes.steps[3]?.outcome).toBe('executed');
+    expect(crmFlowRes.status).toBe('pass');
 
     // 13. Early done/pass without visiting required checkpoint route is downgraded to fail
     const earlyDoneRes = await runExplorerScenario({
