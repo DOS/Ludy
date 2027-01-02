@@ -158,11 +158,45 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
     return res.pack;
   }
 
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const NUMERIC_SECRET_RE = /^\d+(\.\d+)?$/;
+
   function assertNoSecrets(payload: unknown, secrets: readonly string[], label: string): void {
-    const serialized = JSON.stringify(payload);
-    for (const secret of secrets) {
-      expect(serialized, `${label} leaked forbidden value: ${secret}`).not.toContain(secret);
+    const serializedFull = JSON.stringify(payload);
+    // Strip confirmed random UUID output fields only for pure-numeric substring checks so a
+    // random legalEntityId or stagedTaskId cannot flake when it happens to contain digits like
+    // '500000' or '777777'. Non-numeric secrets (including forbidden UUIDs) still scan full JSON.
+    let serializedForNumeric = serializedFull;
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      const clone: Record<string, unknown> = { ...(payload as Record<string, unknown>) };
+      if (typeof clone.legalEntityId === 'string' && UUID_RE.test(clone.legalEntityId)) {
+        clone.legalEntityId = '<uuid>';
+      }
+      if (Array.isArray(clone.stagedTaskIds)) {
+        clone.stagedTaskIds = clone.stagedTaskIds.map((id) =>
+          typeof id === 'string' && UUID_RE.test(id) ? '<uuid>' : id,
+        );
+      }
+      serializedForNumeric = JSON.stringify(clone);
     }
+    for (const secret of secrets) {
+      const haystack = NUMERIC_SECRET_RE.test(secret) ? serializedForNumeric : serializedFull;
+      expect(haystack, `${label} leaked forbidden value: ${secret}`).not.toContain(secret);
+    }
+  }
+
+  function assertMonthSuppressedNull(pack: Pack8, month: string, label: string): void {
+    const row = pack.months.find((m) => m.month === month);
+    expect(row, `${label}: missing month row ${month}`).toBeDefined();
+    expect(row, `${label}: month ${month} must be suppressed with all money fields null`).toMatchObject({
+      suppressed: true,
+      employeePit: null,
+      contractorPit: null,
+      expectedPit: null,
+      gl3335Credit: null,
+      gl3335Debit: null,
+      delta: null,
+    });
   }
 
   function assertMoneyStringOrNull(value: unknown, label: string): void {
@@ -419,14 +453,17 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
     const erasedHrNote = 'Erased HR note 14484';
     const erasedCertRef = 'ERASED-CERT-REF-14484';
     const secretSealedId = 'ludy:s1:00000000-0000-4000-8000-000000000008:id1';
+    const secretEmpTaxCode = 'ludy:s1:00000000-0000-4000-8000-000000000008:tax1';
+    const secretErasedTaxCode = 'ludy:s1:00000000-0000-4000-8000-000000000008:taxe';
 
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_employee
-         (org_id, id, legal_entity_id, display_name, status, ended_on, erased_at, national_id_sealed, created_by)
+         (org_id, id, legal_entity_id, display_name, status, ended_on, erased_at,
+          national_id_sealed, tax_code_sealed, created_by)
        VALUES
-         ($1, $2, $5, $6, 'active', NULL, NULL, $9, $10),
-         ($1, $3, $5, $7, 'active', NULL, NULL, NULL, $10),
-         ($1, $4, $5, $8, 'ended', '2025-12-31'::date, pg_catalog.now(), $9, $10)`,
+         ($1, $2, $5, $6, 'active', NULL, NULL, $9, $10, $12),
+         ($1, $3, $5, $7, 'active', NULL, NULL, NULL, NULL, $12),
+         ($1, $4, $5, $8, 'ended', '2010-01-01'::date, pg_catalog.now(), $9, $11, $12)`,
       [
         orgId,
         soloEmp,
@@ -437,6 +474,8 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
         zeroName,
         erasedName,
         secretSealedId,
+        secretEmpTaxCode,
+        secretErasedTaxCode,
         caseOwner,
       ],
     );
@@ -482,6 +521,24 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
       ],
     );
 
+    const itemsBefore = (
+      await adminPool.query(
+        `SELECT id, employee_id, eligibility_status, authorization_status,
+                certificate_03_issued, certificate_03_ref, employee_note, hr_note,
+                erased_at, updated_at
+         FROM ludy_hr.pit_finalization_item
+         WHERE org_id = $1
+         ORDER BY id`,
+        [orgId],
+      )
+    ).rows;
+    const runStatusBefore = (
+      await adminPool.query<{ status: string }>(
+        `SELECT status FROM ludy_hr.payroll_run WHERE org_id = $1 AND id = $2`,
+        [orgId, runId],
+      )
+    ).rows[0]!.status;
+
     const soloRes = await rt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month: MONTH, stageTasks: true, language: 'vi' },
@@ -515,17 +572,8 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
       frozenRunCount: 1,
     });
     expect(pack.suppressedMonthCount).toBe(1);
-    const march = pack.months.find((m) => m.month === '2026-03')!;
-    expect(march).toMatchObject({
-      suppressed: true,
-      status: 'unposted',
-      employeePit: null,
-      contractorPit: null,
-      expectedPit: null,
-      gl3335Credit: null,
-      gl3335Debit: null,
-      delta: null,
-    });
+    assertMonthSuppressedNull(pack, '2026-03', 'Case 1');
+    expect(pack.months.find((m) => m.month === '2026-03')!.status).toBe('unposted');
     // Erased row is tracked in erasedCount and excluded from missing03Tncn.
     expect(pack.checklist).toMatchObject({
       total: 3,
@@ -560,6 +608,8 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
       erasedCertRef,
       'ludy:s1:',
       secretSealedId,
+      secretEmpTaxCode,
+      secretErasedTaxCode,
       '1234567',
       'Inv Pack8 Solo Taxpayer Org',
     ];
@@ -572,20 +622,25 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
     );
 
     // Zero DB side effects on payroll_run status or pit_finalization_item rows.
-    const runStatus = (
+    const runStatusAfter = (
       await adminPool.query<{ status: string }>(
         `SELECT status FROM ludy_hr.payroll_run WHERE org_id = $1 AND id = $2`,
         [orgId, runId],
       )
     ).rows[0]!.status;
-    expect(runStatus).toBe('approved');
-    const itemCount = (
-      await adminPool.query<{ cnt: number }>(
-        `SELECT COUNT(*)::int AS cnt FROM ludy_hr.pit_finalization_item WHERE org_id = $1`,
+    expect(runStatusAfter).toBe(runStatusBefore);
+    const itemsAfter = (
+      await adminPool.query(
+        `SELECT id, employee_id, eligibility_status, authorization_status,
+                certificate_03_issued, certificate_03_ref, employee_note, hr_note,
+                erased_at, updated_at
+         FROM ludy_hr.pit_finalization_item
+         WHERE org_id = $1
+         ORDER BY id`,
         [orgId],
       )
-    ).rows[0]!.cnt;
-    expect(itemCount).toBe(3);
+    ).rows;
+    expect(itemsAfter).toEqual(itemsBefore);
   }, 60_000);
 
   it('Case 2: enforces complementary suppression across months including solo contractor, solo employee, and both union guards', async () => {
@@ -621,10 +676,12 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
       ],
       orgCon.caseOwner,
     );
+    const conTaxCode2a = 'ludy:s1:00000000-0000-4000-8000-000000000008:ctax1';
     await adminPool.query(
-      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, display_name, residency_status, status, created_by)
-       VALUES ($1, $2, $3, 'PIT Comp Contractor Solo', 'resident', 'active', $4)`,
-      [orgCon.orgId, cSolo, orgCon.entityId, orgCon.caseOwner],
+      `INSERT INTO ludy_hr.contractor
+         (org_id, id, legal_entity_id, display_name, residency_status, tax_code_sealed, has_tax_code, status, created_by)
+       VALUES ($1, $2, $3, 'PIT Comp Contractor Solo', 'resident', $5, true, 'active', $4)`,
+      [orgCon.orgId, cSolo, orgCon.entityId, orgCon.caseOwner, conTaxCode2a],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.contractor_payout
@@ -653,9 +710,13 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
     expect(packCon.totals.employeePitTotal).toBeNull();
     expect(packCon.totals.expectedTotalPit).toBeNull();
     expect(packCon.suppressedMonthCount).toBe(2);
-    expect(packCon.months.find((m) => m.month === '2026-02')?.suppressed).toBe(true);
-    expect(packCon.months.find((m) => m.month === '2026-03')?.suppressed).toBe(true);
-    assertNoSecrets(resCon, ['500000', 'PIT Comp Contractor Solo', cSolo], 'Case 2a');
+    assertMonthSuppressedNull(packCon, '2026-02', 'Case 2a');
+    assertMonthSuppressedNull(packCon, '2026-03', 'Case 2a');
+    assertNoSecrets(
+      resCon,
+      ['500000', 'PIT Comp Contractor Solo', cSolo, 'ludy:s1:', conTaxCode2a],
+      'Case 2a',
+    );
 
     // 2b: Single solo employee in M02 + multi-employee M03 suppresses both months.
     const orgEmp = await createCaseOrg('Inv Pack8 Comp Solo Emp Org');
@@ -701,8 +762,8 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
     expect(packEmp.employeePitSuppressed).toBe(false);
     expect(packEmp.totalsSuppressed).toBe(false);
     expect(packEmp.suppressedMonthCount).toBe(2);
-    expect(packEmp.months.find((m) => m.month === '2026-02')?.expectedPit).toBeNull();
-    expect(packEmp.months.find((m) => m.month === '2026-03')?.expectedPit).toBeNull();
+    assertMonthSuppressedNull(packEmp, '2026-02', 'Case 2b');
+    assertMonthSuppressedNull(packEmp, '2026-03', 'Case 2b');
     assertNoSecrets(resEmp, ['314159', 'Comp Emp Solo', es1], 'Case 2b');
 
     // 2c: Employee union guard with 2 solo months (M02, M03) + 1 multi-employee month (M04).
@@ -752,21 +813,24 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
     const packEmpUnion = expectPack8(resEmpUnion);
     assertPack8MoneyStrings(packEmpUnion, 'Case 2c');
     expect(packEmpUnion.suppressedMonthCount).toBe(3);
-    expect(packEmpUnion.months.find((m) => m.month === '2026-02')?.suppressed).toBe(true);
-    expect(packEmpUnion.months.find((m) => m.month === '2026-03')?.suppressed).toBe(true);
-    expect(packEmpUnion.months.find((m) => m.month === '2026-04')?.suppressed).toBe(true);
+    assertMonthSuppressedNull(packEmpUnion, '2026-02', 'Case 2c');
+    assertMonthSuppressedNull(packEmpUnion, '2026-03', 'Case 2c');
+    assertMonthSuppressedNull(packEmpUnion, '2026-04', 'Case 2c');
     assertNoSecrets(resEmpUnion, ['414141', '525252', ue1, ue2], 'Case 2c');
 
     // 2d: Contractor union guard with 2 solo months (M02, M03) + 1 multi-contractor month (M04).
     const orgConUnion = await createCaseOrg('Inv Pack8 Con Union Guard Org');
     const uc1 = randomUUID();
     const uc2 = randomUUID();
+    const conTaxCode2d1 = 'ludy:s1:00000000-0000-4000-8000-000000000008:ctax2';
+    const conTaxCode2d2 = 'ludy:s1:00000000-0000-4000-8000-000000000008:ctax3';
     await adminPool.query(
-      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, display_name, residency_status, status, created_by)
+      `INSERT INTO ludy_hr.contractor
+         (org_id, id, legal_entity_id, display_name, residency_status, tax_code_sealed, has_tax_code, status, created_by)
        VALUES
-         ($1, $2, $4, 'Union Con A', 'resident', 'active', $5),
-         ($1, $3, $4, 'Union Con B', 'resident', 'active', $5)`,
-      [orgConUnion.orgId, uc1, uc2, orgConUnion.entityId, orgConUnion.caseOwner],
+         ($1, $2, $4, 'Union Con A', 'resident', $6, true, 'active', $5),
+         ($1, $3, $4, 'Union Con B', 'resident', $7, true, 'active', $5)`,
+      [orgConUnion.orgId, uc1, uc2, orgConUnion.entityId, orgConUnion.caseOwner, conTaxCode2d1, conTaxCode2d2],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.contractor_payout
@@ -801,10 +865,14 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
     const packConUnion = expectPack8(resConUnion);
     assertPack8MoneyStrings(packConUnion, 'Case 2d');
     expect(packConUnion.suppressedMonthCount).toBe(3);
-    expect(packConUnion.months.find((m) => m.month === '2026-02')?.suppressed).toBe(true);
-    expect(packConUnion.months.find((m) => m.month === '2026-03')?.suppressed).toBe(true);
-    expect(packConUnion.months.find((m) => m.month === '2026-04')?.suppressed).toBe(true);
-    assertNoSecrets(resConUnion, ['616161', '727272', uc1, uc2], 'Case 2d');
+    assertMonthSuppressedNull(packConUnion, '2026-02', 'Case 2d');
+    assertMonthSuppressedNull(packConUnion, '2026-03', 'Case 2d');
+    assertMonthSuppressedNull(packConUnion, '2026-04', 'Case 2d');
+    assertNoSecrets(
+      resConUnion,
+      ['616161', '727272', uc1, uc2, 'ludy:s1:', conTaxCode2d1, conTaxCode2d2],
+      'Case 2d',
+    );
   }, 60_000);
 
   it('Case 3: exposes safe multi-person aggregates as exact decimal strings with zero PII and zero task writes when stageTasks is false', async () => {
@@ -899,13 +967,30 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
   }, 60_000);
 
   it('Case 4: guards GL 3335 remittance, prior-year Q4/late-posted cohorts, partial ledger failure, and solo December', async () => {
-    // 4a: Next-month GL 3335 remittance leak guard on solo March employee.
+    // 4a: Next-month GL 3335 remittance leak guard on an UNSUPPRESSED month row.
+    // Two solo months (M03, M05) trigger the employee union guard against multi-employee M01,
+    // leaving remittance-only M04 with suppressed === false so suppressAllMonthGl is tested directly.
     const orgRemit = await createCaseOrg('Inv Pack8 Next-Month Solo Remit Org');
+    const rmE1 = randomUUID();
+    const rmE2 = randomUUID();
     const rmSolo = randomUUID();
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
-       VALUES ($1, $2, $3, 'Remit Solo Emp', 'active', $4)`,
-      [orgRemit.orgId, rmSolo, orgRemit.entityId, orgRemit.caseOwner],
+       VALUES
+         ($1, $2, $5, 'Remit Multi Emp A', 'active', $6),
+         ($1, $3, $5, 'Remit Multi Emp B', 'active', $6),
+         ($1, $4, $5, 'Remit Solo Emp', 'active', $6)`,
+      [orgRemit.orgId, rmE1, rmE2, rmSolo, orgRemit.entityId, orgRemit.caseOwner],
+    );
+    await seedFrozenRun(
+      orgRemit.orgId,
+      orgRemit.entityId,
+      '2026-01',
+      [
+        { employeeId: rmE1, pit: '1000000.00' },
+        { employeeId: rmE2, pit: '2000000.00' },
+      ],
+      orgRemit.caseOwner,
     );
     await seedFrozenRun(
       orgRemit.orgId,
@@ -914,10 +999,19 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
       [{ employeeId: rmSolo, pit: '1234567.00' }],
       orgRemit.caseOwner,
     );
+    await seedFrozenRun(
+      orgRemit.orgId,
+      orgRemit.entityId,
+      '2026-05',
+      [{ employeeId: rmSolo, pit: '2345678.00' }],
+      orgRemit.caseOwner,
+    );
     const remitRt = makeStaticGlRuntime({
-      '2026': { openingCredit: '0', credit: '1234567', debit: '1234567', closingCredit: '0' },
+      '2026': { openingCredit: '0', credit: '6580245', debit: '4234567', closingCredit: '2345678' },
+      '2026-01': { openingCredit: '0', credit: '3000000', debit: '3000000', closingCredit: '0' },
       '2026-03': { openingCredit: '0', credit: '1234567', debit: '0', closingCredit: '1234567' },
       '2026-04': { openingCredit: '1234567', credit: '0', debit: '1234567', closingCredit: '0' },
+      '2026-05': { openingCredit: '0', credit: '2345678', debit: '0', closingCredit: '2345678' },
     });
     const remitRes = await remitRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
@@ -931,12 +1025,19 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
     const remitPack = expectPack8(remitRes);
     assertPack8MoneyStrings(remitPack, 'Case 4a');
     expect(remitPack.glAvailable).toBe(true);
-    expect(remitPack.totalsSuppressed).toBe(true);
+    expect(remitPack.totalsSuppressed).toBe(false);
+    expect(remitPack.totals.gl3335AnnualCredit).toBeNull();
+    expect(remitPack.totals.gl3335AnnualDebit).toBeNull();
+    expect(remitPack.totals.gl3335ClosingCredit).toBeNull();
+    assertMonthSuppressedNull(remitPack, '2026-01', 'Case 4a');
+    assertMonthSuppressedNull(remitPack, '2026-03', 'Case 4a');
+    assertMonthSuppressedNull(remitPack, '2026-05', 'Case 4a');
     const apr = remitPack.months.find((m) => m.month === '2026-04')!;
+    expect(apr.suppressed).toBe(false);
     expect(apr.gl3335Credit).toBeNull();
     expect(apr.gl3335Debit).toBeNull();
     expect(apr.delta).toBeNull();
-    assertNoSecrets(remitRes, ['1234567', rmSolo, 'Remit Solo Emp'], 'Case 4a');
+    assertNoSecrets(remitRes, ['1234567', '2345678', rmSolo, 'Remit Solo Emp'], 'Case 4a');
 
     // 4b: Prior-year Q4 solo taxpayer (2025-11), late-posted prior-year accrual, and partial ledger failure.
     const orgPrev = await createCaseOrg('Inv Pack8 Prior Year Q4 Solo Org');
@@ -1118,11 +1219,7 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
       expect(p.totals.gl3335ClosingDebit).toBeNull();
       expect(p.totals.annualDelta).toBeNull();
       expect(p.totals.unpaidRemaining).toBeNull();
-      const dec = p.months.find((m) => m.month === '2026-12')!;
-      expect(dec.suppressed).toBe(true);
-      expect(dec.gl3335Credit).toBeNull();
-      expect(dec.gl3335Debit).toBeNull();
-      expect(dec.delta).toBeNull();
+      assertMonthSuppressedNull(p, '2026-12', label);
       assertNoSecrets(res, ['543219'], label);
     };
 
@@ -1369,27 +1466,65 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
     expect(partialDebitPack.months.find((m) => m.month === '2026-04')!.gl3335Debit).toBeNull();
     assertNoSecrets(partialDebitRes, ['500000', '900000'], 'Case 5e');
 
-    // 5f: Debit against unposted month (credit 0, debit 500k).
+    // 5f: Debit against unposted month on a valid cumulative debit boundary (isolates hasUnpostedDebit).
+    // M03 (safe 2 employees, 500k) is posted so allowedDebitBoundaries = {'0', '500000'}.
+    // M04 (safe 2 employees, 900k) is unposted (credit = 0) with debit = 500k, hitting the valid
+    // boundary while isolating hasUnpostedDebit independently of hasSplitOrPartialDebit/hasAnnualPartialDebit.
+    const orgUnpostDeb = await createCaseOrg('Inv Pack8 Unposted Debit Org');
+    const udE1 = randomUUID();
+    const udE2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $4, 'PIT UD Emp A', 'active', $5),
+         ($1, $3, $4, 'PIT UD Emp B', 'active', $5)`,
+      [orgUnpostDeb.orgId, udE1, udE2, orgUnpostDeb.entityId, orgUnpostDeb.caseOwner],
+    );
+    await seedFrozenRun(
+      orgUnpostDeb.orgId,
+      orgUnpostDeb.entityId,
+      '2026-03',
+      [
+        { employeeId: udE1, pit: '210000.00' },
+        { employeeId: udE2, pit: '290000.00' },
+      ],
+      orgUnpostDeb.caseOwner,
+    );
+    await seedFrozenRun(
+      orgUnpostDeb.orgId,
+      orgUnpostDeb.entityId,
+      '2026-04',
+      [
+        { employeeId: udE1, pit: '370000.00' },
+        { employeeId: udE2, pit: '530000.00' },
+      ],
+      orgUnpostDeb.caseOwner,
+    );
     const unpostedDebitRes = await makeStaticGlRuntime({
-      '2026': { openingCredit: '0', credit: '0', debit: '500000', closingCredit: '0' },
-      '2026-04': { openingCredit: '0', credit: '0', debit: '500000', closingCredit: '0' },
+      '2026': { openingCredit: '0', credit: '500000', debit: '500000', closingCredit: '0' },
+      '2026-03': { openingCredit: '0', credit: '500000', debit: '0', closingCredit: '500000' },
+      '2026-04': { openingCredit: '500000', credit: '0', debit: '500000', closingCredit: '0' },
     }).execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month: MONTH },
       {
-        actor: asUser(orgSnap.caseOwner),
-        orgId: orgSnap.orgId,
+        actor: asUser(orgUnpostDeb.caseOwner),
+        orgId: orgUnpostDeb.orgId,
         idempotencyKey: `inv-p8-c5f-${randomUUID().slice(0, 8)}`,
       },
     );
     const unpostedDebitPack = expectPack8(unpostedDebitRes);
     assertPack8MoneyStrings(unpostedDebitPack, 'Case 5f');
     expect(unpostedDebitPack.status).toBe('mismatch');
+    expect(unpostedDebitPack.totals.expectedTotalPit).toBe('1400000');
+    expect(unpostedDebitPack.totals.gl3335AnnualCredit).toBe('500000');
     expect(unpostedDebitPack.totals.gl3335AnnualDebit).toBeNull();
     expect(unpostedDebitPack.totals.gl3335ClosingCredit).toBeNull();
+    expect(unpostedDebitPack.totals.gl3335ClosingDebit).toBeNull();
     expect(unpostedDebitPack.totals.unpaidRemaining).toBeNull();
+    expect(unpostedDebitPack.months.find((m) => m.month === '2026-03')!.gl3335Debit).toBeNull();
     expect(unpostedDebitPack.months.find((m) => m.month === '2026-04')!.gl3335Debit).toBeNull();
-    assertNoSecrets(unpostedDebitRes, ['500000', '900000'], 'Case 5f');
+    assertNoSecrets(unpostedDebitRes, ['210000', '290000', '370000', '530000'], 'Case 5f');
 
     // 5g: Normal next-month remittance (safe cohort accrued M01, remitted in M02).
     const orgNormRemit = await createCaseOrg('Inv Pack8 Next-Month Remit Org');
@@ -1754,7 +1889,7 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
     expect(fullYrPack.totals.unpaidRemaining).toBe('0');
     expect(fullYrPack.months.find((m) => m.month === '2026-01')!.gl3335Debit).toBe('3000000');
     expect(fullYrPack.months.find((m) => m.month === '2026-12')!.gl3335Debit).toBe('3000000');
-  }, 60_000);
+  }, 120_000);
 
   it('Case 6: denies member, viewer, cross-admin, NULL owner, company/member MCP, member_vy, cross-org entity, isolates same-org entities, and stages generic zero-count EN reminder only when requested', async () => {
     const { orgId, entityId: entityA1, caseOwner: owner } = await createCaseOrg(
@@ -1972,7 +2107,17 @@ suite('invariant: Vy-to-HR Pack #8 PIT annual reconcile PDPL suppression and RBA
     expect(packA2NoTask.totals).toEqual(NULL_TOTALS);
     assertNoSecrets(
       resA2NoTask,
-      ['838383', '3000000', 'Entity A1 Emp A 14484', eA1a, eA1b, eA2],
+      [
+        '838383',
+        '3000000',
+        'Entity A1 Emp A 14484',
+        'Entity A1 Emp B 14484',
+        'Entity A2 Solo Emp 14484',
+        'Inv Pack8 Branch 2',
+        eA1a,
+        eA1b,
+        eA2,
+      ],
       'Case 6 entityA2 isolation',
     );
 
