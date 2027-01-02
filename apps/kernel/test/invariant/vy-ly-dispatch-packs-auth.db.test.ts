@@ -32,7 +32,7 @@
 //   all denied calls and all owner/admin baseline dispatches; denied calls create zero proposals.
 // Part of the invariant suite: CI runs this file from the base branch on protected-path PRs.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own DB.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -87,6 +87,7 @@ const PACKS_2_TO_14: readonly PackSpec[] = [
       kind: 'ar_reminder_drafts',
       stage: 'overdue',
       asOfDate: PACK_AS_OF,
+      maxCustomers: 10,
       legalEntityId,
       idempotencyKey,
     }),
@@ -97,6 +98,7 @@ const PACKS_2_TO_14: readonly PackSpec[] = [
     buildInput: (legalEntityId, idempotencyKey) => ({
       kind: 'ap_payout_batch_draft',
       asOfDate: PACK_AS_OF,
+      maxItems: 20,
       legalEntityId,
       idempotencyKey,
     }),
@@ -117,6 +119,7 @@ const PACKS_2_TO_14: readonly PackSpec[] = [
     buildInput: (legalEntityId, idempotencyKey) => ({
       kind: 'recurring_expense_draft_pack',
       month: PACK_MONTH,
+      maxTemplates: 20,
       legalEntityId,
       idempotencyKey,
     }),
@@ -137,6 +140,7 @@ const PACKS_2_TO_14: readonly PackSpec[] = [
     buildInput: (legalEntityId, idempotencyKey) => ({
       kind: 'bank_unmatched_triage_pack',
       asOfDate: PACK_AS_OF,
+      maxLines: 25,
       legalEntityId,
       idempotencyKey,
     }),
@@ -223,6 +227,7 @@ const SIDE_EFFECT_TABLES = [
   'ludy_finance.document_request',
   'ludy_finance.tax_filing_receipt',
   'ludy_finance.vat_return_filed',
+  'ludy_finance.einvoice_notice',
   'ludy_finance.misa_amis_push',
 ] as const;
 
@@ -274,24 +279,29 @@ suite('finance.vy_ly.dispatch Packs #2-#14 auth, actor, and tenancy invariants (
       kind: 'member',
     },
   });
-  const extensionActor = (userId: string): UserActor => ({
+  const extensionActor = (userId: string, tokenId: string): UserActor => ({
     type: 'user',
     userId,
     aal: 'aal1',
     extension: {
-      tokenId: randomUUID(),
-      scopes: ['meetings.record'],
+      tokenId,
+      scopes: ['meetings'],
       client: 'extension',
     },
   });
-  const partnerActor = (userId: string, orgId: string): UserActor => ({
+  const partnerActor = (
+    userId: string,
+    orgId: string,
+    grantId: string,
+    clientId: string,
+  ): UserActor => ({
     type: 'user',
     userId,
     aal: 'aal1',
     partner: {
-      grantId: randomUUID(),
+      grantId,
       orgId,
-      clientId: 'partner-client-test',
+      clientId,
       scopes: ['finance:partner:read'],
     },
   });
@@ -472,6 +482,26 @@ suite('finance.vy_ly.dispatch Packs #2-#14 auth, actor, and tenancy invariants (
       [orgId, memberGrantId, owner, `client-${memberGrantId}`, `oauth-${memberGrantId}`],
     );
 
+    const extensionTokenId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, client, created_at, expires_at, created_by)
+       VALUES ($1, $2, $3, $4, 'VyLy Inv Extension', ARRAY['meetings']::text[], 'extension', now(), now() + interval '30 days', $3)`,
+      [orgId, extensionTokenId, owner, createHash('sha256').update(randomBytes(32)).digest()],
+    );
+
+    const partnerClientId = `vy-ly-inv-partner-${randomUUID().slice(0, 8)}`;
+    const partnerGrantRow = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_kernel.partner_grant (
+         org_id, oauth_grant_id, client_id, client_name, consented_by, scopes, expires_at
+       ) VALUES (
+         $1, $2, $3, 'VyLy Inv Partner', $4,
+         ARRAY['finance:partner:read']::text[],
+         now() + interval '1 day'
+       ) RETURNING id`,
+      [orgId, `oauth-${randomUUID()}`, partnerClientId, owner],
+    );
+    const partnerGrantId = partnerGrantRow.rows[0]!.id;
+
     const startedVyRun = await workerRt.execute<{ agentId: string; runId: string }>(
       'kernel.member_vy.run.start_daily',
       { userId: owner, feature: 'vy.routine_run', subjectId: randomUUID() },
@@ -502,7 +532,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 auth, actor, and tenancy invariants (
     // 2. Disabled Ly blocks all Packs #2-#14 even for owner.
     await adminPool.query(
       `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, billing_entitled)
-       VALUES ($1, 'finance', 'paused', true), ($2, 'finance', 'active', true)`,
+       VALUES ($1, 'finance', 'disabled', true), ($2, 'finance', 'active', true)`,
       [orgId, otherOrgId],
     );
     for (const pack of PACKS_2_TO_14) {
@@ -616,7 +646,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 auth, actor, and tenancy invariants (
         rt.execute(
           VY_LY_DISPATCH_COMMAND,
           pack.buildInput(defaultEntity, mkKey('ext', pack.num)),
-          { actor: extensionActor(owner), orgId, idempotencyKey: randomUUID() },
+          { actor: extensionActor(owner, extensionTokenId), orgId, idempotencyKey: randomUUID() },
         ),
         403,
         'FORBIDDEN',
@@ -626,7 +656,11 @@ suite('finance.vy_ly.dispatch Packs #2-#14 auth, actor, and tenancy invariants (
         rt.execute(
           VY_LY_DISPATCH_COMMAND,
           pack.buildInput(defaultEntity, mkKey('partner', pack.num)),
-          { actor: partnerActor(owner, orgId), orgId, idempotencyKey: randomUUID() },
+          {
+            actor: partnerActor(owner, orgId, partnerGrantId, partnerClientId),
+            orgId,
+            idempotencyKey: randomUUID(),
+          },
         ),
         403,
         'FORBIDDEN',
@@ -685,11 +719,49 @@ suite('finance.vy_ly.dispatch Packs #2-#14 auth, actor, and tenancy invariants (
     expect(pack1Branch.outboundSendsCreated).toBe(0);
     expect(pack1Branch.bankTransfersCreated).toBe(0);
 
-    // 4. Positive baseline: owner (defaultEntity) and admin (branchEntity) succeed with draft-only
+    // 4. Seed one overdue sale on defaultEntity so baseline dispatch genuinely exercises the
+    //    proposal-creation path (pending + tainted + legal_entity_id) with zero side effects.
+    const seedPartyId = randomUUID();
+    const seedDocId = randomUUID();
+    const seedEntryId = randomUUID();
+    const seedClient = await adminPool.connect();
+    try {
+      await seedClient.query('BEGIN');
+      await seedClient.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+         VALUES ($1, $2, 'organization', 'KH VyLy Inv', $3)`,
+        [orgId, seedPartyId, `ar-${seedPartyId.slice(0, 8)}@example.test`],
+      );
+      await seedClient.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, 'C26TAA', $4, '2026-08-01', 'VND', 1000000::numeric, 0, 1000000::numeric, 'sale', $5)`,
+        [orgId, seedDocId, seedPartyId, `AR-${seedDocId.slice(0, 6)}`, defaultEntity],
+      );
+      await seedClient.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-08-01', 'AR sale seed', 'finance.purchase_document', $3, $4)`,
+        [orgId, seedEntryId, seedDocId, defaultEntity],
+      );
+      await seedClient.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '131', 1000000::numeric, 0, $3, $4),
+                ($1, $2, 2, '511', 0, 1000000::numeric, NULL, $4)`,
+        [orgId, seedEntryId, seedPartyId, defaultEntity],
+      );
+      await seedClient.query('COMMIT');
+    } catch (err) {
+      await seedClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      seedClient.release();
+    }
+
+    // 5. Positive baseline: owner (defaultEntity) and admin (branchEntity) succeed with draft-only
     //    semantics and zero posted/sent/transferred side effects across Packs #2-#14.
     const beforeBaselineOrgA = await snapshotTables(orgId, false);
     const beforeBaselineOrgB = await snapshotTables(otherOrgId, true);
-    const createdProposalIds: string[] = [];
+    const expectedEntityByProposalId = new Map<string, string>();
+    let preparedCount = 0;
 
     for (const pack of PACKS_2_TO_14) {
       const ownerRes = await rt.execute<VyLyDispatchResult>(
@@ -705,7 +777,13 @@ suite('finance.vy_ly.dispatch Packs #2-#14 auth, actor, and tenancy invariants (
       expect(ownerRes.bankTransfersCreated).toBe(0);
       expect(ownerRes.requiresHumanApproval).toBe(true);
       expect(ownerRes.tainted).toBe(true);
-      createdProposalIds.push(...ownerRes.createdProposalIds);
+      if (ownerRes.status === 'prepared') {
+        preparedCount += 1;
+        expect(ownerRes.createdProposalIds.length).toBeGreaterThan(0);
+      }
+      for (const pid of ownerRes.createdProposalIds) {
+        expectedEntityByProposalId.set(pid, defaultEntity);
+      }
 
       const adminRes = await rt.execute<VyLyDispatchResult>(
         VY_LY_DISPATCH_COMMAND,
@@ -720,36 +798,46 @@ suite('finance.vy_ly.dispatch Packs #2-#14 auth, actor, and tenancy invariants (
       expect(adminRes.bankTransfersCreated).toBe(0);
       expect(adminRes.requiresHumanApproval).toBe(true);
       expect(adminRes.tainted).toBe(true);
-      createdProposalIds.push(...adminRes.createdProposalIds);
+      if (adminRes.status === 'prepared') {
+        preparedCount += 1;
+        expect(adminRes.createdProposalIds.length).toBeGreaterThan(0);
+      }
+      for (const pid of adminRes.createdProposalIds) {
+        expectedEntityByProposalId.set(pid, branchEntity);
+      }
     }
 
-    // Zero writes to any posting, outbound send, transfer, review mark, filing, or sync table.
+    // Zero writes to any posting, outbound send, transfer, review mark, filing, notice, or sync table.
     expect(await snapshotTables(orgId, false)).toEqual(beforeBaselineOrgA);
     expect(await snapshotTables(otherOrgId, true)).toEqual(beforeBaselineOrgB);
 
-    // Any created proposals are strictly tainted, pending draft acknowledgments in orgA.
-    if (createdProposalIds.length > 0) {
-      const proposals = await adminPool.query<{
-        id: string;
-        org_id: string;
-        kind: string;
-        command: string;
-        status: string;
-        tainted: boolean;
-      }>(
-        `SELECT id, org_id, kind, command, status, tainted
-         FROM ludy_kernel.proposal
-         WHERE org_id = $1 AND id = ANY($2::uuid[])`,
-        [orgId, createdProposalIds],
-      );
-      expect(proposals.rows).toHaveLength(createdProposalIds.length);
-      for (const row of proposals.rows) {
-        expect(row.org_id).toBe(orgId);
-        expect(row.kind).toBe(VY_LY_DRAFT_PROPOSAL_KIND);
-        expect(row.command).toBe(VY_LY_DRAFT_ACK_COMMAND);
-        expect(row.status).toBe('pending');
-        expect(row.tainted).toBe(true);
-      }
+    // At least one baseline dispatch must create a proposal so the DB invariant below always executes.
+    const createdProposalIds = [...expectedEntityByProposalId.keys()];
+    expect(preparedCount).toBeGreaterThan(0);
+    expect(createdProposalIds.length).toBeGreaterThan(0);
+
+    const proposals = await adminPool.query<{
+      id: string;
+      org_id: string;
+      legal_entity_id: string;
+      kind: string;
+      command: string;
+      status: string;
+      tainted: boolean;
+    }>(
+      `SELECT id, org_id, legal_entity_id, kind, command, status, tainted
+       FROM ludy_kernel.proposal
+       WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+      [orgId, createdProposalIds],
+    );
+    expect(proposals.rows).toHaveLength(createdProposalIds.length);
+    for (const row of proposals.rows) {
+      expect(row.org_id).toBe(orgId);
+      expect(row.legal_entity_id).toBe(expectedEntityByProposalId.get(row.id));
+      expect(row.kind).toBe(VY_LY_DRAFT_PROPOSAL_KIND);
+      expect(row.command).toBe(VY_LY_DRAFT_ACK_COMMAND);
+      expect(row.status).toBe('pending');
+      expect(row.tainted).toBe(true);
     }
   });
 });
