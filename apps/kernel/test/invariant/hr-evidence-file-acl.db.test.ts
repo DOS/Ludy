@@ -1250,6 +1250,17 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       fileId: fileSharedC.fileId,
     });
 
+    // Cross-employee denial while staffA is STILL actively linked to emp1 (before emp1 erasure):
+    // neither an active peer employee (staffA) nor a viewer may read emp2's document-only hr_evidence files.
+    for (const docOnlyFileId of [fileSharedDoc.fileId, fileSharedC.fileId]) {
+      for (const deniedUser of [o.staffA, o.viewer]) {
+        await expect(o.query(deniedUser, 'kernel.file.get', { id: docOnlyFileId })).rejects.toMatchObject({
+          code: 'NOT_FOUND',
+          status: 404,
+        });
+      }
+    }
+
     // Direct tampering with previous_file_ids is refused for DB owner and normalized to '{}' on INSERT.
     const { rows: [defaultLe] } = await adminPool.query<{ id: string }>(
       `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true`,
@@ -1326,15 +1337,28 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       });
     }
 
-    // #14515 Option B PR 1 transition (owner approved 2027-01-02): removed the erased_at IS NULL
-    // assertion on selfUpload1/selfUpload2 (source = 'upload') so PR 2 can move self-uploads to
-    // hr_self_document (source = 'hr_evidence') and assert erased_at IS NOT NULL.
+    // #14515 Option B PR 1 transition (owner approved 2027-01-02): source-aware erasure check so
+    // non-hr_evidence uploads stay untombstoned while hr_evidence self-uploads must be tombstoned.
+    // PR 2 moves selfUpload1/selfUpload2 to hr_self_document (stored as source = 'hr_evidence') and
+    // tightens this to unconditional erased_at IS NOT NULL.
+    for (const uploadId of [selfUpload1.fileId, selfUpload2.fileId]) {
+      const { rows: [row] } = await adminPool.query<{ source: string; erased_at: Date | null }>(
+        `SELECT source, erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
+        [o.orgId, uploadId],
+      );
+      if (row?.source === 'hr_evidence') {
+        expect(row.erased_at).toBeInstanceOf(Date);
+      } else {
+        expect(row?.source).toBe('upload');
+        expect(row?.erased_at).toBeNull();
+      }
+    }
 
     // Shared fileSharedA (held by emp2's certificate), fileSharedDoc (held by emp2's document),
     // and unrelated fileSharedC (held by emp2's document) stay untouched and readable by owner.
-    // Under #14515 Option B PR 1 (owner approved 2027-01-02), cross-employee denial is enforced
-    // (staffA gets 404 on emp2's document-only hr_evidence files) so PR 2 can widen
-    // canReadHrEvidenceFile() to allow the owning employee (staffB) to read employee_document files.
+    // Former-employee denial after emp1 erasure (staffA is now unlinked with no HR role); active
+    // cross-employee peer denial is verified above before emp1 erasure. PR 2 widens
+    // canReadHrEvidenceFile() and asserts the owning employee (staffB) reads employee_document files.
     for (const keptFileId of [fileSharedA.fileId, fileSharedDoc.fileId, fileSharedC.fileId]) {
       const { rows: [row] } = await adminPool.query<{ erased_at: Date | null }>(
         `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
