@@ -605,7 +605,7 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
           pageUpdatedAt,
           [`qty_${item.id}`]: '1',
           buyerName: 'Promo Visitor',
-          phone: '0900001285',
+          phone: '0900000555',
           promoCode: 'GIAM50K',
           consent: 'on',
         }).toString(),
@@ -614,7 +614,7 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
     const stalePromo = await promoForm(pub.id, '2020-01-01T00:00:00.000Z');
     expect(stalePromo.status).toBe(200);
     const stalePromoHtml = await stalePromo.text();
-    expect(stalePromoHtml).toContain('0900001285');
+    expect(stalePromoHtml).toContain('0900000555');
     expect(stalePromoHtml).toContain('<div class="summary-box"');
     expect(stalePromoHtml).toContain('GIAM50K');
     expect(stalePromoHtml).not.toMatch(/<input[^>]*name="consent"[^>]*checked/);
@@ -622,7 +622,7 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
     const movedPromo = await promoForm(randomUUID(), pub.updatedAt);
     expect(movedPromo.status).toBe(200);
     const movedPromoHtml = await movedPromo.text();
-    expect(movedPromoHtml).not.toContain('0900001285');
+    expect(movedPromoHtml).not.toContain('0900000555');
     expect(movedPromoHtml).not.toContain('Promo Visitor');
     expect(movedPromoHtml).not.toContain('<div class="summary-box"');
     expect(movedPromoHtml).not.toContain('GIAM50K');
@@ -631,7 +631,7 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
     const freshPromo = await promoForm(pub.id, pub.updatedAt);
     expect(freshPromo.status).toBe(200);
     const freshPromoHtml = await freshPromo.text();
-    expect(freshPromoHtml).toContain('0900001285');
+    expect(freshPromoHtml).toContain('0900000555');
     expect(freshPromoHtml).toContain('<div class="summary-box"');
     expect(freshPromoHtml).toContain('GIAM50K');
     expect(freshPromoHtml).toMatch(/<input[^>]*name="consent"[^>]*checked/);
@@ -647,7 +647,7 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
               ...(badVersion !== undefined ? { pageUpdatedAt: badVersion } : {}),
               items: [{ itemId: item.id, quantity: 1 }],
               buyerName: 'No Version Checkout',
-              phone: '0900001286',
+              phone: '0900000666',
               consentVersion: LANDING_PAGE_CONSENT_VERSION,
               promoCode: 'NO_SUCH_PROMO',
             }),
@@ -667,7 +667,7 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
           ...(badVersion !== undefined ? { pageUpdatedAt: badVersion } : {}),
           items: [{ itemId: item.id, quantity: 1 }],
           buyerName: 'No Version Buyer',
-          phone: '0900001287',
+          phone: '0900000777',
           consent: true,
           consentVersion: LANDING_PAGE_CONSENT_VERSION,
           promoCode: 'NO_SUCH_PROMO',
