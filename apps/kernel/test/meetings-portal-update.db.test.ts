@@ -236,8 +236,9 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     expect(source.defaultDraft).not.toBeNull();
     expect(source.defaultDraft?.title).toContain('Nghiệm thu giao diện tuần 1');
     // The free-text summary is internal talk and is not copied into the customer text; the person is told (#7194).
+    // The unflagged contact-bearing action item (ceo@acme.example) held by the server guard counts toward leftOut.lines (#13352).
     expect(source.defaultDraft?.bodyMd).not.toContain('Nhóm đã thống nhất giao diện trang chủ cho khách.');
-    expect(source.defaultDraft?.leftOut).toEqual({ summary: true, lines: 0 });
+    expect(source.defaultDraft?.leftOut).toEqual({ summary: true, lines: 1 });
     expect(source.defaultDraft?.bodyMd).toContain('Chốt giao diện trang chủ');
     expect(source.defaultDraft?.bodyMd).toContain('Hoàn thiện màn hình thanh toán QR');
 
@@ -1118,7 +1119,25 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     expect(source.minutes?.items).toHaveLength(15);
     expect(source.minutes?.items[0]?.title).toBe('Hạng mục sạch số 1');
     expect(source.minutes?.items[14]?.title).toBe('Hạng mục sạch số 15');
+    // 16 unflagged contact-bearing items were held by the server guard and clamped to MEETING_PORTAL_UPDATE_ITEMS_MAX (15) (#13352).
+    expect(source.defaultDraft?.leftOut).toEqual({ summary: true, lines: 15 });
     expect(JSON.stringify(source)).not.toContain('0912345678');
+
+    // A meeting with no published meeting_result whose only published+accepted item is held by the server guard still reports hasPublishedMinutes and the withheld count (#13352).
+    const heldOnlyMeetingId = await seedMeeting({ title: 'Họp chỉ có việc bị giữ', recorder: 'member' });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, transcript_seconds, stage, status, flags, tainted)
+       VALUES ($1, $2, $3, 'Gửi hợp đồng cho sales@acme.example', 'An', '', 1, 'published', 'accepted', '[]'::jsonb, false)`,
+      [orgId, randomUUID(), heldOnlyMeetingId],
+    );
+    const heldOnlySource = await ask<MeetingPortalUpdateSource>('member', 'meetings.portal_update.source', {
+      meetingId: heldOnlyMeetingId,
+    });
+    expect(heldOnlySource.hasPublishedMinutes).toBe(true);
+    expect(heldOnlySource.minutes?.items).toEqual([]);
+    expect(heldOnlySource.defaultDraft?.bodyMd).toBe('');
+    expect(heldOnlySource.defaultDraft?.leftOut).toEqual({ summary: false, lines: 1 });
+    expect(JSON.stringify(heldOnlySource)).not.toContain('sales@acme.example');
   });
 
   it('does not starve eligible portal projects behind 10+ archived, no-link, or private linked projects (#10258)', async () => {
