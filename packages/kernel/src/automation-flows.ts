@@ -2975,6 +2975,176 @@ async function fetchMisaAmisPushAttentionCandidateForDispatch(
   return row;
 }
 
+interface FlowBankFeedSyncAttentionEntryShape {
+  readonly period: string;
+  readonly bucket:
+    | 'action_required'
+    | 'transient_failure'
+    | 'stale_or_never_synced';
+  readonly bucketAccountCount: number;
+  readonly attentionTotalCount: number;
+  readonly actionRequiredCount: number;
+  readonly connectionInactiveCount: number;
+  readonly credentialsCount: number;
+  readonly clockCount: number;
+  readonly configCount: number;
+  readonly badPageCount: number;
+  readonly tooManyLinesCount: number;
+  readonly transientFailureCount: number;
+  readonly rateLimitedCount: number;
+  readonly upstreamCount: number;
+  readonly staleOrNeverSyncedCount: number;
+  readonly staleSyncedCount: number;
+  readonly neverSyncedCount: number;
+  readonly maxDaysStale: number;
+  readonly oldestPendingDate: string;
+  readonly runKey: string;
+}
+
+interface FlowBankFeedSyncAttentionCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly bucket:
+    | 'action_required'
+    | 'transient_failure'
+    | 'stale_or_never_synced';
+  readonly matchingBuckets?: readonly (
+    | 'action_required'
+    | 'transient_failure'
+    | 'stale_or_never_synced'
+  )[];
+  readonly matchingEntries?: readonly FlowBankFeedSyncAttentionEntryShape[];
+  readonly bucketAccountCount: number;
+  readonly attentionTotalCount: number;
+  readonly actionRequiredCount: number;
+  readonly connectionInactiveCount: number;
+  readonly credentialsCount: number;
+  readonly clockCount: number;
+  readonly configCount: number;
+  readonly badPageCount: number;
+  readonly tooManyLinesCount: number;
+  readonly transientFailureCount: number;
+  readonly rateLimitedCount: number;
+  readonly upstreamCount: number;
+  readonly staleOrNeverSyncedCount: number;
+  readonly staleSyncedCount: number;
+  readonly neverSyncedCount: number;
+  readonly maxDaysStale: number;
+  readonly oldestPendingDate: string;
+  readonly needsReview: boolean;
+  readonly runKey: string;
+}
+
+function flowBankFeedSyncAttentionBucketLabel(
+  bucket: string,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    if (bucket === 'action_required') return 'Action required';
+    if (bucket === 'transient_failure') return 'Transient failure';
+    return 'Stale or never synced';
+  }
+  if (bucket === 'action_required') return 'Cần xử lý ngay';
+  if (bucket === 'transient_failure') return 'Gián đoạn tạm thời';
+  return 'Chậm hoặc chưa đồng bộ';
+}
+
+function flowBankFeedSyncAttentionFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const period = String(triggerMap.get('bankFeed.period') ?? '');
+  const asOfDate = String(triggerMap.get('bankFeed.asOfDate') ?? '');
+  const bucket = String(triggerMap.get('bankFeed.bucket') ?? 'stale_or_never_synced');
+  const bucketLabel = flowBankFeedSyncAttentionBucketLabel(bucket, language);
+  const bucketAccountCount = Number(triggerMap.get('bankFeed.bucketAccountCount') ?? 0);
+  const attentionTotalCount = Number(triggerMap.get('bankFeed.attentionTotalCount') ?? 0);
+  const connectionInactiveCount = Number(triggerMap.get('bankFeed.connectionInactiveCount') ?? 0);
+  const credentialsCount = Number(triggerMap.get('bankFeed.credentialsCount') ?? 0);
+  const clockCount = Number(triggerMap.get('bankFeed.clockCount') ?? 0);
+  const configCount = Number(triggerMap.get('bankFeed.configCount') ?? 0);
+  const badPageCount = Number(triggerMap.get('bankFeed.badPageCount') ?? 0);
+  const tooManyLinesCount = Number(triggerMap.get('bankFeed.tooManyLinesCount') ?? 0);
+  const rateLimitedCount = Number(triggerMap.get('bankFeed.rateLimitedCount') ?? 0);
+  const upstreamCount = Number(triggerMap.get('bankFeed.upstreamCount') ?? 0);
+  const staleSyncedCount = Number(triggerMap.get('bankFeed.staleSyncedCount') ?? 0);
+  const neverSyncedCount = Number(triggerMap.get('bankFeed.neverSyncedCount') ?? 0);
+  const maxDaysStale = Number(triggerMap.get('bankFeed.maxDaysStale') ?? 0);
+  if (language === 'en') {
+    return `Bank feed sync attention ${period} (${bucketLabel}, as of ${asOfDate}): ${bucketAccountCount} in bucket (${attentionTotalCount} total needing attention), inactive connection: ${connectionInactiveCount}, credentials: ${credentialsCount}, clock: ${clockCount}, config: ${configCount}, bad_page: ${badPageCount}, too_many_lines: ${tooManyLinesCount}, rate_limited: ${rateLimitedCount}, upstream: ${upstreamCount}, stale synced: ${staleSyncedCount}, never synced: ${neverSyncedCount}, max ${maxDaysStale} days stale. Zero bank_account, external_account_id, account_number, or UUIDs; owner or admin must reconnect credentials manually.`;
+  }
+  return `Nguồn sao kê ngân hàng cần rà soát ${period} (${bucketLabel}, chốt ${asOfDate}): ${bucketAccountCount} tài khoản trong nhóm (${attentionTotalCount} tổng cần rà soát), kết nối hết hạn/lỗi: ${connectionInactiveCount}, lỗi xác thực: ${credentialsCount}, lệch đồng hồ: ${clockCount}, lỗi cấu hình: ${configCount}, lỗi đọc trang: ${badPageCount}, vượt số dòng: ${tooManyLinesCount}, giới hạn tần suất: ${rateLimitedCount}, lỗi phía ngân hàng: ${upstreamCount}, chậm đồng bộ: ${staleSyncedCount}, chưa từng đồng bộ: ${neverSyncedCount}, tồn tối đa ${maxDaysStale} ngày. Không nêu số tài khoản, mã kết nối hay mã UUID; chủ sở hữu hoặc quản trị viên tự kết nối lại thông tin xác thực.`;
+}
+
+async function fetchBankFeedSyncAttentionCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowBankFeedSyncAttentionCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('finance')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+      ? rawPeriod
+      : null;
+  const rawAsOfDate = typeof ref.scalars.asOfDate === 'string' ? ref.scalars.asOfDate : null;
+  let asOfDate: string | null = null;
+  if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+    const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+    const parsed = new Date(Date.UTC(y, m - 1, d));
+    if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+      asOfDate = rawAsOfDate;
+    }
+  }
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const preferredBucket =
+    rawBucket === 'action_required' ||
+    rawBucket === 'transient_failure' ||
+    rawBucket === 'stale_or_never_synced'
+      ? rawBucket
+      : null;
+  const lookup = await ctx.query<FlowBankFeedSyncAttentionCandidateShape[]>(
+    'finance.flow.bank_feed_sync_attention_eval',
+    {
+      legalEntityId,
+      ...(period ? { period } : {}),
+      ...(asOfDate ? { asOfDate } : {}),
+      ...(preferredBucket ? { preferredBucket } : {}),
+      limit: 1,
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const row = lookup.value[0];
+  if (!row || !row.hasData) return null;
+  return row;
+}
+
 interface FlowSealCertExpiringCandidateShape {
   readonly hasData: boolean;
   readonly status: 'active';
@@ -5475,6 +5645,7 @@ async function hydrateTriggerSnapshot(
     readonly balanceConfirmationDisputedCandidate?: FlowBalanceConfirmationDisputedCandidateShape | null | 'module_disabled';
     readonly einvoiceNoticePendingCandidate?: FlowEinvoiceNoticePendingCandidateShape | null | 'module_disabled';
     readonly misaAmisPushAttentionCandidate?: FlowMisaAmisPushAttentionCandidateShape | null | 'module_disabled';
+    readonly bankFeedSyncAttentionCandidate?: FlowBankFeedSyncAttentionCandidateShape | null | 'module_disabled';
     readonly sealCertExpiringCandidate?: FlowSealCertExpiringCandidateShape | null | 'module_disabled';
     readonly scheduledSendMissedCandidate?: FlowScheduledSendMissedCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
@@ -7417,6 +7588,63 @@ async function hydrateTriggerSnapshot(
       values['misaAmisPush.oldestPendingDate'] = candidate.oldestPendingDate;
       values['misaAmisPush.needsReview'] = candidate.needsReview;
       values['misaAmisPush.hasData'] = candidate.hasData;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.bank_feed.sync_attention': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.bankFeedSyncAttentionCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly closed outcome-bucket counts (zero bank_account, external_account_id,
+      // account_number, cursor, display_name, status_reason, or connection/row UUIDs).
+      values['bankFeed.legalEntityId'] = candidate.legalEntityId;
+      values['bankFeed.asOfDate'] = candidate.asOfDate;
+      values['bankFeed.period'] = candidate.period;
+      values['bankFeed.bucket'] = candidate.bucket;
+      values['bankFeed.bucketLabel'] = flowBankFeedSyncAttentionBucketLabel(
+        candidate.bucket,
+        'vi',
+      );
+      values['bankFeed.bucketAccountCount'] = candidate.bucketAccountCount;
+      values['bankFeed.attentionTotalCount'] = candidate.attentionTotalCount;
+      values['bankFeed.actionRequiredCount'] = candidate.actionRequiredCount;
+      values['bankFeed.connectionInactiveCount'] = candidate.connectionInactiveCount;
+      values['bankFeed.credentialsCount'] = candidate.credentialsCount;
+      values['bankFeed.clockCount'] = candidate.clockCount;
+      values['bankFeed.configCount'] = candidate.configCount;
+      values['bankFeed.badPageCount'] = candidate.badPageCount;
+      values['bankFeed.tooManyLinesCount'] = candidate.tooManyLinesCount;
+      values['bankFeed.transientFailureCount'] = candidate.transientFailureCount;
+      values['bankFeed.rateLimitedCount'] = candidate.rateLimitedCount;
+      values['bankFeed.upstreamCount'] = candidate.upstreamCount;
+      values['bankFeed.staleOrNeverSyncedCount'] = candidate.staleOrNeverSyncedCount;
+      values['bankFeed.staleSyncedCount'] = candidate.staleSyncedCount;
+      values['bankFeed.neverSyncedCount'] = candidate.neverSyncedCount;
+      values['bankFeed.maxDaysStale'] = candidate.maxDaysStale;
+      values['bankFeed.oldestPendingDate'] = candidate.oldestPendingDate;
+      values['bankFeed.needsReview'] = candidate.needsReview;
+      values['bankFeed.hasData'] = candidate.hasData;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -9717,6 +9945,15 @@ export const flowDispatch = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const bankFeedSyncAttentionCandidate =
+      input.triggerEventType === 'finance.bank_feed.sync_attention'
+        ? await fetchBankFeedSyncAttentionCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const sealCertExpiringCandidate =
       input.triggerEventType === 'sign.seal_cert.expiring_soon'
         ? await fetchSealCertExpiringCandidateForDispatch(
@@ -9762,6 +9999,7 @@ export const flowDispatch = defineCommand({
         ...(balanceConfirmationDisputedCandidate !== undefined ? { balanceConfirmationDisputedCandidate } : {}),
         ...(einvoiceNoticePendingCandidate !== undefined ? { einvoiceNoticePendingCandidate } : {}),
         ...(misaAmisPushAttentionCandidate !== undefined ? { misaAmisPushAttentionCandidate } : {}),
+        ...(bankFeedSyncAttentionCandidate !== undefined ? { bankFeedSyncAttentionCandidate } : {}),
         ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
         ...(scheduledSendMissedCandidate !== undefined ? { scheduledSendMissedCandidate } : {}),
       },
@@ -10183,6 +10421,9 @@ export const flowDispatch = defineCommand({
           const isMisaAmisPushAttentionReview =
             input.triggerEventType === 'finance.misa_amis_push.attention_needed' &&
             step.actionType === 'ai.summarize';
+          const isBankFeedSyncAttentionReview =
+            input.triggerEventType === 'finance.bank_feed.sync_attention' &&
+            step.actionType === 'ai.summarize';
           const isSealCertExpiringReview =
             input.triggerEventType === 'sign.seal_cert.expiring_soon' &&
             step.actionType === 'ai.summarize';
@@ -10249,7 +10490,9 @@ export const flowDispatch = defineCommand({
                                             ? flowEinvoiceNoticePendingFallbackSummary(triggerMap, fallbackLang)
                                             : isMisaAmisPushAttentionReview
                                               ? flowMisaAmisPushAttentionFallbackSummary(triggerMap, fallbackLang)
-                                              : isSealCertExpiringReview
+                                              : isBankFeedSyncAttentionReview
+                                                ? flowBankFeedSyncAttentionFallbackSummary(triggerMap, fallbackLang)
+                                                : isSealCertExpiringReview
                                           ? flowSealCertExpiringFallbackSummary(triggerMap, fallbackLang)
                                           : isScheduledSendMissedReview
                                             ? flowScheduledSendMissedFallbackSummary(triggerMap, fallbackLang)
@@ -10281,6 +10524,7 @@ export const flowDispatch = defineCommand({
             isBalanceConfirmationDisputedReview ||
             isEinvoiceNoticePendingReview ||
             isMisaAmisPushAttentionReview ||
+            isBankFeedSyncAttentionReview ||
             isSealCertExpiringReview ||
             isScheduledSendMissedReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
@@ -14483,6 +14727,41 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `MISA AMIS push attention review (period=${String(hydratedValues['misaAmisPush.period'] ?? '')}, asOfDate=${String(hydratedValues['misaAmisPush.asOfDate'] ?? '')}, bucket=${String(hydratedValues['misaAmisPush.bucket'] ?? '')}): bucketPushCount=${String(hydratedValues['misaAmisPush.bucketPushCount'] ?? 0)}, attentionTotalCount=${String(hydratedValues['misaAmisPush.attentionTotalCount'] ?? 0)}, ambiguousOver3dCount=${String(hydratedValues['misaAmisPush.ambiguousOver3dCount'] ?? 0)}, failedCount=${String(hydratedValues['misaAmisPush.failedCount'] ?? 0)}, refusedCount=${String(hydratedValues['misaAmisPush.refusedCount'] ?? 0)}, stuckQueuedCount=${String(hydratedValues['misaAmisPush.stuckQueuedCount'] ?? 0)}, stuckSendingCount=${String(hydratedValues['misaAmisPush.stuckSendingCount'] ?? 0)}, cashVoucherCount=${String(hydratedValues['misaAmisPush.cashVoucherCount'] ?? 0)}, purchaseDocumentCount=${String(hydratedValues['misaAmisPush.purchaseDocumentCount'] ?? 0)}, salesDocumentCount=${String(hydratedValues['misaAmisPush.salesDocumentCount'] ?? 0)}, maxDaysPending=${String(hydratedValues['misaAmisPush.maxDaysPending'] ?? 0)}. Zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs provided. Human checks AMIS manually before confirming any re-push; zero auto-retry or auto-push.`;
+  } else if (triggerEvent === 'finance.bank_feed.sync_attention') {
+    // Strict allowlist: keep only closed outcome-bucket counts and staleness metadata
+    // (excludes legalEntityId UUID, runKey, bank_account, external_account_id,
+    // account_number, cursor, display_name, status_reason, and connection/row UUIDs).
+    const allowedBankFeedKeys = new Set([
+      'bankFeed.asOfDate',
+      'bankFeed.period',
+      'bankFeed.bucket',
+      'bankFeed.bucketLabel',
+      'bankFeed.bucketAccountCount',
+      'bankFeed.attentionTotalCount',
+      'bankFeed.actionRequiredCount',
+      'bankFeed.connectionInactiveCount',
+      'bankFeed.credentialsCount',
+      'bankFeed.clockCount',
+      'bankFeed.configCount',
+      'bankFeed.badPageCount',
+      'bankFeed.tooManyLinesCount',
+      'bankFeed.transientFailureCount',
+      'bankFeed.rateLimitedCount',
+      'bankFeed.upstreamCount',
+      'bankFeed.staleOrNeverSyncedCount',
+      'bankFeed.staleSyncedCount',
+      'bankFeed.neverSyncedCount',
+      'bankFeed.maxDaysStale',
+      'bankFeed.oldestPendingDate',
+      'bankFeed.needsReview',
+      'bankFeed.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedBankFeedKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `Bank feed sync attention review (period=${String(hydratedValues['bankFeed.period'] ?? '')}, asOfDate=${String(hydratedValues['bankFeed.asOfDate'] ?? '')}, bucket=${String(hydratedValues['bankFeed.bucket'] ?? '')}): bucketAccountCount=${String(hydratedValues['bankFeed.bucketAccountCount'] ?? 0)}, attentionTotalCount=${String(hydratedValues['bankFeed.attentionTotalCount'] ?? 0)}, connectionInactiveCount=${String(hydratedValues['bankFeed.connectionInactiveCount'] ?? 0)}, credentialsCount=${String(hydratedValues['bankFeed.credentialsCount'] ?? 0)}, clockCount=${String(hydratedValues['bankFeed.clockCount'] ?? 0)}, configCount=${String(hydratedValues['bankFeed.configCount'] ?? 0)}, badPageCount=${String(hydratedValues['bankFeed.badPageCount'] ?? 0)}, tooManyLinesCount=${String(hydratedValues['bankFeed.tooManyLinesCount'] ?? 0)}, rateLimitedCount=${String(hydratedValues['bankFeed.rateLimitedCount'] ?? 0)}, upstreamCount=${String(hydratedValues['bankFeed.upstreamCount'] ?? 0)}, staleSyncedCount=${String(hydratedValues['bankFeed.staleSyncedCount'] ?? 0)}, neverSyncedCount=${String(hydratedValues['bankFeed.neverSyncedCount'] ?? 0)}, maxDaysStale=${String(hydratedValues['bankFeed.maxDaysStale'] ?? 0)}. Zero bank_account, external_account_id, account_number, or UUIDs provided. Reconnecting credentials stays human owner/admin work.`;
   } else if (triggerEvent === 'sign.seal_cert.expiring_soon') {
     // Strict allowlist: keep only non-secret status, days remaining, and bucket counts
     // (excludes runKey, serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, and ciphertext).
@@ -15011,6 +15290,15 @@ export const flowAiPreflight = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const bankFeedSyncAttentionCandidate =
+      triggerEvent === 'finance.bank_feed.sync_attention'
+        ? await fetchBankFeedSyncAttentionCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const sealCertExpiringCandidate =
       triggerEvent === 'sign.seal_cert.expiring_soon'
         ? await fetchSealCertExpiringCandidateForDispatch(
@@ -15056,6 +15344,7 @@ export const flowAiPreflight = defineCommand({
         ...(balanceConfirmationDisputedCandidate !== undefined ? { balanceConfirmationDisputedCandidate } : {}),
         ...(einvoiceNoticePendingCandidate !== undefined ? { einvoiceNoticePendingCandidate } : {}),
         ...(misaAmisPushAttentionCandidate !== undefined ? { misaAmisPushAttentionCandidate } : {}),
+        ...(bankFeedSyncAttentionCandidate !== undefined ? { bankFeedSyncAttentionCandidate } : {}),
         ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
         ...(scheduledSendMissedCandidate !== undefined ? { scheduledSendMissedCandidate } : {}),
       },
@@ -15122,6 +15411,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.balance_confirmation.disputed_unhandled' &&
       triggerEvent !== 'finance.einvoice_notice.pending_followup' &&
       triggerEvent !== 'finance.misa_amis_push.attention_needed' &&
+      triggerEvent !== 'finance.bank_feed.sync_attention' &&
       triggerEvent !== 'sign.seal_cert.expiring_soon' &&
       triggerEvent !== 'sign.scheduled_send.missed' &&
       typeof step.config.sourceText === 'string' &&
@@ -15209,7 +15499,9 @@ export const flowAiPreflight = defineCommand({
                                         ? flowEinvoiceNoticePendingFallbackSummary(snapshot.trigger, language)
                                         : triggerEvent === 'finance.misa_amis_push.attention_needed'
                                           ? flowMisaAmisPushAttentionFallbackSummary(snapshot.trigger, language)
-                                          : triggerEvent === 'sign.seal_cert.expiring_soon'
+                                          : triggerEvent === 'finance.bank_feed.sync_attention'
+                                            ? flowBankFeedSyncAttentionFallbackSummary(snapshot.trigger, language)
+                                            : triggerEvent === 'sign.seal_cert.expiring_soon'
                                       ? flowSealCertExpiringFallbackSummary(snapshot.trigger, language)
                                       : triggerEvent === 'sign.scheduled_send.missed'
                                         ? flowScheduledSendMissedFallbackSummary(snapshot.trigger, language)
@@ -15230,6 +15522,7 @@ export const flowAiPreflight = defineCommand({
           triggerEvent === 'finance.balance_confirmation.disputed_unhandled' ||
           triggerEvent === 'finance.einvoice_notice.pending_followup' ||
           triggerEvent === 'finance.misa_amis_push.attention_needed' ||
+          triggerEvent === 'finance.bank_feed.sync_attention' ||
           triggerEvent === 'sign.seal_cert.expiring_soon' ||
           triggerEvent === 'sign.scheduled_send.missed'
             ? Boolean(resolvedFallback?.tainted)
@@ -18286,6 +18579,181 @@ async function evaluateFlowScheduleCandidates(
           if (pushRows.length < pageSize) break;
           const last: FlowMisaAmisPushAttentionCandidateShape =
             pushRows[pushRows.length - 1]!;
+          afterLegalEntityId = last.legalEntityId;
+        }
+        break;
+      }
+
+      case 'finance.bank_feed.sync_attention': {
+        if (!ctx.installed('finance')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const keyPrefix = `sched:${flow.id}:bankfeed:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let afterLegalEntityId: string | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const curEntityId: string | null = afterLegalEntityId;
+          const lookup: Lookup<FlowBankFeedSyncAttentionCandidateShape[]> =
+            await ctx.query<FlowBankFeedSyncAttentionCandidateShape[]>(
+              'finance.flow.bank_feed_sync_attention_eval',
+              {
+                ...(flow.legal_entity_id !== null
+                  ? { legalEntityId: flow.legal_entity_id }
+                  : targetEntityIds
+                    ? { legalEntityIds: targetEntityIds }
+                    : {}),
+                limit: pageSize,
+                excludeRunKeys,
+                ...(curEntityId ? { afterLegalEntityId: curEntityId } : {}),
+              },
+            );
+          if (lookup.status !== 'ok') {
+            break;
+          }
+          const feedRows: FlowBankFeedSyncAttentionCandidateShape[] = lookup.value;
+          if (feedRows.length === 0) break;
+
+          for (const row of feedRows) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            // Evaluate flow conditions per active, non-excluded bucket in priority order
+            // so a rejected higher-priority bucket never masks a lower-priority match
+            // and CONDITIONS_NOT_MET never burns dedup keys (#14219, #14459).
+            const candidateEntries: readonly FlowBankFeedSyncAttentionEntryShape[] =
+              row.matchingEntries && row.matchingEntries.length > 0
+                ? row.matchingEntries
+                : [
+                    {
+                      period: row.period,
+                      bucket: row.bucket,
+                      bucketAccountCount: row.bucketAccountCount,
+                      attentionTotalCount: row.attentionTotalCount,
+                      actionRequiredCount: row.actionRequiredCount,
+                      connectionInactiveCount: row.connectionInactiveCount,
+                      credentialsCount: row.credentialsCount,
+                      clockCount: row.clockCount,
+                      configCount: row.configCount,
+                      badPageCount: row.badPageCount,
+                      tooManyLinesCount: row.tooManyLinesCount,
+                      transientFailureCount: row.transientFailureCount,
+                      rateLimitedCount: row.rateLimitedCount,
+                      upstreamCount: row.upstreamCount,
+                      staleOrNeverSyncedCount: row.staleOrNeverSyncedCount,
+                      staleSyncedCount: row.staleSyncedCount,
+                      neverSyncedCount: row.neverSyncedCount,
+                      maxDaysStale: row.maxDaysStale,
+                      oldestPendingDate: row.oldestPendingDate,
+                      runKey: row.runKey,
+                    },
+                  ];
+            for (const entry of candidateEntries) {
+              const triggerMap = new Map<string, unknown>([
+                ['bankFeed.legalEntityId', row.legalEntityId],
+                ['bankFeed.asOfDate', row.asOfDate],
+                ['bankFeed.period', entry.period],
+                ['bankFeed.bucket', entry.bucket],
+                [
+                  'bankFeed.bucketLabel',
+                  flowBankFeedSyncAttentionBucketLabel(entry.bucket, 'vi'),
+                ],
+                ['bankFeed.bucketAccountCount', entry.bucketAccountCount],
+                ['bankFeed.attentionTotalCount', entry.attentionTotalCount],
+                ['bankFeed.actionRequiredCount', entry.actionRequiredCount],
+                ['bankFeed.connectionInactiveCount', entry.connectionInactiveCount],
+                ['bankFeed.credentialsCount', entry.credentialsCount],
+                ['bankFeed.clockCount', entry.clockCount],
+                ['bankFeed.configCount', entry.configCount],
+                ['bankFeed.badPageCount', entry.badPageCount],
+                ['bankFeed.tooManyLinesCount', entry.tooManyLinesCount],
+                ['bankFeed.transientFailureCount', entry.transientFailureCount],
+                ['bankFeed.rateLimitedCount', entry.rateLimitedCount],
+                ['bankFeed.upstreamCount', entry.upstreamCount],
+                ['bankFeed.staleOrNeverSyncedCount', entry.staleOrNeverSyncedCount],
+                ['bankFeed.staleSyncedCount', entry.staleSyncedCount],
+                ['bankFeed.neverSyncedCount', entry.neverSyncedCount],
+                ['bankFeed.maxDaysStale', entry.maxDaysStale],
+                ['bankFeed.oldestPendingDate', entry.oldestPendingDate],
+                ['bankFeed.needsReview', row.needsReview],
+                ['bankFeed.hasData', row.hasData],
+              ]);
+              if (
+                !evaluateFlowConditions(
+                  flowConditions,
+                  triggerMap,
+                  FLOW_TRIGGER_SPECS['finance.bank_feed.sync_attention'].fields,
+                )
+              ) {
+                continue;
+              }
+              const bucketRunKey = entry.runKey;
+              const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
+              if (await alreadyHasRun(idempotencyKey)) continue;
+              candidates.push({
+                triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+                triggerEventType: 'finance.bank_feed.sync_attention',
+                idempotencyKey,
+                rawPayload: {
+                  legalEntityId: row.legalEntityId,
+                  asOfDate: row.asOfDate,
+                  period: entry.period,
+                  bucket: entry.bucket,
+                },
+              });
+              break;
+            }
+          }
+
+          if (feedRows.length < pageSize) break;
+          const last: FlowBankFeedSyncAttentionCandidateShape =
+            feedRows[feedRows.length - 1]!;
           afterLegalEntityId = last.legalEntityId;
         }
         break;
