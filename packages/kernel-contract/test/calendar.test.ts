@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_WORKING_HOURS,
+  canonicalIanaTimeZone,
   freeSlots,
   isTimeZone,
   isVietnamHoliday,
@@ -40,6 +41,48 @@ describe('time zones', () => {
   it('knows IANA zones and refuses the rest', () => {
     for (const tz of ['Asia/Ho_Chi_Minh', 'UTC', 'Europe/Berlin', 'America/New_York']) expect(isTimeZone(tz), tz).toBe(true);
     for (const tz of ['', 'Mars/Olympus', 'GMT+7 ', 'x'.repeat(65)]) expect(isTimeZone(tz), tz).toBe(false);
+  });
+
+  it('canonicalizes IANA time zones and rejects ambiguous abbreviations or offsets (#14406)', () => {
+    expect(canonicalIanaTimeZone('Asia/Ho_Chi_Minh')).toBe('Asia/Ho_Chi_Minh');
+    expect(canonicalIanaTimeZone('Asia/Saigon')).toBe('Asia/Ho_Chi_Minh');
+    expect(canonicalIanaTimeZone('America/Chicago')).toBe('America/Chicago');
+    expect(canonicalIanaTimeZone('america/chicago')).toBe('America/Chicago');
+    expect(canonicalIanaTimeZone('US/Central')).toBe('America/Chicago');
+    expect(canonicalIanaTimeZone('Asia/Kolkata')).toBe('Asia/Kolkata');
+    expect(canonicalIanaTimeZone('UTC')).toBe('UTC');
+    expect(canonicalIanaTimeZone('utc')).toBe('UTC');
+    expect(canonicalIanaTimeZone('Etc/UTC')).toBe('UTC');
+    expect(canonicalIanaTimeZone('Etc/GMT')).toBe('UTC');
+    for (const bad of [
+      '',
+      ' ',
+      ' America/Chicago',
+      'America/Chicago ',
+      'CST',
+      'EST',
+      'PST',
+      'MST',
+      'BST',
+      'IST',
+      'GMT',
+      'CST6CDT',
+      'EST5EDT',
+      'PST8PDT',
+      'MST7MDT',
+      '+07:00',
+      '-05:00',
+      'UTC+07:00',
+      'GMT+7',
+      'Etc/GMT+7',
+      'Etc/GMT-7',
+      'SystemV/CST6',
+      'systemv/pst8pdt',
+      'Mars/Olympus',
+      'x'.repeat(65),
+    ]) {
+      expect(canonicalIanaTimeZone(bad), bad).toBeNull();
+    }
   });
 
   it('converts a wall time to the instant and back, Vietnam having no daylight saving', () => {

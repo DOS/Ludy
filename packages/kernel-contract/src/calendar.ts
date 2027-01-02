@@ -185,6 +185,57 @@ export type CalendarGridItemStatus = z.infer<typeof zCalendarGridItemStatus>;
 
 export const DEFAULT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
+const NUMERIC_OFFSET_TIME_ZONE_RE = /^(?:[+-]|(?:GMT|UTC)[+-])/i;
+const LEGACY_IANA_TIME_ZONE_ALIASES: Readonly<Record<string, string>> = {
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+};
+let cachedSupportedTimeZones: ReadonlySet<string> | null = null;
+
+function getSupportedIanaTimeZones(): ReadonlySet<string> | null {
+  if (cachedSupportedTimeZones !== null) return cachedSupportedTimeZones;
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.supportedValuesOf === 'function') {
+      const list = Intl.supportedValuesOf('timeZone');
+      if (list.length > 0) {
+        cachedSupportedTimeZones = new Set(list);
+        return cachedSupportedTimeZones;
+      }
+    }
+  } catch {
+    // Fall back to shape and Intl.DateTimeFormat checks when supportedValuesOf is unavailable (e.g. Hermes).
+  }
+  return null;
+}
+
+/**
+ * Validates and canonicalizes an IANA time zone so JS `Intl.DateTimeFormat` and PostgreSQL
+ * `AT TIME ZONE` agree across DST boundaries. Accepts only `UTC` or slash-delimited IANA zone
+ * names (`Area/Location`), rejecting numeric offsets (`+07:00`, `UTC+07:00`), POSIX abbreviations
+ * (`CST`, `EST`, `PST`, `CST6CDT`), legacy `SystemV/*` zones, and `Etc/GMT+-N` offset zones.
+ * Returns `null` when invalid or ambiguous.
+ */
+export function canonicalIanaTimeZone(value: string): string | null {
+  if (value.length === 0 || value.length > 64 || value !== value.trim()) return null;
+  if (NUMERIC_OFFSET_TIME_ZONE_RE.test(value)) return null;
+  if (value.toUpperCase() === 'UTC') return 'UTC';
+  if (!value.includes('/') || /^systemv\//i.test(value)) return null;
+  try {
+    const resolved = new Intl.DateTimeFormat('en-US', { timeZone: value }).resolvedOptions().timeZone;
+    if (resolved === 'UTC') return 'UTC';
+    if (!resolved.includes('/') || /^systemv\//i.test(resolved) || NUMERIC_OFFSET_TIME_ZONE_RE.test(resolved)) {
+      return null;
+    }
+    const supported = getSupportedIanaTimeZones();
+    if (supported !== null && !supported.has(resolved)) return null;
+    return LEGACY_IANA_TIME_ZONE_ALIASES[resolved] ?? resolved;
+  } catch {
+    return null;
+  }
+}
+
 /** True for an IANA time zone this runtime knows ("Asia/Ho_Chi_Minh", "UTC"). */
 export function isTimeZone(value: string): boolean {
   if (value.length === 0 || value.length > 64) return false;
