@@ -2845,4 +2845,84 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
     expect(validateFlowTriggerConfig('finance.document_request.overdue', {})).toBeNull();
     expect(validateFlowTriggerConfig('finance.document_request.overdue', { unknownKey: 1 })).not.toBeNull();
   });
+
+  it('normalizes sign.seal_cert.expiring_soon strictly without secrets and registers seal_cert_expiring_soon_review (#14385)', () => {
+    const spec = FLOW_TRIGGER_SPECS['sign.seal_cert.expiring_soon'];
+    expect(spec.module).toBe('sign');
+    expect(spec.confidential).toBe(true);
+
+    const ref = normalizeTriggerEvent('sign.seal_cert.expiring_soon', {
+      asOfDate: '2027-01-15',
+      period: '2027-01',
+      bucket: 'd14',
+      mode: 'csc',
+      daysUntilExpiry: 999,
+      certSerial: 'SPOOF-SERIAL-001',
+      certSubject: 'CN=Secret Corp',
+      certIssuer: 'CN=Secret CA',
+      label: 'Secret Label',
+      cscBaseUrl: 'https://secret-hsm.example.com',
+      cscCredentialId: 'secret-cred-id',
+      credentialHint: '****1234',
+      credentialKeyId: 'secret-key-id',
+      credentialCiphertext: 'c2VjcmV0',
+    });
+    expect(ref).toEqual({
+      eventType: 'sign.seal_cert.expiring_soon',
+      recordId: null,
+      ids: {},
+      scalars: { asOfDate: '2027-01-15', period: '2027-01', bucket: 'd14' },
+    });
+
+    const badRef = normalizeTriggerEvent('sign.seal_cert.expiring_soon', {
+      asOfDate: '2027-02-30',
+      period: '1999-13',
+      bucket: 'invalid_bucket',
+    });
+    expect(badRef.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
+
+    expect(
+      Object.keys(spec.fields)
+        .filter((k) => k !== 'sealCert.bucketLabel')
+        .some((k) =>
+          /serial|subject|issuer|label|url|credential|hint|cipher|secret|token|validUntil/i.test(k),
+        ),
+    ).toBe(false);
+
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('seal_cert_expiring_soon_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('sales_contracts');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('sign.seal_cert.expiring_soon');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['sign']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.config.coworkerKey).toBe('gm');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('sealCert.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động thay đổi cấu hình');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(steps.some((s) => /^sign\.seal_config\./i.test(s.actionType))).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('sign.seal_cert.expiring_soon')).toEqual({});
+    expect(validateFlowTriggerConfig('sign.seal_cert.expiring_soon', {})).toBeNull();
+    expect(validateFlowTriggerConfig('sign.seal_cert.expiring_soon', { unknownKey: 1 })).not.toBeNull();
+  });
 });

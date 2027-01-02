@@ -2488,6 +2488,116 @@ async function fetchDocumentRequestOverdueCandidateForDispatch(
   return row;
 }
 
+interface FlowSealCertExpiringCandidateShape {
+  readonly hasData: boolean;
+  readonly status: 'active';
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly mode: 'pkcs12' | 'csc';
+  readonly expiryStatus: 'expiring_soon' | 'expired';
+  readonly daysUntilExpiry: number;
+  readonly bucket: 'expired' | 'd7' | 'd14' | 'd30';
+  readonly expiredCount: number;
+  readonly expiringSoonCount: number;
+  readonly sevenDayCount: number;
+  readonly fourteenDayCount: number;
+  readonly thirtyDayCount: number;
+  readonly needsReview: boolean;
+  readonly runKey: string;
+}
+
+function flowSealCertExpiryBucketLabel(
+  bucket: string,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    if (bucket === 'expired') return 'Expired';
+    if (bucket === 'd7') return 'Expiring in <= 7 days';
+    if (bucket === 'd14') return 'Expiring in <= 14 days';
+    return 'Expiring in <= 30 days';
+  }
+  if (bucket === 'expired') return 'Đã hết hạn';
+  if (bucket === 'd7') return 'Sắp hết hạn (<= 7 ngày)';
+  if (bucket === 'd14') return 'Sắp hết hạn (<= 14 ngày)';
+  return 'Sắp hết hạn (<= 30 ngày)';
+}
+
+function flowSealCertExpiringFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const period = String(triggerMap.get('sealCert.period') ?? '');
+  const asOfDate = String(triggerMap.get('sealCert.asOfDate') ?? '');
+  const mode = String(triggerMap.get('sealCert.mode') ?? 'pkcs12');
+  const expiryStatus = String(triggerMap.get('sealCert.expiryStatus') ?? 'expiring_soon');
+  const daysUntilExpiry = Number(triggerMap.get('sealCert.daysUntilExpiry') ?? 0);
+  const bucket = String(triggerMap.get('sealCert.bucket') ?? 'd30');
+  const bucketLabel = flowSealCertExpiryBucketLabel(bucket, language);
+  const modeLabel = mode === 'csc' ? 'CSC Cloud HSM' : 'PKCS#12';
+  if (language === 'en') {
+    const statusText =
+      expiryStatus === 'expired'
+        ? 'has expired'
+        : `expires in ${daysUntilExpiry} day(s)`;
+    return `BYO PDF seal certificate review ${period} (${bucketLabel}, as of ${asOfDate}): ${modeLabel} certificate ${statusText}. Self-signed $0 default is unaffected. Zero serials, subjects, issuers, labels, CSC URLs, or credentials included; open eSign Settings to renew with owner/admin MFA step-up.`;
+  }
+  const statusText =
+    expiryStatus === 'expired'
+      ? 'đã hết hạn'
+      : `còn ${daysUntilExpiry} ngày nữa hết hạn`;
+  return `Rà soát chứng thư niêm phong PDF (BYO) kỳ ${period} (${bucketLabel}, chốt ${asOfDate}): chứng thư ${modeLabel} ${statusText}. Chế độ tự ký 0đ mặc định không bị ảnh hưởng. Không nêu serial, subject, issuer, nhãn, URL CSC hay thông tin khóa bí mật; mở Cài đặt eSign để gia hạn bằng quyền chủ sở hữu/quản trị viên kèm MFA.`;
+}
+
+async function fetchSealCertExpiringCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowSealCertExpiringCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'sign') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('sign')) {
+    return 'module_disabled';
+  }
+  if (
+    flowLegalEntityId !== null ||
+    !actorCtx.wholeOrg ||
+    !actorCtx.activeMember ||
+    !actorCtx.accountActive ||
+    (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+  ) {
+    return null;
+  }
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+      ? rawPeriod
+      : null;
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const preferredBucket =
+    rawBucket === 'expired' || rawBucket === 'd7' || rawBucket === 'd14' || rawBucket === 'd30'
+      ? rawBucket
+      : null;
+  // Evaluate against live DB clock (pg_catalog.now()) matching evaluateFlowScheduleCandidates;
+  // never truncate live dispatch to 00:00:00Z from caller asOfDate or threshold-day alerts skew across buckets.
+  const lookup = await ctx.query<FlowSealCertExpiringCandidateShape | null>(
+    'sign.flow.seal_cert_expiring_eval',
+    {
+      ...(period ? { period } : {}),
+      ...(preferredBucket ? { preferredBucket } : {}),
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const row = lookup.value;
+  if (!row || !row.hasData) return null;
+  return row;
+}
+
 function flowMonthEndStatusLabel(status: string, language: 'vi' | 'en' = 'vi'): string {
   return language === 'en'
     ? (FLOW_MONTH_END_STATUS_LABELS_EN[status] ?? status)
@@ -4758,6 +4868,7 @@ async function hydrateTriggerSnapshot(
     readonly fctUnassessedCandidate?: FlowFctUnassessedDueCandidateShape | null | 'module_disabled';
     readonly missingInvoicesCandidate?: FlowMissingInvoicesCandidateShape | null | 'module_disabled';
     readonly documentRequestOverdueCandidate?: FlowDocumentRequestOverdueCandidateShape | null | 'module_disabled';
+    readonly sealCertExpiringCandidate?: FlowSealCertExpiringCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
   },
 ): Promise<HydratedTriggerResult> {
@@ -5149,6 +5260,47 @@ async function hydrateTriggerSnapshot(
         recordEntityId: null,
         confidential: false,
       };
+    }
+
+    case 'sign.seal_cert.expiring_soon': {
+      if (
+        !actorCtx.wholeOrg ||
+        flowLegalEntityId !== null ||
+        (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'sign') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const candidate = flowRunContext?.sealCertExpiringCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly non-secret status, days remaining, and bucket counts (zero serials, subjects,
+      // issuers, labels, CSC URLs, credential IDs, hints, or ciphertext).
+      values['sealCert.asOfDate'] = candidate.asOfDate;
+      values['sealCert.period'] = candidate.period;
+      values['sealCert.mode'] = candidate.mode;
+      values['sealCert.expiryStatus'] = candidate.expiryStatus;
+      values['sealCert.daysUntilExpiry'] = candidate.daysUntilExpiry;
+      values['sealCert.bucket'] = candidate.bucket;
+      values['sealCert.bucketLabel'] = flowSealCertExpiryBucketLabel(candidate.bucket, 'vi');
+      values['sealCert.expiredCount'] = candidate.expiredCount;
+      values['sealCert.expiringSoonCount'] = candidate.expiringSoonCount;
+      values['sealCert.sevenDayCount'] = candidate.sevenDayCount;
+      values['sealCert.fourteenDayCount'] = candidate.fourteenDayCount;
+      values['sealCert.thirtyDayCount'] = candidate.thirtyDayCount;
+      values['sealCert.needsReview'] = candidate.needsReview;
+      values['sealCert.hasData'] = candidate.hasData;
+      // Intentional runtime confidential: false so metered AI and R1 task interpolation run on strictly non-secret fields;
+      // offboarding export omission remains enforced via offboarding.ts and FLOW_TRIGGER_SPECS.
+      return { ok: true, values, recordEntityId: null, confidential: false };
     }
 
     case 'sign.obligation.renewal_due': {
@@ -8721,6 +8873,15 @@ export const flowDispatch = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const sealCertExpiringCandidate =
+      input.triggerEventType === 'sign.seal_cert.expiring_soon'
+        ? await fetchSealCertExpiringCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -8745,6 +8906,7 @@ export const flowDispatch = defineCommand({
         ...(fctUnassessedCandidate !== undefined ? { fctUnassessedCandidate } : {}),
         ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
         ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
+        ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -9155,6 +9317,9 @@ export const flowDispatch = defineCommand({
           const isDocumentRequestOverdueReview =
             input.triggerEventType === 'finance.document_request.overdue' &&
             step.actionType === 'ai.summarize';
+          const isSealCertExpiringReview =
+            input.triggerEventType === 'sign.seal_cert.expiring_soon' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallbackBodyRaw =
             step.actionType === 'ai.draft' &&
@@ -9209,9 +9374,11 @@ export const flowDispatch = defineCommand({
                                       ? flowMissingInvoicesFallbackSummary(triggerMap, fallbackLang)
                                       : isDocumentRequestOverdueReview
                                         ? flowDocumentRequestOverdueFallbackSummary(triggerMap, fallbackLang)
-                                        : signStuckFallback
-                                          ? truncateUtf8Bytes(signStuckFallback.body, 1500)
-                                          : 'Ludy Flow deterministic fallback';
+                                        : isSealCertExpiringReview
+                                          ? flowSealCertExpiringFallbackSummary(triggerMap, fallbackLang)
+                                          : signStuckFallback
+                                            ? truncateUtf8Bytes(signStuckFallback.body, 1500)
+                                            : 'Ludy Flow deterministic fallback';
           const fallbackSubject = customFallbackSubject
             ? truncateUtf8Bytes(customFallbackSubject.value, 140)
             : signStuckFallback
@@ -9233,7 +9400,8 @@ export const flowDispatch = defineCommand({
             isStockLotExpiringReview ||
             isFctUnassessedReview ||
             isMissingInvoicesReview ||
-            isDocumentRequestOverdueReview
+            isDocumentRequestOverdueReview ||
+            isSealCertExpiringReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
@@ -13341,6 +13509,31 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `Overdue bank-line document requests review (period=${String(hydratedValues['documentRequest.period'] ?? '')}, asOfDate=${String(hydratedValues['documentRequest.asOfDate'] ?? '')}, bucket=${String(hydratedValues['documentRequest.bucket'] ?? '')}): bucketRequestCount=${String(hydratedValues['documentRequest.bucketRequestCount'] ?? 0)}, overdueRequestCount=${String(hydratedValues['documentRequest.overdueRequestCount'] ?? 0)}, openItemCount=${String(hydratedValues['documentRequest.openItemCount'] ?? 0)}, receivedPendingReviewCount=${String(hydratedValues['documentRequest.receivedPendingReviewCount'] ?? 0)}, reminderDueCount=${String(hydratedValues['documentRequest.reminderDueCount'] ?? 0)}, maxDaysOverdue=${String(hydratedValues['documentRequest.maxDaysOverdue'] ?? 0)}. Zero recipient names/emails, bank line notes, link tokens, or UUIDs provided. Human reviews and manually approves reminders (finance.document_request.remind); zero auto-send.`;
+  } else if (triggerEvent === 'sign.seal_cert.expiring_soon') {
+    // Strict allowlist: keep only non-secret status, days remaining, and bucket counts
+    // (excludes runKey, serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, and ciphertext).
+    const allowedSealCertKeys = new Set([
+      'sealCert.asOfDate',
+      'sealCert.period',
+      'sealCert.mode',
+      'sealCert.expiryStatus',
+      'sealCert.daysUntilExpiry',
+      'sealCert.bucket',
+      'sealCert.bucketLabel',
+      'sealCert.expiredCount',
+      'sealCert.expiringSoonCount',
+      'sealCert.sevenDayCount',
+      'sealCert.fourteenDayCount',
+      'sealCert.thirtyDayCount',
+      'sealCert.needsReview',
+      'sealCert.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedSealCertKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `BYO PDF seal certificate expiry review (period=${String(hydratedValues['sealCert.period'] ?? '')}, asOfDate=${String(hydratedValues['sealCert.asOfDate'] ?? '')}, mode=${String(hydratedValues['sealCert.mode'] ?? '')}, expiryStatus=${String(hydratedValues['sealCert.expiryStatus'] ?? '')}, bucket=${String(hydratedValues['sealCert.bucket'] ?? '')}): daysUntilExpiry=${String(hydratedValues['sealCert.daysUntilExpiry'] ?? 0)}, expiredCount=${String(hydratedValues['sealCert.expiredCount'] ?? 0)}, expiringSoonCount=${String(hydratedValues['sealCert.expiringSoonCount'] ?? 0)}, sevenDayCount=${String(hydratedValues['sealCert.sevenDayCount'] ?? 0)}, fourteenDayCount=${String(hydratedValues['sealCert.fourteenDayCount'] ?? 0)}, thirtyDayCount=${String(hydratedValues['sealCert.thirtyDayCount'] ?? 0)}. Zero serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, or ciphertext provided. Self-signed $0 default stays silent. Owner/admin renews manually with MFA step-up; zero auto-changes.`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -13789,6 +13982,15 @@ export const flowAiPreflight = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const sealCertExpiringCandidate =
+      triggerEvent === 'sign.seal_cert.expiring_soon'
+        ? await fetchSealCertExpiringCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -13813,6 +14015,7 @@ export const flowAiPreflight = defineCommand({
         ...(fctUnassessedCandidate !== undefined ? { fctUnassessedCandidate } : {}),
         ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
         ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
+        ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -13874,6 +14077,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.fct.unassessed_due' &&
       triggerEvent !== 'finance.missing_invoices.detected' &&
       triggerEvent !== 'finance.document_request.overdue' &&
+      triggerEvent !== 'sign.seal_cert.expiring_soon' &&
       typeof step.config.sourceText === 'string' &&
       step.config.sourceText.trim().length > 0
         ? resolveStepString(step.config.sourceText, aiSnapshot, taintedStepIds, 4000).value
@@ -13953,7 +14157,9 @@ export const flowAiPreflight = defineCommand({
                                   ? flowMissingInvoicesFallbackSummary(snapshot.trigger, language)
                                   : triggerEvent === 'finance.document_request.overdue'
                                     ? flowDocumentRequestOverdueFallbackSummary(snapshot.trigger, language)
-                                    : undefined;
+                                    : triggerEvent === 'sign.seal_cert.expiring_soon'
+                                      ? flowSealCertExpiringFallbackSummary(snapshot.trigger, language)
+                                      : undefined;
         fallbackTainted =
           triggerEvent === 'finance.payable.overdue' ||
           triggerEvent === 'finance.advance.overdue' ||
@@ -13966,7 +14172,8 @@ export const flowAiPreflight = defineCommand({
           triggerEvent === 'finance.stock_lot.expiring_soon' ||
           triggerEvent === 'finance.fct.unassessed_due' ||
           triggerEvent === 'finance.missing_invoices.detected' ||
-          triggerEvent === 'finance.document_request.overdue'
+          triggerEvent === 'finance.document_request.overdue' ||
+          triggerEvent === 'sign.seal_cert.expiring_soon'
             ? Boolean(resolvedFallback?.tainted)
             : fallbackText
               ? resolvedFallback!.tainted
@@ -16865,6 +17072,106 @@ async function evaluateFlowScheduleCandidates(
             reason: last.reason,
           };
         }
+        break;
+      }
+
+      case 'sign.seal_cert.expiring_soon': {
+        // org_seal_config is org-scoped (UNIQUE (org_id)); fail closed for entity-scoped flows
+        // or non-whole-org / non-admin acting users.
+        if (flow.legal_entity_id !== null) {
+          break;
+        }
+        if (!ctx.installed('sign')) {
+          break;
+        }
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'sign') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          !actorCtx.wholeOrg ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+        ) {
+          break;
+        }
+        const keyPrefix = `sched:${flow.id}:sealcert:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const lookup = await ctx.query<FlowSealCertExpiringCandidateShape | null>(
+          'sign.flow.seal_cert_expiring_eval',
+          { excludeRunKeys },
+        );
+        if (lookup.status !== 'ok') {
+          break;
+        }
+        const row = lookup.value;
+        if (!row || !row.hasData || !row.runKey) {
+          break;
+        }
+        const triggerMap = new Map<string, unknown>([
+          ['sealCert.asOfDate', row.asOfDate],
+          ['sealCert.period', row.period],
+          ['sealCert.mode', row.mode],
+          ['sealCert.expiryStatus', row.expiryStatus],
+          ['sealCert.daysUntilExpiry', row.daysUntilExpiry],
+          ['sealCert.bucket', row.bucket],
+          ['sealCert.bucketLabel', flowSealCertExpiryBucketLabel(row.bucket, 'vi')],
+          ['sealCert.expiredCount', row.expiredCount],
+          ['sealCert.expiringSoonCount', row.expiringSoonCount],
+          ['sealCert.sevenDayCount', row.sevenDayCount],
+          ['sealCert.fourteenDayCount', row.fourteenDayCount],
+          ['sealCert.thirtyDayCount', row.thirtyDayCount],
+          ['sealCert.needsReview', row.needsReview],
+          ['sealCert.hasData', row.hasData],
+        ]);
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        if (
+          !evaluateFlowConditions(
+            flowConditions,
+            triggerMap,
+            FLOW_TRIGGER_SPECS['sign.seal_cert.expiring_soon'].fields,
+          )
+        ) {
+          break;
+        }
+        const idempotencyKey = `${keyPrefix}${row.runKey}`;
+        if (await alreadyHasRun(idempotencyKey)) {
+          break;
+        }
+        candidates.push({
+          triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+          triggerEventType: 'sign.seal_cert.expiring_soon',
+          idempotencyKey,
+          rawPayload: {
+            period: row.period,
+            bucket: row.bucket,
+          },
+        });
         break;
       }
 
