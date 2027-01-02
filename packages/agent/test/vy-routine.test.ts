@@ -998,21 +998,37 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
         input,
       ),
     ).not.toBeNull();
+    // All-clear phrases are rejected when month_close_open_items > 0 and allowed only when === 0.
     expect(
       validateVyRoutineSummary('Tháng 2026-12: 5 nhóm lõi không có mục mở.', input),
+    ).toBeNull();
+    const zeroOpenCloseInput = {
+      ...input,
+      deterministicCounts: { ...input.deterministicCounts, month_close_open_items: 0 },
+      steps: input.steps.map((step) =>
+        step.domainRead === 'finance_month_close_status' ? { ...step, recordsReadCount: 0 } : step,
+      ),
+    };
+    expect(
+      validateVyRoutineSummary(
+        'Tháng 2026-12: 5 nhóm lõi không có mục mở, còn 6 nhóm chi tiết chưa kiểm tại đây.',
+        zeroOpenCloseInput,
+      ),
     ).not.toBeNull();
     expect(
       validateVyRoutineSummary('Chốt sổ có 99 nhóm lõi đang mở.', input),
     ).toBeNull();
-    // Strict allowlist must reject bare counts and intervening/leading open-group claims.
+    // Strict allowlist must reject bare counts and intervening/leading/verb-prefixed open-group claims.
     for (const rejected of [
       'Chốt sổ có 5 sao kê chưa hạch toán.',
       'Chốt sổ có 5 nhóm lõi đang mở.',
       'Chốt sổ có 5 nhóm lõi còn mở.',
       '5 nhóm lõi vẫn đang mở.',
       'Đang mở 5 nhóm lõi.',
+      'Cần kiểm tra 5 nhóm lõi đang mở.',
       '5 core close groups remain open.',
       '5 core groups are still open.',
+      'Review 5 core close groups still open.',
       'Chốt sổ có 5 trong 5 nhóm đã kiểm đang mở.',
     ]) {
       expect(validateVyRoutineSummary(rejected, input), rejected).toBeNull();
