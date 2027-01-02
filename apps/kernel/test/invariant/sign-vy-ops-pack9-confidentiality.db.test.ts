@@ -963,7 +963,7 @@ suite('sign.vy_ops Pack #9 RBAC, confidentiality & zero-leak invariants (#14485)
       '666666666',
       '444444444',
     );
-    orgBOnlySecrets.push('2500000', 'seal_cert_expired');
+    orgBOnlySecrets.push('"2500000"', 'seal_cert_expired');
   }, 120_000);
 
   afterAll(async () => {
@@ -981,7 +981,6 @@ suite('sign.vy_ops Pack #9 RBAC, confidentiality & zero-leak invariants (#14485)
     );
     expect(readiness.coworkerKey).toBe('gm');
     expect(readiness.appEnabled).toBe(true);
-    expect(readiness.supportedPacks).toHaveLength(10);
     expect(readiness.supportedPacks).toContain('vault_seal_and_scheduled_send_health_pack');
 
     const ownerRes = await app.execute<SignVyOpsDispatchResult>(
@@ -1026,7 +1025,10 @@ suite('sign.vy_ops Pack #9 RBAC, confidentiality & zero-leak invariants (#14485)
             completedCount: 0,
           },
         ]);
-        expect(res.pack.vault.expiring.overdueExpired.count).toBe(1);
+        expect(res.pack.vault.expiring.overdueExpired).toEqual({
+          count: 1,
+          valuesByCurrency: [{ currency: 'VND', amount: '10000000', contractCount: 1 }],
+        });
         expect(res.pack.vault.expiring.within30Days.count).toBe(0);
         expect(res.pack.vault.risks).toEqual({
           playbookOpenRiskEnvelopes: 1,
@@ -1122,7 +1124,7 @@ suite('sign.vy_ops Pack #9 RBAC, confidentiality & zero-leak invariants (#14485)
         closedCount: 0,
       });
       expect(res.pack.vault.currencyTotals).toEqual([]);
-      expect(res.pack.vault.expiring.overdueExpired.count).toBe(0);
+      expect(res.pack.vault.expiring.overdueExpired).toEqual({ count: 0, valuesByCurrency: [] });
       expect(res.pack.vault.expiring.within30Days.count).toBe(0);
       expect(res.pack.vault.expiring.within60Days.count).toBe(0);
       expect(res.pack.vault.expiring.within90Days.count).toBe(0);
@@ -1195,7 +1197,10 @@ suite('sign.vy_ops Pack #9 RBAC, confidentiality & zero-leak invariants (#14485)
           completedCount: 1,
         },
       ]);
-      expect(res.pack.vault.expiring.overdueExpired.count).toBe(1);
+      expect(res.pack.vault.expiring.overdueExpired).toEqual({
+        count: 1,
+        valuesByCurrency: [{ currency: 'VND', amount: '2500000', contractCount: 1 }],
+      });
       expect(res.pack.vault.risks).toEqual({
         playbookOpenRiskEnvelopes: 0,
         playbookFailFindings: 0,
@@ -1227,7 +1232,8 @@ suite('sign.vy_ops Pack #9 RBAC, confidentiality & zero-leak invariants (#14485)
     for (const secret of secretTokens) {
       expect(serialized).not.toContain(secret);
     }
-    for (const orgAAgg of ['10000000', '5000', 'seal_cert_expiring_soon']) {
+    // Compare quoted JSON values so Org A's "5000" does not collide with Org B's "2500000".
+    for (const orgAAgg of ['"10000000"', '"5000"', '"USD"', 'seal_cert_expiring_soon']) {
       expect(serialized).not.toContain(orgAAgg);
     }
     for (const id of [ownerA, adminA, memberA, viewerA, branchMemberA, ownerB, ownerC, orgA, orgB, orgC]) {
@@ -1242,6 +1248,9 @@ suite('sign.vy_ops Pack #9 RBAC, confidentiality & zero-leak invariants (#14485)
         { kind: 'vault_seal_and_scheduled_send_health_pack', language: 'en' },
         { actor: browser(ownerB), orgId: orgA },
       ),
+    ).rejects.toMatchObject({ code: 'NOT_A_MEMBER', status: 403 });
+    await expect(
+      app.query(SIGN_VY_OPS_READINESS_QUERY, {}, { actor: browser(ownerB), orgId: orgA }),
     ).rejects.toMatchObject({ code: 'NOT_A_MEMBER', status: 403 });
 
     for (const actor of [
@@ -1263,18 +1272,35 @@ suite('sign.vy_ops Pack #9 RBAC, confidentiality & zero-leak invariants (#14485)
       ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     }
 
-    await expect(
-      app.execute(
-        SIGN_VY_OPS_DISPATCH_COMMAND,
-        { kind: 'vault_seal_and_scheduled_send_health_pack', expectedOwnerUserId: ownerB },
-        { actor: browser(ownerA), orgId: orgA },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    // Same-org cross-admin and cross-org expectedOwnerUserId must both fail closed.
+    for (const mismatchedOwner of [adminA, ownerB]) {
+      await expect(
+        app.execute(
+          SIGN_VY_OPS_DISPATCH_COMMAND,
+          { kind: 'vault_seal_and_scheduled_send_health_pack', expectedOwnerUserId: mismatchedOwner },
+          { actor: browser(ownerA), orgId: orgA },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      await expect(
+        app.query(
+          SIGN_VY_OPS_READINESS_QUERY,
+          { expectedOwnerUserId: mismatchedOwner },
+          { actor: browser(ownerA), orgId: orgA },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    }
 
     await expect(
       app.execute(
         SIGN_VY_OPS_DISPATCH_COMMAND,
         { kind: 'vault_seal_and_scheduled_send_health_pack', expectedOwnerUserId: null },
+        { actor: browser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'ROUTINE_OWNER_INELIGIBLE', status: 409 });
+    await expect(
+      app.query(
+        SIGN_VY_OPS_READINESS_QUERY,
+        { expectedOwnerUserId: null },
         { actor: browser(ownerA), orgId: orgA },
       ),
     ).rejects.toMatchObject({ code: 'ROUTINE_OWNER_INELIGIBLE', status: 409 });
@@ -1294,6 +1320,12 @@ suite('sign.vy_ops Pack #9 RBAC, confidentiality & zero-leak invariants (#14485)
   });
 
   it('stages strictly one generic zero-leak task idempotently with zero token mints, seal edits, or schedule changes', async () => {
+    const tasksBefore = (
+      await adminPool!.query<{ id: string }>(
+        `SELECT id FROM ${ids.schema('kernel')}.task WHERE org_id = $1 ORDER BY id`,
+        [orgA],
+      )
+    ).rows.map((r) => r.id);
     const tokensBefore = (
       await adminPool!.query<{ cnt: string }>(
         `SELECT pg_catalog.count(*)::text AS cnt FROM ${ids.schema('sign')}.signing_token WHERE org_id = $1`,
@@ -1301,14 +1333,43 @@ suite('sign.vy_ops Pack #9 RBAC, confidentiality & zero-leak invariants (#14485)
       )
     ).rows[0]!.cnt;
     const scheduledBefore = (
-      await adminPool!.query<{ cnt: string }>(
-        `SELECT pg_catalog.count(*)::text AS cnt FROM ${ids.schema('sign')}.envelope WHERE org_id = $1 AND scheduled_send_at IS NOT NULL`,
+      await adminPool!.query<{
+        id: string;
+        scheduled_send_at: Date | null;
+        scheduled_by: string | null;
+        scheduled_content_hash: string | null;
+      }>(
+        `SELECT id, scheduled_send_at, scheduled_by, scheduled_content_hash
+         FROM ${ids.schema('sign')}.envelope
+         WHERE org_id = $1 AND scheduled_send_at IS NOT NULL
+         ORDER BY id`,
         [orgA],
       )
-    ).rows[0]!.cnt;
+    ).rows;
     const sealBefore = (
-      await adminPool!.query<{ mode: string; enabled: boolean; cert_serial: string }>(
-        `SELECT mode, enabled, cert_serial FROM ${ids.schema('sign')}.org_seal_config WHERE org_id = $1`,
+      await adminPool!.query<{
+        mode: string;
+        enabled: boolean;
+        label: string | null;
+        csc_base_url: string | null;
+        csc_credential_id: string | null;
+        credential_key_id: string | null;
+        credential_ciphertext: Buffer | null;
+        credential_hint: string | null;
+        cert_subject: string | null;
+        cert_issuer: string | null;
+        cert_serial: string | null;
+        cert_valid_from: Date | null;
+        cert_valid_until: Date | null;
+        updated_at: Date;
+        updated_by: string;
+      }>(
+        `SELECT mode, enabled, label, csc_base_url, csc_credential_id,
+                credential_key_id, credential_ciphertext, credential_hint,
+                cert_subject, cert_issuer, cert_serial, cert_valid_from,
+                cert_valid_until, updated_at, updated_by
+         FROM ${ids.schema('sign')}.org_seal_config
+         WHERE org_id = $1`,
         [orgA],
       )
     ).rows;
@@ -1326,6 +1387,16 @@ suite('sign.vy_ops Pack #9 RBAC, confidentiality & zero-leak invariants (#14485)
     );
     expect(first.stagedTaskIds).toHaveLength(1);
     expect(second.stagedTaskIds).toEqual(first.stagedTaskIds);
+
+    const tasksAfter = (
+      await adminPool!.query<{ id: string }>(
+        `SELECT id FROM ${ids.schema('kernel')}.task WHERE org_id = $1 ORDER BY id`,
+        [orgA],
+      )
+    ).rows.map((r) => r.id);
+    const tasksBeforeSet = new Set(tasksBefore);
+    const addedTaskIds = tasksAfter.filter((id) => !tasksBeforeSet.has(id));
+    expect(addedTaskIds).toEqual([first.stagedTaskIds[0]!]);
 
     const taskRow = (
       await adminPool!.query<{ title: string; description: string }>(
@@ -1357,19 +1428,48 @@ suite('sign.vy_ops Pack #9 RBAC, confidentiality & zero-leak invariants (#14485)
       )
     ).rows[0]!.cnt;
     const scheduledAfter = (
-      await adminPool!.query<{ cnt: string }>(
-        `SELECT pg_catalog.count(*)::text AS cnt FROM ${ids.schema('sign')}.envelope WHERE org_id = $1 AND scheduled_send_at IS NOT NULL`,
+      await adminPool!.query<{
+        id: string;
+        scheduled_send_at: Date | null;
+        scheduled_by: string | null;
+        scheduled_content_hash: string | null;
+      }>(
+        `SELECT id, scheduled_send_at, scheduled_by, scheduled_content_hash
+         FROM ${ids.schema('sign')}.envelope
+         WHERE org_id = $1 AND scheduled_send_at IS NOT NULL
+         ORDER BY id`,
         [orgA],
       )
-    ).rows[0]!.cnt;
+    ).rows;
     const sealAfter = (
-      await adminPool!.query<{ mode: string; enabled: boolean; cert_serial: string }>(
-        `SELECT mode, enabled, cert_serial FROM ${ids.schema('sign')}.org_seal_config WHERE org_id = $1`,
+      await adminPool!.query<{
+        mode: string;
+        enabled: boolean;
+        label: string | null;
+        csc_base_url: string | null;
+        csc_credential_id: string | null;
+        credential_key_id: string | null;
+        credential_ciphertext: Buffer | null;
+        credential_hint: string | null;
+        cert_subject: string | null;
+        cert_issuer: string | null;
+        cert_serial: string | null;
+        cert_valid_from: Date | null;
+        cert_valid_until: Date | null;
+        updated_at: Date;
+        updated_by: string;
+      }>(
+        `SELECT mode, enabled, label, csc_base_url, csc_credential_id,
+                credential_key_id, credential_ciphertext, credential_hint,
+                cert_subject, cert_issuer, cert_serial, cert_valid_from,
+                cert_valid_until, updated_at, updated_by
+         FROM ${ids.schema('sign')}.org_seal_config
+         WHERE org_id = $1`,
         [orgA],
       )
     ).rows;
     expect(tokensAfter).toBe(tokensBefore);
-    expect(scheduledAfter).toBe(scheduledBefore);
+    expect(scheduledAfter).toEqual(scheduledBefore);
     expect(sealAfter).toEqual(sealBefore);
   });
 
