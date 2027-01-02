@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Helpers for one-page campaign landing pages (/p/<slug>, #12123): public URL, UTM builder, Vietnamese slugifier, and the editor's save.
-import type {
-  LandingPageCatalogItemInput,
-  LandingPageCatalogSaveInput,
-  LandingPageCreateInput,
-  LandingPageDetail,
-  LandingPageUpdateInput,
+import {
+  RESTOCK_WAITLIST_LIST_OFFSET_MAX,
+  type LandingPageCatalogItemInput,
+  type LandingPageCatalogSaveInput,
+  type LandingPageCreateInput,
+  type LandingPageDetail,
+  type LandingPageUpdateInput,
 } from '@ludy/kernel-contract';
 import { serverOrigin } from './api-base.ts';
 
@@ -109,4 +110,60 @@ export async function saveAndPublishLandingPage(
     input.onSavedBeforePublishFail();
     throw err;
   }
+}
+
+export const RESTOCK_WAITLIST_PAGE_SIZE = 50;
+
+// Ignore stale AI draft responses if the dialog closed, switched to another row, or started a newer request (#13091).
+export function shouldApplyWaitlistDraftResponse(input: {
+  requestedWaitlistId: string;
+  currentWaitlistId: string | null;
+  requestSeq: number;
+  currentSeq: number;
+}): boolean {
+  return (
+    input.currentWaitlistId !== null &&
+    input.requestedWaitlistId === input.currentWaitlistId &&
+    input.requestSeq === input.currentSeq
+  );
+}
+
+export function shouldCloseWaitlistDialogAfterSend(input: {
+  sentWaitlistId: string;
+  currentWaitlistId: string | null;
+}): boolean {
+  return input.currentWaitlistId !== null && input.sentWaitlistId === input.currentWaitlistId;
+}
+
+export interface WaitlistFilterOption {
+  readonly id: string;
+  readonly title: string;
+}
+
+export function buildWaitlistItemOptions(
+  catalogItems: readonly { id?: string; displayTitle: string }[],
+  waitlistRows: readonly { catalogItemId: string; itemTitle: string | null }[],
+  selectedItem?: WaitlistFilterOption | null,
+): WaitlistFilterOption[] {
+  const seen = new Map<string, string>();
+  for (const item of catalogItems) {
+    if (!item.id) continue;
+    seen.set(item.id, item.displayTitle.trim() || item.id);
+  }
+  for (const row of waitlistRows) {
+    if (seen.has(row.catalogItemId)) continue;
+    seen.set(row.catalogItemId, row.itemTitle?.trim() || row.catalogItemId);
+  }
+  if (selectedItem?.id && !seen.has(selectedItem.id)) {
+    seen.set(selectedItem.id, selectedItem.title.trim() || selectedItem.id);
+  }
+  return Array.from(seen, ([id, title]) => ({ id, title }));
+}
+
+export function canLoadNextWaitlistPage(
+  hasMore: boolean,
+  offset: number,
+  pageSize = RESTOCK_WAITLIST_PAGE_SIZE,
+): boolean {
+  return hasMore && offset + pageSize <= RESTOCK_WAITLIST_LIST_OFFSET_MAX;
 }

@@ -402,6 +402,44 @@ suite('Time-boxed flash sales, limited-quantity drops & restock waitlist end-to-
     expect(wakeBodyText).not.toContain('Chị Lan');
     expect(wakeBodyText).not.toContain('lan@flash-e2e.test');
 
+    // Waitlist list supports offset pagination and catalogItemId filtering across all 3 waiting contacts (#13091).
+    const waitlistPage1 = await rt.query<RestockWaitlistListResult>(
+      'crm.restock_waitlist.list',
+      { pageId: pub.id, limit: 2, offset: 0 },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(waitlistPage1.waitingCount).toBe(3);
+    expect(waitlistPage1.items).toHaveLength(2);
+    expect(waitlistPage1.hasMore).toBe(true);
+
+    const waitlistPage2 = await rt.query<RestockWaitlistListResult>(
+      'crm.restock_waitlist.list',
+      { pageId: pub.id, limit: 2, offset: 2 },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(waitlistPage2.waitingCount).toBe(3);
+    expect(waitlistPage2.items).toHaveLength(1);
+    expect(waitlistPage2.hasMore).toBe(false);
+    expect(waitlistPage1.items.map((row) => row.id)).not.toContain(waitlistPage2.items[0]!.id);
+
+    const waitlistByItem = await rt.query<RestockWaitlistListResult>(
+      'crm.restock_waitlist.list',
+      { pageId: pub.id, catalogItemId: item.id },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(waitlistByItem.waitingCount).toBe(3);
+    expect(waitlistByItem.items).toHaveLength(3);
+    expect(waitlistByItem.hasMore).toBe(false);
+
+    const waitlistOtherItem = await rt.query<RestockWaitlistListResult>(
+      'crm.restock_waitlist.list',
+      { pageId: pub.id, catalogItemId: '00000000-0000-7000-8000-000000000001' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(waitlistOtherItem.waitingCount).toBe(0);
+    expect(waitlistOtherItem.items).toHaveLength(0);
+    expect(waitlistOtherItem.hasMore).toBe(false);
+
     // Waitlist list shows all 3 waiting contacts (including the no-name signup).
     const waitlist = await rt.query<RestockWaitlistListResult>(
       'crm.restock_waitlist.list',
@@ -409,6 +447,7 @@ suite('Time-boxed flash sales, limited-quantity drops & restock waitlist end-to-
       { actor: asUser(org.owner), orgId: org.orgId },
     );
     expect(waitlist.waitingCount).toBe(3);
+    expect(waitlist.hasMore).toBe(false);
     const [firstEntry, secondEntry] = waitlist.items;
 
     // 1. Staff sends notice directly with AI off (deterministic default template).

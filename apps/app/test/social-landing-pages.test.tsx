@@ -3,14 +3,24 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi as vitest } from 'vitest';
-import type { LandingPageCatalogItemInput, LandingPageCreateInput, LandingPageDetail } from '@ludy/kernel-contract';
+import {
+  RESTOCK_WAITLIST_LIST_OFFSET_MAX,
+  type LandingPageCatalogItemInput,
+  type LandingPageCreateInput,
+  type LandingPageDetail,
+} from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';
 import {
   buildUtmUrl,
+  buildWaitlistItemOptions,
+  canLoadNextWaitlistPage,
   landingPageUrl,
+  RESTOCK_WAITLIST_PAGE_SIZE,
   saveAndPublishLandingPage,
   saveLandingPage,
+  shouldApplyWaitlistDraftResponse,
+  shouldCloseWaitlistDialogAfterSend,
   shouldSendCatalogItems,
   slugFromTitle,
 } from '../src/lib/social-landing-pages.ts';
@@ -185,5 +195,93 @@ describe('saving a landing page with its catalog (#12659)', () => {
     expect(PAGE_SRC).toContain('saveAndPublishLandingPage');
     expect(PAGE_SRC.match(/shouldSendCatalogItems\(catalogDirty,\s*publishFailedAfterSaveRef\.current\)/g)).toHaveLength(2);
     expect(PAGE_SRC).toContain('publishFailedAfterSaveRef.current = true');
+  });
+});
+
+describe('restock waitlist dialog guard, pagination/filter, and toast copy (#13091)', () => {
+  it('applies AI draft responses only for the currently open row and latest request sequence', () => {
+    expect(
+      shouldApplyWaitlistDraftResponse({
+        requestedWaitlistId: 'wl-1',
+        currentWaitlistId: 'wl-1',
+        requestSeq: 2,
+        currentSeq: 2,
+      }),
+    ).toBe(true);
+    expect(
+      shouldApplyWaitlistDraftResponse({
+        requestedWaitlistId: 'wl-1',
+        currentWaitlistId: null,
+        requestSeq: 2,
+        currentSeq: 3,
+      }),
+    ).toBe(false);
+    expect(
+      shouldApplyWaitlistDraftResponse({
+        requestedWaitlistId: 'wl-1',
+        currentWaitlistId: 'wl-2',
+        requestSeq: 2,
+        currentSeq: 3,
+      }),
+    ).toBe(false);
+    expect(
+      shouldApplyWaitlistDraftResponse({
+        requestedWaitlistId: 'wl-1',
+        currentWaitlistId: 'wl-1',
+        requestSeq: 1,
+        currentSeq: 2,
+      }),
+    ).toBe(false);
+  });
+
+  it('closes the waitlist dialog after send only if the same row is still open', () => {
+    expect(shouldCloseWaitlistDialogAfterSend({ sentWaitlistId: 'wl-1', currentWaitlistId: 'wl-1' })).toBe(true);
+    expect(shouldCloseWaitlistDialogAfterSend({ sentWaitlistId: 'wl-1', currentWaitlistId: 'wl-2' })).toBe(false);
+    expect(shouldCloseWaitlistDialogAfterSend({ sentWaitlistId: 'wl-1', currentWaitlistId: null })).toBe(false);
+  });
+
+  it('builds deduplicated product filter options and bounds next-page navigation', () => {
+    const options = buildWaitlistItemOptions(
+      [
+        { displayTitle: 'Unsaved item' },
+        { id: 'item-1', displayTitle: 'Tra oolong' },
+        { id: 'item-2', displayTitle: 'Ca phe rang' },
+      ],
+      [
+        { catalogItemId: 'item-1', itemTitle: 'Tra oolong' },
+        { catalogItemId: 'item-archived', itemTitle: 'Hop qua cu' },
+      ],
+      { id: 'item-selected-empty', title: 'San pham het luot cho' },
+    );
+    expect(options).toEqual([
+      { id: 'item-1', title: 'Tra oolong' },
+      { id: 'item-2', title: 'Ca phe rang' },
+      { id: 'item-archived', title: 'Hop qua cu' },
+      { id: 'item-selected-empty', title: 'San pham het luot cho' },
+    ]);
+
+    expect(canLoadNextWaitlistPage(true, 0, RESTOCK_WAITLIST_PAGE_SIZE)).toBe(true);
+    expect(canLoadNextWaitlistPage(false, 0, RESTOCK_WAITLIST_PAGE_SIZE)).toBe(false);
+    expect(
+      canLoadNextWaitlistPage(true, RESTOCK_WAITLIST_LIST_OFFSET_MAX - RESTOCK_WAITLIST_PAGE_SIZE, RESTOCK_WAITLIST_PAGE_SIZE),
+    ).toBe(true);
+    expect(canLoadNextWaitlistPage(true, RESTOCK_WAITLIST_LIST_OFFSET_MAX, RESTOCK_WAITLIST_PAGE_SIZE)).toBe(false);
+  });
+
+  it('clarifies restockDone copy and wires guard + filter/pagination in social-landing-pages.tsx', () => {
+    expect(vi.social.landingPages.restockDone).toContain('Chưa gửi email');
+    expect(vi.social.landingPages.restockDone).toContain('MCP');
+    expect(vi.social.landingPages.restockDone).not.toContain('và báo cho danh sách chờ');
+    expect(en.social.landingPages.restockDone).toContain('not sent yet');
+    expect(en.social.landingPages.restockDone).toContain('MCP');
+    expect(en.social.landingPages.restockDone).not.toContain('waitlist notified');
+
+    expect(PAGE_SRC).toContain('shouldApplyWaitlistDraftResponse');
+    expect(PAGE_SRC).toContain('shouldCloseWaitlistDialogAfterSend');
+    expect(PAGE_SRC).toContain('waitlist-item-filter');
+    expect(PAGE_SRC).toContain('waitlist-prev-page');
+    expect(PAGE_SRC).toContain('waitlist-next-page');
+    expect(PAGE_SRC).toContain('offset: waitlistOffset');
+    expect(PAGE_SRC).toContain('catalogItemId: waitlistCatalogItemId');
   });
 });

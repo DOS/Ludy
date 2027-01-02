@@ -61,11 +61,17 @@ import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   buildUtmUrl,
+  buildWaitlistItemOptions,
+  canLoadNextWaitlistPage,
   landingPageUrl,
+  RESTOCK_WAITLIST_PAGE_SIZE,
   saveAndPublishLandingPage,
   saveLandingPage,
+  shouldApplyWaitlistDraftResponse,
+  shouldCloseWaitlistDialogAfterSend,
   shouldSendCatalogItems,
   slugFromTitle,
+  type WaitlistFilterOption,
 } from '../lib/social-landing-pages.ts';
 
 type EditorTab = 'content' | 'catalog' | 'form' | 'share';
@@ -413,12 +419,18 @@ function LandingPageEditor({
   const [selectedPresetId, setSelectedPresetId] = useState('');
   const [selectedStockId, setSelectedStockId] = useState('');
 
-  // Restock waitlist notice dialog state
+  // Restock waitlist filter, pagination, and notice dialog state
+  const [waitlistCatalogItemId, setWaitlistCatalogItemId] = useState('');
+  const [waitlistSelectedFilterOption, setWaitlistSelectedFilterOption] = useState<WaitlistFilterOption | null>(null);
+  const [waitlistOffset, setWaitlistOffset] = useState(0);
   const [waitlistSendTarget, setWaitlistSendTarget] = useState<RestockWaitlistItem | null>(null);
   const [waitlistSubject, setWaitlistSubject] = useState('');
   const [waitlistBody, setWaitlistBody] = useState('');
   const [waitlistDraftTainted, setWaitlistDraftTainted] = useState(false);
   const [waitlistDraftStatus, setWaitlistDraftStatus] = useState<string | null>(null);
+  const [waitlistDraftSeq, setWaitlistDraftSeq] = useState(0);
+  const waitlistSendTargetIdRef = useRef<string | null>(null);
+  const waitlistDraftRequestSeqRef = useRef(0);
 
   // UTM builder state
   const [utmSource, setUtmSource] = useState('');
@@ -451,10 +463,23 @@ function LandingPageEditor({
     enabled: Boolean(page?.id),
   });
   const restockWaitlistQuery = useQuery({
-    ...orpc.crm.restockWaitlist.list.queryOptions({ input: { pageId: page?.id ?? '', limit: 50 } }),
+    ...orpc.crm.restockWaitlist.list.queryOptions({
+      input: {
+        pageId: page?.id ?? '',
+        ...(waitlistCatalogItemId ? { catalogItemId: waitlistCatalogItemId } : {}),
+        limit: RESTOCK_WAITLIST_PAGE_SIZE,
+        offset: waitlistOffset,
+      },
+    }),
     enabled: Boolean(page?.id),
     retry: false,
   });
+  const waitlistItems = restockWaitlistQuery.data?.items ?? [];
+  const waitlistHasMore = restockWaitlistQuery.data?.hasMore ?? false;
+  const waitlistItemOptions = useMemo(
+    () => buildWaitlistItemOptions(page?.catalogItems ?? [], waitlistItems, waitlistSelectedFilterOption),
+    [page?.catalogItems, waitlistItems, waitlistSelectedFilterOption],
+  );
   const approvedTestimonialsQuery = useQuery({
     ...orpc.crm.feedback.testimonialsList.queryOptions({
       input: {
@@ -747,9 +772,19 @@ function LandingPageEditor({
   });
 
   const waitlistDraftNoticeMutation = useMutation({
-    mutationFn: (waitlistId: string) =>
-      client.crm.restockWaitlist.draftNotice({ waitlistId }),
-    onSuccess: (res) => {
+    mutationFn: (params: { waitlistId: string; requestSeq: number }) =>
+      client.crm.restockWaitlist.draftNotice({ waitlistId: params.waitlistId }),
+    onSuccess: (res, params) => {
+      if (
+        !shouldApplyWaitlistDraftResponse({
+          requestedWaitlistId: params.waitlistId,
+          currentWaitlistId: waitlistSendTargetIdRef.current,
+          requestSeq: params.requestSeq,
+          currentSeq: waitlistDraftRequestSeqRef.current,
+        })
+      ) {
+        return;
+      }
       if (res.state === 'ok' && res.draft) {
         setWaitlistSubject(res.draft.subject);
         setWaitlistBody(res.draft.bodyText);
@@ -767,15 +802,49 @@ function LandingPageEditor({
   const waitlistSendNoticeMutation = useMutation({
     mutationFn: (params: { waitlistId: string; subject?: string; bodyText?: string }) =>
       client.crm.restockWaitlist.sendNotice(params),
-    onSuccess: () => {
-      setWaitlistSendTarget(null);
-      setWaitlistSubject('');
-      setWaitlistBody('');
-      setWaitlistDraftTainted(false);
-      setWaitlistDraftStatus(null);
+    onSuccess: (_res, params) => {
+      if (
+        shouldCloseWaitlistDialogAfterSend({
+          sentWaitlistId: params.waitlistId,
+          currentWaitlistId: waitlistSendTargetIdRef.current,
+        })
+      ) {
+        waitlistSendTargetIdRef.current = null;
+        waitlistDraftRequestSeqRef.current += 1;
+        setWaitlistDraftSeq(waitlistDraftRequestSeqRef.current);
+        setWaitlistSendTarget(null);
+        setWaitlistSubject('');
+        setWaitlistBody('');
+        setWaitlistDraftTainted(false);
+        setWaitlistDraftStatus(null);
+      }
       invalidateAll();
     },
   });
+
+  const openWaitlistDialog = (entry: RestockWaitlistItem) => {
+    waitlistSendTargetIdRef.current = entry.id;
+    waitlistDraftRequestSeqRef.current += 1;
+    setWaitlistDraftSeq(waitlistDraftRequestSeqRef.current);
+    setWaitlistSendTarget(entry);
+    setWaitlistSubject('');
+    setWaitlistBody('');
+    setWaitlistDraftTainted(false);
+    setWaitlistDraftStatus(null);
+    waitlistDraftNoticeMutation.reset();
+    waitlistSendNoticeMutation.reset();
+  };
+
+  const closeWaitlistDialog = () => {
+    waitlistSendTargetIdRef.current = null;
+    waitlistDraftRequestSeqRef.current += 1;
+    setWaitlistDraftSeq(waitlistDraftRequestSeqRef.current);
+    setWaitlistSendTarget(null);
+    setWaitlistSubject('');
+    setWaitlistBody('');
+    setWaitlistDraftTainted(false);
+    setWaitlistDraftStatus(null);
+  };
 
   const waitlistCancelMutation = useMutation({
     mutationFn: (waitlistId: string) => client.crm.restockWaitlist.cancel({ waitlistId }),
@@ -1948,82 +2017,163 @@ function LandingPageEditor({
 
             {page && (
               <div className="space-y-2 rounded-xl border border-border p-3.5" data-testid="landing-page-restock-waitlist">
-                <p className="text-sm font-semibold text-foreground">
-                  {t('waitlistTitle', { count: String(restockWaitlistQuery.data?.waitingCount ?? 0) })}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-foreground">
+                    {t('waitlistTitle', { count: String(restockWaitlistQuery.data?.waitingCount ?? 0) })}
+                  </p>
+                  {(waitlistItemOptions.length > 0 || Boolean(waitlistCatalogItemId)) && (
+                    <div className="flex items-center gap-2">
+                      <Label htmlFor="wl-item-filter" className="text-xs text-muted-foreground">
+                        {t('waitlistFilterItemLabel')}
+                      </Label>
+                      <NativeSelect
+                        id="wl-item-filter"
+                        size="sm"
+                        className="max-md:min-h-11"
+                        data-testid="waitlist-item-filter"
+                        value={waitlistCatalogItemId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          const option = waitlistItemOptions.find((item) => item.id === nextId) ?? null;
+                          setWaitlistCatalogItemId(nextId);
+                          setWaitlistSelectedFilterOption(option);
+                          setWaitlistOffset(0);
+                        }}
+                      >
+                        <NativeSelectOption value="">{t('waitlistFilterAllItems')}</NativeSelectOption>
+                        {waitlistItemOptions.map((item) => (
+                          <NativeSelectOption key={item.id} value={item.id}>
+                            {item.title}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                  )}
+                </div>
                 {restockWaitlistQuery.isLoading ? (
                   <Spinner />
-                ) : (restockWaitlistQuery.data?.items.length ?? 0) === 0 ? (
-                  <p className="text-xs text-muted-foreground">{t('waitlistEmpty')}</p>
+                ) : waitlistItems.length === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-muted-foreground">
+                      {waitlistOffset > 0
+                        ? t('waitlistEmptyPage')
+                        : waitlistCatalogItemId
+                          ? t('waitlistEmptyFiltered')
+                          : t('waitlistEmpty')}
+                    </p>
+                    {waitlistOffset > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="max-md:min-h-11"
+                        disabled={restockWaitlistQuery.isFetching}
+                        data-testid="waitlist-prev-page"
+                        onClick={() => setWaitlistOffset((prev) => Math.max(0, prev - RESTOCK_WAITLIST_PAGE_SIZE))}
+                      >
+                        {t('waitlistPrevPage')}
+                      </Button>
+                    )}
+                  </div>
                 ) : (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{t('waitlistColContact')}</TableHead>
-                        <TableHead>{t('waitlistColItem')}</TableHead>
-                        <TableHead>{t('waitlistColStatus')}</TableHead>
-                        <TableHead>{t('waitlistColTime')}</TableHead>
-                        <TableHead>{t('waitlistColActions')}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {(restockWaitlistQuery.data?.items ?? []).map((entry) => (
-                        <TableRow key={entry.id}>
-                          <TableCell className="text-xs">
-                            <p className="font-medium text-foreground">{entry.partyName}</p>
-                            <p className="text-muted-foreground">{entry.partyEmail ?? entry.partyPhone ?? '-'}</p>
-                          </TableCell>
-                          <TableCell className="text-xs text-foreground">{entry.itemTitle ?? '-'}</TableCell>
-                          <TableCell>
-                            <Badge variant={entry.status === 'waiting' ? 'brand' : entry.status === 'notified' ? 'success' : 'secondary'}>
-                              {t(`waitlistStatus.${entry.status}`)}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="text-xs text-muted-foreground tabular-nums">
-                            {f.dateTime(entry.createdAt)}
-                          </TableCell>
-                          <TableCell>
-                            {canManage && entry.status === 'waiting' ? (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {entry.partyEmail && !entry.partyErased ? (
+                  <>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>{t('waitlistColContact')}</TableHead>
+                          <TableHead>{t('waitlistColItem')}</TableHead>
+                          <TableHead>{t('waitlistColStatus')}</TableHead>
+                          <TableHead>{t('waitlistColTime')}</TableHead>
+                          <TableHead>{t('waitlistColActions')}</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {waitlistItems.map((entry) => (
+                          <TableRow key={entry.id}>
+                            <TableCell className="text-xs">
+                              <p className="font-medium text-foreground">{entry.partyName}</p>
+                              <p className="text-muted-foreground">{entry.partyEmail ?? entry.partyPhone ?? '-'}</p>
+                            </TableCell>
+                            <TableCell className="text-xs text-foreground">{entry.itemTitle ?? '-'}</TableCell>
+                            <TableCell>
+                              <Badge variant={entry.status === 'waiting' ? 'brand' : entry.status === 'notified' ? 'success' : 'secondary'}>
+                                {t(`waitlistStatus.${entry.status}`)}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground tabular-nums">
+                              {f.dateTime(entry.createdAt)}
+                            </TableCell>
+                            <TableCell>
+                              {canManage && entry.status === 'waiting' ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {entry.partyEmail && !entry.partyErased ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="max-md:min-h-11"
+                                      disabled={entry.soldOut === true}
+                                      onClick={() => openWaitlistDialog(entry)}
+                                    >
+                                      {t('waitlistOpenSend')}
+                                    </Button>
+                                  ) : (
+                                    <span className="text-xs text-muted-foreground">{t('waitlistNoEmail')}</span>
+                                  )}
                                   <Button
                                     type="button"
                                     size="sm"
-                                    variant="outline"
+                                    variant="ghost"
                                     className="max-md:min-h-11"
-                                    disabled={entry.soldOut === true}
-                                    onClick={() => {
-                                      setWaitlistSendTarget(entry);
-                                      setWaitlistSubject('');
-                                      setWaitlistBody('');
-                                      setWaitlistDraftTainted(false);
-                                      setWaitlistDraftStatus(null);
-                                    }}
+                                    loading={waitlistCancelMutation.isPending}
+                                    onClick={() => waitlistCancelMutation.mutate(entry.id)}
                                   >
-                                    {t('waitlistOpenSend')}
+                                    {t('waitlistCancel')}
                                   </Button>
-                                ) : (
-                                  <span className="text-xs text-muted-foreground">{t('waitlistNoEmail')}</span>
-                                )}
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  className="max-md:min-h-11"
-                                  loading={waitlistCancelMutation.isPending}
-                                  onClick={() => waitlistCancelMutation.mutate(entry.id)}
-                                >
-                                  {t('waitlistCancel')}
-                                </Button>
-                              </div>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">-</span>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
+                                </div>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">-</span>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                    {(waitlistOffset > 0 || waitlistHasMore) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
+                        <span className="text-xs text-muted-foreground tabular-nums">
+                          {t('waitlistPageRange', {
+                            from: String(waitlistOffset + 1),
+                            to: String(waitlistOffset + waitlistItems.length),
+                          })}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="max-md:min-h-11"
+                            disabled={waitlistOffset === 0 || restockWaitlistQuery.isFetching}
+                            data-testid="waitlist-prev-page"
+                            onClick={() => setWaitlistOffset((prev) => Math.max(0, prev - RESTOCK_WAITLIST_PAGE_SIZE))}
+                          >
+                            {t('waitlistPrevPage')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="max-md:min-h-11"
+                            disabled={!canLoadNextWaitlistPage(waitlistHasMore, waitlistOffset) || restockWaitlistQuery.isFetching}
+                            data-testid="waitlist-next-page"
+                            onClick={() => setWaitlistOffset((prev) => prev + RESTOCK_WAITLIST_PAGE_SIZE)}
+                          >
+                            {t('waitlistNextPage')}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -2498,7 +2648,7 @@ function LandingPageEditor({
           <Dialog
             open={Boolean(waitlistSendTarget)}
             onOpenChange={(open) => {
-              if (!open) setWaitlistSendTarget(null);
+              if (!open) closeWaitlistDialog();
             }}
           >
             <DialogContent closeLabel={t('waitlistCancelDialog')}>
@@ -2524,11 +2674,26 @@ function LandingPageEditor({
                     size="sm"
                     variant="outline"
                     className="max-md:min-h-11"
-                    loading={waitlistDraftNoticeMutation.isPending}
-                    disabled={waitlistDraftNoticeMutation.isPending || waitlistSendNoticeMutation.isPending}
+                    loading={
+                      waitlistDraftNoticeMutation.isPending &&
+                      waitlistDraftNoticeMutation.variables?.waitlistId === waitlistSendTarget.id &&
+                      waitlistDraftNoticeMutation.variables?.requestSeq === waitlistDraftSeq
+                    }
+                    disabled={
+                      (waitlistDraftNoticeMutation.isPending &&
+                        waitlistDraftNoticeMutation.variables?.waitlistId === waitlistSendTarget.id &&
+                        waitlistDraftNoticeMutation.variables?.requestSeq === waitlistDraftSeq) ||
+                      waitlistSendNoticeMutation.isPending
+                    }
                     onClick={() => {
+                      waitlistDraftRequestSeqRef.current += 1;
+                      const requestSeq = waitlistDraftRequestSeqRef.current;
+                      setWaitlistDraftSeq(requestSeq);
                       setWaitlistDraftStatus(null);
-                      waitlistDraftNoticeMutation.mutate(waitlistSendTarget.id);
+                      waitlistDraftNoticeMutation.mutate({
+                        waitlistId: waitlistSendTarget.id,
+                        requestSeq,
+                      });
                     }}
                   >
                     {t('waitlistDraftButton', { coworker: salesCoworker })}
@@ -2570,7 +2735,7 @@ function LandingPageEditor({
                   variant="outline"
                   className="max-md:min-h-11"
                   disabled={waitlistSendNoticeMutation.isPending}
-                  onClick={() => setWaitlistSendTarget(null)}
+                  onClick={closeWaitlistDialog}
                 >
                   {t('waitlistCancelDialog')}
                 </Button>
