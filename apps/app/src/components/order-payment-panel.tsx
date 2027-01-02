@@ -31,6 +31,19 @@ import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { financeModuleInstalled } from './quote-sign-handoff.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 
+const REMINDER_STALE_ERROR_CODES = new Set([
+  'ORDER_NOT_CONFIRMED',
+  'ORDER_CANCELLED',
+  'ORDER_ALREADY_PAID',
+  'ORDER_PAYMENT_PROPOSED',
+  'ORDER_PAYMENT_NOT_ALLOWED',
+  'ORDER_NOTHING_DUE',
+  'ORDER_MILESTONE_NOT_FOUND',
+  'MILESTONE_ALREADY_SETTLED',
+  'ORDER_MILESTONE_INVALID',
+  'MILESTONE_PROPOSAL_PENDING',
+]);
+
 function sameMoney(a: string, b: string): boolean {
   if (a.trim() === '' || b.trim() === '') return false;
   try {
@@ -166,38 +179,46 @@ export function OrderPaymentPanel({
       if (!canDraftReminderRef.current) {
         return { stale: true as const, mismatch: false as const };
       }
-      const created = await ensureLink(false);
-      if (seq !== reminderSeqRef.current || !canDraftReminderRef.current || snapshot.orderId !== activeOrderIdRef.current) {
-        return { stale: true as const, mismatch: false as const };
+      try {
+        const created = await ensureLink(false);
+        if (seq !== reminderSeqRef.current || !canDraftReminderRef.current || snapshot.orderId !== activeOrderIdRef.current) {
+          return { stale: true as const, mismatch: false as const };
+        }
+        // Legacy confirmed VND orders may have payment_code = null until createLink allocates one.
+        // Record the allocated code even if initial paymentInfo had not loaded yet, so a stale
+        // null response from an in-flight load/refetch does not drop the valid draft.
+        if (snapshot.paymentCode === null && created.paymentCode !== null) {
+          snapshot.paymentCode = created.paymentCode;
+          snapshot.codeAllocated = true;
+        }
+        const publicUrl = fullOrderUrl(created.path);
+        const draft = await client.crm.salesOrders.draftPaymentReminder({
+          orderId: snapshot.orderId,
+          ...(milestoneId ? { milestoneId } : {}),
+          locale: locale === 'en' ? 'en' : 'vi',
+          publicUrl,
+        });
+        if (seq !== reminderSeqRef.current) {
+          return { stale: true as const, mismatch: false as const };
+        }
+        if (!isDraftEligibleRef.current(draft, snapshot)) {
+          return { stale: true as const, mismatch: true as const, seq, orderId: snapshot.orderId };
+        }
+        return { stale: false as const, seq, snapshot, draft };
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code;
+        if (
+          typeof code === 'string' &&
+          REMINDER_STALE_ERROR_CODES.has(code) &&
+          seq === reminderSeqRef.current &&
+          snapshot.orderId === activeOrderIdRef.current
+        ) {
+          setReminderDraftState(null);
+          setStatusNote(null);
+          refresh();
+        }
+        throw error;
       }
-      // Legacy confirmed VND orders may have payment_code = null until createLink allocates one.
-      // Record the allocated code even if initial paymentInfo had not loaded yet, so a stale
-      // null response from an in-flight load/refetch does not drop the valid draft.
-      if (snapshot.paymentCode === null && created.paymentCode !== null) {
-        snapshot.paymentCode = created.paymentCode;
-        snapshot.codeAllocated = true;
-      }
-      const publicUrl = fullOrderUrl(created.path);
-      const draft = await client.crm.salesOrders.draftPaymentReminder({
-        orderId: snapshot.orderId,
-        ...(milestoneId ? { milestoneId } : {}),
-        locale: locale === 'en' ? 'en' : 'vi',
-        publicUrl,
-      });
-      if (seq !== reminderSeqRef.current) {
-        return { stale: true as const, mismatch: false as const };
-      }
-      if (!isDraftEligibleRef.current(draft, snapshot)) {
-        return { stale: true as const, mismatch: true as const, seq, orderId: snapshot.orderId };
-      }
-      if (conversationId) {
-        window.dispatchEvent(
-          new CustomEvent<ReplyInsert>(REPLY_INSERT_EVENT, {
-            detail: { conversationId, text: draft.message },
-          }),
-        );
-      }
-      return { stale: false as const, seq, snapshot, draft };
     },
     onSuccess: (result) => {
       if (result.stale) {
@@ -224,6 +245,13 @@ export function OrderPaymentPanel({
           refresh();
         }
         return;
+      }
+      if (conversationId) {
+        window.dispatchEvent(
+          new CustomEvent<ReplyInsert>(REPLY_INSERT_EVENT, {
+            detail: { conversationId, text: result.draft.message },
+          }),
+        );
       }
       setReminderDraftState({ snapshot: result.snapshot, draft: result.draft });
       setStatusNote(conversationId ? t('insertedIntoReply') : t('reminderDraftReady'));

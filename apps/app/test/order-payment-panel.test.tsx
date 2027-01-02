@@ -906,4 +906,69 @@ describe('OrderPaymentPanel stale reminderDraft guards (#12425)', () => {
     expect(findByTestId(container, 'order-payment-status-note')).toBeNull();
     expect(replyInsertEvents).toHaveLength(0);
   });
+
+  it('clears stale draft and refreshes paymentInfo when draftPaymentReminder rejects with MILESTONE_ALREADY_SETTLED while freshLink is active (#14447)', async () => {
+    testState.paymentInfo = milestonePaymentInfo();
+    let paymentInfoFetches = 0;
+    testState.paymentInfoImpl = async () => {
+      paymentInfoFetches += 1;
+      return testState.paymentInfo;
+    };
+    testState.draftImpl = async () =>
+      sampleDraft({
+        total: '500000',
+        paymentCode: 'LDYDHMS01AAAA',
+        milestonePosition: 1,
+      });
+
+    await renderPanel();
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-milestone-draft-reminder-1')!);
+      await flushAsync();
+    });
+    expect(testState.createLinkCalls).toBe(1);
+    expect(paymentInfoFetches).toBe(2);
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+    expect(findByTestId(container, 'order-payment-status-note')).not.toBeNull();
+
+    // Another user settles milestone #1 on the server while this panel still holds cached paymentInfo and freshLink.
+    testState.paymentInfo = milestonePaymentInfo(
+      { status: 'paid', paidAt: '2027-01-02T03:00:00.000Z' },
+      {
+        version: 2,
+        milestoneSummary: {
+          count: 2,
+          paidCount: 1,
+          waivedCount: 0,
+          pendingCount: 1,
+          paidAmount: '500000',
+          waivedAmount: '0',
+          remainingAmount: '500000',
+          nextUnpaidPosition: 2,
+          overdueCount: 0,
+        },
+      },
+    );
+    testState.draftImpl = async () => {
+      throw Object.assign(new Error('Đợt thanh toán này đã được xử lý trước đó'), {
+        code: 'MILESTONE_ALREADY_SETTLED',
+      });
+    };
+    replyInsertEvents = [];
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-milestone-draft-reminder-1')!);
+      await flushAsync();
+      await flushAsync();
+    });
+
+    expect(testState.createLinkCalls).toBe(1);
+    expect(paymentInfoFetches).toBe(3);
+    expect(findByTestId(container, 'order-reminder-draft')).toBeNull();
+    expect(findByTestId(container, 'order-payment-status-note')).toBeNull();
+    expect(replyInsertEvents).toHaveLength(0);
+    expect(container.textContent).toContain('Đợt thanh toán này đã được xử lý trước đó');
+    expect(findByTestId(container, 'order-milestone-draft-reminder-1')).toBeNull();
+    expect(findByTestId(container, 'order-milestone-draft-reminder-2')).not.toBeNull();
+  });
 });
