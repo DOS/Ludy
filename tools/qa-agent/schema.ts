@@ -226,14 +226,6 @@ export function validateDomTelemetry(raw: unknown): ValidationResult<DomTelemetr
   return { ok: true, data: result.data as unknown as DomTelemetry };
 }
 
-export function validateFinding(raw: unknown): ValidationResult<QaFinding> {
-  const result = QaFindingSchema.safeParse(raw);
-  if (!result.success) {
-    return { ok: false, error: formatZodIssues(result.error.issues) };
-  }
-  return { ok: true, data: result.data as unknown as QaFinding };
-}
-
 export function validateCriticResponse(raw: unknown): ValidationResult<CriticResponse> {
   const result = CriticResponseSchema.safeParse(raw);
   if (!result.success) {

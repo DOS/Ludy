@@ -86,7 +86,7 @@ function splitCsv(raw: string): string[] {
 }
 
 export function parseCliArgs(argv: readonly string[]): CliArgs {
-  let baseUrl = 'http://127.0.0.1:3000';
+  let baseUrl = 'http://127.0.0.1:8080';
   let orgSlug = 'demo';
   let locale: 'vi' | 'en' = 'vi';
   let dryRun = false;
@@ -291,7 +291,6 @@ interface PlaywrightPageLike {
   on(event: 'requestfailed', handler: (req: { url(): string; failure(): { errorText?: string } | null }) => void): void;
   url(): string;
   goto(url: string, options: { waitUntil: 'networkidle' | 'domcontentloaded'; timeout: number }): Promise<unknown>;
-  setViewportSize(size: { width: number; height: number }): Promise<void>;
   waitForTimeout(ms: number): Promise<void>;
   evaluate<R>(expression: string): Promise<R>;
   screenshot(options: { path: string; fullPage: boolean }): Promise<Uint8Array>;
@@ -408,9 +407,6 @@ export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
     }
   }
 
-  const scrollerScrollHeight = shellScroller ? shellScroller.scrollHeight : docEl.scrollHeight;
-  const scrollerClientHeight = shellScroller ? shellScroller.clientHeight : docEl.clientHeight;
-
   const scrollCache = new Map();
   const isVerticallyScrollable = (el) => {
     const cached = scrollCache.get(el);
@@ -422,11 +418,18 @@ export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
     return scrollable;
   };
 
+  const rootScroller = document.scrollingElement || docEl;
+  const rootScrollable = rootScroller.scrollHeight > rootScroller.clientHeight + 4;
+
   let nestedVerticalScrollbars = 0;
   const allEls = Array.from(document.querySelectorAll('*'));
   for (const el of allEls) {
     if (el === docEl || el === document.body) continue;
     if (!isVerticallyScrollable(el)) continue;
+    if (rootScrollable) {
+      nestedVerticalScrollbars += 1;
+      continue;
+    }
     let parent = el.parentElement;
     while (parent && parent !== document.body) {
       if (isVerticallyScrollable(parent)) {
@@ -438,6 +441,7 @@ export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
   }
 
   let clippedHeaderButtons = 0;
+  const viewportWidth = document.documentElement.clientWidth;
   const headers = Array.from(document.querySelectorAll('header, [role="banner"]'));
   for (const header of headers) {
     const hRect = header.getBoundingClientRect();
@@ -446,7 +450,8 @@ export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
     for (const control of controls) {
       const cRect = control.getBoundingClientRect();
       if (cRect.width <= 0 || cRect.height <= 0) continue;
-      if (cRect.right > hRect.right + 2 || cRect.bottom > hRect.bottom + 2) {
+      const isOffscreen = cRect.left >= viewportWidth || cRect.right <= 0;
+      if (!isOffscreen && (cRect.right > hRect.right + 2 || cRect.bottom > hRect.bottom + 2)) {
         clippedHeaderButtons += 1;
       }
     }
@@ -483,8 +488,6 @@ export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
     bodyTextLength: bodyText.length,
     bodyTextSample: bodyText.slice(0, 2000),
     hasUnexpectedSidebarCollapse,
-    scrollerScrollHeight,
-    scrollerClientHeight,
   };
 })`;
 
@@ -496,8 +499,6 @@ interface RawDomMetrics {
   readonly bodyTextLength: number;
   readonly bodyTextSample: string;
   readonly hasUnexpectedSidebarCollapse: boolean;
-  readonly scrollerScrollHeight: number;
-  readonly scrollerClientHeight: number;
 }
 
 interface PlaywrightModuleLike {
@@ -515,8 +516,6 @@ function loadPlaywright(): PlaywrightModuleLike {
     return reqLocal('playwright') as PlaywrightModuleLike;
   }
 }
-
-const MAX_EXPANDED_CAPTURE_HEIGHT = 4800;
 
 const WAIT_FOR_READY_FN_SOURCE = `((timeoutMs) => new Promise((resolve) => {
   const started = Date.now();
@@ -622,6 +621,7 @@ async function captureWithPlaywright(
     });
 
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    assertAuthenticatedNavigation(url, page.url());
     const readyState = await page.evaluate<{ ready: boolean; textLen: number }>(`${WAIT_FOR_READY_FN_SOURCE}(15000)`);
     assertCaptureReady(readyState, screen.name);
     await page.waitForTimeout(250);
@@ -641,7 +641,7 @@ async function captureWithPlaywright(
       throw new Error(`Rendered page for ${screen.name} is an error state (${errorPageState})`);
     }
 
-    const { scrollerScrollHeight, scrollerClientHeight, bodyTextSample: _sample, ...telemetryMetrics } = domMetrics;
+    const { bodyTextSample: _sample, ...telemetryMetrics } = domMetrics;
     const rawTelemetry = {
       ...telemetryMetrics,
       consoleErrors,
@@ -653,15 +653,7 @@ async function captureWithPlaywright(
       throw new Error(`Invalid telemetry collected for ${screen.name}: ${checked.error}`);
     }
 
-    // Expand viewport height to capture below-the-fold content inside the clipped desktop app-shell scroller.
-    if (viewport.width >= 768 && scrollerScrollHeight > scrollerClientHeight + 4) {
-      const targetHeight = Math.min(scrollerScrollHeight + 80, MAX_EXPANDED_CAPTURE_HEIGHT);
-      if (targetHeight > viewport.height) {
-        await page.setViewportSize({ width: viewport.width, height: targetHeight });
-        await page.waitForTimeout(150);
-      }
-    }
-
+    // Capture at the original viewport size so screenshot and DOM telemetry reflect the exact same layout state.
     mkdirSync(screenshotsDir, { recursive: true });
     const fileName = `${screen.name}-${viewport.width}x${viewport.height}-${theme}.png`.replace(/[^a-z0-9._-]+/gi, '_');
     const screenshotPath = join(screenshotsDir, fileName);
@@ -915,7 +907,7 @@ function printHelp(): void {
       'Usage: node tools/qa-agent/cli.ts [options]',
       '',
       'Options:',
-      '  --base-url <url>        Target Ludy URL (default: http://127.0.0.1:3000)',
+      '  --base-url <url>        Target Ludy URL (default: http://127.0.0.1:8080)',
       '  --org-slug <slug>       Organization slug replacing {slug} (default: demo)',
       '  --locale <vi|en>        UI locale for captures and wrapping checks (default: vi)',
       '  --dry-run               Offline mode (no network, no Playwright, no GCP credentials)',

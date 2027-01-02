@@ -387,6 +387,41 @@ describe('qa-agent Vertex AI / Gemini client', () => {
       ).mode,
     ).toBe('studio');
 
+    let netCalls = 0;
+    const netRetryFetch: typeof fetch = async () => {
+      netCalls += 1;
+      if (netCalls === 1) {
+        throw new Error('transient connection reset');
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify({ summary: 'Recovered.', findings: [] }) }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
+    const netRes = await invokeGeminiCritic(
+      {
+        mode: 'vertex',
+        project: 'example-project',
+        location: 'us-central1',
+        model: 'gemini-2.5-flash',
+        accessToken: 'fake-access-token',
+        retryDelayMs: 0,
+        fetchImpl: netRetryFetch,
+      },
+      prompt,
+      capture,
+    );
+    expect(netCalls).toBe(2);
+    expect(netRes.summary).toBe('Recovered.');
+
     // Explicit MAX_TOKENS finishReason error instead of generic JSON parse failure.
     const truncatedFetch: typeof fetch = async () =>
       new Response(
@@ -588,10 +623,13 @@ describe('qa-agent dry-run pipeline', () => {
     expect(() => parseCliArgs(['--base-url', 'https://user:pass@staging.example.test'])).toThrow('credentials');
     expect(() => parseCliArgs(['--base-url', 'https://staging.example.test/?x=1'])).toThrow('query parameters');
     expect(() => parseCliArgs(['--locale', 'fr'])).toThrow('Invalid --locale');
+    expect(parseCliArgs(['--dry-run']).baseUrl).toBe('http://127.0.0.1:8080');
     expect(parseCliArgs(['--dry-run']).locale).toBe('vi');
     expect(DOM_TELEMETRY_FN_SOURCE).toContain(':not([data-testid="sidebar-toggle-btn"])');
     expect(DOM_TELEMETRY_FN_SOURCE).toContain('thanh bên');
     expect(DOM_TELEMETRY_FN_SOURCE).toContain('data-app-shell-scroller');
+    expect(DOM_TELEMETRY_FN_SOURCE).toContain('scrollingElement');
+    expect(DOM_TELEMETRY_FN_SOURCE).toContain('isOffscreen');
     expect(DOM_TELEMETRY_FN_SOURCE).toContain('img.complete && img.naturalWidth === 0');
 
     const roundRobin = orderCapturesForCritic([

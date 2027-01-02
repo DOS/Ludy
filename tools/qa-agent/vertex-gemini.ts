@@ -284,6 +284,10 @@ export async function invokeGeminiCritic(
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
+      if (attempt + 1 < maxAttempts) {
+        await sleep(retryDelayMs);
+        continue;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(redactSecrets(`Gemini request failed: ${msg}`, secrets));
     }
