@@ -84145,8 +84145,8 @@ export const en = {
         },
         morning_ops_executive_digest: {
           name: 'Morning executive ops digest',
-          description: '{gm} combines finance overview, HR operations pulse (anonymized counts, private), and eSign ops pulse (non-confidential counts) every weekday morning. Read-only.',
-          instruction: 'Summarize finance overview, anonymized HR operations pulse (no names or PII), and non-confidential eSign ops pulse (excluding HR contracts and meeting minutes). Read-only, no tasks created.',
+          description: '{gm} combines finance overview, private HR counts, and non-confidential eSign counts every weekday morning. Read-only.',
+          instruction: 'Summarize finance, anonymized HR counts, and non-confidential eSign counts (no HR contracts or minutes). Read-only.',
           scheduleLabel: 'Mon - Fri, 08:00',
         },
       },

@@ -84151,8 +84151,8 @@ export const vi = {
         },
         morning_ops_executive_digest: {
           name: 'Tổng hợp vận hành đầu ngày',
-          description: '{gm} kết hợp tổng quan tài chính, nhịp vận hành nhân sự (số đếm ẩn danh, riêng tư) và nhịp ký kết (không mật) mỗi sáng ngày làm việc. Chỉ đọc.',
-          instruction: 'Tổng hợp tổng quan tài chính, nhịp nhân sự ẩn danh (không nêu tên hay thông tin cá nhân) và nhịp ký kết không mật (loại trừ hợp đồng nhân sự và biên bản họp). Chỉ đọc, không tạo công việc.',
+          description: '{gm} tổng hợp nhanh tài chính, nhân sự (ẩn danh, riêng tư) và ký kết (không mật) mỗi sáng ngày làm việc. Chỉ đọc.',
+          instruction: 'Tổng hợp tài chính, nhân sự ẩn danh và ký kết không mật (trừ hợp đồng nhân sự, biên bản họp). Chỉ đọc, không tạo việc.',
           scheduleLabel: 'Thứ 2 - Thứ 6, 08:00',
         },
       },

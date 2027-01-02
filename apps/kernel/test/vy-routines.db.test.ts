@@ -1286,7 +1286,14 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     ]);
     expect(validateRoutineSchedule(starter!.scheduleKind, starter!.scheduleCron, 'Asia/Ho_Chi_Minh').ok).toBe(true);
 
-    const digestOrg = await createOrg(appRt, asUser(ownerId), `MorningOpsW50 ${randomUUID().slice(0, 6)}`);
+    // Use a fresh owner so this test does not hit the 5/day org_create_per_day limit shared by ownerId across tests.
+    const digestOwnerId = await upsertIdentity(workerDb, {
+      issuer: 'vy-rt-e2e',
+      subject: randomUUID(),
+      email: `digest-owner-${randomUUID().slice(0, 6)}@vy-e2e.test`,
+      name: 'Digest Owner',
+    });
+    const digestOrg = await createOrg(appRt, asUser(digestOwnerId), `MorningOpsW50 ${randomUUID().slice(0, 6)}`);
     const digestAdminB = await upsertIdentity(workerDb, {
       issuer: 'vy-rt-e2e',
       subject: randomUUID(),
@@ -1319,7 +1326,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
         `INSERT INTO ludy_kernel.file (
            org_id, filename, content_type, size_bytes, storage_key, generation, sha256, source, hold_error, created_by
          ) VALUES ($1, 'receipt-failed.pdf', 'application/pdf', 512, $2, $3, $4, 'upload', 'HOLD_RETRY_EXHAUSTED', $5)`,
-        [digestOrg.orgId, `org/${digestOrg.orgId}/${finSha}`, `content:${finSha}`, finSha, ownerId],
+        [digestOrg.orgId, `org/${digestOrg.orgId}/${finSha}`, `content:${finSha}`, finSha, digestOwnerId],
       );
 
       // HR pulse signal: 1 pending leave request so owner vs non-admin member privacy check is non-vacuous.
@@ -1335,7 +1342,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
         `INSERT INTO ludy_hr.payroll_employee (
            org_id, id, legal_entity_id, display_name, status, created_by
          ) VALUES ($1, $2, $3, 'SECRET-HR-EMPLOYEE', 'active', $4)`,
-        [digestOrg.orgId, hrEmployeeId, digestEntityId, ownerId],
+        [digestOrg.orgId, hrEmployeeId, digestEntityId, digestOwnerId],
       );
       await c.query(
         `INSERT INTO ludy_hr.leave_request (
@@ -1354,7 +1361,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
                org_id, filename, content_type, size_bytes, storage_key, generation, sha256, source, created_by
              ) VALUES ($1, $2, 'application/pdf', 1024, $3, $4, $5, 'sign_document', $6)
              RETURNING id`,
-            [digestOrg.orgId, `${sourceKind}-${sha.slice(0, 6)}.pdf`, `org/${digestOrg.orgId}/${sha}`, `content:${sha}`, sha, ownerId],
+            [digestOrg.orgId, `${sourceKind}-${sha.slice(0, 6)}.pdf`, `org/${digestOrg.orgId}/${sha}`, `content:${sha}`, sha, digestOwnerId],
           )
         ).rows[0]!.id;
         const isMinutes = sourceKind === 'meeting_minutes';
@@ -1375,8 +1382,8 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
             sha,
             randomUUID().replaceAll('-', '').padEnd(64, 'c').slice(0, 64),
             isMinutes ? false : null,
-            isMinutes ? [ownerId] : null,
-            ownerId,
+            isMinutes ? [digestOwnerId] : null,
+            digestOwnerId,
           ],
         );
       };
@@ -1400,7 +1407,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
         unhiredPolicy: 'deterministic_fallback',
         maxProposalsPerRun: 15,
       },
-      { actor: asUser(ownerId), orgId: digestOrg.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(digestOwnerId), orgId: digestOrg.orgId, idempotencyKey: randomUUID() },
     );
     expect(routine.starterKind).toBe('custom');
     expect(routine.coworkerPlan.every((s) => s.coworkerKey === 'gm' && s.actionKind === 'none')).toBe(true);
@@ -1432,7 +1439,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     const signRead = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string; privateRead: boolean }>(
       'kernel.vy.routine.domain_read',
       { domainRead: 'sign_ops_pulse' },
-      { actor: asUser(ownerId), orgId: digestOrg.orgId },
+      { actor: asUser(digestOwnerId), orgId: digestOrg.orgId },
     );
     expect(signRead.privateRead).toBe(false);
     expect(signRead.counts.sign_pending_post_seal).toBe(1);
@@ -1459,7 +1466,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     const runs = await appRt.query<VyRoutineRunView[]>(
       'kernel.vy.routine.runs.list',
       { routineId: routine.id, limit: 5 },
-      { actor: asUser(ownerId), orgId: digestOrg.orgId },
+      { actor: asUser(digestOwnerId), orgId: digestOrg.orgId },
     );
     expect(runs).toHaveLength(1);
     const run = runs[0]!;
@@ -1482,7 +1489,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     const aiRun = await appRt.execute<VyRoutineRunView>(
       'kernel.vy.routine.run_now',
       { routineId: routine.id, dryRun: false },
-      { actor: asUser(ownerId), orgId: digestOrg.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(digestOwnerId), orgId: digestOrg.orgId, idempotencyKey: randomUUID() },
     );
     const meteredWriter: VyRoutineWriter = {
       synthesize: async (input) => {
@@ -1510,7 +1517,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     const aiDetail = await appRt.query<VyRoutineRunDetailView>(
       'kernel.vy.routine.run_detail',
       { runId: aiRun.id },
-      { actor: asUser(ownerId), orgId: digestOrg.orgId },
+      { actor: asUser(digestOwnerId), orgId: digestOrg.orgId },
     );
     expect(aiDetail.run.status).toBe('completed');
     expect(aiDetail.run.executionMode).toBe('open_core_metered_ai');

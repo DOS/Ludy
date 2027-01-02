@@ -990,6 +990,67 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     );
   });
 
+  it('renders unmatched gm/finance_overview step in edit dialog and removes it when unchecked (#14387)', async () => {
+    const digestRoutine = makeRoutine({
+      id: 'r-digest-edit',
+      name: 'Tổng hợp vận hành đầu ngày',
+      starterKind: 'custom',
+      scheduleKind: 'weekdays',
+      scheduleCron: '0 8 * * 1-5',
+      coworkerPlan: [
+        { stepKey: 'vy_finance_overview', coworkerKey: 'gm', domainRead: 'finance_overview', actionKind: 'none' },
+        { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+        { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+      ],
+    });
+    mockState.routines = [digestRoutine];
+
+    const container = await mountNode(
+      <VyRoutinesPanel
+        orgId="org-1"
+        slug="test-org"
+        currentUserId="user-owner-1"
+        canUseVy={true}
+        canMutateRoutines={true}
+        canManageCoworkers={true}
+        coworkerNames={COWORKER_ROSTER}
+        onBackToChat={vi.fn()}
+        onInspectRoutineRun={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-routine-edit-r-digest-edit"]')!);
+    });
+    await flush();
+
+    const customRow = container.querySelector('[data-testid="vy-routine-editor-custom-step-vy_finance_overview"]');
+    expect(customRow).not.toBeNull();
+    const checkbox = customRow!.querySelector('button[role="checkbox"]') ?? customRow!.querySelector('input');
+    expect(checkbox).not.toBeNull();
+
+    await act(async () => {
+      clickNode(checkbox!);
+    });
+    await flush();
+    expect(container.querySelector('[data-testid="vy-routine-editor-custom-step-vy_finance_overview"]')).toBeNull();
+
+    const form = container.querySelector('[data-testid="vy-routine-editor-form"]')!;
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(mockState.updateHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        routineId: 'r-digest-edit',
+        coworkerPlan: [
+          { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+          { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+        ],
+      }),
+    );
+  });
+
   it('renders Vy -> Ly / Dy / Uy delegation hops, status pills, records/tokens, validated deep links, and owner-gated enable link in VyProgressTimeline & VyActivityDrawer', async () => {
     const steps: VyTimelineStep[] = [
       {
