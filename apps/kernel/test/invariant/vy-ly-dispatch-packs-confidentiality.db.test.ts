@@ -604,11 +604,12 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
         [orgId, purchEntryId, legalEntityId, purchPartyId],
       );
 
-      // Pack #5: recurring expense template with canary label.
+      // Pack #5: recurring expense template with canary label. Expected 100000 vs 500000 posted
+      // on 6422 in 2026-09 reliably triggers price_spike (+400% > 20%) so Pack #5 prepares a draft.
       await client.query(
         `INSERT INTO ludy_finance.recurring_expense_template
            (org_id, legal_entity_id, label, category, voucher_type, amount, expense_account, cash_account, day_of_month, active)
-         VALUES ($1, $2, $3, 'rent', 'bank_debit', 5000000::numeric, '6422', '1121', 5, true)`,
+         VALUES ($1, $2, $3, 'rent', 'bank_debit', 100000::numeric, '6422', '1121', 5, true)`,
         [orgId, legalEntityId, recurringLabel],
       );
 
