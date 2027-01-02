@@ -374,7 +374,14 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
       ['tok-staffa', authUserOf(o.staffA, 'staffa@hrvault.test')],
       ['tok-staffa-ext', {
         ...authUserOf(o.staffA, 'staffa@hrvault.test'),
-        extension: { tokenId: randomUUID(), orgId: o.orgId, scopes: ['meetings'], client: 'extension' },
+        extension: {
+          tokenId: randomUUID(),
+          orgId: o.orgId,
+          userId: o.staffA,
+          scopes: ['meetings'],
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          client: 'extension',
+        },
       }],
       ['tok-staffb', authUserOf(o.staffB, 'staffb@hrvault.test')],
       ['tok-unlinked', authUserOf(o.unlinked, 'unlinked@hrvault.test')],
