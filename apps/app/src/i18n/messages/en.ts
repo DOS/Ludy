@@ -12519,7 +12519,7 @@ export const en = {
     documents: {
       toggle: 'Document vault',
       title: 'Employee Document Vault & Mandatory Checklist',
-      subtitle: 'Track CCCD/ID, degrees, health checks, Form 08/CK-TNCN tax commitments, prior decisions, and expiring records.',
+      subtitle: 'Track identity documents, degrees, health checks, prior decisions, and expiring records.',
       employeeProfileTitle: 'Document vault & onboarding checklist',
       employeeProfileSubtitle: 'Track mandatory onboarding files, verify staff uploads, and monitor expiry dates.',
       checklistHeading: 'Mandatory onboarding checklist',

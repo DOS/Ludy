@@ -12548,7 +12548,7 @@ export const vi = {
     documents: {
       toggle: 'Kho tài liệu',
       title: 'Kho tài liệu nhân sự & checklist hồ sơ bắt buộc',
-      subtitle: 'Theo dõi CCCD/CMND, bằng cấp, giấy khám sức khỏe, cam kết 08/CK-TNCN, quyết định cũ và tài liệu sắp hết hạn.',
+      subtitle: 'Theo dõi giấy tờ định danh, bằng cấp, giấy khám sức khỏe, quyết định cũ và tài liệu sắp hết hạn.',
       employeeProfileTitle: 'Kho tài liệu & checklist đầu vào',
       employeeProfileSubtitle: 'Kiểm tra hồ sơ bắt buộc khi nhận việc, xác minh bản nhân viên tự tải lên và theo dõi hạn hiệu lực.',
       checklistHeading: 'Checklist hồ sơ bắt buộc (nhận việc)',
@@ -67047,7 +67047,7 @@ export const vi = {
         update: 'Cập nhật thông tin chứng chỉ hoặc khóa đào tạo còn hiệu lực',
       },
       employee_document: {
-        checklist: 'Xem trạng thái checklist 4 loại hồ sơ bắt buộc khi nhận việc của nhân sự',
+        checklist: 'Xem trạng thái checklist hồ sơ bắt buộc khi nhận việc của nhân sự',
         checklist_ai_source: 'Đọc số liệu checklist và hạn hiệu lực tài liệu đã ẩn danh E1 để Ly tóm tắt',
         checklist_audit: 'Ghi nhận một lần Ly tóm tắt checklist hồ sơ nhận việc (chỉ số lượng, không lưu dữ liệu cá nhân)',
         list: 'Xem danh sách hồ sơ tài liệu nhân sự và tình trạng hết hạn trong tổ chức',

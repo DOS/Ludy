@@ -149,8 +149,10 @@ describe('HR Home Today copy', () => {
       const translate = sayIn(locale);
       const packNeutral = [
         translate('today.items.hr.documentsMissingMandatory', { count: 2 }),
+        translate('hrEmployees.documents.subtitle'),
         translate('hrEmployees.documents.employeeProfileSubtitle'),
         translate('hrMy.documents.subtitle'),
+        translate('commands.hr.employee_document.checklist'),
       ];
       for (const text of packNeutral) {
         expect(text).not.toContain('08/CK-TNCN');
