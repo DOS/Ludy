@@ -53,6 +53,9 @@ apps/web/playwright-report
 # Playwright output of the extension tests
 test-results
 
+# Tier 2 QA agent output (screenshots and reports)
+.qa-agent-out/
+
 # Agent worktrees and tool scratch (AGENTS.md, "Worktrees")
 .claude/worktrees/
 .codex/worktrees/
