@@ -193,15 +193,31 @@ function queuedIntervalSql(): RawBuilder<unknown> {
 
 // True when a failed disbursement_batch_item still requires human action:
 //   - durable LATE_*_DUPLICATE evidence (manual resolution required even if repaid), OR
-//   - linked supplier_payment is still 'approved' and no other live/succeeded item covers
-//     the same supplier_payment_id or purchase_document_id.
+//   - not yet handed off to a manual bank-file/VietQR rail (export_count = 0), linked
+//     supplier_payment is still 'approved' (or 'stale' after a bank-account change with no
+//     newer 'approved'/'paid' payment on the same purchase_document_id), and no other
+//     live/succeeded item covers the same supplier_payment_id or purchase_document_id.
 function unresolvedFailedItemSql(): RawBuilder<unknown> {
   return sql`(
     i.status = 'failed'
     AND (
       i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
       OR (
-        p.status = 'approved'
+        p.export_count = 0
+        AND (
+          p.status = 'approved'
+          OR (
+            p.status = 'stale'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM ludy_finance.supplier_payment newer_p
+              WHERE newer_p.org_id = p.org_id
+                AND newer_p.purchase_document_id = p.purchase_document_id
+                AND newer_p.id <> p.id
+                AND newer_p.status IN ('approved', 'paid')
+            )
+          )
+        )
         AND NOT EXISTS (
           SELECT 1
           FROM ludy_finance.disbursement_batch_item other

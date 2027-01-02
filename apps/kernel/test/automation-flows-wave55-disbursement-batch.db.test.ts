@@ -112,17 +112,30 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
     const supplierId = randomUUID();
     const bankAccountId = randomUUID();
     const numberHash = randomBytes(32).toString('hex');
-    await c.query(
-      `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email)
-       VALUES ($1, $2, 'organization', $3, $4, 'ap@w55-disb.test')`,
-      [orgId, supplierId, name, `03${Math.floor(10000000 + Math.random() * 89999999)}`],
-    );
-    await c.query(
-      `INSERT INTO ludy_finance.supplier_bank_account
-        (org_id, id, party_id, bank_name, account_holder_sealed, number_sealed, number_hash, hash_key_id, last4, status, created_by, created_at)
-       VALUES ($1, $2, $3, 'VCB', 'ludy:s1:test-holder', 'ludy:s1:test-number', $4, $5, '1234', 'active', $6, pg_catalog.now() - interval '3 days')`,
-      [orgId, bankAccountId, supplierId, numberHash, hashKeyId, ownerId],
-    );
+    await c.query('BEGIN');
+    try {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email)
+         VALUES ($1, $2, 'organization', $3, $4, 'ap@w55-disb.test')`,
+        [orgId, supplierId, name, `03${Math.floor(10000000 + Math.random() * 89999999)}`],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.supplier_bank_account
+          (org_id, id, party_id, bank_name, account_holder_sealed, number_sealed, number_hash, hash_key_id, last4, status, created_by, created_at)
+         VALUES ($1, $2, $3, 'VCB', 'ludy:s1:test-holder', 'ludy:s1:test-number', $4, $5, '1234', 'active', $6, pg_catalog.now() - interval '45 days')`,
+        [orgId, bankAccountId, supplierId, numberHash, hashKeyId, ownerId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.supplier_bank_account_change
+          (org_id, id, party_id, account_id, kind, new_number_hash, changed_by, step_up_at)
+         VALUES ($1, $2, $3, $4, 'added', $5, $6, pg_catalog.now())`,
+        [orgId, randomUUID(), supplierId, bankAccountId, numberHash, ownerId],
+      );
+      await c.query('COMMIT');
+    } catch (err) {
+      await c.query('ROLLBACK');
+      throw err;
+    }
     return { supplierId, bankAccountId, numberHash };
   }
 
@@ -134,12 +147,10 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
     numberHash: string;
     ownerId: string;
     amount: string;
-    paymentStatus?: 'approved' | 'paid' | 'cancelled';
   }): Promise<{ documentId: string; paymentId: string }> {
     const documentId = randomUUID();
     const paymentId = randomUUID();
     const proposalId = randomUUID();
-    const pStatus = opts.paymentStatus ?? 'approved';
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_finance.purchase_document
@@ -150,11 +161,9 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
       await c.query(
         `INSERT INTO ludy_finance.supplier_payment
           (org_id, id, legal_entity_id, party_id, purchase_document_id, bank_account_id, number_hash, hash_key_id,
-           proposal_id, amount, currency, status, approved_by, approver_step_up_at, approved_at, paid_at, cancelled_at)
+           proposal_id, amount, currency, status, approved_by, approver_step_up_at, approved_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-           $9, $10::numeric(19, 4), 'VND', $11, $12, pg_catalog.now() - interval '2 days', pg_catalog.now() - interval '2 days',
-           CASE WHEN $11::text = 'paid' THEN pg_catalog.now() ELSE NULL END,
-           CASE WHEN $11::text = 'cancelled' THEN pg_catalog.now() ELSE NULL END)`,
+           $9, $10::numeric(19, 4), 'VND', 'approved', $11, pg_catalog.now() - interval '2 days', pg_catalog.now() - interval '2 days')`,
         [
           opts.orgId,
           paymentId,
@@ -166,7 +175,6 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
           hashKeyId,
           proposalId,
           opts.amount,
-          pStatus,
           opts.ownerId,
         ],
       );
@@ -432,10 +440,20 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
       bankAccountId: bankAccountA, numberHash: bankHashA, ownerId: ownerA,
       amount: '300000.0000',
     });
+    const payStale = await seedPaymentDoc({
+      orgId: orgA, legalEntityId: entityA1, supplierId: supplierA,
+      bankAccountId: bankAccountA, numberHash: bankHashA, ownerId: ownerA,
+      amount: '600000.0000',
+    });
+    const payExported = await seedPaymentDoc({
+      orgId: orgA, legalEntityId: entityA1, supplierId: supplierA,
+      bankAccountId: bankAccountA, numberHash: bankHashA, ownerId: ownerA,
+      amount: '700000.0000',
+    });
     const payPartPaid = await seedPaymentDoc({
       orgId: orgA, legalEntityId: entityA1, supplierId: supplierA,
       bankAccountId: bankAccountA, numberHash: bankHashA, ownerId: ownerA,
-      amount: '99000000.0000', paymentStatus: 'paid',
+      amount: '99000000.0000',
     });
     const payPartFail = await seedPaymentDoc({
       orgId: orgA, legalEntityId: entityA1, supplierId: supplierA,
@@ -555,6 +573,52 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
         amount: '300000.0000',
         status: 'succeeded',
       }],
+    });
+    // Failed item with stale payment (bank account changed while queued, no replacement payment) -> MUST stay included!
+    await seedBatchWithItems({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      status: 'failed',
+      totalAmount: '600000.0000',
+      approvedBy: ownerA,
+      createdAtSql: `pg_catalog.now() - interval '4 hours'`,
+      updatedAtSql: `pg_catalog.now() - interval '2 hours'`,
+      items: [{
+        supplierPaymentId: payStale.paymentId,
+        purchaseDocumentId: payStale.documentId,
+        amount: '600000.0000',
+        status: 'failed',
+        updatedAtSql: `pg_catalog.now() - interval '2 hours'`,
+      }],
+    });
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.supplier_payment SET status = 'stale' WHERE org_id = $1 AND id = $2`,
+        [orgA, payStale.paymentId],
+      );
+    });
+    // Failed item handed off to manual bank-file/VietQR rail (export_count > 0) -> MUST be excluded!
+    await seedBatchWithItems({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      status: 'failed',
+      totalAmount: '700000.0000',
+      approvedBy: ownerA,
+      createdAtSql: `pg_catalog.now() - interval '4 hours'`,
+      updatedAtSql: `pg_catalog.now() - interval '2 hours'`,
+      items: [{
+        supplierPaymentId: payExported.paymentId,
+        purchaseDocumentId: payExported.documentId,
+        amount: '700000.0000',
+        status: 'failed',
+        updatedAtSql: `pg_catalog.now() - interval '2 hours'`,
+      }],
+    });
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.supplier_payment SET export_count = 1, exported_by = $3 WHERE org_id = $1 AND id = $2`,
+        [orgA, payExported.paymentId, ownerA],
+      );
     });
     // Partial batch: 99M succeeded + 1M unresolved failed -> MUST report 1M, NOT 100M!
     const bPart = await seedBatchWithItems({
@@ -690,14 +754,14 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
       'partial',
       'stuck_queued_or_submitting',
     ]);
-    // 1 ambiguous + 2 failed (1 unresolved + 1 LATE_SUCCESS_DUPLICATE) + 1 partial + 3 stuck = 7
-    expect(c0.attentionTotalCount).toBe(7);
-    // 10000000.25 + 2800000.50 + 1000000 + 2250000.25 = 16050001
-    expect(c0.attentionTotalVnd).toBe('16050001');
+    // 1 ambiguous + 3 failed (1 unresolved + 1 LATE_SUCCESS_DUPLICATE + 1 stale w/ no replacement) + 1 partial + 3 stuck = 8
+    expect(c0.attentionTotalCount).toBe(8);
+    // 10000000.25 + 3400000.50 + 1000000 + 2250000.25 = 16650001
+    expect(c0.attentionTotalVnd).toBe('16650001');
     expect(c0.ambiguousCount).toBe(1);
     expect(c0.ambiguousTotalVnd).toBe('10000000.25');
-    expect(c0.failedCount).toBe(2);
-    expect(c0.failedTotalVnd).toBe('2800000.5');
+    expect(c0.failedCount).toBe(3);
+    expect(c0.failedTotalVnd).toBe('3400000.5');
     expect(c0.partialCount).toBe(1);
     expect(c0.partialTotalVnd).toBe('1000000');
     expect(c0.stuckQueuedCount).toBe(2);
@@ -782,7 +846,7 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
     );
     expect(futureEval[0]?.asOfDate).toBe(todayIso);
     expect(futureEval[0]?.period).toBe(periodYm);
-    expect(futureEval[0]?.attentionTotalCount).toBe(8);
+    expect(futureEval[0]?.attentionTotalCount).toBe(9);
 
     // Install zero-setup disbursement_batch_attention_review template and enable it.
     const installed = await app.execute<FlowView>(
@@ -861,7 +925,7 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
     expect(Object.keys(facts)).not.toContain('disbursementBatch.legalEntityId');
     expect(Object.keys(facts)).not.toContain('disbursementBatch.runKey');
     expect(facts['disbursementBatch.bucket']).toBe('ambiguous');
-    expect(facts['disbursementBatch.attentionTotalCount']).toBe(8);
+    expect(facts['disbursementBatch.attentionTotalCount']).toBe(9);
     expect(facts['disbursementBatch.ambiguousCount']).toBe(2);
     expect(facts['disbursementBatch.ambiguousTotalVnd']).toBe('11000000.25');
     expect(facts['disbursementBatch.partialTotalVnd']).toBe('1000000');
