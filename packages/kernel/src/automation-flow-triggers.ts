@@ -649,6 +649,33 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'balanceConfirmation.hasData': { kind: 'boolean' },
     },
   },
+  'finance.einvoice_notice.pending_followup': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'einvoiceNotice.legalEntityId': { kind: 'string' },
+      'einvoiceNotice.asOfDate': { kind: 'string' },
+      'einvoiceNotice.period': { kind: 'string' },
+      'einvoiceNotice.bucket': { kind: 'string' },
+      'einvoiceNotice.bucketLabel': { kind: 'string' },
+      'einvoiceNotice.bucketNoticeCount': { kind: 'number' },
+      'einvoiceNotice.pendingTotalCount': { kind: 'number' },
+      'einvoiceNotice.buyerNoticeTodoCount': { kind: 'number' },
+      'einvoiceNotice.buyerNoticeMailLinkedCount': { kind: 'number' },
+      'einvoiceNotice.formTodoCount': { kind: 'number' },
+      'einvoiceNotice.bothTodoCount': { kind: 'number' },
+      'einvoiceNotice.fieldBuyerNameCount': { kind: 'number' },
+      'einvoiceNotice.fieldBuyerAddressCount': { kind: 'number' },
+      'einvoiceNotice.fieldAmountInWordsCount': { kind: 'number' },
+      'einvoiceNotice.bucketD1to3Count': { kind: 'number' },
+      'einvoiceNotice.bucketD4to7Count': { kind: 'number' },
+      'einvoiceNotice.bucketD8PlusCount': { kind: 'number' },
+      'einvoiceNotice.maxDaysPending': { kind: 'number' },
+      'einvoiceNotice.oldestCreatedDate': { kind: 'string' },
+      'einvoiceNotice.needsReview': { kind: 'boolean' },
+      'einvoiceNotice.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -1848,6 +1875,39 @@ export function normalizeTriggerEvent(
         rawBucket === 'disputed_unhandled_d8_plus' ||
         rawBucket === 'triage_pending_stale' ||
         rawBucket === 'disputed_unhandled_d4_7'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.einvoice_notice.pending_followup': {
+      // Strictly exclude caller-supplied counts, correct_text, party/buyer names or addresses,
+      // tax codes, invoice numbers, draft IDs, notice IDs, mail IDs, or created_by UUIDs.
+      // Aggregate pending notice facts are always hydrated authoritatively via finance.flow.einvoice_notice_pending_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'pending_d8_plus' ||
+        rawBucket === 'pending_d4_7' ||
+        rawBucket === 'pending_d1_3'
           ? rawBucket
           : null;
       return {

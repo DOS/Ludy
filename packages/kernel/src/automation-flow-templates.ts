@@ -2352,6 +2352,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
     ],
   },
+  {
+    templateKey: 'einvoice_notice_pending_review',
+    titleVi: 'Thông báo sai sót HĐĐT 04/SS chưa xong -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Pending e-invoice 04/SS-HDDT notices -> Summary & review task',
+    descriptionVi:
+      'Tự động nhắc kế toán VN về hóa đơn điện tử đã phát hành còn thông báo sai sót (chưa gửi người mua hoặc chưa nộp mẫu 04/SS-HĐĐT). Bỏ qua với tổ chức global. AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm ngày tồn, loại trường và trạng thái (không nêu correct_text, tên bên mua, số hóa đơn hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi hay nộp tờ khai.',
+    descriptionEn:
+      'Automatically reminds VN accountants about issued e-invoices with pending buyer notices or unfiled Form 04/SS-HDDT notices. Skips global localization-pack orgs. AI and deterministic fallback use aggregate counts by aging bucket, error field, and todo state only (zero correct_text, party names, invoice numbers, or UUIDs), create an R1 review task, and send a link-only notice. Zero auto-send or auto-filing.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.einvoice_notice.pending_followup',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_einvoice_notice',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn danh sách kiểm tra kế toán về thông báo sai sót hóa đơn điện tử (mẫu 04/SS-HĐĐT) chỉ dựa trên kỳ, nhóm ngày tồn và số lượng tổng hợp theo loại trường và trạng thái. Tuyệt đối không nêu nội dung sửa (correct_text), tên hay địa chỉ bên mua, mã số thuế, số hóa đơn, mã UUID hay đề xuất tự động gửi email hoặc nộp tờ khai.',
+        },
+      },
+      {
+        id: 'create_einvoice_notice_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát thông báo sai sót HĐĐT 04/SS ({{trigger.einvoiceNotice.bucketLabel}})',
+          description:
+            '{{steps.summarize_einvoice_notice.summary}}\nMở Ludy Tài chính (Hóa đơn điện tử) để kiểm tra và thực hiện thủ công. Hệ thống không tự động gửi email cho người mua hay tự nộp mẫu 04/SS-HĐĐT.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
 ];
 
 export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(

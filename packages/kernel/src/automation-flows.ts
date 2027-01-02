@@ -2651,6 +2651,168 @@ async function fetchBalanceConfirmationDisputedCandidateForDispatch(
   return row;
 }
 
+interface FlowEinvoiceNoticePendingEntryShape {
+  readonly period: string;
+  readonly bucket: 'pending_d8_plus' | 'pending_d4_7' | 'pending_d1_3';
+  readonly bucketNoticeCount: number;
+  readonly pendingTotalCount: number;
+  readonly buyerNoticeTodoCount: number;
+  readonly buyerNoticeMailLinkedCount: number;
+  readonly formTodoCount: number;
+  readonly bothTodoCount: number;
+  readonly fieldBuyerNameCount: number;
+  readonly fieldBuyerAddressCount: number;
+  readonly fieldAmountInWordsCount: number;
+  readonly bucketD1to3Count: number;
+  readonly bucketD4to7Count: number;
+  readonly bucketD8PlusCount: number;
+  readonly maxDaysPending: number;
+  readonly oldestCreatedDate: string;
+  readonly runKey: string;
+}
+
+interface FlowEinvoiceNoticePendingCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly bucket: 'pending_d8_plus' | 'pending_d4_7' | 'pending_d1_3';
+  readonly matchingBuckets?: readonly ('pending_d8_plus' | 'pending_d4_7' | 'pending_d1_3')[];
+  readonly matchingEntries?: readonly FlowEinvoiceNoticePendingEntryShape[];
+  readonly bucketNoticeCount: number;
+  readonly pendingTotalCount: number;
+  readonly buyerNoticeTodoCount: number;
+  readonly buyerNoticeMailLinkedCount: number;
+  readonly formTodoCount: number;
+  readonly bothTodoCount: number;
+  readonly fieldBuyerNameCount: number;
+  readonly fieldBuyerAddressCount: number;
+  readonly fieldAmountInWordsCount: number;
+  readonly bucketD1to3Count: number;
+  readonly bucketD4to7Count: number;
+  readonly bucketD8PlusCount: number;
+  readonly maxDaysPending: number;
+  readonly oldestCreatedDate: string;
+  readonly needsReview: boolean;
+  readonly runKey: string;
+}
+
+function flowEinvoiceNoticePendingBucketLabel(
+  bucket: string,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    if (bucket === 'pending_d8_plus') return 'Pending 8+ days';
+    if (bucket === 'pending_d4_7') return 'Pending 4-7 days';
+    return 'Pending 1-3 days';
+  }
+  if (bucket === 'pending_d8_plus') return 'Tồn 8+ ngày';
+  if (bucket === 'pending_d4_7') return 'Tồn 4-7 ngày';
+  return 'Tồn 1-3 ngày';
+}
+
+function flowEinvoiceNoticePendingFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const period = String(triggerMap.get('einvoiceNotice.period') ?? '');
+  const asOfDate = String(triggerMap.get('einvoiceNotice.asOfDate') ?? '');
+  const bucket = String(triggerMap.get('einvoiceNotice.bucket') ?? 'pending_d1_3');
+  const bucketLabel = flowEinvoiceNoticePendingBucketLabel(bucket, language);
+  const bucketNoticeCount = Number(triggerMap.get('einvoiceNotice.bucketNoticeCount') ?? 0);
+  const pendingTotalCount = Number(triggerMap.get('einvoiceNotice.pendingTotalCount') ?? 0);
+  const buyerNoticeTodoCount = Number(triggerMap.get('einvoiceNotice.buyerNoticeTodoCount') ?? 0);
+  const buyerNoticeMailLinkedCount = Number(
+    triggerMap.get('einvoiceNotice.buyerNoticeMailLinkedCount') ?? 0,
+  );
+  const formTodoCount = Number(triggerMap.get('einvoiceNotice.formTodoCount') ?? 0);
+  const bothTodoCount = Number(triggerMap.get('einvoiceNotice.bothTodoCount') ?? 0);
+  const fieldBuyerNameCount = Number(triggerMap.get('einvoiceNotice.fieldBuyerNameCount') ?? 0);
+  const fieldBuyerAddressCount = Number(triggerMap.get('einvoiceNotice.fieldBuyerAddressCount') ?? 0);
+  const fieldAmountInWordsCount = Number(triggerMap.get('einvoiceNotice.fieldAmountInWordsCount') ?? 0);
+  const bucketD1to3Count = Number(triggerMap.get('einvoiceNotice.bucketD1to3Count') ?? 0);
+  const bucketD4to7Count = Number(triggerMap.get('einvoiceNotice.bucketD4to7Count') ?? 0);
+  const bucketD8PlusCount = Number(triggerMap.get('einvoiceNotice.bucketD8PlusCount') ?? 0);
+  const maxDaysPending = Number(triggerMap.get('einvoiceNotice.maxDaysPending') ?? 0);
+  if (language === 'en') {
+    return `Pending VN e-invoice 04/SS-HDDT notices ${period} (${bucketLabel}, as of ${asOfDate}): ${bucketNoticeCount} in bucket (${pendingTotalCount} total pending), buyer notice todo: ${buyerNoticeTodoCount} (${buyerNoticeMailLinkedCount} mail queued), form 04/SS todo: ${formTodoCount}, both todo: ${bothTodoCount}, fields (buyer_name: ${fieldBuyerNameCount}, buyer_address: ${fieldBuyerAddressCount}, amount_in_words: ${fieldAmountInWordsCount}), aging (1-3d: ${bucketD1to3Count}, 4-7d: ${bucketD4to7Count}, 8+d: ${bucketD8PlusCount}), max ${maxDaysPending} days pending. Zero correct_text, party names, invoice numbers, or UUIDs; open E-Invoices to review and complete manually. Zero auto-send or auto-filing.`;
+  }
+  return `Thông báo sai sót HĐĐT 04/SS-HĐĐT chưa hoàn tất ${period} (${bucketLabel}, chốt ${asOfDate}): ${bucketNoticeCount} thông báo trong nhóm (${pendingTotalCount} tổng đang chờ), chưa gửi người mua: ${buyerNoticeTodoCount} (${buyerNoticeMailLinkedCount} đã xếp hàng email), chưa nộp mẫu 04/SS: ${formTodoCount}, chưa làm cả hai: ${bothTodoCount}, trường lỗi (tên bên mua: ${fieldBuyerNameCount}, địa chỉ bên mua: ${fieldBuyerAddressCount}, số tiền bằng chữ: ${fieldAmountInWordsCount}), tuổi tồn (1-3 ngày: ${bucketD1to3Count}, 4-7 ngày: ${bucketD4to7Count}, 8+ ngày: ${bucketD8PlusCount}), tồn tối đa ${maxDaysPending} ngày. Không nêu correct_text, tên bên mua, số hóa đơn hay mã UUID; mở Hóa đơn điện tử để kiểm tra và thực hiện thủ công. Không tự động gửi hay nộp tờ khai.`;
+}
+
+async function fetchEinvoiceNoticePendingCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowEinvoiceNoticePendingCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('finance')) {
+    return 'module_disabled';
+  }
+  // VN-only gating: skip global localization pack orgs before querying einvoice_notice.
+  const { rows: tenantRows } = await sql<{ localization_pack: string | null }>`
+    SELECT localization_pack FROM ludy_kernel.tenant WHERE org_id = ${ctx.orgId}::uuid`.execute(ctx.trx);
+  if ((tenantRows[0]?.localization_pack ?? 'vn').trim().toLowerCase() === 'global') {
+    return null;
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+      ? rawPeriod
+      : null;
+  const rawAsOfDate = typeof ref.scalars.asOfDate === 'string' ? ref.scalars.asOfDate : null;
+  let asOfDate: string | null = null;
+  if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+    const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+    const parsed = new Date(Date.UTC(y, m - 1, d));
+    if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+      asOfDate = rawAsOfDate;
+    }
+  }
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const preferredBucket =
+    rawBucket === 'pending_d8_plus' ||
+    rawBucket === 'pending_d4_7' ||
+    rawBucket === 'pending_d1_3'
+      ? rawBucket
+      : null;
+  const lookup = await ctx.query<FlowEinvoiceNoticePendingCandidateShape[]>(
+    'finance.flow.einvoice_notice_pending_eval',
+    {
+      legalEntityId,
+      ...(period ? { period } : {}),
+      ...(asOfDate ? { asOfDate } : {}),
+      ...(preferredBucket ? { preferredBucket } : {}),
+      limit: 1,
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const row = lookup.value[0];
+  if (!row || !row.hasData) return null;
+  return row;
+}
+
 interface FlowSealCertExpiringCandidateShape {
   readonly hasData: boolean;
   readonly status: 'active';
@@ -5149,6 +5311,7 @@ async function hydrateTriggerSnapshot(
     readonly missingInvoicesCandidate?: FlowMissingInvoicesCandidateShape | null | 'module_disabled';
     readonly documentRequestOverdueCandidate?: FlowDocumentRequestOverdueCandidateShape | null | 'module_disabled';
     readonly balanceConfirmationDisputedCandidate?: FlowBalanceConfirmationDisputedCandidateShape | null | 'module_disabled';
+    readonly einvoiceNoticePendingCandidate?: FlowEinvoiceNoticePendingCandidateShape | null | 'module_disabled';
     readonly sealCertExpiringCandidate?: FlowSealCertExpiringCandidateShape | null | 'module_disabled';
     readonly scheduledSendMissedCandidate?: FlowScheduledSendMissedCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
@@ -6977,6 +7140,66 @@ async function hydrateTriggerSnapshot(
       values['balanceConfirmation.oldestRespondedDate'] = candidate.oldestRespondedDate;
       values['balanceConfirmation.needsReview'] = candidate.needsReview;
       values['balanceConfirmation.hasData'] = candidate.hasData;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.einvoice_notice.pending_followup': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      // VN-only gating: global localization pack orgs emit zero candidates.
+      const { rows: tenantRows } = await sql<{ localization_pack: string | null }>`
+        SELECT localization_pack FROM ludy_kernel.tenant WHERE org_id = ${orgId}::uuid`.execute(trx);
+      if ((tenantRows[0]?.localization_pack ?? 'vn').trim().toLowerCase() === 'global') {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.einvoiceNoticePendingCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly aggregate counts by aging bucket, error field, and todo state (zero correct_text,
+      // party names, invoice numbers, mail IDs, or notice/draft UUIDs).
+      values['einvoiceNotice.legalEntityId'] = candidate.legalEntityId;
+      values['einvoiceNotice.asOfDate'] = candidate.asOfDate;
+      values['einvoiceNotice.period'] = candidate.period;
+      values['einvoiceNotice.bucket'] = candidate.bucket;
+      values['einvoiceNotice.bucketLabel'] = flowEinvoiceNoticePendingBucketLabel(
+        candidate.bucket,
+        'vi',
+      );
+      values['einvoiceNotice.bucketNoticeCount'] = candidate.bucketNoticeCount;
+      values['einvoiceNotice.pendingTotalCount'] = candidate.pendingTotalCount;
+      values['einvoiceNotice.buyerNoticeTodoCount'] = candidate.buyerNoticeTodoCount;
+      values['einvoiceNotice.buyerNoticeMailLinkedCount'] = candidate.buyerNoticeMailLinkedCount;
+      values['einvoiceNotice.formTodoCount'] = candidate.formTodoCount;
+      values['einvoiceNotice.bothTodoCount'] = candidate.bothTodoCount;
+      values['einvoiceNotice.fieldBuyerNameCount'] = candidate.fieldBuyerNameCount;
+      values['einvoiceNotice.fieldBuyerAddressCount'] = candidate.fieldBuyerAddressCount;
+      values['einvoiceNotice.fieldAmountInWordsCount'] = candidate.fieldAmountInWordsCount;
+      values['einvoiceNotice.bucketD1to3Count'] = candidate.bucketD1to3Count;
+      values['einvoiceNotice.bucketD4to7Count'] = candidate.bucketD4to7Count;
+      values['einvoiceNotice.bucketD8PlusCount'] = candidate.bucketD8PlusCount;
+      values['einvoiceNotice.maxDaysPending'] = candidate.maxDaysPending;
+      values['einvoiceNotice.oldestCreatedDate'] = candidate.oldestCreatedDate;
+      values['einvoiceNotice.needsReview'] = candidate.needsReview;
+      values['einvoiceNotice.hasData'] = candidate.hasData;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -9259,6 +9482,15 @@ export const flowDispatch = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const einvoiceNoticePendingCandidate =
+      input.triggerEventType === 'finance.einvoice_notice.pending_followup'
+        ? await fetchEinvoiceNoticePendingCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const sealCertExpiringCandidate =
       input.triggerEventType === 'sign.seal_cert.expiring_soon'
         ? await fetchSealCertExpiringCandidateForDispatch(
@@ -9302,6 +9534,7 @@ export const flowDispatch = defineCommand({
         ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
         ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
         ...(balanceConfirmationDisputedCandidate !== undefined ? { balanceConfirmationDisputedCandidate } : {}),
+        ...(einvoiceNoticePendingCandidate !== undefined ? { einvoiceNoticePendingCandidate } : {}),
         ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
         ...(scheduledSendMissedCandidate !== undefined ? { scheduledSendMissedCandidate } : {}),
       },
@@ -9717,6 +9950,9 @@ export const flowDispatch = defineCommand({
           const isBalanceConfirmationDisputedReview =
             input.triggerEventType === 'finance.balance_confirmation.disputed_unhandled' &&
             step.actionType === 'ai.summarize';
+          const isEinvoiceNoticePendingReview =
+            input.triggerEventType === 'finance.einvoice_notice.pending_followup' &&
+            step.actionType === 'ai.summarize';
           const isSealCertExpiringReview =
             input.triggerEventType === 'sign.seal_cert.expiring_soon' &&
             step.actionType === 'ai.summarize';
@@ -9779,7 +10015,9 @@ export const flowDispatch = defineCommand({
                                         ? flowDocumentRequestOverdueFallbackSummary(triggerMap, fallbackLang)
                                         : isBalanceConfirmationDisputedReview
                                           ? flowBalanceConfirmationDisputedFallbackSummary(triggerMap, fallbackLang)
-                                          : isSealCertExpiringReview
+                                          : isEinvoiceNoticePendingReview
+                                            ? flowEinvoiceNoticePendingFallbackSummary(triggerMap, fallbackLang)
+                                            : isSealCertExpiringReview
                                           ? flowSealCertExpiringFallbackSummary(triggerMap, fallbackLang)
                                           : isScheduledSendMissedReview
                                             ? flowScheduledSendMissedFallbackSummary(triggerMap, fallbackLang)
@@ -9809,6 +10047,7 @@ export const flowDispatch = defineCommand({
             isMissingInvoicesReview ||
             isDocumentRequestOverdueReview ||
             isBalanceConfirmationDisputedReview ||
+            isEinvoiceNoticePendingReview ||
             isSealCertExpiringReview ||
             isScheduledSendMissedReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
@@ -13947,6 +14186,38 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `Disputed balance confirmation review (period=${String(hydratedValues['balanceConfirmation.period'] ?? '')}, asOfDate=${String(hydratedValues['balanceConfirmation.asOfDate'] ?? '')}, bucket=${String(hydratedValues['balanceConfirmation.bucket'] ?? '')}): bucketRequestCount=${String(hydratedValues['balanceConfirmation.bucketRequestCount'] ?? 0)}, disputedTotalCount=${String(hydratedValues['balanceConfirmation.disputedTotalCount'] ?? 0)}, triageFailedCount=${String(hydratedValues['balanceConfirmation.triageFailedCount'] ?? 0)}, triagePendingStaleCount=${String(hydratedValues['balanceConfirmation.triagePendingStaleCount'] ?? 0)}, disputedD4to7Count=${String(hydratedValues['balanceConfirmation.disputedD4to7Count'] ?? 0)}, disputedD8PlusCount=${String(hydratedValues['balanceConfirmation.disputedD8PlusCount'] ?? 0)}, triageCompletedCount=${String(hydratedValues['balanceConfirmation.triageCompletedCount'] ?? 0)}, direction131Count=${String(hydratedValues['balanceConfirmation.direction131Count'] ?? 0)}, direction331Count=${String(hydratedValues['balanceConfirmation.direction331Count'] ?? 0)}, maxDaysDisputed=${String(hydratedValues['balanceConfirmation.maxDaysDisputed'] ?? 0)}. Zero party names, tax codes, responder names, dispute notes, claimed amounts, token hashes, or UUIDs provided. Human reviews and resolves manually in Ludy Finance; zero auto-send or auto-posting.`;
+  } else if (triggerEvent === 'finance.einvoice_notice.pending_followup') {
+    // Strict allowlist: keep only non-PII aggregate counts by aging bucket, error field, and todo state
+    // (excludes legalEntityId UUID, runKey, correct_text, party/buyer names or addresses, tax codes,
+    // invoice numbers, mail IDs, and draft/notice/user UUIDs).
+    const allowedEinvoiceNoticeKeys = new Set([
+      'einvoiceNotice.asOfDate',
+      'einvoiceNotice.period',
+      'einvoiceNotice.bucket',
+      'einvoiceNotice.bucketLabel',
+      'einvoiceNotice.bucketNoticeCount',
+      'einvoiceNotice.pendingTotalCount',
+      'einvoiceNotice.buyerNoticeTodoCount',
+      'einvoiceNotice.buyerNoticeMailLinkedCount',
+      'einvoiceNotice.formTodoCount',
+      'einvoiceNotice.bothTodoCount',
+      'einvoiceNotice.fieldBuyerNameCount',
+      'einvoiceNotice.fieldBuyerAddressCount',
+      'einvoiceNotice.fieldAmountInWordsCount',
+      'einvoiceNotice.bucketD1to3Count',
+      'einvoiceNotice.bucketD4to7Count',
+      'einvoiceNotice.bucketD8PlusCount',
+      'einvoiceNotice.maxDaysPending',
+      'einvoiceNotice.oldestCreatedDate',
+      'einvoiceNotice.needsReview',
+      'einvoiceNotice.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedEinvoiceNoticeKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `Pending VN e-invoice 04/SS-HDDT error notices review (period=${String(hydratedValues['einvoiceNotice.period'] ?? '')}, asOfDate=${String(hydratedValues['einvoiceNotice.asOfDate'] ?? '')}, bucket=${String(hydratedValues['einvoiceNotice.bucket'] ?? '')}): bucketNoticeCount=${String(hydratedValues['einvoiceNotice.bucketNoticeCount'] ?? 0)}, pendingTotalCount=${String(hydratedValues['einvoiceNotice.pendingTotalCount'] ?? 0)}, buyerNoticeTodoCount=${String(hydratedValues['einvoiceNotice.buyerNoticeTodoCount'] ?? 0)}, buyerNoticeMailLinkedCount=${String(hydratedValues['einvoiceNotice.buyerNoticeMailLinkedCount'] ?? 0)}, formTodoCount=${String(hydratedValues['einvoiceNotice.formTodoCount'] ?? 0)}, bothTodoCount=${String(hydratedValues['einvoiceNotice.bothTodoCount'] ?? 0)}, fieldBuyerNameCount=${String(hydratedValues['einvoiceNotice.fieldBuyerNameCount'] ?? 0)}, fieldBuyerAddressCount=${String(hydratedValues['einvoiceNotice.fieldBuyerAddressCount'] ?? 0)}, fieldAmountInWordsCount=${String(hydratedValues['einvoiceNotice.fieldAmountInWordsCount'] ?? 0)}, bucketD1to3Count=${String(hydratedValues['einvoiceNotice.bucketD1to3Count'] ?? 0)}, bucketD4to7Count=${String(hydratedValues['einvoiceNotice.bucketD4to7Count'] ?? 0)}, bucketD8PlusCount=${String(hydratedValues['einvoiceNotice.bucketD8PlusCount'] ?? 0)}, maxDaysPending=${String(hydratedValues['einvoiceNotice.maxDaysPending'] ?? 0)}. Zero correct_text, party names, invoice numbers, mail IDs, or UUIDs provided. Human reviews and completes manually in Ludy Finance; zero auto-send or auto-filing.`;
   } else if (triggerEvent === 'sign.seal_cert.expiring_soon') {
     // Strict allowlist: keep only non-secret status, days remaining, and bucket counts
     // (excludes runKey, serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, and ciphertext).
@@ -14457,6 +14728,15 @@ export const flowAiPreflight = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const einvoiceNoticePendingCandidate =
+      triggerEvent === 'finance.einvoice_notice.pending_followup'
+        ? await fetchEinvoiceNoticePendingCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const sealCertExpiringCandidate =
       triggerEvent === 'sign.seal_cert.expiring_soon'
         ? await fetchSealCertExpiringCandidateForDispatch(
@@ -14500,6 +14780,7 @@ export const flowAiPreflight = defineCommand({
         ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
         ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
         ...(balanceConfirmationDisputedCandidate !== undefined ? { balanceConfirmationDisputedCandidate } : {}),
+        ...(einvoiceNoticePendingCandidate !== undefined ? { einvoiceNoticePendingCandidate } : {}),
         ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
         ...(scheduledSendMissedCandidate !== undefined ? { scheduledSendMissedCandidate } : {}),
       },
@@ -14564,6 +14845,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.missing_invoices.detected' &&
       triggerEvent !== 'finance.document_request.overdue' &&
       triggerEvent !== 'finance.balance_confirmation.disputed_unhandled' &&
+      triggerEvent !== 'finance.einvoice_notice.pending_followup' &&
       triggerEvent !== 'sign.seal_cert.expiring_soon' &&
       triggerEvent !== 'sign.scheduled_send.missed' &&
       typeof step.config.sourceText === 'string' &&
@@ -14647,7 +14929,9 @@ export const flowAiPreflight = defineCommand({
                                     ? flowDocumentRequestOverdueFallbackSummary(snapshot.trigger, language)
                                     : triggerEvent === 'finance.balance_confirmation.disputed_unhandled'
                                       ? flowBalanceConfirmationDisputedFallbackSummary(snapshot.trigger, language)
-                                      : triggerEvent === 'sign.seal_cert.expiring_soon'
+                                      : triggerEvent === 'finance.einvoice_notice.pending_followup'
+                                        ? flowEinvoiceNoticePendingFallbackSummary(snapshot.trigger, language)
+                                        : triggerEvent === 'sign.seal_cert.expiring_soon'
                                       ? flowSealCertExpiringFallbackSummary(snapshot.trigger, language)
                                       : triggerEvent === 'sign.scheduled_send.missed'
                                         ? flowScheduledSendMissedFallbackSummary(snapshot.trigger, language)
@@ -14666,6 +14950,7 @@ export const flowAiPreflight = defineCommand({
           triggerEvent === 'finance.missing_invoices.detected' ||
           triggerEvent === 'finance.document_request.overdue' ||
           triggerEvent === 'finance.balance_confirmation.disputed_unhandled' ||
+          triggerEvent === 'finance.einvoice_notice.pending_followup' ||
           triggerEvent === 'sign.seal_cert.expiring_soon' ||
           triggerEvent === 'sign.scheduled_send.missed'
             ? Boolean(resolvedFallback?.tainted)
@@ -17378,6 +17663,181 @@ async function evaluateFlowScheduleCandidates(
           if (balConfRows.length < pageSize) break;
           const last: FlowBalanceConfirmationDisputedCandidateShape =
             balConfRows[balConfRows.length - 1]!;
+          afterLegalEntityId = last.legalEntityId;
+        }
+        break;
+      }
+
+      case 'finance.einvoice_notice.pending_followup': {
+        if (!ctx.installed('finance')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        // VN-only gating: global localization pack orgs emit zero candidates.
+        const { rows: tenantRows } = await sql<{ localization_pack: string | null }>`
+          SELECT localization_pack FROM ludy_kernel.tenant WHERE org_id = ${ctx.orgId}::uuid`.execute(ctx.trx);
+        if ((tenantRows[0]?.localization_pack ?? 'vn').trim().toLowerCase() === 'global') {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const keyPrefix = `sched:${flow.id}:einvnotice:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let afterLegalEntityId: string | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const curEntityId: string | null = afterLegalEntityId;
+          const lookup: Lookup<FlowEinvoiceNoticePendingCandidateShape[]> =
+            await ctx.query<FlowEinvoiceNoticePendingCandidateShape[]>(
+              'finance.flow.einvoice_notice_pending_eval',
+              {
+                ...(flow.legal_entity_id !== null
+                  ? { legalEntityId: flow.legal_entity_id }
+                  : targetEntityIds
+                    ? { legalEntityIds: targetEntityIds }
+                    : {}),
+                limit: pageSize,
+                excludeRunKeys,
+                ...(curEntityId ? { afterLegalEntityId: curEntityId } : {}),
+              },
+            );
+          if (lookup.status !== 'ok') {
+            break;
+          }
+          const noticeRows: FlowEinvoiceNoticePendingCandidateShape[] = lookup.value;
+          if (noticeRows.length === 0) break;
+
+          for (const row of noticeRows) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            // Evaluate flow conditions per active, non-excluded bucket in priority order
+            // so a rejected higher-priority bucket never masks a lower-priority match
+            // and CONDITIONS_NOT_MET never burns dedup keys (#14219, #14436).
+            const candidateEntries: readonly FlowEinvoiceNoticePendingEntryShape[] =
+              row.matchingEntries && row.matchingEntries.length > 0
+                ? row.matchingEntries
+                : [
+                    {
+                      period: row.period,
+                      bucket: row.bucket,
+                      bucketNoticeCount: row.bucketNoticeCount,
+                      pendingTotalCount: row.pendingTotalCount,
+                      buyerNoticeTodoCount: row.buyerNoticeTodoCount,
+                      buyerNoticeMailLinkedCount: row.buyerNoticeMailLinkedCount,
+                      formTodoCount: row.formTodoCount,
+                      bothTodoCount: row.bothTodoCount,
+                      fieldBuyerNameCount: row.fieldBuyerNameCount,
+                      fieldBuyerAddressCount: row.fieldBuyerAddressCount,
+                      fieldAmountInWordsCount: row.fieldAmountInWordsCount,
+                      bucketD1to3Count: row.bucketD1to3Count,
+                      bucketD4to7Count: row.bucketD4to7Count,
+                      bucketD8PlusCount: row.bucketD8PlusCount,
+                      maxDaysPending: row.maxDaysPending,
+                      oldestCreatedDate: row.oldestCreatedDate,
+                      runKey: row.runKey,
+                    },
+                  ];
+            for (const entry of candidateEntries) {
+              const triggerMap = new Map<string, unknown>([
+                ['einvoiceNotice.legalEntityId', row.legalEntityId],
+                ['einvoiceNotice.asOfDate', row.asOfDate],
+                ['einvoiceNotice.period', entry.period],
+                ['einvoiceNotice.bucket', entry.bucket],
+                [
+                  'einvoiceNotice.bucketLabel',
+                  flowEinvoiceNoticePendingBucketLabel(entry.bucket, 'vi'),
+                ],
+                ['einvoiceNotice.bucketNoticeCount', entry.bucketNoticeCount],
+                ['einvoiceNotice.pendingTotalCount', entry.pendingTotalCount],
+                ['einvoiceNotice.buyerNoticeTodoCount', entry.buyerNoticeTodoCount],
+                ['einvoiceNotice.buyerNoticeMailLinkedCount', entry.buyerNoticeMailLinkedCount],
+                ['einvoiceNotice.formTodoCount', entry.formTodoCount],
+                ['einvoiceNotice.bothTodoCount', entry.bothTodoCount],
+                ['einvoiceNotice.fieldBuyerNameCount', entry.fieldBuyerNameCount],
+                ['einvoiceNotice.fieldBuyerAddressCount', entry.fieldBuyerAddressCount],
+                ['einvoiceNotice.fieldAmountInWordsCount', entry.fieldAmountInWordsCount],
+                ['einvoiceNotice.bucketD1to3Count', entry.bucketD1to3Count],
+                ['einvoiceNotice.bucketD4to7Count', entry.bucketD4to7Count],
+                ['einvoiceNotice.bucketD8PlusCount', entry.bucketD8PlusCount],
+                ['einvoiceNotice.maxDaysPending', entry.maxDaysPending],
+                ['einvoiceNotice.oldestCreatedDate', entry.oldestCreatedDate],
+                ['einvoiceNotice.needsReview', row.needsReview],
+                ['einvoiceNotice.hasData', row.hasData],
+              ]);
+              if (
+                !evaluateFlowConditions(
+                  flowConditions,
+                  triggerMap,
+                  FLOW_TRIGGER_SPECS['finance.einvoice_notice.pending_followup'].fields,
+                )
+              ) {
+                continue;
+              }
+              const bucketRunKey = entry.runKey;
+              const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
+              if (await alreadyHasRun(idempotencyKey)) continue;
+              candidates.push({
+                triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+                triggerEventType: 'finance.einvoice_notice.pending_followup',
+                idempotencyKey,
+                rawPayload: {
+                  legalEntityId: row.legalEntityId,
+                  asOfDate: row.asOfDate,
+                  period: entry.period,
+                  bucket: entry.bucket,
+                },
+              });
+              break;
+            }
+          }
+
+          if (noticeRows.length < pageSize) break;
+          const last: FlowEinvoiceNoticePendingCandidateShape =
+            noticeRows[noticeRows.length - 1]!;
           afterLegalEntityId = last.legalEntityId;
         }
         break;
