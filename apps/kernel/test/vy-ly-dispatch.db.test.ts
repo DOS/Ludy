@@ -4461,7 +4461,6 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         VY_LY_DISPATCH_COMMAND,
         {
           kind: 'reconciliation_requests_and_sync_health_pack',
-          asOfDate: dbToday,
           legalEntityId: entityId,
           idempotencyKey: 'w51-rs-unhired-01',
         },
@@ -4472,13 +4471,26 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     await setLyEntitlement(orgId, 'active', true);
     await setLyEntitlement(globalOrgId, 'active', true);
 
+    // Rejects stale/past asOfDate on live snapshot pack.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'reconciliation_requests_and_sync_health_pack',
+          asOfDate: '2026-11-30',
+          legalEntityId: entityId,
+          idempotencyKey: 'w51-rs-past-date-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toBeDefined();
+
     // Member & viewer rejected.
     await expect(
       rt.execute(
         VY_LY_DISPATCH_COMMAND,
         {
           kind: 'reconciliation_requests_and_sync_health_pack',
-          asOfDate: dbToday,
           legalEntityId: entityId,
           idempotencyKey: 'w51-rs-member-01',
         },
@@ -4491,7 +4503,6 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         VY_LY_DISPATCH_COMMAND,
         {
           kind: 'reconciliation_requests_and_sync_health_pack',
-          asOfDate: dbToday,
           legalEntityId: entityId,
           idempotencyKey: 'w51-rs-viewer-01',
         },
@@ -4505,7 +4516,6 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         VY_LY_DISPATCH_COMMAND,
         {
           kind: 'reconciliation_requests_and_sync_health_pack',
-          asOfDate: dbToday,
           legalEntityId: otherEntityId,
           idempotencyKey: 'w51-rs-cross-org-01',
         },
@@ -4518,7 +4528,6 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       VY_LY_DISPATCH_COMMAND,
       {
         kind: 'reconciliation_requests_and_sync_health_pack',
-        asOfDate: dbToday,
         legalEntityId: entityId,
         idempotencyKey: 'w51-rs-empty-01',
       },
@@ -4542,8 +4551,8 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       'CANARY_MISA_REASON_W51',
       'CANARY_MISA_PARAM_W51',
     ];
-    const bcTokenHash = 'a'.repeat(64);
-    const docTokenHash = 'b'.repeat(64);
+    const bcTokenHash = randomBytes(32).toString('hex');
+    const docTokenHash = randomBytes(32).toString('hex');
     canaries.push(bcTokenHash, docTokenHash);
 
     const partyId = randomUUID();
@@ -4553,7 +4562,9 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     const bankLine1 = randomUUID();
     const bankLine2 = randomUUID();
     const bankLine3 = randomUUID();
+    const bankLine4 = randomUUID();
     const docReqOverdueId = randomUUID();
+    const docReqDraftRemindId = randomUUID();
     const docReqCompletedId = randomUUID();
     const draftId = randomUUID();
     const noticePendingId = randomUUID();
@@ -4593,14 +4604,15 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         [orgId, bcAgedId, entityId, partyId, bcTokenHash, bcDisputedId, bcConfirmedId],
       );
 
-      // Bank lines + document requests.
+      // Bank lines + document requests (including a draft request with reminder due and open item).
       await c.query(
         `INSERT INTO ludy_finance.bank_line (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, amount, description)
          VALUES
            ($1, $2, $3, '1121', $5, 1, CURRENT_DATE - 10, -1000000, 'SECRET BANK 1'),
            ($1, $4, $3, '1121', $5, 2, CURRENT_DATE - 9, -2000000, 'SECRET BANK 2'),
-           ($1, $6, $3, '1121', $5, 3, CURRENT_DATE - 8, -3000000, 'SECRET BANK 3')`,
-        [orgId, bankLine1, entityId, bankLine2, randomUUID(), bankLine3],
+           ($1, $6, $3, '1121', $5, 3, CURRENT_DATE - 8, -3000000, 'SECRET BANK 3'),
+           ($1, $7, $3, '1121', $5, 4, CURRENT_DATE - 7, -4000000, 'SECRET BANK 4')`,
+        [orgId, bankLine1, entityId, bankLine2, randomUUID(), bankLine3, bankLine4],
       );
       await c.query(
         `INSERT INTO ludy_finance.document_request (
@@ -4609,45 +4621,59 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
          ) VALUES
            ($1, $2, $3, 'CANARY_DOC_RECIPIENT_W51', 'canary-doc@secret.test', 'email', 'partially_received',
             CURRENT_DATE - 2, pg_catalog.now() - interval '1 hour', 'CANARY_DOC_NOTE_W51', $4, $5),
-           ($1, $6, $3, 'CANARY_DOC_RECIPIENT_W51', 'canary-doc@secret.test', 'link', 'completed',
+           ($1, $6, $3, 'CANARY_DOC_RECIPIENT_W51', 'canary-doc@secret.test', 'link', 'draft',
+            CURRENT_DATE + 3, pg_catalog.now() - interval '30 minutes', 'CANARY_DOC_NOTE_W51', NULL, $5),
+           ($1, $7, $3, 'CANARY_DOC_RECIPIENT_W51', 'canary-doc@secret.test', 'link', 'completed',
             CURRENT_DATE - 5, NULL, NULL, NULL, $5)`,
-        [orgId, docReqOverdueId, entityId, docTokenHash, owner, docReqCompletedId],
+        [orgId, docReqOverdueId, entityId, docTokenHash, owner, docReqDraftRemindId, docReqCompletedId],
       );
       await c.query(
         `INSERT INTO ludy_finance.document_request_item (org_id, legal_entity_id, request_id, bank_line_id, status)
          VALUES
            ($1, $2, $3, $4, 'pending'),
            ($1, $2, $3, $5, 'received'),
-           ($1, $2, $6, $7, 'matched')`,
-        [orgId, entityId, docReqOverdueId, bankLine1, bankLine2, docReqCompletedId, bankLine3],
+           ($1, $2, $6, $7, 'pending'),
+           ($1, $2, $8, $9, 'matched')`,
+        [orgId, entityId, docReqOverdueId, bankLine1, bankLine2, docReqDraftRemindId, bankLine4, docReqCompletedId, bankLine3],
       );
 
       // Issued e-invoice draft + two 04/SS-HDDT notices (1 pending, 1 completed).
-      await c.query(
-        `INSERT INTO ludy_finance.einvoice_draft (
-           org_id, id, legal_entity_id, state, invoice_date, currency, buyer_kind,
-           buyer_name, subtotal, vat_amount, total, provider_ref, created_by
-         ) VALUES (
-           $1, $2, $3, 'issued', CURRENT_DATE, 'VND', 'business',
-           'CANARY_PARTY_NAME_W51', 1000000, 100000, 1100000, 'PROV-REF-W51', $4
-         )`,
-        [orgId, draftId, entityId, owner],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.einvoice_notice (
-           org_id, id, legal_entity_id, draft_id, field, correct_text, created_by
-         ) VALUES
-           ($1, $2, $3, $4, 'buyer_name', 'CANARY_CORRECT_TEXT_W51', $5),
-           ($1, $6, $3, $4, 'buyer_address', 'CANARY_CORRECT_TEXT_W51', $5)`,
-        [orgId, noticePendingId, entityId, draftId, owner, noticeDoneId],
-      );
-      await c.query(
-        `UPDATE ludy_finance.einvoice_notice
-         SET buyer_notice_state = 'sent', buyer_notified_at = pg_catalog.now(),
-             form_state = 'filed', form_filed_at = pg_catalog.now()
-         WHERE org_id = $1 AND id = $2`,
-        [orgId, noticeDoneId],
-      );
+      // einvoice_draft_guard() rejects non-draft inserts even for superuser, so seed under replica mode.
+      await c.query('BEGIN');
+      try {
+        await c.query("SET LOCAL session_replication_role = 'replica'");
+        await c.query(
+          `INSERT INTO ludy_finance.einvoice_draft (
+             org_id, id, legal_entity_id, state, invoice_date, currency, buyer_kind,
+             buyer_name, subtotal, vat_amount, total, provider_ref, issued_number,
+             issued_at, submitted_at, created_by
+           ) VALUES (
+             $1, $2, $3, 'issued', CURRENT_DATE, 'VND', 'business',
+             'CANARY_PARTY_NAME_W51', 1000000, 100000, 1100000, 'PROV-REF-W51', '0000101',
+             pg_catalog.now(), pg_catalog.now(), $4
+           )`,
+          [orgId, draftId, entityId, owner],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.einvoice_notice (
+             org_id, id, legal_entity_id, draft_id, field, correct_text, created_by
+           ) VALUES
+             ($1, $2, $3, $4, 'buyer_name', 'CANARY_CORRECT_TEXT_W51', $5),
+             ($1, $6, $3, $4, 'buyer_address', 'CANARY_CORRECT_TEXT_W51', $5)`,
+          [orgId, noticePendingId, entityId, draftId, owner, noticeDoneId],
+        );
+        await c.query(
+          `UPDATE ludy_finance.einvoice_notice
+           SET buyer_notice_state = 'sent', buyer_notified_at = pg_catalog.now(),
+               form_state = 'filed', form_filed_at = pg_catalog.now()
+           WHERE org_id = $1 AND id = $2`,
+          [orgId, noticeDoneId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
 
       // MISA AMIS connection + 3 push rows (1 aged ambiguous >3d, 1 refused, 1 accepted).
       await c.query(
@@ -4694,7 +4720,6 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       VY_LY_DISPATCH_COMMAND,
       {
         kind: 'reconciliation_requests_and_sync_health_pack',
-        asOfDate: dbToday,
         legalEntityId: entityId,
         lang: 'vi',
         idempotencyKey: 'w51-rs-vn-001',
@@ -4717,6 +4742,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(() => zInboxVyLyDraftPreview.parse(detail.vyLyDraft)).not.toThrow();
     if (detail.vyLyDraft?.draftType === 'reconciliation_requests_and_sync_health_pack') {
       expect(detail.vyLyDraft.localizationPack).toBe('vn');
+      expect(detail.vyLyDraft.asOfDate).toBe(dbToday);
       expect(detail.vyLyDraft.balanceConfirmations).toEqual({
         totalCount: 3,
         draftCount: 0,
@@ -4732,14 +4758,14 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         agedOver7dCount: 1,
       });
       expect(detail.vyLyDraft.documentRequests).toEqual({
-        totalCount: 2,
-        openCount: 1,
+        totalCount: 3,
+        openCount: 2,
         overdueCount: 1,
-        reminderDueCount: 1,
+        reminderDueCount: 2,
         completedCount: 1,
         cancelledCount: 0,
-        totalItemCount: 3,
-        pendingItemCount: 1,
+        totalItemCount: 4,
+        pendingItemCount: 2,
         receivedPendingReviewCount: 1,
         matchedItemCount: 1,
         waivedItemCount: 0,
@@ -4783,7 +4809,6 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       VY_LY_DISPATCH_COMMAND,
       {
         kind: 'reconciliation_requests_and_sync_health_pack',
-        asOfDate: dbToday,
         legalEntityId: entityId,
         lang: 'vi',
         idempotencyKey: 'w51-rs-vn-001',
@@ -4808,25 +4833,37 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
          ) VALUES ($1, $2, $3, '131', '2026-11-01', '2026-11-30', 'USD', 'Global Co', 'Global Party', 'sent', 'none')`,
         [globalOrgId, globalEntityId, globalPartyId],
       );
-      await c.query(
-        `INSERT INTO ludy_finance.einvoice_draft (
-           org_id, id, legal_entity_id, state, invoice_date, currency, buyer_kind,
-           buyer_name, subtotal, vat_amount, total, provider_ref, created_by
-         ) VALUES ($1, $2, $3, 'issued', CURRENT_DATE, 'USD', 'business', 'Global Party', 100, 0, 100, 'GLB-1', $4)`,
-        [globalOrgId, globalDraftId, globalEntityId, owner],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.einvoice_notice (
-           org_id, legal_entity_id, draft_id, field, correct_text, created_by
-         ) VALUES ($1, $2, $3, 'buyer_name', 'Should not be read on global pack', $4)`,
-        [globalOrgId, globalEntityId, globalDraftId, owner],
-      );
+      await c.query('BEGIN');
+      try {
+        await c.query("SET LOCAL session_replication_role = 'replica'");
+        await c.query(
+          `INSERT INTO ludy_finance.einvoice_draft (
+             org_id, id, legal_entity_id, state, invoice_date, currency, buyer_kind,
+             buyer_name, subtotal, vat_amount, total, provider_ref, issued_number,
+             issued_at, submitted_at, created_by
+           ) VALUES (
+             $1, $2, $3, 'issued', CURRENT_DATE, 'USD', 'business',
+             'Global Party', 100, 0, 100, 'GLB-1', '0000102',
+             pg_catalog.now(), pg_catalog.now(), $4
+           )`,
+          [globalOrgId, globalDraftId, globalEntityId, owner],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.einvoice_notice (
+             org_id, legal_entity_id, draft_id, field, correct_text, created_by
+           ) VALUES ($1, $2, $3, 'buyer_name', 'Should not be read on global pack', $4)`,
+          [globalOrgId, globalEntityId, globalDraftId, owner],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
     });
     const globalRes = await rt.execute<VyLyDispatchResult>(
       VY_LY_DISPATCH_COMMAND,
       {
         kind: 'reconciliation_requests_and_sync_health_pack',
-        asOfDate: dbToday,
         legalEntityId: globalEntityId,
         lang: 'en',
         idempotencyKey: 'w51-rs-global-001',

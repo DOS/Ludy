@@ -4006,9 +4006,11 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       'finance.vy_ly.dispatch',
       expect.objectContaining({
         kind: 'reconciliation_requests_and_sync_health_pack',
-        asOfDate: '2027-01-02',
       }),
       'rs-pack-orch-0001',
     );
+    expect(
+      (execute.mock.calls[0] as unknown as [string, Record<string, unknown>])[1],
+    ).not.toHaveProperty('asOfDate');
   });
 });

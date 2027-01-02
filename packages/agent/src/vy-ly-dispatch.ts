@@ -157,7 +157,6 @@ export type VyLyAgentDispatchInput =
     }
   | {
       readonly kind: 'reconciliation_requests_and_sync_health_pack';
-      readonly asOfDate?: string | undefined;
       readonly legalEntityId?: string | undefined;
       readonly lang?: 'vi' | 'en' | undefined;
       readonly idempotencyKey: string;
@@ -2507,7 +2506,6 @@ export async function orchestrateVyToLyDispatch(
     } else if (planRes.plan.kind === 'reconciliation_requests_and_sync_health_pack') {
       dispatchInput = {
         kind: 'reconciliation_requests_and_sync_health_pack',
-        asOfDate: input.todayIso,
         ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
         lang: language,
         idempotencyKey: input.idempotencyKey,

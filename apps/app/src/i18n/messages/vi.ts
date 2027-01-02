@@ -41733,7 +41733,7 @@ export const vi = {
     vyLyDraftReconcileSyncScopeLabel: 'Chế độ',
     vyLyDraftReconcileSyncBcHeading: 'Xác nhận công nợ trực tuyến',
     vyLyDraftReconcileSyncTotalLabel: 'Tổng yêu cầu',
-    vyLyDraftReconcileSyncAged7dLabel: 'Quá 7 ngày (đã gửi/xem)',
+    vyLyDraftReconcileSyncAged7dLabel: 'Đã gửi/xem (tạo >7 ngày)',
     vyLyDraftReconcileSyncDisputedLabel: 'Tranh chấp (chờ phân loại)',
     vyLyDraftReconcileSyncConfirmedLabel: 'Đã xác nhận',
     vyLyDraftReconcileSyncDocHeading: 'Yêu cầu chứng từ sao kê',

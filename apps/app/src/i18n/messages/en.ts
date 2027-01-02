@@ -41706,7 +41706,7 @@ export const en = {
     vyLyDraftReconcileSyncScopeLabel: 'Regime',
     vyLyDraftReconcileSyncBcHeading: 'Balance confirmations',
     vyLyDraftReconcileSyncTotalLabel: 'Total requests',
-    vyLyDraftReconcileSyncAged7dLabel: 'Aged >7d (sent/viewed)',
+    vyLyDraftReconcileSyncAged7dLabel: 'Sent/viewed (created >7d)',
     vyLyDraftReconcileSyncDisputedLabel: 'Disputed (triage pending)',
     vyLyDraftReconcileSyncConfirmedLabel: 'Confirmed',
     vyLyDraftReconcileSyncDocHeading: 'Bank-line document requests',

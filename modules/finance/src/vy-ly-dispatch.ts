@@ -358,7 +358,6 @@ export function computeVyLyDispatchRequestHash(
                         ? {
                             kind: input.kind,
                             legalEntityId: legalEntityId.toLowerCase(),
-                            asOfDate: input.asOfDate ?? null,
                             lang: input.lang ?? 'vi',
                           }
                     : input.kind === 'ar_reminder_drafts'
@@ -4811,8 +4810,8 @@ async function handleReconciliationRequestsAndSyncHealthPackDispatch(
 
   const queryCtx = ctx as unknown as QueryContext;
   const dbToday = await databaseToday(ctx.trx);
-  const effectiveAsOf =
-    input.asOfDate !== undefined && input.asOfDate < dbToday ? input.asOfDate : dbToday;
+  // Live snapshot pack: current statuses and now()-relative aging cannot be reconstructed for past dates.
+  const effectiveAsOf = dbToday;
   const lang = input.lang ?? 'vi';
 
   const locale = await orgLocale(ctx);
@@ -4883,21 +4882,29 @@ async function handleReconciliationRequestsAndSyncHealthPackDispatch(
   }>`
     SELECT
       COUNT(*)::int AS total_count,
-      COUNT(*) FILTER (WHERE status IN ('draft', 'sent', 'partially_received'))::int AS open_count,
+      COUNT(*) FILTER (WHERE r.status IN ('draft', 'sent', 'partially_received'))::int AS open_count,
       COUNT(*) FILTER (
-        WHERE status IN ('draft', 'sent', 'partially_received')
-          AND due_date < ${effectiveAsOf}::date
+        WHERE r.status IN ('draft', 'sent', 'partially_received')
+          AND r.due_date < ${effectiveAsOf}::date
       )::int AS overdue_count,
       COUNT(*) FILTER (
-        WHERE status IN ('sent', 'partially_received')
-          AND next_remind_at IS NOT NULL
-          AND next_remind_at <= pg_catalog.now()
+        WHERE r.status IN ('draft', 'sent', 'partially_received')
+          AND r.next_remind_at IS NOT NULL
+          AND r.next_remind_at <= pg_catalog.now()
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_finance.document_request_item i
+            WHERE i.org_id = r.org_id
+              AND i.request_id = r.id
+              AND i.legal_entity_id = r.legal_entity_id
+              AND i.status IN ('pending', 'received')
+          )
       )::int AS reminder_due_count,
-      COUNT(*) FILTER (WHERE status = 'completed')::int AS completed_count,
-      COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled_count
-    FROM ludy_finance.document_request
-    WHERE org_id = ${ctx.orgId}
-      AND legal_entity_id = ${legalEntityId}
+      COUNT(*) FILTER (WHERE r.status = 'completed')::int AS completed_count,
+      COUNT(*) FILTER (WHERE r.status = 'cancelled')::int AS cancelled_count
+    FROM ludy_finance.document_request r
+    WHERE r.org_id = ${ctx.orgId}
+      AND r.legal_entity_id = ${legalEntityId}
   `.execute(ctx.trx);
   const docReqRow = docReqRes.rows[0];
 
@@ -4920,12 +4927,13 @@ async function handleReconciliationRequestsAndSyncHealthPackDispatch(
       )::int AS received_pending_review_count,
       COUNT(*) FILTER (WHERE i.status = 'matched')::int AS matched_item_count,
       COUNT(*) FILTER (WHERE i.status = 'waived')::int AS waived_item_count
-    FROM ludy_finance.document_request_item i
-    JOIN ludy_finance.document_request r
-      ON r.org_id = i.org_id
-      AND r.id = i.request_id
-    WHERE i.org_id = ${ctx.orgId}
-      AND i.legal_entity_id = ${legalEntityId}
+    FROM ludy_finance.document_request r
+    JOIN ludy_finance.document_request_item i
+      ON i.org_id = r.org_id
+      AND i.request_id = r.id
+      AND i.legal_entity_id = r.legal_entity_id
+    WHERE r.org_id = ${ctx.orgId}
+      AND r.legal_entity_id = ${legalEntityId}
   `.execute(ctx.trx);
   const docItemRow = docItemRes.rows[0];
 
@@ -5085,8 +5093,8 @@ async function handleReconciliationRequestsAndSyncHealthPackDispatch(
     : '04/SS bỏ qua (global)';
   const reviewBrief = (
     lang === 'en'
-      ? `As of ${effectiveAsOf}: balance confirmations ${balanceConfirmations.agedOver7dCount} aged>7d / ${balanceConfirmations.triagePendingCount} triage pending, doc requests ${documentRequests.overdueCount} overdue / ${documentRequests.receivedPendingReviewCount} received review / ${documentRequests.reminderDueCount} remind due, ${einvoiceBriefEn}, MISA sync ${misaAmisSync.refusedCount} refused / ${misaAmisSync.ambiguousCount} ambiguous (${misaAmisSync.agedAmbiguousOver3dCount} >3d) / ${misaAmisSync.failedCount} failed. Review only.`
-      : `Đến ${effectiveAsOf}: xác nhận công nợ ${balanceConfirmations.agedOver7dCount} quá 7 ngày / ${balanceConfirmations.triagePendingCount} chờ phân loại, yêu cầu chứng từ ${documentRequests.overdueCount} quá hạn / ${documentRequests.receivedPendingReviewCount} chờ duyệt / ${documentRequests.reminderDueCount} đến hạn nhắc, ${einvoiceBriefVi}, MISA ${misaAmisSync.refusedCount} từ chối / ${misaAmisSync.ambiguousCount} treo (${misaAmisSync.agedAmbiguousOver3dCount} >3 ngày) / ${misaAmisSync.failedCount} lỗi. Chỉ rà soát.`
+      ? `As of ${effectiveAsOf}: balance confirmations ${balanceConfirmations.agedOver7dCount} sent/viewed (created >7d) / ${balanceConfirmations.triagePendingCount} triage pending, doc requests ${documentRequests.overdueCount} overdue / ${documentRequests.receivedPendingReviewCount} received review / ${documentRequests.reminderDueCount} remind due, ${einvoiceBriefEn}, MISA sync ${misaAmisSync.refusedCount} refused / ${misaAmisSync.ambiguousCount} ambiguous (${misaAmisSync.agedAmbiguousOver3dCount} >3d) / ${misaAmisSync.failedCount} failed. Review only.`
+      : `Đến ${effectiveAsOf}: xác nhận công nợ ${balanceConfirmations.agedOver7dCount} đã gửi/xem (tạo >7 ngày) / ${balanceConfirmations.triagePendingCount} chờ phân loại, yêu cầu chứng từ ${documentRequests.overdueCount} quá hạn / ${documentRequests.receivedPendingReviewCount} chờ duyệt / ${documentRequests.reminderDueCount} đến hạn nhắc, ${einvoiceBriefVi}, MISA ${misaAmisSync.refusedCount} từ chối / ${misaAmisSync.ambiguousCount} treo (${misaAmisSync.agedAmbiguousOver3dCount} >3 ngày) / ${misaAmisSync.failedCount} lỗi. Chỉ rà soát.`
   ).slice(0, 600);
 
   const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({
@@ -5117,7 +5125,7 @@ async function handleReconciliationRequestsAndSyncHealthPackDispatch(
   const titleEinvoiceSuffix = einvoiceNotices.applies
     ? `, ${einvoiceNotices.pendingAnyCount} 04/SS`
     : '';
-  const title = `Vy -> Ly: Đối soát yêu cầu & sức khỏe đồng bộ đến ${effectiveAsOf} (${balanceConfirmations.agedOver7dCount} XNCN >7 ngày, ${documentRequests.overdueCount} YC quá hạn${titleEinvoiceSuffix}, ${misaAttentionCount} MISA cần xử lý) - Chỉ rà soát`.slice(0, 300);
+  const title = `Vy -> Ly: Đối soát yêu cầu & sức khỏe đồng bộ đến ${effectiveAsOf} (${balanceConfirmations.agedOver7dCount} XNCN tạo >7 ngày, ${documentRequests.overdueCount} YC quá hạn${titleEinvoiceSuffix}, ${misaAttentionCount} MISA cần xử lý) - Chỉ rà soát`.slice(0, 300);
   const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VY_LY_DRAFT_ACK_COMMAND);
   const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
   if (!actorUserId) {

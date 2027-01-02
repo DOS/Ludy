@@ -71,8 +71,7 @@ function packNeedsDate(kind: VyLyDispatchKind): boolean {
     kind === 'ar_reminder_drafts' ||
     kind === 'ap_payout_batch_draft' ||
     kind === 'bank_unmatched_triage_pack' ||
-    kind === 'bad_debt_and_cash_forecast_pack' ||
-    kind === 'reconciliation_requests_and_sync_health_pack'
+    kind === 'bad_debt_and_cash_forecast_pack'
   );
 }
 
@@ -331,13 +330,8 @@ export function VyLyDispatchPanel({
         ...entityField,
       };
     } else if (selectedKind === 'reconciliation_requests_and_sync_health_pack') {
-      if (!ISO_DATE_RE.test(asOfDate)) {
-        setValidationError(t('errors.invalidDate'));
-        return;
-      }
       explicitRequest = {
         kind: 'reconciliation_requests_and_sync_health_pack',
-        asOfDate,
         lang,
         idempotencyKey: intentKey,
         ...entityField,

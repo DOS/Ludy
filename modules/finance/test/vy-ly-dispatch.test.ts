@@ -32,7 +32,7 @@ const USER_ACTOR: UserActor = {
 };
 
 describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
-  it('supports strictly the 13 draft-only dispatch kinds', () => {
+  it('supports strictly the 14 draft-only dispatch kinds', () => {
     expect(VY_LY_DISPATCH_KINDS).toEqual([
       'month_end_close_pack',
       'ar_reminder_drafts',
@@ -47,6 +47,7 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       'working_capital_and_inventory_health_pack',
       'tax_filing_and_purchase_reconcile_pack',
       'close_intelligence_and_cap_guard_pack',
+      'reconciliation_requests_and_sync_health_pack',
     ]);
   });
 
@@ -1466,18 +1467,18 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
   it('Wave 51-4: validates reconciliation_requests_and_sync_health_pack input, request hash, and zero-side-effect payload (#14413)', () => {
     const parsedInput = zVyLyDispatchInput.parse({
       kind: 'reconciliation_requests_and_sync_health_pack',
-      asOfDate: '2026-12-31',
       legalEntityId: ENTITY_ID,
       lang: 'vi',
       idempotencyKey: 'rs-pack-0001',
     });
     expect(parsedInput.kind).toBe('reconciliation_requests_and_sync_health_pack');
 
+    // Rejects arbitrary past/future asOfDate on live snapshot pack (strictObject).
     expect(
       zVyLyDispatchInput.safeParse({
         kind: 'reconciliation_requests_and_sync_health_pack',
-        asOfDate: '2026-13-40',
-        idempotencyKey: 'rs-pack-bad-date',
+        asOfDate: '2026-11-30',
+        idempotencyKey: 'rs-pack-past-date',
       }).success,
     ).toBe(false);
 
@@ -1490,14 +1491,13 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       lang: 'vi',
       idempotencyKey: 'rs-pack-hash-01',
     });
-    const hDifferentDate = computeVyLyDispatchRequestHash(ENTITY_ID, {
+    const hEn = computeVyLyDispatchRequestHash(ENTITY_ID, {
       kind: 'reconciliation_requests_and_sync_health_pack',
-      asOfDate: '2026-12-30',
-      lang: 'vi',
+      lang: 'en',
       idempotencyKey: 'rs-pack-hash-01',
     });
     expect(hDefault).toBe(hExplicitVi);
-    expect(hExplicitVi).not.toBe(hDifferentDate);
+    expect(hExplicitVi).not.toBe(hEn);
 
     const basePayload = {
       source: 'vy_to_ly' as const,

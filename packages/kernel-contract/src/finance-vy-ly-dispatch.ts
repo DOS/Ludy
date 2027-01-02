@@ -364,7 +364,6 @@ export const zVyLyCloseIntelligenceAndCapGuardPackInput = z.strictObject({
 
 export const zVyLyReconciliationRequestsAndSyncHealthPackInput = z.strictObject({
   kind: z.literal('reconciliation_requests_and_sync_health_pack'),
-  asOfDate: zLocalDate.optional(),
   legalEntityId: zId.optional(),
   lang: z.enum(['vi', 'en']).optional(),
   idempotencyKey: zVyLyDispatchKey,
