@@ -16,6 +16,7 @@ import {
 export interface VyFloatingDockProps {
   hidden: boolean;
   compact?: boolean | undefined;
+  overlay?: boolean | undefined;
   gmName: string;
   suggestions: readonly VyDockSuggestion[];
   running: boolean;
@@ -26,6 +27,7 @@ export interface VyFloatingDockProps {
 
 function VyFloatingDockInner({
   compact,
+  overlay,
   gmName,
   suggestions,
   running,
@@ -34,8 +36,9 @@ function VyFloatingDockInner({
   onMinimizedChange,
   onSubmitPrompt,
   onOpenVy,
-}: Omit<VyFloatingDockProps, 'hidden' | 'compact'> & {
+}: Omit<VyFloatingDockProps, 'hidden' | 'compact' | 'overlay'> & {
   compact: boolean;
+  overlay: boolean;
   minimized: boolean;
   onMinimizedChange: (next: boolean) => void;
 }) {
@@ -99,12 +102,14 @@ function VyFloatingDockInner({
       ref={dockRef}
       role="region"
       aria-label={t('regionLabel', { name: gmName })}
-      data-vy-dock-mode={compact ? 'compact' : 'default'}
+      data-vy-dock-mode={compact ? 'compact' : overlay ? 'overlay' : 'default'}
       className={cn(
         'z-30 hidden pointer-events-none md:flex print:hidden',
         compact
           ? 'fixed right-4 bottom-0 flex-col items-end pb-3'
-          : 'sticky bottom-4 mt-auto w-full justify-center px-4 pb-1',
+          : overlay
+            ? 'absolute inset-x-0 bottom-4 w-full justify-center px-4 pb-1'
+            : 'sticky bottom-4 mt-auto w-full justify-center px-4 pb-1',
       )}
     >
       {running ? (
@@ -242,7 +247,7 @@ function VyFloatingDockInner({
   );
 }
 
-export function VyFloatingDock({ hidden, compact = false, ...rest }: VyFloatingDockProps) {
+export function VyFloatingDock({ hidden, compact = false, overlay = false, ...rest }: VyFloatingDockProps) {
   const [minimized, setMinimized] = useState<boolean>(readVyDockMinimized);
   const [compactExpanded, setCompactExpanded] = useState<boolean>(false);
 
@@ -267,6 +272,7 @@ export function VyFloatingDock({ hidden, compact = false, ...rest }: VyFloatingD
     <VyFloatingDockInner
       {...rest}
       compact={compact}
+      overlay={overlay}
       minimized={compact ? !compactExpanded : minimized}
       onMinimizedChange={handleMinimizedChange}
     />

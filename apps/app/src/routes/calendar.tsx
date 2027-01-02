@@ -798,7 +798,7 @@ export function CalendarPage() {
 
   return (
     <div
-      className="relative flex min-h-[calc(100dvh-var(--shell-topbar-h))] w-full min-w-0 flex-col overflow-x-hidden bg-background md:h-[calc(100dvh-var(--shell-topbar-h))]"
+      className="relative flex min-h-[calc(100dvh-var(--shell-topbar-h))] w-full min-w-0 flex-col overflow-x-hidden bg-background md:h-auto md:min-h-0 md:flex-1"
       data-testid="calendar-page"
     >
       <ScreenTitle name={t('title')} />
@@ -1060,7 +1060,7 @@ export function CalendarPage() {
         {sidebarOpen && (
           <aside
             data-testid="calendar-desktop-sidebar"
-            className="hidden w-60 shrink-0 flex-col overflow-y-auto border-r border-border/60 bg-background md:flex"
+            className="hidden w-60 shrink-0 flex-col overflow-y-auto border-r border-border/60 bg-background md:flex group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20"
           >
             {sidebarNode}
           </aside>

@@ -92,7 +92,7 @@ import { signOut } from '../lib/session-actions.ts';
 import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS, hasSecondaryNav, isSidebarToggleShortcut, isSocialInboxPath, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
-import { resolveShellWidthMode } from '../lib/project-nav-prefs.ts';
+import { isSelfScrollingFullBleedPath, resolveShellWidthMode } from '../lib/project-nav-prefs.ts';
 import { useRouteFocus } from '../lib/route-focus.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from '../lib/stream-hook.ts';
@@ -645,6 +645,7 @@ export function OrgLayout() {
   }, [signOn, roleHere, sidebarSignEnvelopesQuery.data?.items, sidebarSignFoldersQuery.data?.items, signSidebarNowMs]);
   const shellWidthMode = resolveShellWidthMode(contentPathname);
   const fullBleed = shellWidthMode === 'full-bleed';
+  const selfScrollingFullBleed = isSelfScrollingFullBleedPath(contentPathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;
   const aiMeter = useQuery({
@@ -665,8 +666,8 @@ export function OrgLayout() {
     shortcutsOpen ||
     menuOpen ||
     vyDockSuppressed ||
-    isVyDockHiddenPath(pathname);
-  const vyDockCompact = isVyDockCompactPath(pathname);
+    isVyDockHiddenPath(contentPathname);
+  const vyDockCompact = isVyDockCompactPath(contentPathname);
   const vyDockAiAvailable =
     orgDetail.isSuccess &&
     canUseVy &&
@@ -676,6 +677,9 @@ export function OrgLayout() {
   const showVyDock = !vyDockHiddenByChrome && (vyBgStatus.running || vyDockAiAvailable);
   // Keep the compact bottom gutter stable while transient overlays (Cmd+K, QuickCapture, VyDrawer, bulk bar) open/close.
   const vyDockCompactGutter = vyDockCompact && (vyBgStatus.running || vyDockAiAvailable);
+  // Overlay the centered floating Vy dock on self-scrolling full-bleed routes so it never pushes
+  // <main> taller than [data-app-shell-scroller] and triggers a second vertical scrollbar (#14471).
+  const vyDockFloatingOverlay = selfScrollingFullBleed && showVyDock && !vyDockCompact;
   const vyDockSuggestions = useMemo(
     () =>
       getVyDockSuggestions({
@@ -1763,7 +1767,10 @@ export function OrgLayout() {
           <div
             ref={mainScrollRef}
             data-app-shell-scroller=""
-            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-clip md:overflow-y-auto print:overflow-visible"
+            className={cn(
+              'relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-clip print:overflow-visible',
+              selfScrollingFullBleed ? 'md:overflow-hidden' : 'md:overflow-y-auto',
+            )}
           >
             {/* Focusable from code only: where the focus goes when the toast that held it leaves (#2026). */}
             <main
@@ -1771,17 +1778,20 @@ export function OrgLayout() {
               id="main-content"
               tabIndex={-1}
               data-full-bleed={fullBleed ? 'true' : undefined}
+              data-self-scrolling={selfScrollingFullBleed ? 'true' : undefined}
               data-width-mode={shellWidthMode}
               data-vy-dock-compact={vyDockCompactGutter ? 'true' : undefined}
+              data-vy-dock-floating={vyDockFloatingOverlay ? 'true' : undefined}
               className={cn(
                 'group/main relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
+                selfScrollingFullBleed && 'md:flex md:min-h-0 md:flex-col',
                 shellWidthMode === 'full-bleed'
                   ? 'max-w-none px-0 py-0'
                   : shellWidthMode === 'readable'
                     ? 'max-w-5xl px-4 py-4 md:px-6 md:py-4'
                     : 'max-w-none px-4 py-4 md:px-6 md:py-4',
                 showVyDock && !fullBleed && 'md:pb-20',
-                vyDockCompactGutter && 'md:pb-16 xl:pb-0',
+                vyDockCompactGutter && !selfScrollingFullBleed && 'md:pb-16 xl:pb-0',
               )}
             >
               {isRoutePending && (
@@ -1820,6 +1830,7 @@ export function OrgLayout() {
               key={org?.orgId ?? slug}
               hidden={!showVyDock}
               compact={vyDockCompact}
+              overlay={selfScrollingFullBleed}
               gmName={gmName}
               suggestions={vyDockSuggestions}
               running={vyBgStatus.running}

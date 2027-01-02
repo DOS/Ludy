@@ -298,7 +298,7 @@ export function OrgLeftNotice() {
   const [left, setLeft] = useState(orgLeftOnce);
   if (!left) return null;
   return (
-    <Alert role="status" className="mb-4 flex items-start justify-between gap-3">
+    <Alert role="status" className="mb-4 flex shrink-0 items-start justify-between gap-3">
       <span>{t('orgLeft', { org: left.name })}</span>
       <button type="button" className="shrink-0 text-subtle-foreground hover:text-muted-foreground" onClick={() => {
           orgLeftNotice = null;
