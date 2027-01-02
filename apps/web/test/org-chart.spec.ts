@@ -100,3 +100,77 @@ test('OrgChart disables auto-cycling under prefers-reduced-motion: reduce while 
   await expect(chart).toHaveAttribute('data-org-active', 'social');
   await expect(chart.locator('[data-org-panel="social"]')).toHaveAttribute('data-active', 'true');
 });
+
+for (const lang of ['en', 'vi'] as const) {
+  for (const viewport of [
+    { name: '375px', width: 375, height: 812 },
+    { name: '360px', width: 360, height: 780 },
+  ] as const) {
+    test(`OrgChart badge words stay intact without mid-word breaks or overflow in ${lang} at ${viewport.name} (#13938)`, async ({ page }) => {
+      await chooseLanguage(page, lang);
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto('/');
+      await page.waitForLoadState('networkidle');
+      await page.evaluate(() => document.fonts.ready);
+
+      const expectedChips: Record<'lan' | 'minh', string> =
+        lang === 'en'
+          ? { lan: 'Approved inv. 1284', minh: '1 post to approve' }
+          : { lan: 'Đã duyệt HĐ 1284', minh: '1 bài chờ duyệt' };
+
+      const result = await page.evaluate((chips) => {
+        const pageOverflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+        const details: Array<{ id: string; word: string; lines: number; wordRight: number; chipRight: number; cardRight: number }> = [];
+        for (const [id, label] of Object.entries(chips)) {
+          const card = document.querySelector(`[data-org-node-id="${id}"]`) as HTMLElement | null;
+          if (!card) {
+            details.push({ id, word: label, lines: -1, wordRight: 0, chipRight: -1, cardRight: 0 });
+            continue;
+          }
+          const cardRight = card.getBoundingClientRect().right;
+          const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+          let found: Text | null = null;
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (node.textContent?.trim() === label) {
+              found = node as Text;
+              break;
+            }
+          }
+          if (!found) {
+            details.push({ id, word: label, lines: -2, wordRight: 0, chipRight: -1, cardRight });
+            continue;
+          }
+          const chip = found.parentElement?.closest('span.rounded-full') as HTMLElement | null;
+          if (!chip) {
+            details.push({ id, word: label, lines: -3, wordRight: 0, chipRight: -1, cardRight });
+            continue;
+          }
+          const chipRight = chip.getBoundingClientRect().right;
+          const raw = found.textContent ?? '';
+          const wordMatches = raw.matchAll(/\S+/g);
+          const range = document.createRange();
+          for (const match of wordMatches) {
+            const start = match.index ?? 0;
+            const end = start + match[0].length;
+            range.setStart(found, start);
+            range.setEnd(found, end);
+            const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+            const lineTops = new Set(rects.map((r) => Math.round(r.top)));
+            const wordRight = rects.reduce((max, r) => Math.max(max, r.right), 0);
+            details.push({ id, word: match[0], lines: lineTops.size, wordRight, chipRight, cardRight });
+          }
+        }
+        return { pageOverflow, details };
+      }, expectedChips);
+
+      expect(result.pageOverflow, `${lang} ${viewport.name} horizontal overflow`).toBeLessThanOrEqual(0);
+      expect(result.details.length, `${lang} ${viewport.name} inspected words`).toBeGreaterThan(0);
+      for (const item of result.details) {
+        expect(item.chipRight, `${lang} ${viewport.name} ${item.id} chip element found`).toBeGreaterThan(0);
+        expect(item.lines, `${lang} ${viewport.name} ${item.id} word "${item.word}" stays on one line`).toBe(1);
+        expect(item.wordRight, `${lang} ${viewport.name} ${item.id} word "${item.word}" fits inside chip`).toBeLessThanOrEqual(item.chipRight + 0.5);
+        expect(item.chipRight, `${lang} ${viewport.name} ${item.id} chip fits inside card`).toBeLessThanOrEqual(item.cardRight + 0.5);
+      }
+    });
+  }
+}
