@@ -1828,4 +1828,321 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     });
     expect(counts).toEqual({ tasks: 0, locks: 0, journals: 0 });
   });
+
+  it('Wave 57-5: activates weekly_compliance_and_contracts_check as custom (0 migrations), runs all 3 reads read-only with AI off and AI on, and enforces HR privacy and eSign exclusions (#14532)', async () => {
+    const starter = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'weekly_compliance_and_contracts_check');
+    expect(starter).toBeDefined();
+    expect(starter!.persistedStarterKind).toBe('custom');
+    expect(starter!.scheduleKind).toBe('weekly');
+    expect(starter!.scheduleCron).toBe('30 8 * * 1');
+    expect(starter!.coworkerPlan).toEqual([
+      { stepKey: 'vy_tax_calendar', coworkerKey: 'gm', domainRead: 'finance_tax_calendar_readiness', actionKind: 'none' },
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ]);
+    expect(validateRoutineSchedule(starter!.scheduleKind, starter!.scheduleCron, 'Asia/Ho_Chi_Minh').ok).toBe(true);
+
+    // Use a fresh owner so this test does not hit the 5/day org_create_per_day limit shared by ownerId across tests.
+    const complianceOwnerId = await upsertIdentity(workerDb, {
+      issuer: 'vy-rt-e2e',
+      subject: randomUUID(),
+      email: `compliance-owner-${randomUUID().slice(0, 6)}@vy-e2e.test`,
+      name: 'Compliance Owner',
+    });
+    const complianceOrg = await createOrg(appRt, asUser(complianceOwnerId), `WeeklyComplianceW57 ${randomUUID().slice(0, 6)}`);
+    const complianceAdminB = await upsertIdentity(workerDb, {
+      issuer: 'vy-rt-e2e',
+      subject: randomUUID(),
+      email: `compliance-admin-b-${randomUUID().slice(0, 6)}@vy-e2e.test`,
+      name: 'Compliance Admin B',
+    });
+    const complianceMember = await upsertIdentity(workerDb, {
+      issuer: 'vy-rt-e2e',
+      subject: randomUUID(),
+      email: `compliance-member-${randomUUID().slice(0, 6)}@vy-e2e.test`,
+      name: 'Compliance Member',
+    });
+
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.tenant
+            SET apps_off = ARRAY(SELECT unnest(apps_off) EXCEPT SELECT unnest(ARRAY['finance', 'hr', 'sign']::text[]))
+          WHERE org_id = $1`,
+        [complianceOrg.orgId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+        [complianceOrg.orgId, complianceAdminB, complianceMember],
+      );
+
+      const entityId = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+          [complianceOrg.orgId],
+        )
+      ).rows[0]!.id;
+
+      // Seed an approaching draft FCT assessment (invoice_date = todayVn - 7 => due on/after todayVn + 3)
+      // with zero journal entries so finance_tax_calendar_readiness is non-vacuous and journals stay 0.
+      const vnDates = (
+        await c.query<{ today: string; invoice_date: string }>(
+          `SELECT
+             pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS today,
+             pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 7, 'YYYY-MM-DD') AS invoice_date`,
+        )
+      ).rows[0]!;
+      const partyId = randomUUID();
+      const fctDocId = randomUUID();
+      const fctFileId = randomUUID();
+      const fctSha = randomUUID().replaceAll('-', '').padEnd(64, 'f').slice(0, 64);
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, name, kind, tax_code)
+         VALUES ($1, $2, 'SECRET-FOREIGN-VENDOR', 'organization', 'SECRET-TAX-999')`,
+        [complianceOrg.orgId, partyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.file (
+           org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by
+         ) VALUES ($1, $2, $3, $4, 'fct.pdf', 'application/pdf', 512, 'upload', $5)`,
+        [complianceOrg.orgId, fctFileId, fctSha, `org/${complianceOrg.orgId}/${fctSha}`, complianceOwnerId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (
+           org_id, id, legal_entity_id, direction, party_id, invoice_number,
+           invoice_date, currency, subtotal, vat_amount, total, source_file_id, created_by
+         ) VALUES (
+           $1, $2, $3, 'purchase', $4, 'SECRET-INV-999',
+           $5::date, 'VND', 10000000, 0, 10000000, $6, $7
+         )`,
+        [complianceOrg.orgId, fctDocId, entityId, partyId, vnDates.invoice_date, fctFileId, complianceOwnerId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.fct_assessment (
+           org_id, id, legal_entity_id, period, purchase_document_id, party_id,
+           contract_mode, service_category, currency, foreign_amount, exchange_rate,
+           base_vnd, cit_rate, vat_rate, cit_taxable_vnd, cit_amount_vnd,
+           vat_taxable_vnd, vat_amount_vnd, status, journal_entry_id, created_by
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           'net', 'services_saas', 'USD', 400, 25000,
+           10000000, 0.05, 0.05, 10526316, 526316,
+           11080333, 554017, 'draft', NULL, $7
+         )`,
+        [complianceOrg.orgId, randomUUID(), entityId, vnDates.invoice_date.slice(0, 7), fctDocId, partyId, complianceOwnerId],
+      );
+
+      // HR pulse signal: 1 pending leave request so owner vs non-admin member privacy check is non-vacuous.
+      const hrEmployeeId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_hr.payroll_employee (
+           org_id, id, legal_entity_id, display_name, status, created_by
+         ) VALUES ($1, $2, $3, 'SECRET-HR-EMPLOYEE', 'active', $4)`,
+        [complianceOrg.orgId, hrEmployeeId, entityId, complianceOwnerId],
+      );
+      await c.query(
+        `INSERT INTO ludy_hr.leave_request (
+           org_id, id, legal_entity_id, employee_id, month, start_on, end_on, kind, days, status, reason
+         ) VALUES ($1, $2, $3, $4, $5, $6::date, $6::date, 'annual_leave', 1, 'pending_l1', 'SECRET-LEAVE-REASON')`,
+        [complianceOrg.orgId, randomUUID(), entityId, hrEmployeeId, vnDates.today.slice(0, 7), vnDates.today],
+      );
+
+      // eSign confidentiality exclusions: seed 1 normal completed sealed standalone envelope (included)
+      // plus 1 hr_contract and 1 private meeting_minutes (retained_org_visible = false, both excluded).
+      const seedEnv = async (title: string, sourceKind: 'standalone' | 'hr_contract' | 'meeting_minutes') => {
+        const sha = randomUUID().replaceAll('-', '').padEnd(64, 'a').slice(0, 64);
+        const fileId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.file (
+               org_id, filename, content_type, size_bytes, storage_key, generation, sha256, source, created_by
+             ) VALUES ($1, $2, 'application/pdf', 1024, $3, $4, $5, 'sign_document', $6)
+             RETURNING id`,
+            [complianceOrg.orgId, `${sourceKind}-${sha.slice(0, 6)}.pdf`, `org/${complianceOrg.orgId}/${sha}`, `content:${sha}`, sha, complianceOwnerId],
+          )
+        ).rows[0]!.id;
+        const isMinutes = sourceKind === 'meeting_minutes';
+        await c.query(
+          `INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind, source_id, source_file_id,
+             source_storage_key, source_generation, source_sha256, inspect_status, seal_status,
+             sealed_sha256, retained_org_visible, retained_reader_ids, completed_at, created_by
+           ) VALUES ($1, $2, 'completed', 'sequential', $3, $4, $5, $6, $7, $8, 'passed', 'sealed', $9, $10, $11, now(), $12)`,
+          [
+            complianceOrg.orgId,
+            title,
+            sourceKind,
+            isMinutes ? randomUUID() : null,
+            fileId,
+            `org/${complianceOrg.orgId}/${sha}`,
+            `content:${sha}`,
+            sha,
+            randomUUID().replaceAll('-', '').padEnd(64, 'c').slice(0, 64),
+            isMinutes ? false : null,
+            isMinutes ? [complianceOwnerId] : null,
+            complianceOwnerId,
+          ],
+        );
+      };
+
+      await seedEnv('MSA Vendor Public Compliance', 'standalone');
+      await seedEnv('SECRET-HR-CONTRACT', 'hr_contract');
+      await seedEnv('SECRET-MEETING-MINUTES', 'meeting_minutes');
+    });
+
+    const routine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: starter!.name,
+        description: starter!.description,
+        instruction: starter!.instruction,
+        starterKind: 'custom',
+        scheduleKind: starter!.scheduleKind,
+        scheduleCron: starter!.scheduleCron,
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [...starter!.coworkerPlan],
+        unhiredPolicy: 'deterministic_fallback',
+        maxProposalsPerRun: 15,
+      },
+      { actor: asUser(complianceOwnerId), orgId: complianceOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(routine.starterKind).toBe('custom');
+    expect(routine.scheduleKind).toBe('weekly');
+    expect(routine.scheduleCron).toBe('30 8 * * 1');
+    expect(routine.coworkerPlan.every((s) => s.coworkerKey === 'gm' && s.actionKind === 'none')).toBe(true);
+
+    // Cross-admin run_now is blocked with a clean 403 because coworkerPlan includes hr_operations_pulse.
+    let crossErr: unknown;
+    try {
+      await appRt.execute(
+        'kernel.vy.routine.run_now',
+        { routineId: routine.id, dryRun: true },
+        { actor: asUser(complianceAdminB), orgId: complianceOrg.orgId, idempotencyKey: randomUUID() },
+      );
+    } catch (error) {
+      crossErr = error;
+    }
+    expect(crossErr).toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Non-admin member evaluated through domain_read_system gets zeros + privateRead=true.
+    const memberHrRead = await workerRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; privateRead: boolean }>(
+      'kernel.vy.routine.domain_read_system',
+      { ownerUserId: complianceMember, domainRead: 'hr_operations_pulse' },
+      { actor: { type: 'system', component: 'vy.routines.test' }, orgId: complianceOrg.orgId },
+    );
+    expect(memberHrRead.privateRead).toBe(true);
+    expect(memberHrRead.recordsReadCount).toBe(0);
+    expect(memberHrRead.counts.hr_pending_approvals).toBe(0);
+
+    // eSign ops pulse counts only the 1 non-confidential standalone envelope.
+    const signRead = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string; privateRead: boolean }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'sign_ops_pulse' },
+      { actor: asUser(complianceOwnerId), orgId: complianceOrg.orgId },
+    );
+    expect(signRead.privateRead).toBe(false);
+    expect(signRead.counts.sign_pending_post_seal).toBe(1);
+    expect(signRead.summary).not.toContain('SECRET-');
+
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.vy_routine SET next_run_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`, [
+        complianceOrg.orgId,
+        routine.id,
+      ]),
+    );
+
+    const complianceWorkerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands, ...hrCommands, ...signCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...hrQueries, ...signQueries],
+    });
+
+    // 1. Mode A sweep with AI off (writer: null).
+    const sweepRes = await sweepVyRoutines({
+      runtime: complianceWorkerRt,
+      workerDb,
+      writer: null,
+      dueLimit: 100,
+      reclaimLimit: 50,
+    });
+    expect(sweepRes.failures).toBe(0);
+
+    const runs = await appRt.query<VyRoutineRunView[]>(
+      'kernel.vy.routine.runs.list',
+      { routineId: routine.id, limit: 5 },
+      { actor: asUser(complianceOwnerId), orgId: complianceOrg.orgId },
+    );
+    expect(runs).toHaveLength(1);
+    const run = runs[0]!;
+    expect(run.status).toBe('completed');
+    expect(run.executionMode).toBe('open_core_deterministic');
+    expect(run.executionOwner).toBe('worker');
+    expect(run.sourceScope).toBe('member_private');
+    expect(run.privateRead).toBe(true);
+    expect(run.tainted).toBe(false);
+    expect(run.linkedTaskId).toBeNull();
+    expect(run.deterministicCounts.tax_calendar_has_data).toBe(true);
+    expect(run.deterministicCounts.tax_fct_open_count).toBe(1);
+    expect(run.deterministicCounts.tax_total_open_count).toBe(1);
+    expect(run.deterministicCounts.tax_overdue_count).toBe(0);
+    expect(run.deterministicCounts.tax_due_soon_14d_count).toBe(1);
+    expect(run.deterministicCounts.tax_due_soon_30d_count).toBe(1);
+    expect(run.deterministicCounts.hr_pending_approvals).toBe(1);
+    expect(run.deterministicCounts.sign_pending_post_seal).toBe(1);
+    expect(run.summary).toContain('tax_fct_open_count: 1');
+    expect(run.summary).toContain('hr_pending_approvals: 1');
+    expect(run.summary).toContain('sign_pending_post_seal: 1');
+    expect(run.summary).not.toContain('SECRET-');
+
+    // 2. AI-on execution keeps privateRead=true, sourceScope=member_private, and zero side effects.
+    const aiRun = await appRt.execute<VyRoutineRunView>(
+      'kernel.vy.routine.run_now',
+      { routineId: routine.id, dryRun: false },
+      { actor: asUser(complianceOwnerId), orgId: complianceOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const meteredWriter: VyRoutineWriter = {
+      synthesize: async (input) => {
+        expect(input.deterministicCounts.tax_fct_open_count).toBe(1);
+        expect(input.deterministicCounts.hr_pending_approvals).toBe(1);
+        expect(input.deterministicCounts.sign_pending_post_seal).toBe(1);
+        return {
+          summary: 'Tuân thủ đầu tuần: 1 mục thuế nhà thầu đang mở, 1 duyệt nhân sự, 1 hồ sơ sau niêm phong.',
+          tainted: true,
+          mode: 'open_core_metered_ai',
+          tokensUsed: 185,
+          costMicrousd: '920',
+        };
+      },
+    };
+    const sweepAiRes = await sweepVyRoutines({
+      runtime: complianceWorkerRt,
+      workerDb,
+      writer: meteredWriter,
+      dueLimit: 100,
+      reclaimLimit: 50,
+    });
+    expect(sweepAiRes.failures).toBe(0);
+
+    const aiDetail = await appRt.query<VyRoutineRunDetailView>(
+      'kernel.vy.routine.run_detail',
+      { runId: aiRun.id },
+      { actor: asUser(complianceOwnerId), orgId: complianceOrg.orgId },
+    );
+    expect(aiDetail.run.status).toBe('completed');
+    expect(aiDetail.run.executionMode).toBe('open_core_metered_ai');
+    expect(aiDetail.run.executionOwner).toBe('worker');
+    expect(aiDetail.run.sourceScope).toBe('member_private');
+    expect(aiDetail.run.privateRead).toBe(true);
+    expect(aiDetail.run.tainted).toBe(true);
+    expect(aiDetail.run.linkedTaskId).toBeNull();
+    expect(aiDetail.run.summary).not.toContain('SECRET-');
+
+    // Read-only guarantee: zero tasks, zero period locks, zero journal entries, and zero filing receipts created.
+    const counts = await admin(async (c) => {
+      const tasks = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1`, [complianceOrg.orgId])).rows[0]!.n);
+      const locks = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_finance.period_lock WHERE org_id = $1`, [complianceOrg.orgId])).rows[0]!.n);
+      const journals = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1`, [complianceOrg.orgId])).rows[0]!.n);
+      const receipts = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_finance.tax_filing_receipt WHERE org_id = $1`, [complianceOrg.orgId])).rows[0]!.n);
+      return { tasks, locks, journals, receipts };
+    });
+    expect(counts).toEqual({ tasks: 0, locks: 0, journals: 0, receipts: 0 });
+  });
 });

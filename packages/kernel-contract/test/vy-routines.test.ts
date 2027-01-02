@@ -84,7 +84,7 @@ describe('Vy Routines cron parsing and schedule expansion', () => {
   });
 
   it('wires monthly_ops_close_pulse as custom read-only cross-module starter under gm (#14503)', () => {
-    expect(VY_ROUTINE_STARTERS).toHaveLength(12);
+    expect(VY_ROUTINE_STARTERS).toHaveLength(13);
     const closePulse = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'monthly_ops_close_pulse');
     expect(closePulse).toBeDefined();
     expect(closePulse!.persistedStarterKind).toBe('custom');
@@ -106,5 +106,30 @@ describe('Vy Routines cron parsing and schedule expansion', () => {
       new Date('2026-12-28T01:00:00.000Z'),
     );
     expect(nextRun?.toISOString()).toBe('2027-01-01T01:00:00.000Z');
+  });
+
+  it('wires weekly_compliance_and_contracts_check as custom read-only cross-module starter under gm (#14532)', () => {
+    expect(VY_ROUTINE_STARTERS).toHaveLength(13);
+    const compliance = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'weekly_compliance_and_contracts_check');
+    expect(compliance).toBeDefined();
+    expect(compliance!.persistedStarterKind).toBe('custom');
+    expect(compliance!.scheduleKind).toBe('weekly');
+    expect(compliance!.scheduleCron).toBe('30 8 * * 1');
+    expect(compliance!.coworkerPlan).toEqual([
+      { stepKey: 'vy_tax_calendar', coworkerKey: 'gm', domainRead: 'finance_tax_calendar_readiness', actionKind: 'none' },
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ]);
+    expect(compliance!.coworkerPlan.every((step) => step.coworkerKey === 'gm' && step.actionKind === 'none')).toBe(true);
+    expect(validateRoutineSchedule(compliance!.scheduleKind, compliance!.scheduleCron, 'Asia/Ho_Chi_Minh').ok).toBe(true);
+
+    // 2026-12-28T01:00:00Z is Monday 08:00+07:00 -> next Monday 08:30+07:00 is 2026-12-28T01:30:00.000Z.
+    const nextRun = computeNextRoutineRunAt(
+      compliance!.scheduleKind,
+      compliance!.scheduleCron,
+      'Asia/Ho_Chi_Minh',
+      new Date('2026-12-28T01:00:00.000Z'),
+    );
+    expect(nextRun?.toISOString()).toBe('2026-12-28T01:30:00.000Z');
   });
 });

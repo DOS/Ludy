@@ -219,6 +219,13 @@ function resolveStarterCopy(
         instruction: t('starters.monthly_ops_close_pulse.instruction'),
         scheduleLabel: t('starters.monthly_ops_close_pulse.scheduleLabel'),
       };
+    case 'weekly_compliance_and_contracts_check':
+      return {
+        name: t('starters.weekly_compliance_and_contracts_check.name'),
+        description: t('starters.weekly_compliance_and_contracts_check.description'),
+        instruction: t('starters.weekly_compliance_and_contracts_check.instruction'),
+        scheduleLabel: t('starters.weekly_compliance_and_contracts_check.scheduleLabel'),
+      };
   }
 }
 

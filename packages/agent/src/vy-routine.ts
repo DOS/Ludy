@@ -129,6 +129,65 @@ const CLOSE_ALL_CLEAR_REGEXES: readonly RegExp[] = [
   /((?<![\d.,/-]))(6)([ \t]+nhóm[ \t]+chi[ \t]+tiết[ \t]+chưa[ \t]+kiểm(?![\p{L}\p{N}]))/giu,
 ];
 
+// Built-in tax starters (weekly_tax_calendar_readiness, weekly_compliance_and_contracts_check) and
+// finance_tax_calendar_readiness step summaries literally refer to 7/14/30-day due-soon windows.
+const TAX_DUE_ANCHOR_INLINE =
+  '(?<![\\p{L}\\p{N}])(?:(?:sắp[ \\t]+)?đến[ \\t]+hạn|due(?:[ \\t]+soon)?)[ \\t]+(?:trong(?:[ \\t]+vòng)?|(?:in|within)(?:[ \\t]+(?:the[ \\t]+)?next)?)[ \\t]+';
+const TAX_DUE_ANCHOR_PAREN =
+  '(?<![\\p{L}\\p{N}])(?:(?:sắp[ \\t]+)?đến[ \\t]+hạn|due(?:[ \\t]+soon)?)[ \\t]*\\([ \\t]*(?:(?:trong(?:[ \\t]+vòng)?|(?:in|within)(?:[ \\t]+(?:the[ \\t]+)?next)?|next)[ \\t]+)?';
+const TAX_DUE_DAYS_NUM = '(?<![\\d.,/-])(?:7|14|30)(?![\\d.,/-])';
+const TAX_DUE_DAYS_UNIT = '[ \\t]*(?:ngày(?:[ \\t]+tới)?|days?)(?![\\p{L}\\p{N}])';
+const TAX_DUE_TRAILING_GUARD =
+  `(?![ \\t]*${WINDOW_30D_TRAILING_TERMS}(?![\\p{L}\\p{N}]))(?![ \\t]*\\([^)\\n]*${WINDOW_30D_TRAILING_TERMS}(?![\\p{L}\\p{N}]))`;
+const TAX_DUE_CHAIN_SEP =
+  '(?:[ \\t]*,[ \\t]*(?:(?:và|and)[ \\t]+)?|[ \\t]+(?:và|and)[ \\t]+)';
+const TAX_DUE_CHAIN_SEG =
+  `(${TAX_DUE_CHAIN_SEP}\\d+[ \\t]+(?:trong(?:[ \\t]+vòng)?|(?:in|within)(?:[ \\t]+(?:the[ \\t]+)?next)?)[ \\t]+)(${TAX_DUE_DAYS_NUM})(${TAX_DUE_DAYS_UNIT}${TAX_DUE_TRAILING_GUARD})`;
+
+const TAX_DUE_MULTI_RE = new RegExp(
+  `(${TAX_DUE_ANCHOR_INLINE})(${TAX_DUE_DAYS_NUM})(${TAX_DUE_DAYS_UNIT}${TAX_DUE_TRAILING_GUARD})${TAX_DUE_CHAIN_SEG}(?:${TAX_DUE_CHAIN_SEG})?`,
+  'giu',
+);
+const TAX_DUE_SLASH_RE = new RegExp(
+  `(${TAX_DUE_ANCHOR_INLINE})((?<![\\d.,/-])7[ \\t]*\\/[ \\t]*14[ \\t]*\\/[ \\t]*30(?![\\d.,/-]))(${TAX_DUE_DAYS_UNIT})${TAX_DUE_TRAILING_GUARD}`,
+  'giu',
+);
+const TAX_DUE_SINGLE_RE = new RegExp(
+  `(${TAX_DUE_ANCHOR_INLINE})(${TAX_DUE_DAYS_NUM})(${TAX_DUE_DAYS_UNIT})${TAX_DUE_TRAILING_GUARD}`,
+  'giu',
+);
+const TAX_DUE_PAREN_RE = new RegExp(
+  `(${TAX_DUE_ANCHOR_PAREN})(${TAX_DUE_DAYS_NUM})(${TAX_DUE_DAYS_UNIT}[ \\t]*\\))${TAX_DUE_TRAILING_GUARD}`,
+  'giu',
+);
+
+function blankTaxDueWindowTokens(text: string): string {
+  let out = text.replace(
+    TAX_DUE_MULTI_RE,
+    (
+      full,
+      p1: string,
+      _w1: string,
+      u1: string,
+      p2: string,
+      _w2: string,
+      u2: string,
+      p3: string | undefined,
+      _w3: string | undefined,
+      u3: string | undefined,
+      offset: number,
+      source: string,
+    ) => {
+      if (BLOCKED_WINDOW_CLAUSE_RE.test(precedingClauseText(source, offset))) {
+        return full;
+      }
+      return `${p1} ${u1}${p2} ${u2}${p3 !== undefined && u3 !== undefined ? `${p3} ${u3}` : ''}`;
+    },
+  );
+  out = blankScopedWindowTokens(out, [TAX_DUE_SLASH_RE, TAX_DUE_SINGLE_RE, TAX_DUE_PAREN_RE]);
+  return out;
+}
+
 function precedingClauseText(source: string, offset: number): string {
   const before = source.slice(0, offset);
   let start = 0;
@@ -165,6 +224,9 @@ function stripScopedWindowTokens(normalizedText: string, input: VyRoutineSynthes
   const hasCompletedMonthClose = input.steps.some(
     (step) => step.status === 'completed' && step.domainRead === 'finance_month_close_status',
   );
+  const hasCompletedTaxCalendar = input.steps.some(
+    (step) => step.status === 'completed' && step.domainRead === 'finance_tax_calendar_readiness',
+  );
   if (hasCompletedMonthClose) {
     for (const re of CLOSE_5_GROUPS_REGEXES) {
       out = out.replace(re, '$1 $3');
@@ -177,6 +239,9 @@ function stripScopedWindowTokens(normalizedText: string, input: VyRoutineSynthes
         out = out.replace(re, '$1 $3');
       }
     }
+  }
+  if (hasCompletedTaxCalendar) {
+    out = blankTaxDueWindowTokens(out);
   }
   if (hasCompletedHrPulse) {
     out = blankScopedWindowTokens(out, HR_30D_WINDOW_REGEXES);
