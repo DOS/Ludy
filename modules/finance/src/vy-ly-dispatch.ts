@@ -5076,7 +5076,7 @@ async function handleReconciliationRequestsAndSyncHealthPackDispatch(
   }
 
   const bcAttentionCount =
-    balanceConfirmations.agedOver7dCount + balanceConfirmations.triagePendingCount;
+    balanceConfirmations.agedOver7dCount + balanceConfirmations.disputedCount;
   const docAttentionCount =
     documentRequests.overdueCount + documentRequests.receivedPendingReviewCount;
   const einvoiceAttentionCount = einvoiceNotices.applies ? einvoiceNotices.pendingAnyCount : 0;
@@ -5093,8 +5093,8 @@ async function handleReconciliationRequestsAndSyncHealthPackDispatch(
     : '04/SS bỏ qua (global)';
   const reviewBrief = (
     lang === 'en'
-      ? `As of ${effectiveAsOf}: balance confirmations ${balanceConfirmations.agedOver7dCount} sent/viewed (created >7d) / ${balanceConfirmations.triagePendingCount} triage pending, doc requests ${documentRequests.overdueCount} overdue / ${documentRequests.receivedPendingReviewCount} received review / ${documentRequests.reminderDueCount} remind due, ${einvoiceBriefEn}, MISA sync ${misaAmisSync.refusedCount} refused / ${misaAmisSync.ambiguousCount} ambiguous (${misaAmisSync.agedAmbiguousOver3dCount} >3d) / ${misaAmisSync.failedCount} failed. Review only.`
-      : `Đến ${effectiveAsOf}: xác nhận công nợ ${balanceConfirmations.agedOver7dCount} đã gửi/xem (tạo >7 ngày) / ${balanceConfirmations.triagePendingCount} chờ phân loại, yêu cầu chứng từ ${documentRequests.overdueCount} quá hạn / ${documentRequests.receivedPendingReviewCount} chờ duyệt / ${documentRequests.reminderDueCount} đến hạn nhắc, ${einvoiceBriefVi}, MISA ${misaAmisSync.refusedCount} từ chối / ${misaAmisSync.ambiguousCount} treo (${misaAmisSync.agedAmbiguousOver3dCount} >3 ngày) / ${misaAmisSync.failedCount} lỗi. Chỉ rà soát.`
+      ? `As of ${effectiveAsOf}: balance confirmations ${balanceConfirmations.agedOver7dCount} sent/viewed (created >7d) / ${balanceConfirmations.disputedCount} disputed (${balanceConfirmations.triagePendingCount} triage pending), doc requests ${documentRequests.overdueCount} overdue / ${documentRequests.receivedPendingReviewCount} received review / ${documentRequests.reminderDueCount} remind due, ${einvoiceBriefEn}, MISA sync ${misaAmisSync.refusedCount} refused / ${misaAmisSync.ambiguousCount} ambiguous (${misaAmisSync.agedAmbiguousOver3dCount} >3d) / ${misaAmisSync.failedCount} failed. Review only.`
+      : `Đến ${effectiveAsOf}: xác nhận công nợ ${balanceConfirmations.agedOver7dCount} đã gửi/xem (tạo >7 ngày) / ${balanceConfirmations.disputedCount} tranh chấp (${balanceConfirmations.triagePendingCount} chờ phân loại), yêu cầu chứng từ ${documentRequests.overdueCount} quá hạn / ${documentRequests.receivedPendingReviewCount} chờ duyệt / ${documentRequests.reminderDueCount} đến hạn nhắc, ${einvoiceBriefVi}, MISA ${misaAmisSync.refusedCount} từ chối / ${misaAmisSync.ambiguousCount} treo (${misaAmisSync.agedAmbiguousOver3dCount} >3 ngày) / ${misaAmisSync.failedCount} lỗi. Chỉ rà soát.`
   ).slice(0, 600);
 
   const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({
@@ -5156,6 +5156,7 @@ async function handleReconciliationRequestsAndSyncHealthPackDispatch(
     localization_pack: locale.localizationPack,
     proposal_id: inserted.id,
     bc_aged_over_7d: balanceConfirmations.agedOver7dCount,
+    bc_disputed: balanceConfirmations.disputedCount,
     bc_triage_pending: balanceConfirmations.triagePendingCount,
     doc_overdue: documentRequests.overdueCount,
     doc_received_pending_review: documentRequests.receivedPendingReviewCount,

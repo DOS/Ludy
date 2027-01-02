@@ -4451,7 +4451,12 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     );
 
     const dbToday = await admin(
-      async (c) => (await c.query<{ d: string }>(`SELECT CURRENT_DATE::text AS d`)).rows[0]!.d,
+      async (c) =>
+        (
+          await c.query<{ d: string }>(
+            `SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS d`,
+          )
+        ).rows[0]!.d,
     );
     const currentMonth = dbToday.slice(0, 7);
 
@@ -4620,12 +4625,12 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
            due_date, next_remind_at, note, link_token_hash, created_by
          ) VALUES
            ($1, $2, $3, 'CANARY_DOC_RECIPIENT_W51', 'canary-doc@secret.test', 'email', 'partially_received',
-            CURRENT_DATE - 2, pg_catalog.now() - interval '1 hour', 'CANARY_DOC_NOTE_W51', $4, $5),
+            ($8::date - 2), pg_catalog.now() - interval '1 hour', 'CANARY_DOC_NOTE_W51', $4, $5),
            ($1, $6, $3, 'CANARY_DOC_RECIPIENT_W51', 'canary-doc@secret.test', 'link', 'draft',
-            CURRENT_DATE + 3, pg_catalog.now() - interval '30 minutes', 'CANARY_DOC_NOTE_W51', NULL, $5),
+            ($8::date + 3), pg_catalog.now() - interval '30 minutes', 'CANARY_DOC_NOTE_W51', NULL, $5),
            ($1, $7, $3, 'CANARY_DOC_RECIPIENT_W51', 'canary-doc@secret.test', 'link', 'completed',
-            CURRENT_DATE - 5, NULL, NULL, NULL, $5)`,
-        [orgId, docReqOverdueId, entityId, docTokenHash, owner, docReqDraftRemindId, docReqCompletedId],
+            ($8::date - 5), NULL, NULL, NULL, $5)`,
+        [orgId, docReqOverdueId, entityId, docTokenHash, owner, docReqDraftRemindId, docReqCompletedId, dbToday],
       );
       await c.query(
         `INSERT INTO ludy_finance.document_request_item (org_id, legal_entity_id, request_id, bank_line_id, status)
@@ -4789,7 +4794,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         failedCount: 0,
         agedAmbiguousOver3dCount: 1,
       });
-      // itemCount = (1 aged + 1 triage pending) + (1 overdue + 1 received review) + 1 04/SS + (1 refused + 1 ambiguous) = 7.
+      // itemCount = (1 aged + 1 disputed) + (1 overdue + 1 received review) + 1 04/SS + (1 refused + 1 ambiguous) = 7.
       expect(detail.vyLyDraft.itemCount).toBe(7);
       expect(vnRes.itemCount).toBe(7);
 
