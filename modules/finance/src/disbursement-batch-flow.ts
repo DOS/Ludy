@@ -264,7 +264,13 @@ function batchItemAggLateralSql(settledDocIds: readonly string[] = []): RawBuild
       pg_catalog.count(*) FILTER (WHERE ${unresolved})::int AS unresolved_failed_count,
       COALESCE(pg_catalog.sum(i.amount) FILTER (WHERE ${unresolved}), 0) AS unresolved_failed_amount,
       pg_catalog.max(i.updated_at) FILTER (WHERE ${unresolved}) AS failed_entry_at,
-      pg_catalog.max(i.settled_at) FILTER (WHERE i.status = 'succeeded') AS succeeded_settled_at,
+      pg_catalog.max(
+        CASE
+          WHEN i.voucher_proposal_id IS NOT NULL OR i.provider_code = 'MANUAL_RECONCILE_REQUIRED'
+            THEN i.updated_at
+          ELSE i.settled_at
+        END
+      ) FILTER (WHERE i.status = 'succeeded') AS succeeded_settled_at,
       pg_catalog.count(*) FILTER (
         WHERE i.status = 'failed'
           AND i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
@@ -390,7 +396,7 @@ async function evaluateEntityDisbursementBatchAttention(
       : sql``;
     const { rows: nonLateDocs }: { rows: Array<{ purchase_document_id: string; doc_total: string }> } =
       await sql<{ purchase_document_id: string; doc_total: string }>`
-      SELECT DISTINCT i.purchase_document_id::text AS purchase_document_id, d.total::text AS doc_total
+      SELECT i.purchase_document_id::text AS purchase_document_id, d.total::text AS doc_total
       FROM ludy_finance.disbursement_batch b
       INNER JOIN ludy_finance.disbursement_batch_item i
         ON i.org_id = b.org_id AND i.batch_id = b.id
@@ -404,6 +410,7 @@ async function evaluateEntityDisbursementBatchAttention(
         AND ${initialUnresolved}
         AND (i.provider_code IS NULL OR i.provider_code NOT IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE'))
         ${docCursor}
+      GROUP BY i.purchase_document_id, d.total
       ORDER BY i.purchase_document_id ASC
       LIMIT 500`.execute(ctx.trx);
     if (nonLateDocs.length === 0) break;

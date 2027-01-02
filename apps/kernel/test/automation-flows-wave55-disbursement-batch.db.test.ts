@@ -1239,7 +1239,8 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
           purchaseDocumentId: payPPaid.documentId,
           amount: '500000.0000',
           status: 'succeeded',
-          settledAtSql: `pg_catalog.now() - interval '10 minutes'`,
+          providerCode: 'MANUAL_RECONCILE_REQUIRED',
+          settledAtSql: `pg_catalog.now() - interval '3 hours'`,
           updatedAtSql: `pg_catalog.now() - interval '10 minutes'`,
         },
         {
