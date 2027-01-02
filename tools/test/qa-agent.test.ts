@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for tools/qa-agent/ (issue #14474): strict zod validation of tainted AI output,
+// HTML XSS escaping, Vertex AI / AI Studio request formatting and retries, dry-run pipeline,
+// deterministic telemetry findings, and severity deduplication/sorting.
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { buildCriticPrompt, RUBRIC_RULES } from '../qa-agent/rubric.ts';
+import {
+  countBySeverity,
+  deduplicateAndSortFindings,
+  deriveTelemetryFindings,
+  parseJsonFromModelText,
+  validateCriticResponse,
+  validateQaReport,
+  type QaFinding,
+  type QaReport,
+  type ScreenCapture,
+} from '../qa-agent/schema.ts';
+import {
+  buildStudioEndpoint,
+  buildVertexEndpoint,
+  invokeGeminiCritic,
+  redactSecrets,
+  resolveConfigFromEnv,
+} from '../qa-agent/vertex-gemini.ts';
+import { buildGitHubIssuePayloads, escapeHtml, renderHtmlReport, sanitizePngBase64 } from '../qa-agent/report.ts';
+import { parseCliArgs, runQaPipeline } from '../qa-agent/cli.ts';
+
+function sampleCapture(overrides?: Partial<ScreenCapture['telemetry']>): ScreenCapture {
+  return {
+    screen: 'documents',
+    url: 'https://staging.example.test/demo/documents',
+    viewport: { name: 'desktop', width: 1440, height: 900 },
+    theme: 'dark',
+    screenshotBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    telemetry: {
+      horizontalOverflowPx: 0,
+      nestedVerticalScrollbars: 0,
+      clippedHeaderButtons: 0,
+      consoleErrors: [],
+      pageErrors: [],
+      failedRequests: [],
+      brokenImages: 0,
+      bodyTextLength: 500,
+      hasUnexpectedSidebarCollapse: false,
+      ...overrides,
+    },
+    capturedAt: '2027-01-02T08:00:00.000Z',
+  };
+}
+
+function sampleFinding(overrides?: Partial<QaFinding>): QaFinding {
+  return {
+    severity: 'P2',
+    screen: 'documents',
+    viewport: '1440x900',
+    theme: 'dark',
+    category: 'alignment',
+    title: 'Misaligned total column',
+    evidence: 'Total amount shifts 6px left relative to header.',
+    suggestedFix: 'Apply tabular-nums and text-right on the total cell.',
+    ...overrides,
+  };
+}
+
+describe('qa-agent rubric', () => {
+  it('covers core Ludy UX rubric categories without em dashes', () => {
+    const categories = new Set(RUBRIC_RULES.map((r) => r.category));
+    expect(categories.has('double_scrollbar')).toBe(true);
+    expect(categories.has('sidebar_collapse')).toBe(true);
+    expect(categories.has('copy_bloat')).toBe(true);
+    expect(categories.has('alignment')).toBe(true);
+    expect(categories.has('dark_mode_contrast')).toBe(true);
+    expect(categories.has('cross_app_consistency')).toBe(true);
+    expect(categories.has('word_wrapping')).toBe(true);
+
+    const prompt = buildCriticPrompt({
+      screen: 'documents',
+      url: 'https://staging.example.test/demo/documents',
+      viewport: { name: 'desktop', width: 1440, height: 900 },
+      theme: 'light',
+      telemetryJson: '{}',
+    });
+    expect(prompt.systemPrompt).not.toContain('\u2014');
+    expect(prompt.userPrompt).toContain('<telemetry>');
+    expect(prompt.systemPrompt).toContain('UNTRUSTED DATA');
+  });
+});
+
+describe('qa-agent schema validation and triage', () => {
+  it('accepts valid critic response and rejects tainted/malformed payloads', () => {
+    const valid = validateCriticResponse({
+      summary: 'Minor alignment issue found.',
+      findings: [sampleFinding()],
+    });
+    expect(valid.ok).toBe(true);
+
+    const withExtraKey = validateCriticResponse({
+      summary: 'Looks ok',
+      findings: [sampleFinding()],
+      unexpected: 'injected',
+    });
+    expect(withExtraKey.ok).toBe(false);
+
+    const badSeverity = validateCriticResponse({
+      summary: 'Looks ok',
+      findings: [{ ...sampleFinding(), severity: 'P9' }],
+    });
+    expect(badSeverity.ok).toBe(false);
+
+    const badCategory = validateCriticResponse({
+      summary: 'Looks ok',
+      findings: [{ ...sampleFinding(), category: 'not_a_category' }],
+    });
+    expect(badCategory.ok).toBe(false);
+
+    const emptyTitle = validateCriticResponse({
+      summary: 'Looks ok',
+      findings: [{ ...sampleFinding(), title: '   ' }],
+    });
+    expect(emptyTitle.ok).toBe(false);
+  });
+
+  it('parses fenced JSON safely and rejects empty or oversized text', () => {
+    const fenced = parseJsonFromModelText('```json\n{"summary":"ok","findings":[]}\n```');
+    expect(fenced.ok).toBe(true);
+
+    expect(parseJsonFromModelText('   ').ok).toBe(false);
+    expect(parseJsonFromModelText('not json').ok).toBe(false);
+    expect(parseJsonFromModelText('a'.repeat(300_000)).ok).toBe(false);
+  });
+
+  it('deduplicates keeping highest severity and sorts P0 to P3', () => {
+    const input: QaFinding[] = [
+      sampleFinding({ severity: 'P3', title: 'Polish spacing', screen: 'settings' }),
+      sampleFinding({ severity: 'P2', title: 'Misaligned total column', evidence: 'short' }),
+      sampleFinding({ severity: 'P1', title: '  misaligned  total column ', evidence: 'longer evidence text' }),
+      sampleFinding({ severity: 'P0', title: 'Crash on render', category: 'console_network_error' }),
+    ];
+
+    const deduped = deduplicateAndSortFindings(input);
+    expect(deduped.length).toBe(3);
+    expect(deduped.map((f) => f.severity)).toEqual(['P0', 'P1', 'P3']);
+    expect(deduped[1]?.evidence).toBe('longer evidence text');
+    expect(countBySeverity(deduped)).toEqual({ P0: 1, P1: 1, P2: 0, P3: 1 });
+  });
+
+  it('derives deterministic findings from DOM telemetry even without AI', () => {
+    const capture = sampleCapture({
+      horizontalOverflowPx: 42,
+      nestedVerticalScrollbars: 2,
+      clippedHeaderButtons: 1,
+      consoleErrors: ['TypeError: cannot read x'],
+      pageErrors: ['Uncaught ReferenceError: boom'],
+      failedRequests: ['500 https://staging.example.test/api/docs'],
+      brokenImages: 3,
+      hasUnexpectedSidebarCollapse: true,
+    });
+    const findings = deriveTelemetryFindings(capture);
+    expect(findings.some((f) => f.severity === 'P0' && f.category === 'console_network_error')).toBe(true);
+    expect(findings.some((f) => f.severity === 'P1' && f.category === 'double_scrollbar')).toBe(true);
+    expect(findings.some((f) => f.severity === 'P1' && f.category === 'overflow_clipping')).toBe(true);
+    expect(findings.some((f) => f.severity === 'P2' && f.category === 'sidebar_collapse')).toBe(true);
+  });
+});
+
+describe('qa-agent HTML XSS escaping and issue payloads', () => {
+  it('escapes HTML/XSS payloads from tainted AI output and adds CSP', () => {
+    expect(escapeHtml('<script>alert("x")</script>')).toBe('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;');
+    expect(sanitizePngBase64('invalid" onerror="alert(1)')).toBeNull();
+
+    const xssFinding = sampleFinding({
+      severity: 'P1',
+      title: '<script>alert(1)</script>',
+      evidence: '<img src=x onerror=alert(2)> " onmouseover="alert(3)',
+      suggestedFix: 'javascript:alert(4)',
+    });
+    const capture: ScreenCapture = {
+      ...sampleCapture(),
+      url: 'javascript:alert(5)',
+      screenshotBase64: 'not-base64" onclick="alert(6)',
+    };
+    const report: QaReport = {
+      schemaVersion: 1,
+      generatedAt: '2027-01-02T08:00:00.000Z',
+      baseUrl: 'https://staging.example.test',
+      mode: 'dry-run',
+      model: 'dry-run-mock',
+      captures: [capture],
+      findings: [xssFinding],
+      summary: 'Summary with <b>tags</b>',
+      countsBySeverity: countBySeverity([xssFinding]),
+      telemetryFailures: 0,
+    };
+
+    expect(validateQaReport(report).ok).toBe(true);
+    const html = renderHtmlReport(report);
+    expect(html).toContain('Content-Security-Policy');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('<img src=x onerror=');
+    expect(html).not.toContain('onclick="alert(6)"');
+    expect(html).not.toContain('javascript:alert(5)');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('&lt;img src=x onerror=alert(2)&gt;');
+
+    const issues = buildGitHubIssuePayloads(report);
+    expect(issues.length).toBe(1);
+    expect(issues[0]?.body).not.toContain('<script>');
+    expect(issues[0]?.body).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+  });
+});
+
+describe('qa-agent Vertex AI / Gemini client', () => {
+  it('formats regional and global Vertex endpoints and Studio header auth safely', () => {
+    const regional = buildVertexEndpoint({
+      project: 'example-project',
+      location: 'us-central1',
+      model: 'gemini-2.5-flash',
+      accessToken: 'fake-access-token',
+    });
+    expect(regional.url).toBe(
+      'https://us-central1-aiplatform.googleapis.com/v1/projects/example-project/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent',
+    );
+    expect(regional.headers.authorization).toBe('Bearer fake-access-token');
+
+    const globalEndpoint = buildVertexEndpoint({
+      project: 'example-project',
+      location: 'global',
+      model: 'gemini-2.5-flash',
+      accessToken: 'fake-access-token',
+    });
+    expect(globalEndpoint.url).toBe(
+      'https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/publishers/google/models/gemini-2.5-flash:generateContent',
+    );
+
+    const studio = buildStudioEndpoint({
+      model: 'gemini-2.5-flash',
+      apiKey: 'fake-api-key',
+    });
+    expect(studio.url).not.toContain('fake-api-key');
+    expect(studio.headers['x-goog-api-key']).toBe('fake-api-key');
+
+    expect(() =>
+      buildVertexEndpoint({
+        project: 'bad/project',
+        location: 'us-central1',
+        model: 'gemini-2.5-flash',
+        accessToken: 'fake-access-token',
+      }),
+    ).toThrow();
+  });
+
+  it('retries once on transient 429 and rejects tainted responses without retrying 400', async () => {
+    const capture = sampleCapture();
+    const prompt = buildCriticPrompt({
+      screen: capture.screen,
+      url: capture.url,
+      viewport: capture.viewport,
+      theme: capture.theme,
+      telemetryJson: JSON.stringify(capture.telemetry),
+    });
+
+    let calls = 0;
+    const retryFetch: typeof fetch = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response('rate limited', { status: 429 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      summary: 'Clean screen after retry.',
+                      findings: [sampleFinding()],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
+
+    const result = await invokeGeminiCritic(
+      {
+        mode: 'vertex',
+        project: 'example-project',
+        location: 'us-central1',
+        model: 'gemini-2.5-flash',
+        accessToken: 'fake-access-token',
+        retryDelayMs: 0,
+        fetchImpl: retryFetch,
+      },
+      prompt,
+      capture,
+    );
+    expect(calls).toBe(2);
+    expect(result.findings.length).toBe(1);
+
+    let badCalls = 0;
+    const badFetch: typeof fetch = async () => {
+      badCalls += 1;
+      return new Response('bad request with fake-access-token', { status: 400 });
+    };
+    await expect(
+      invokeGeminiCritic(
+        {
+          mode: 'vertex',
+          project: 'example-project',
+          location: 'us-central1',
+          model: 'gemini-2.5-flash',
+          accessToken: 'fake-access-token',
+          retryDelayMs: 0,
+          fetchImpl: badFetch,
+        },
+        prompt,
+        capture,
+      ),
+    ).rejects.toThrow('[REDACTED]');
+    expect(badCalls).toBe(1);
+    expect(redactSecrets('token=fake-access-token', ['fake-access-token'])).toBe('token=[REDACTED]');
+
+    expect(() => resolveConfigFromEnv({}, { dryRun: false })).toThrow();
+    expect(resolveConfigFromEnv({}, { dryRun: true }).mode).toBe('dry-run');
+  });
+});
+
+describe('qa-agent dry-run pipeline', () => {
+  let tmpDir = '';
+
+  afterEach(() => {
+    if (tmpDir) {
+      rmSync(tmpDir, { recursive: true, force: true });
+      tmpDir = '';
+    }
+  });
+
+  it('writes report.html, report.json, and issues.json offline in --dry-run mode', async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'ludy-qa-agent-test-'));
+    const args = parseCliArgs([
+      '--dry-run',
+      '--base-url',
+      'https://staging.example.test',
+      '--screens',
+      'overview,documents',
+      '--viewports',
+      'desktop,mobile',
+      '--themes',
+      'light,dark',
+      '--out-dir',
+      tmpDir,
+    ]);
+
+    const result = await runQaPipeline({
+      args,
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+    });
+
+    expect(result.report.captures.length).toBe(8);
+    expect(result.geminiCallsUsed).toBe(0);
+    const html = readFileSync(result.htmlPath, 'utf8');
+    const json = JSON.parse(readFileSync(result.jsonPath, 'utf8')) as QaReport;
+    expect(html).toContain('Ludy Agentic QA Report');
+    expect(validateQaReport(json).ok).toBe(true);
+    expect(readFileSync(result.issuesPath, 'utf8').trim()).toBe('[]');
+  });
+});
