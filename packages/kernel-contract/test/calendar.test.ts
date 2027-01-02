@@ -1,5 +1,5 @@
 // The calendar core (#1313): time zones, Vietnamese holidays and free slots; a team's free slots (#1373).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_WORKING_HOURS,
   canonicalIanaTimeZone,
@@ -50,6 +50,9 @@ describe('time zones', () => {
     expect(canonicalIanaTimeZone('america/chicago')).toBe('America/Chicago');
     expect(canonicalIanaTimeZone('US/Central')).toBe('America/Chicago');
     expect(canonicalIanaTimeZone('Asia/Kolkata')).toBe('Asia/Kolkata');
+    expect(canonicalIanaTimeZone('Europe/Kyiv')).toBe('Europe/Kyiv');
+    expect(canonicalIanaTimeZone('America/Indiana/Indianapolis')).toBe('America/Indiana/Indianapolis');
+    expect(canonicalIanaTimeZone('America/Argentina/Buenos_Aires')).toBe('America/Argentina/Buenos_Aires');
     expect(canonicalIanaTimeZone('UTC')).toBe('UTC');
     expect(canonicalIanaTimeZone('utc')).toBe('UTC');
     expect(canonicalIanaTimeZone('Etc/UTC')).toBe('UTC');
@@ -82,6 +85,32 @@ describe('time zones', () => {
       'x'.repeat(65),
     ]) {
       expect(canonicalIanaTimeZone(bad), bad).toBeNull();
+    }
+  });
+
+  it('rejects Etc/GMT offsets and abbreviations even when Intl.supportedValuesOf is unavailable (#14406)', async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(Intl, 'supportedValuesOf');
+    Object.defineProperty(Intl, 'supportedValuesOf', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      vi.resetModules();
+      const mod = await import('../src/calendar.ts');
+      expect(mod.canonicalIanaTimeZone('America/Chicago')).toBe('America/Chicago');
+      expect(mod.canonicalIanaTimeZone('Asia/Ho_Chi_Minh')).toBe('Asia/Ho_Chi_Minh');
+      expect(mod.canonicalIanaTimeZone('UTC')).toBe('UTC');
+      for (const bad of ['CST', 'EST', 'PST', 'Etc/GMT+7', 'Etc/GMT-7', 'SystemV/CST6', '+07:00']) {
+        expect(mod.canonicalIanaTimeZone(bad), bad).toBeNull();
+      }
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(Intl, 'supportedValuesOf', originalDescriptor);
+      } else {
+        delete (Intl as { supportedValuesOf?: unknown }).supportedValuesOf;
+      }
+      vi.resetModules();
     }
   });
 

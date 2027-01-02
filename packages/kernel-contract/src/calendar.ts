@@ -185,12 +185,17 @@ export type CalendarGridItemStatus = z.infer<typeof zCalendarGridItemStatus>;
 
 export const DEFAULT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
-const NUMERIC_OFFSET_TIME_ZONE_RE = /^(?:[+-]|(?:GMT|UTC)[+-])/i;
+const NUMERIC_OFFSET_TIME_ZONE_RE = /^(?:[+-]|(?:GMT|UTC)[+-]|Etc\/GMT[+-])/i;
 const LEGACY_IANA_TIME_ZONE_ALIASES: Readonly<Record<string, string>> = {
   'Asia/Saigon': 'Asia/Ho_Chi_Minh',
   'Asia/Calcutta': 'Asia/Kolkata',
   'Asia/Katmandu': 'Asia/Kathmandu',
   'Asia/Rangoon': 'Asia/Yangon',
+  'Europe/Kiev': 'Europe/Kyiv',
+  'America/Indianapolis': 'America/Indiana/Indianapolis',
+  'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
+  'America/Godthab': 'America/Nuuk',
+  'Pacific/Enderbury': 'Pacific/Kanton',
 };
 let cachedSupportedTimeZones: ReadonlySet<string> | null = null;
 
