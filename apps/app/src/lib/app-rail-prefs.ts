@@ -11,6 +11,7 @@ export const APP_RAIL_ORDER_STORAGE_PREFIX = 'ludy-app-rail-order:';
 export const APP_RAIL_HIDDEN_STORAGE_PREFIX = 'ludy-app-rail-hidden:';
 export const APP_RAIL_V2_MIGRATED_STORAGE_PREFIX = 'ludy-app-rail-v2-migrated:';
 export const APP_RAIL_B1_PRESET_STORAGE_PREFIX = 'ludy-app-rail-b1-preset:';
+export const APP_RAIL_PENDING_PINS_STORAGE_PREFIX = 'ludy-app-rail-pending-pins:';
 const LEGACY_TEAMWORK_APP_ID = 'teamwork';
 const APP_RAIL_PINS_PREFIX_FOR_MIGRATION = 'ludy-app-rail-pins-v1:';
 
@@ -71,6 +72,7 @@ export type AppRailOrderStorageLike = Pick<Storage, 'getItem' | 'setItem' | 'rem
   };
 
 const VALID_APP_IDS: ReadonlySet<string> = new Set(APP_ORDER);
+const BUSINESS_SUITE_APP_ID_SET: ReadonlySet<AppId> = new Set(BUSINESS_SUITE_APP_IDS);
 const EMPTY_APP_ORDER: readonly AppId[] = Object.freeze([]);
 
 const listeners = new Set<() => void>();
@@ -334,11 +336,123 @@ export function appRailV2MigratedStorageKey(orgKey: string | null | undefined): 
 
 const v2MigratedMemoryKeys = new Set<string>();
 const b1PresetMemoryKeys = new Set<string>();
+const memoryPendingPinsByKey = new Map<string, readonly AppId[]>();
+const pendingPinsWriteFailedKeys = new Set<string>();
 
 export function appRailB1PresetStorageKey(orgKey: string | null | undefined): string | null {
   const trimmed = typeof orgKey === 'string' ? orgKey.trim() : '';
   if (!trimmed) return null;
   return `${APP_RAIL_B1_PRESET_STORAGE_PREFIX}${encodeURIComponent(trimmed)}`;
+}
+
+export function appRailPendingPinsStorageKey(orgKey: string | null | undefined): string | null {
+  const trimmed = typeof orgKey === 'string' ? orgKey.trim() : '';
+  if (!trimmed) return null;
+  return `${APP_RAIL_PENDING_PINS_STORAGE_PREFIX}${encodeURIComponent(trimmed)}`;
+}
+
+function readPendingAppRailPins(
+  pendingKey: string,
+  store: AppRailOrderStorageLike | null,
+  useBrowserStore: boolean,
+): readonly AppId[] {
+  if (useBrowserStore && pendingPinsWriteFailedKeys.has(pendingKey)) {
+    return memoryPendingPinsByKey.get(pendingKey) ?? EMPTY_APP_ORDER;
+  }
+  if (!store) return EMPTY_APP_ORDER;
+  try {
+    const raw = store.getItem(pendingKey);
+    if (raw === null) return EMPTY_APP_ORDER;
+    return parseStoredOrder(raw);
+  } catch {
+    return useBrowserStore ? (memoryPendingPinsByKey.get(pendingKey) ?? EMPTY_APP_ORDER) : EMPTY_APP_ORDER;
+  }
+}
+
+function writePendingAppRailPins(
+  pendingKey: string,
+  ids: readonly AppId[],
+  store: AppRailOrderStorageLike | null,
+  useBrowserStore: boolean,
+): void {
+  const normalized = normalizeAppOrder(ids);
+  if (useBrowserStore) {
+    if (normalized.length === 0) memoryPendingPinsByKey.delete(pendingKey);
+    else memoryPendingPinsByKey.set(pendingKey, normalized);
+  }
+  if (!store) return;
+  try {
+    if (normalized.length === 0) store.removeItem(pendingKey);
+    else store.setItem(pendingKey, JSON.stringify(normalized));
+    if (useBrowserStore) pendingPinsWriteFailedKeys.delete(pendingKey);
+  } catch {
+    if (useBrowserStore) pendingPinsWriteFailedKeys.add(pendingKey);
+  }
+}
+
+function removePendingAppRailPin(orgKey: string | null | undefined, appId: AppId): void {
+  const pendingKey = appRailPendingPinsStorageKey(orgKey);
+  if (!pendingKey) return;
+  const store = localStorageOrNull();
+  const current = readPendingAppRailPins(pendingKey, store, true);
+  if (!current.includes(appId)) return;
+  writePendingAppRailPins(pendingKey, current.filter((id) => id !== appId), store, true);
+}
+
+/**
+ * Clears pending explicit rail pin(s) queued before Model B1 preset seeding for one organization
+ * when `orgKey` is passed, or across every organization when omitted (logout/user-switch cleanup).
+ */
+export function resetAppRailPendingPins(
+  orgKey?: string | null,
+  storage?: AppRailOrderStorageLike | null,
+): void {
+  const useBrowserStore = storage === undefined;
+  const store: AppRailOrderStorageLike | null = useBrowserStore ? localStorageOrNull() : storage;
+
+  if (orgKey !== undefined) {
+    const key = appRailPendingPinsStorageKey(orgKey);
+    if (!key) return;
+    if (useBrowserStore) {
+      memoryPendingPinsByKey.delete(key);
+      pendingPinsWriteFailedKeys.delete(key);
+    }
+    if (store) {
+      try {
+        store.removeItem(key);
+      } catch {
+        // Ignore blocked storage during cleanup.
+      }
+    }
+    return;
+  }
+
+  const keysToRemove = new Set<string>(useBrowserStore ? memoryPendingPinsByKey.keys() : []);
+  if (store && typeof store.length === 'number' && typeof store.key === 'function') {
+    try {
+      for (let i = 0; i < store.length; i += 1) {
+        const candidate = store.key(i);
+        if (typeof candidate === 'string' && candidate.startsWith(APP_RAIL_PENDING_PINS_STORAGE_PREFIX)) {
+          keysToRemove.add(candidate);
+        }
+      }
+    } catch {
+      // Ignore storage enumeration failures.
+    }
+  }
+  if (useBrowserStore) {
+    memoryPendingPinsByKey.clear();
+    pendingPinsWriteFailedKeys.clear();
+  }
+  if (store) {
+    for (const candidate of keysToRemove) {
+      try {
+        store.removeItem(candidate);
+      } catch {
+        // Ignore individual removal errors during cleanup.
+      }
+    }
+  }
 }
 
 /**
@@ -448,10 +562,13 @@ export function ensureAppRailB1Preset(
       : hasAnyStoredLegacyPinsForOrg(store, encodedOrg);
 
   const shouldSkipSeeding = hasExistingOrder || hasExistingHidden || hasExistingPins;
+  const pendingKey = appRailPendingPinsStorageKey(orgKey);
   let appliedPreset = false;
   let hiddenWriteFailed = false;
   if (!shouldSkipSeeding) {
-    const defaultHidden = computeDefaultHiddenSuites(context);
+    const pendingPins = pendingKey ? readPendingAppRailPins(pendingKey, store, useBrowserStore) : EMPTY_APP_ORDER;
+    const pendingSet = new Set<AppId>(pendingPins);
+    const defaultHidden = computeDefaultHiddenSuites(context).filter((id) => !pendingSet.has(id));
     try {
       if (defaultHidden.length > 0) {
         const serialized = JSON.stringify(defaultHidden);
@@ -477,6 +594,7 @@ export function ensureAppRailB1Preset(
   if (!hiddenWriteFailed) {
     try {
       store.setItem(presetKey, '1');
+      resetAppRailPendingPins(orgKey, options?.storage);
     } catch {
       // Keep marker in memory for this session if storage writes are blocked.
     }
@@ -506,6 +624,7 @@ export function resetAppRailToPreset(
   const useBrowserStore = options?.storage === undefined;
   const store: AppRailOrderStorageLike | null = useBrowserStore ? localStorageOrNull() : (options.storage ?? null);
   const defaultHidden = Object.freeze(computeDefaultHiddenSuites(context));
+  resetAppRailPendingPins(orgKey, options?.storage);
   if (useBrowserStore) {
     b1PresetMemoryKeys.add(presetKey);
     if (defaultHidden.length === 0) {
@@ -551,6 +670,7 @@ export function resetAppRailB1Preset(
   if (orgKey !== undefined) {
     const key = appRailB1PresetStorageKey(orgKey);
     if (!key) return;
+    resetAppRailPendingPins(orgKey, storage);
     if (useBrowserStore) b1PresetMemoryKeys.delete(key);
     if (store) {
       try {
@@ -562,6 +682,7 @@ export function resetAppRailB1Preset(
     return;
   }
 
+  resetAppRailPendingPins(undefined, storage);
   const keysToRemove = new Set<string>(useBrowserStore ? b1PresetMemoryKeys : []);
   if (store && typeof store.length === 'number' && typeof store.key === 'function') {
     try {
@@ -1275,21 +1396,61 @@ export function toggleAppRailHidden(
   const key = appRailHiddenStorageKey(orgKey);
   if (!key || !isKnownAppId(appId)) return readAppRailHidden(orgKey);
   const current = readAppRailHidden(orgKey);
-  const next = current.includes(appId)
-    ? current.filter((id) => id !== appId)
-    : [...current, appId];
+  const hiding = !current.includes(appId);
+  const next = hiding
+    ? [...current, appId]
+    : current.filter((id) => id !== appId);
+  if (hiding) removePendingAppRailPin(orgKey, appId);
   return setAppRailHidden(orgKey, next);
 }
 
+function queuePendingAppRailPinIfUnseeded(orgKey: string | null | undefined, appId: AppId): boolean {
+  if (!BUSINESS_SUITE_APP_ID_SET.has(appId)) return false;
+  const hiddenKey = appRailHiddenStorageKey(orgKey);
+  const presetKey = appRailB1PresetStorageKey(orgKey);
+  const orderKey = appRailOrderStorageKey(orgKey);
+  const pendingKey = appRailPendingPinsStorageKey(orgKey);
+  if (!hiddenKey || !presetKey || !orderKey || !pendingKey) return false;
+  if (b1PresetMemoryKeys.has(presetKey) || orderWriteFailedKeys.has(orderKey) || hiddenWriteFailedKeys.has(hiddenKey)) {
+    return false;
+  }
+  const store = localStorageOrNull();
+  if (!store) return false;
+  try {
+    if (store.getItem(presetKey) === '1') {
+      b1PresetMemoryKeys.add(presetKey);
+      return false;
+    }
+    if (store.getItem(orderKey) !== null || store.getItem(hiddenKey) !== null) return false;
+  } catch {
+    return false;
+  }
+  const encodedOrg = encodeURIComponent(orgKey!.trim());
+  if (hasAnyStoredLegacyPinsForOrg(store, encodedOrg)) return false;
+  const pending = readPendingAppRailPins(pendingKey, store, true);
+  if (pending.includes(appId)) return false;
+  writePendingAppRailPins(pendingKey, [...pending, appId], store, true);
+  return true;
+}
+
 /**
- * Pins one app back onto the rail by dropping it from the org's hidden list (#13914). The saved order is untouched,
- * so the app returns to its saved slot, or its default one. Returns whether the app was hidden before.
+ * Pins one app back onto the rail by dropping it from the org's hidden list (#13914). If the org's Model B1 preset
+ * has not been seeded yet (e.g. `navPrefs` is still loading or failed), remembers the explicit pin for a suite app
+ * so `ensureAppRailB1Preset` does not hide it later (#13932). The saved order is untouched, so the app returns to
+ * its saved slot, or its default one. Returns whether the app was unhidden or newly queued for preset seeding.
  */
 export function pinAppRailApp(orgKey: string | null | undefined, appId: AppId): boolean {
+  const hiddenKey = appRailHiddenStorageKey(orgKey);
+  if (!hiddenKey || !isKnownAppId(appId)) return false;
   const current = readAppRailHidden(orgKey);
-  if (!current.includes(appId)) return false;
-  setAppRailHidden(orgKey, current.filter((id) => id !== appId));
-  return true;
+  if (current.includes(appId)) {
+    const nextHidden = current.filter((id) => id !== appId);
+    setAppRailHidden(orgKey, nextHidden);
+    if (nextHidden.length > 0) removePendingAppRailPin(orgKey, appId);
+    else queuePendingAppRailPinIfUnseeded(orgKey, appId);
+    return true;
+  }
+  return queuePendingAppRailPinIfUnseeded(orgKey, appId);
 }
 
 /**
@@ -1323,6 +1484,7 @@ export function resetAppRailHidden(
   if (orgKey !== undefined) {
     const key = appRailHiddenStorageKey(orgKey);
     if (!key) return;
+    resetAppRailPendingPins(orgKey, storage);
     if (useBrowserStore) {
       memoryHiddenByKey.delete(key);
       hiddenWriteFailedKeys.delete(key);
@@ -1381,6 +1543,8 @@ function attachHiddenStorageSync(): void {
       hiddenSnapshotCache.clear();
       v2MigratedMemoryKeys.clear();
       b1PresetMemoryKeys.clear();
+      memoryPendingPinsByKey.clear();
+      pendingPinsWriteFailedKeys.clear();
       notifyAllHiddenListeners();
       return;
     }
@@ -1390,6 +1554,11 @@ function attachHiddenStorageSync(): void {
     }
     if (event.key.startsWith(APP_RAIL_B1_PRESET_STORAGE_PREFIX)) {
       b1PresetMemoryKeys.delete(event.key);
+      return;
+    }
+    if (event.key.startsWith(APP_RAIL_PENDING_PINS_STORAGE_PREFIX)) {
+      memoryPendingPinsByKey.delete(event.key);
+      pendingPinsWriteFailedKeys.delete(event.key);
       return;
     }
     if (!event.key.startsWith(APP_RAIL_HIDDEN_STORAGE_PREFIX)) return;
