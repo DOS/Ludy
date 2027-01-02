@@ -2254,6 +2254,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
     ],
   },
+  {
+    templateKey: 'scheduled_send_missed_review',
+    titleVi: 'Lịch gửi hồ sơ eSign bị lỡ / thất bại -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Missed or failed eSign scheduled sends -> Summary & review task',
+    descriptionVi:
+      'Rà soát các hồ sơ eSign nháp có sự kiện scheduled_send_failed gần đây (30 ngày) hoặc quá hạn scheduled_send_at chưa gửi. Loại trừ hoàn toàn hr_contract, meeting_minutes và hồ sơ retained_org_visible = false kể cả với chủ sở hữu/quản trị viên. Chỉ dùng số lượng tổng hợp và nhóm tuổi (không tiêu đề, email, ID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi lại.',
+    descriptionEn:
+      'Reviews draft eSign envelopes with recent (30d) scheduled_send_failed events or overdue stuck scheduled_send_at times. Strictly excludes hr_contract, meeting_minutes, and retained_org_visible = false envelopes even for owners/admins. Uses aggregate counts and age buckets only (zero titles, emails, or IDs), creates an R1 review task, and sends a link-only notice. Human-approved resend only; zero auto-send.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'sign.scheduled_send.missed',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['sign'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_scheduled_send_missed',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'gm',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng các lịch gửi hồ sơ eSign bị lỡ hoặc thất bại chỉ dựa trên số lượng tổng hợp và nhóm tuổi. Tuyệt đối không nêu tiêu đề hồ sơ, email người ký, mã ID/UUID, nội dung lỗi tự do hay đề xuất tự động gửi lại.',
+        },
+      },
+      {
+        id: 'create_scheduled_send_missed_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát lịch gửi hồ sơ eSign ({{trigger.scheduledSend.bucketLabel}})',
+          description:
+            '{{steps.summarize_scheduled_send_missed.summary}}\nMở ứng dụng eSign (Hồ sơ nháp / Lịch gửi) để kiểm tra và tự gửi lại hoặc hẹn giờ lại khi đã xác nhận. Hệ thống không tự động gửi lại hồ sơ.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
 ];
 
 export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(

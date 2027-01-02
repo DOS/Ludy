@@ -2925,4 +2925,79 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
     expect(validateFlowTriggerConfig('sign.seal_cert.expiring_soon', {})).toBeNull();
     expect(validateFlowTriggerConfig('sign.seal_cert.expiring_soon', { unknownKey: 1 })).not.toBeNull();
   });
+
+  it('normalizes sign.scheduled_send.missed strictly without PII and registers scheduled_send_missed_review (#14386)', () => {
+    const spec = FLOW_TRIGGER_SPECS['sign.scheduled_send.missed'];
+    expect(spec.module).toBe('sign');
+    expect(spec.confidential).toBe(true);
+
+    const ref = normalizeTriggerEvent('sign.scheduled_send.missed', {
+      asOfDate: '2027-01-15',
+      period: '2027-01',
+      bucket: 'h24_72',
+      totalAffectedCount: 999,
+      envelopeId: '11111111-1111-4111-8111-111111111111',
+      title: 'Secret NDA',
+      signerEmail: 'secret@example.com',
+      errorCode: 'RAW_ERROR_CANARY',
+    });
+    expect(ref).toEqual({
+      eventType: 'sign.scheduled_send.missed',
+      recordId: null,
+      ids: {},
+      scalars: { asOfDate: '2027-01-15', period: '2027-01', bucket: 'h24_72' },
+    });
+
+    const badRef = normalizeTriggerEvent('sign.scheduled_send.missed', {
+      asOfDate: '2027-02-30',
+      period: '1999-13',
+      bucket: 'invalid_bucket',
+    });
+    expect(badRef.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
+
+    expect(
+      Object.keys(spec.fields)
+        .filter((k) => k !== 'scheduledSend.bucketLabel')
+        .some((k) =>
+          /title|email|uuid|envelopeId|userId|error|secret|token|label|message|text/i.test(k),
+        ),
+    ).toBe(false);
+
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('scheduled_send_missed_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('sales_contracts');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('sign.scheduled_send.missed');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['sign']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.config.coworkerKey).toBe('gm');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(steps[0]?.config.sourceText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('scheduledSend.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động gửi lại');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(steps.some((s) => /^sign\.envelope\.(send|schedule_send|scheduled_send_run)/i.test(s.actionType))).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('sign.scheduled_send.missed')).toEqual({});
+    expect(validateFlowTriggerConfig('sign.scheduled_send.missed', {})).toBeNull();
+    expect(validateFlowTriggerConfig('sign.scheduled_send.missed', { unknownKey: 1 })).not.toBeNull();
+  });
 });
