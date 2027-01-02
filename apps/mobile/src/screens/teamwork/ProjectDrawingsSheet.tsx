@@ -551,6 +551,9 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       }
 
       if (isOfflineOrReadOnly) {
+        if (opts?.reconcileKey) {
+          reconciledAmbiguousMergeKeysRef.current.delete(opts.reconcileKey);
+        }
         if (loadSeqRef.current === seq) {
           setListLoading(false);
           setRefreshing(false);
@@ -845,14 +848,18 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   );
 
   const reloadCurrentList = useCallback(
-    (opts?: { isRefresh?: boolean }) => {
+    (opts?: { isRefresh?: boolean; reconcileKey?: string }) => {
       if (isOfflineOrReadOnly && lastServerQueryRef.current) {
         lastServerQueryRef.current = null;
         listStateRef.current = { projectId: null, source: 'none' };
-        return loadProjectList({ isRefresh: false });
+        return loadProjectList({
+          isRefresh: false,
+          ...(opts?.reconcileKey ? { reconcileKey: opts.reconcileKey } : {}),
+        });
       }
       return loadProjectList({
         isRefresh: opts?.isRefresh ?? true,
+        ...(opts?.reconcileKey ? { reconcileKey: opts.reconcileKey } : {}),
         ...lastServerQueryRef.current,
       });
     },
