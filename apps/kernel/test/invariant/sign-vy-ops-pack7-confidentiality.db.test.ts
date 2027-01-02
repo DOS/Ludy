@@ -89,6 +89,7 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
   let orgC = '';
   let companyGrantA = '';
   let memberGrantA = '';
+  let envMinDraftA = '';
 
   const secretTokens: string[] = [];
   const orgBPrivateSecrets: string[] = [];
@@ -163,6 +164,7 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
     status: 'draft' | 'sent' | 'completed';
     sourceKind: 'crm_quote' | 'standalone' | 'hr_contract' | 'meeting_minutes';
     file: SeededFile;
+    sourceId?: string | null;
     sentAt?: Date | null;
     completedAt?: Date | null;
     retainedOrgVisible?: boolean | null;
@@ -188,7 +190,7 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
         opts.title,
         opts.status,
         opts.sourceKind,
-        isMinutes ? randomUUID() : null,
+        isMinutes ? (opts.sourceId ?? randomUUID()) : (opts.sourceId ?? null),
         opts.file.id,
         opts.file.storageKey,
         opts.file.generation,
@@ -661,17 +663,46 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
       [orgA, '1'.repeat(64), hoursAgo(90), ownerA, hoursAgo(70), envHrChanges],
     );
 
-    // 7. Confidential meeting_minutes envelopes: draft (approval + redline + KYC),
-    //    completed retained_org_visible = false (with ownerA & adminA in retained_reader_ids),
-    //    and completed retained_org_visible = true (resolved redlines + matched KYC).
+    // 7. Confidential meeting_minutes envelopes: draft (backed by a real org-visible
+    //    meeting with published minutes so RLS lets ownerA/adminA read it and Pack #7's
+    //    own source_kind filter must exclude it), completed retained_org_visible = false
+    //    (with ownerA & adminA in retained_reader_ids), and completed retained_org_visible = true.
+    const meetingDraftIdA = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ${ids.schema('meetings')}.meeting (
+           org_id, recorder_user_id, visibility, title, language, status,
+           consent_method, consent_confirmed_by, audio_retention_date, text_retention_date
+         ) VALUES (
+           $1, $2, 'org', 'SECRET-MIN-MEETING-14530', 'vi', 'completed',
+           'told_at_start', $2,
+           (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30,
+           (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30
+         )
+         RETURNING id`,
+        [orgA, ownerA],
+      )
+    ).rows[0]!.id;
+    await adminPool.query(
+      `INSERT INTO ${ids.schema('meetings')}.meeting_reader (org_id, meeting_id, user_id)
+       VALUES ($1, $2, $3), ($1, $2, $4)`,
+      [orgA, meetingDraftIdA, ownerA, adminA],
+    );
+    await adminPool.query(
+      `INSERT INTO ${ids.schema('meetings')}.meeting_result (
+         org_id, meeting_id, summary, decisions, feature, stage
+       ) VALUES ($1, $2, 'SECRET-MIN-SUMMARY-14530', '[]'::jsonb, 'manual', 'published')`,
+      [orgA, meetingDraftIdA],
+    );
     const envMinDraft = await seedEnvelope({
       orgId: orgA,
       userId: ownerA,
       title: 'SECRET-MIN-DRAFT-14530',
       status: 'draft',
       sourceKind: 'meeting_minutes',
+      sourceId: meetingDraftIdA,
       file: fileMinA,
     });
+    envMinDraftA = envMinDraft;
     const signerMinDraft = await seedSigner(orgA, envMinDraft, 'SECRET-MIN-SIGNER-14530', 'min-signer-14530@example.test');
     await adminPool.query(
       `INSERT INTO ${ids.schema('sign')}.envelope_approval_step (
@@ -783,6 +814,17 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
       fieldMatched,
       fieldReplacedFile,
       fieldReplacedSha,
+      fieldHrMismatch,
+      fieldHrReview,
+      fieldHrPending,
+      fieldHrMatched,
+      fieldMinDraft,
+      fieldMinPriv,
+      fieldMinPub,
+      branchEntityA,
+      meetingDraftIdA,
+      'SECRET-MIN-MEETING-14530',
+      'SECRET-MIN-SUMMARY-14530',
       'SECRET-STALLED-APPROVAL-14530',
       'SECRET-DECISION-NOTE-CFG-14530',
       'SECRET-DECISION-NOTE-PEND-14530',
@@ -965,14 +1007,15 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
        )
        SELECT
          $1, f.envelope_id, f.id, $2, $3, 'mismatch', 'manual', '{}'::jsonb, $4, $4
-       FROM pg_catalog.unnest($5::uuid[], $6::uuid[]) AS f(id, envelope_id)`,
+       FROM ${ids.schema('sign')}.field f
+       WHERE f.org_id = $1
+         AND f.id = ANY($5::uuid[])`,
       [
         orgC,
         attHrC.id,
         attHrC.sha256,
         hoursAgo(120),
         orgCFields.rows.map((r) => r.id),
-        orgCFields.rows.map((r) => r.envelope_id),
       ],
     );
 
@@ -1013,6 +1056,8 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
       orgCHrIds[0]!,
       orgCSigners.rows[0]!.id,
       orgCFields.rows[0]!.id,
+      orgCSignerMin,
+      orgCFieldMin,
       orgCMinPriv,
       orgCMinPub,
       'SECRET-ORGC-HR-BULK-',
@@ -1035,6 +1080,15 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
   });
 
   it('aggregates non-confidential approvals, redlines, and current KYC checks with AI-off determinism and zero leaks', async () => {
+    // Confirm the confidential draft meeting_minutes envelope is RLS-visible to ownerA,
+    // proving Pack #7 excludes it via its own source_kind filter rather than RLS alone.
+    const visibleMinDraft = await app.query<{ envelope: { id: string } }>(
+      'sign.envelope.get',
+      { envelopeId: envMinDraftA },
+      { actor: browser(ownerA), orgId: orgA },
+    );
+    expect(visibleMinDraft.envelope.id).toBe(envMinDraftA);
+
     const readiness = await app.query<SignVyOpsReadinessResult>(
       SIGN_VY_OPS_READINESS_QUERY,
       {},
@@ -1072,6 +1126,11 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
     expect(res30First.tokensMinted).toBe(0);
     expect(res30First.pack).toEqual(res30Second.pack);
     expect(res30First.draftTasks).toEqual(res30Second.draftTasks);
+    expect(res30First.draftTasks.map((t) => ({ key: t.key, priority: t.priority, count: t.count }))).toEqual([
+      { key: 'sign.approvals_review', priority: 'high', count: 2 },
+      { key: 'sign.redlines_review', priority: 'medium', count: 1 },
+      { key: 'sign.kyc_checks_review', priority: 'high', count: 3 },
+    ]);
     expect(res30First.pack.kind).toBe('approvals_redlines_and_kyc_pack');
 
     if (res30First.pack.kind === 'approvals_redlines_and_kyc_pack') {
@@ -1142,8 +1201,12 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
     expect(res90.pack.kind).toBe('approvals_redlines_and_kyc_pack');
     if (res90.pack.kind === 'approvals_redlines_and_kyc_pack') {
       expect(res90.pack.windowDays).toBe(90);
+      expect(res90.pack.approvals.pendingEnvelopesCount).toBe(2);
+      expect(res90.pack.approvals.changesRequestedEnvelopesCount).toBe(1);
       expect(res90.pack.redlines.addressedRequestsCount).toBe(1);
       expect(res90.pack.redlines.dismissedRequestsCount).toBe(1);
+      expect(res90.pack.kyc.matchedChecksCount).toBe(1);
+      expect(res90.pack.truncated).toBe(false);
     }
 
     assertNoLeaks(JSON.stringify({ readiness, res30First, res90 }));
@@ -1376,6 +1439,28 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
         [orgA],
       )
     ).rows[0]!.cnt;
+    const envelopesBefore = (
+      await adminPool!.query<{
+        id: string;
+        status: string;
+        approval_status: string;
+        approval_round: number;
+        approval_content_hash: string | null;
+        approval_requested_at: Date | null;
+        approval_requested_by: string | null;
+        approval_decided_at: Date | null;
+        sent_at: Date | null;
+        updated_at: Date;
+      }>(
+        `SELECT id, status, approval_status, approval_round, approval_content_hash,
+                approval_requested_at, approval_requested_by, approval_decided_at,
+                sent_at, updated_at
+         FROM ${ids.schema('sign')}.envelope
+         WHERE org_id = $1
+         ORDER BY id`,
+        [orgA],
+      )
+    ).rows;
     const stepsBefore = (
       await adminPool!.query<{ id: string; status: string; updated_at: Date }>(
         `SELECT id, status, updated_at FROM ${ids.schema('sign')}.envelope_approval_step WHERE org_id = $1 ORDER BY id`,
@@ -1449,6 +1534,28 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
         [orgA],
       )
     ).rows[0]!.cnt;
+    const envelopesAfter = (
+      await adminPool!.query<{
+        id: string;
+        status: string;
+        approval_status: string;
+        approval_round: number;
+        approval_content_hash: string | null;
+        approval_requested_at: Date | null;
+        approval_requested_by: string | null;
+        approval_decided_at: Date | null;
+        sent_at: Date | null;
+        updated_at: Date;
+      }>(
+        `SELECT id, status, approval_status, approval_round, approval_content_hash,
+                approval_requested_at, approval_requested_by, approval_decided_at,
+                sent_at, updated_at
+         FROM ${ids.schema('sign')}.envelope
+         WHERE org_id = $1
+         ORDER BY id`,
+        [orgA],
+      )
+    ).rows;
     const stepsAfter = (
       await adminPool!.query<{ id: string; status: string; updated_at: Date }>(
         `SELECT id, status, updated_at FROM ${ids.schema('sign')}.envelope_approval_step WHERE org_id = $1 ORDER BY id`,
@@ -1469,6 +1576,7 @@ suite('sign.vy_ops Pack #7 approvals_redlines_and_kyc_pack RBAC, confidentiality
     ).rows;
     expect(tokensAfter).toBe(tokensBefore);
     expect(eventsAfter).toBe(eventsBefore);
+    expect(envelopesAfter).toEqual(envelopesBefore);
     expect(stepsAfter).toEqual(stepsBefore);
     expect(redlinesAfter).toEqual(redlinesBefore);
     expect(kycAfter).toEqual(kycBefore);
