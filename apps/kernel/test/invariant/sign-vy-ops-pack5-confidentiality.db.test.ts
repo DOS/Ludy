@@ -94,7 +94,8 @@ suite('sign.vy_ops Pack #5 bulk_velocity_and_deposit_health_pack RBAC, confident
   let proofFileA: SeededFile;
 
   const secretTokens: string[] = [];
-  const orgBOnlySecrets: string[] = [];
+  const orgBPrivateSecrets: string[] = [];
+  const orgBAllowedTotal = '9007199254740993';
   const orgCOnlySecrets: string[] = [];
 
   const browser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
@@ -675,7 +676,7 @@ suite('sign.vy_ops Pack #5 bulk_velocity_and_deposit_health_pack RBAC, confident
       dueDays: 1,
       frozenAt: sent5d,
     });
-    orgBOnlySecrets.push(
+    orgBPrivateSecrets.push(
       orgBEnv1,
       orgBEnv2,
       'SECRET-ORGB-ENV1-14520',
@@ -683,7 +684,6 @@ suite('sign.vy_ops Pack #5 bulk_velocity_and_deposit_health_pack RBAC, confident
       'CK-ORGB01',
       'CK-ORGB02',
       '9007199254740992',
-      '9007199254740993',
     );
 
     // Org C: confidential-only org (hr_contract + meeting_minutes) MUST emit zero counts,
@@ -740,6 +740,22 @@ suite('sign.vy_ops Pack #5 bulk_velocity_and_deposit_health_pack RBAC, confident
       retainedOrgVisible: true,
       retainedReaderIds: [ownerC],
     });
+    // Seed 2,001 additional confidential hr_contract sent envelopes in Org C so a dropped
+    // SQL-level confidentiality filter in computeSignAnalyticsSummary() (LIMIT 2001) would
+    // leak truncated: true even if JS filtering remained intact.
+    await adminPool.query(
+      `INSERT INTO ${ids.schema('sign')}.envelope (
+         org_id, title, status, routing_mode, source_kind, source_file_id,
+         source_storage_key, source_generation, source_sha256, inspect_status,
+         sent_at, created_by
+       )
+       SELECT
+         $1, 'SECRET-ORGC-HR-BULK-' || gs::text, 'sent', 'sequential', 'hr_contract', $2,
+         $3, $4, $5, 'passed',
+         $6, $7
+       FROM pg_catalog.generate_series(1, 2001) AS gs`,
+      [orgC, fileHrC.id, fileHrC.storageKey, fileHrC.generation, fileHrC.sha256, sent1d, ownerC],
+    );
     orgCOnlySecrets.push(
       orgCHrDone,
       orgCHrSent,
@@ -749,6 +765,7 @@ suite('sign.vy_ops Pack #5 bulk_velocity_and_deposit_health_pack RBAC, confident
       'SECRET-ORGC-HR-DONE-14520',
       'SECRET-ORGC-HR-SENT-14520',
       'SECRET-ORGC-HR-DECL-14520',
+      'SECRET-ORGC-HR-BULK-',
       'SECRET-ORGC-MIN-PRIV-14520',
       'SECRET-ORGC-MIN-PUB-14520',
     );
@@ -918,7 +935,7 @@ suite('sign.vy_ops Pack #5 bulk_velocity_and_deposit_health_pack RBAC, confident
     }
 
     const serialized = JSON.stringify({ readiness, res30First, res7 });
-    for (const secret of [...secretTokens, ...orgBOnlySecrets, ...orgCOnlySecrets]) {
+    for (const secret of [...secretTokens, ...orgBPrivateSecrets, orgBAllowedTotal, ...orgCOnlySecrets]) {
       expect(serialized).not.toContain(secret);
     }
     for (const id of [
@@ -1008,10 +1025,23 @@ suite('sign.vy_ops Pack #5 bulk_velocity_and_deposit_health_pack RBAC, confident
     }
 
     const serialized = JSON.stringify(res);
-    for (const secret of [...secretTokens, ...orgBOnlySecrets, ...orgCOnlySecrets]) {
+    for (const secret of [...secretTokens, ...orgBPrivateSecrets, orgBAllowedTotal, ...orgCOnlySecrets]) {
       expect(serialized).not.toContain(secret);
     }
-    for (const id of [ownerA, adminA, memberA, viewerA, branchMemberA, ownerB, ownerC, orgA, orgB, orgC]) {
+    for (const id of [
+      ownerA,
+      adminA,
+      memberA,
+      viewerA,
+      branchMemberA,
+      ownerB,
+      ownerC,
+      orgA,
+      orgB,
+      orgC,
+      companyGrantA,
+      memberGrantA,
+    ]) {
       expect(serialized).not.toContain(id);
     }
   });
@@ -1087,13 +1117,26 @@ suite('sign.vy_ops Pack #5 bulk_velocity_and_deposit_health_pack RBAC, confident
     }
 
     const serialized = JSON.stringify(res);
-    for (const secret of [...secretTokens, ...orgCOnlySecrets]) {
+    for (const secret of [...secretTokens, ...orgBPrivateSecrets, ...orgCOnlySecrets]) {
       expect(serialized).not.toContain(secret);
     }
     for (const orgAToken of ['"7000000"', '"2000000"', '"1500000"']) {
       expect(serialized).not.toContain(orgAToken);
     }
-    for (const id of [ownerA, adminA, memberA, viewerA, branchMemberA, ownerB, ownerC, orgA, orgB, orgC]) {
+    for (const id of [
+      ownerA,
+      adminA,
+      memberA,
+      viewerA,
+      branchMemberA,
+      ownerB,
+      ownerC,
+      orgA,
+      orgB,
+      orgC,
+      companyGrantA,
+      memberGrantA,
+    ]) {
       expect(serialized).not.toContain(id);
     }
   });
@@ -1236,6 +1279,77 @@ suite('sign.vy_ops Pack #5 bulk_velocity_and_deposit_health_pack RBAC, confident
       { kind: 'bulk_velocity_and_deposit_health_pack', stageTasks: true, language: 'en', idempotencyKey: idemKey },
       { actor: browser(adminA), orgId: orgA, idempotencyKey: idemKey },
     );
+    expect(first.ai).toBe('off');
+    expect(first.autoSent).toBe(0);
+    expect(first.autoSigned).toBe(0);
+    expect(first.tokensMinted).toBe(0);
+    expect(first.pack.kind).toBe('bulk_velocity_and_deposit_health_pack');
+    if (first.pack.kind === 'bulk_velocity_and_deposit_health_pack') {
+      expect(first.pack.velocity).toEqual({
+        sentCount: 8,
+        completedCount: 6,
+        inProgressCount: 1,
+        declinedCount: 1,
+        expiredCount: 0,
+        completionRatePct: '75.0',
+        avgTurnaroundHours: '6.0',
+        medianTurnaroundHours: '6.0',
+        bulkSentCount: 2,
+        bulkCompletedCount: 1,
+        bulkInProgressCount: 1,
+        bulkConversionRatePct: '50.0',
+        bulkMedianTurnaroundHours: '6.0',
+        bulkAvgTurnaroundHours: '6.0',
+        truncated: false,
+      });
+      expect(first.pack.deposits).toEqual({
+        frozenUnmatchedCount: 4,
+        overdueCount: 1,
+        dueSoon7dCount: 1,
+        dueInHorizonCount: 2,
+        undatedCount: 1,
+        signerNoticedCount: 1,
+        withProofCount: 1,
+        dayBuckets: {
+          overdue: 1,
+          d0_7: 1,
+          d8_14: 1,
+          d15_30: 0,
+          d31_90: 0,
+          d91_plus: 0,
+        },
+        totalsByCurrency: [
+          {
+            currency: 'VND',
+            frozenUnmatchedTotal: '7000000',
+            overdueTotal: '2000000',
+            dueSoon7dTotal: '1500000',
+          },
+        ],
+        truncated: false,
+      });
+      expect(first.pack.truncated).toBe(false);
+    }
+    const adminSerialized = JSON.stringify(first);
+    for (const secret of [...secretTokens, ...orgBPrivateSecrets, orgBAllowedTotal, ...orgCOnlySecrets]) {
+      expect(adminSerialized).not.toContain(secret);
+    }
+    for (const id of [
+      ownerA,
+      adminA,
+      memberA,
+      viewerA,
+      branchMemberA,
+      ownerB,
+      ownerC,
+      orgA,
+      orgB,
+      orgC,
+      companyGrantA,
+      memberGrantA,
+    ]) {
+      expect(adminSerialized).not.toContain(id);
+    }
     expect(first.stagedTaskIds).toHaveLength(1);
     expect(second.stagedTaskIds).toEqual(first.stagedTaskIds);
 
@@ -1259,7 +1373,7 @@ suite('sign.vy_ops Pack #5 bulk_velocity_and_deposit_health_pack RBAC, confident
     expect(taskRow.description).toBe(
       'A non-confidential eSign operations pack is ready for owner or admin review inside the eSign app. Envelope IDs, titles, counts, and amounts are omitted from shared tasks.',
     );
-    for (const secret of [...secretTokens, ...orgBOnlySecrets, ...orgCOnlySecrets]) {
+    for (const secret of [...secretTokens, ...orgBPrivateSecrets, orgBAllowedTotal, ...orgCOnlySecrets]) {
       expect(taskRow.title).not.toContain(secret);
       expect(taskRow.description).not.toContain(secret);
     }
