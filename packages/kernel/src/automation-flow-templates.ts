@@ -2597,6 +2597,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
     ],
   },
+  {
+    templateKey: 'disbursement_batch_attention_review',
+    titleVi: 'Lô chi hộ cần chú ý -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Disbursement batches needing attention -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện lô chi hộ nhà cung cấp ở trạng thái mơ hồ, thất bại, hoàn tất một phần hoặc kẹt chờ gửi/đang gửi. AI và bản dự phòng chỉ dùng số lượng và tổng tiền VND theo nhóm trạng thái (không nêu tên NCC, số tài khoản, mã tham chiếu, lý do lỗi hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi lại, hủy hay hạch toán.',
+    descriptionEn:
+      'Automatically detects supplier disbursement batches in ambiguous, failed, partial, or stuck queued/submitting states. AI and deterministic fallback use status-bucket counts and VND totals only (zero vendor names, bank accounts, references, error text, or UUIDs), create an R1 review task, and send a link-only notice. Zero auto-dispatch, auto-cancel, or JE posting.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.disbursement_batch.attention_needed',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_disbursement_attention',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng lô chi hộ nhà cung cấp cần rà soát chỉ dựa trên kỳ, nhóm trạng thái, số lượng lô và tổng tiền VND tổng hợp. Tuyệt đối không nêu tên nhà cung cấp, số tài khoản ngân hàng, mã tham chiếu, lý do lỗi, mã UUID hay đề xuất tự động gửi lại, hủy hoặc hạch toán.',
+        },
+      },
+      {
+        id: 'create_disbursement_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát lô chi hộ cần chú ý ({{trigger.disbursementBatch.bucketLabel}})',
+          description:
+            '{{steps.summarize_disbursement_attention.summary}}\nMở Ludy Tài chính (Chi hộ nhà cung cấp) để kiểm tra và đối soát thủ công từng lô chi hộ. Hệ thống không tự động gửi lại, hủy hay ghi nhận bút toán.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
 ];
 
 export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(

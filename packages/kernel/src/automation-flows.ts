@@ -3478,6 +3478,177 @@ async function fetchStockCountDraftOverdueCandidateForDispatch(
   return row;
 }
 
+interface FlowDisbursementBatchAttentionEntryShape {
+  readonly period: string;
+  readonly bucket:
+    | 'ambiguous'
+    | 'failed'
+    | 'partial'
+    | 'stuck_queued_or_submitting';
+  readonly bucketBatchCount: number;
+  readonly bucketTotalVnd: string;
+  readonly attentionTotalCount: number;
+  readonly attentionTotalVnd: string;
+  readonly ambiguousCount: number;
+  readonly ambiguousTotalVnd: string;
+  readonly failedCount: number;
+  readonly failedTotalVnd: string;
+  readonly partialCount: number;
+  readonly partialTotalVnd: string;
+  readonly stuckQueuedCount: number;
+  readonly stuckSubmittingCount: number;
+  readonly stuckTotalCount: number;
+  readonly stuckTotalVnd: string;
+  readonly maxHoursWaiting: number;
+  readonly oldestBatchDate: string;
+  readonly runKey: string;
+}
+
+interface FlowDisbursementBatchAttentionCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly bucket:
+    | 'ambiguous'
+    | 'failed'
+    | 'partial'
+    | 'stuck_queued_or_submitting';
+  readonly matchingBuckets?: readonly (
+    | 'ambiguous'
+    | 'failed'
+    | 'partial'
+    | 'stuck_queued_or_submitting'
+  )[];
+  readonly matchingEntries?: readonly FlowDisbursementBatchAttentionEntryShape[];
+  readonly bucketBatchCount: number;
+  readonly bucketTotalVnd: string;
+  readonly attentionTotalCount: number;
+  readonly attentionTotalVnd: string;
+  readonly ambiguousCount: number;
+  readonly ambiguousTotalVnd: string;
+  readonly failedCount: number;
+  readonly failedTotalVnd: string;
+  readonly partialCount: number;
+  readonly partialTotalVnd: string;
+  readonly stuckQueuedCount: number;
+  readonly stuckSubmittingCount: number;
+  readonly stuckTotalCount: number;
+  readonly stuckTotalVnd: string;
+  readonly maxHoursWaiting: number;
+  readonly oldestBatchDate: string;
+  readonly needsReview: boolean;
+  readonly runKey: string;
+}
+
+function flowDisbursementBatchAttentionBucketLabel(
+  bucket: string,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    if (bucket === 'ambiguous') return 'Ambiguous outcome';
+    if (bucket === 'failed') return 'Failed batch';
+    if (bucket === 'partial') return 'Partial batch';
+    return 'Stuck queued/submitting';
+  }
+  if (bucket === 'ambiguous') return 'Trạng thái mơ hồ';
+  if (bucket === 'failed') return 'Lô thất bại';
+  if (bucket === 'partial') return 'Hoàn tất một phần';
+  return 'Kẹt chờ gửi/đang gửi';
+}
+
+function flowDisbursementBatchAttentionFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const period = String(triggerMap.get('disbursementBatch.period') ?? '');
+  const asOfDate = String(triggerMap.get('disbursementBatch.asOfDate') ?? '');
+  const bucket = String(triggerMap.get('disbursementBatch.bucket') ?? 'ambiguous');
+  const bucketLabel = flowDisbursementBatchAttentionBucketLabel(bucket, language);
+  const bucketBatchCount = Number(triggerMap.get('disbursementBatch.bucketBatchCount') ?? 0);
+  const bucketTotalVnd = String(triggerMap.get('disbursementBatch.bucketTotalVnd') ?? '0');
+  const attentionTotalCount = Number(triggerMap.get('disbursementBatch.attentionTotalCount') ?? 0);
+  const attentionTotalVnd = String(triggerMap.get('disbursementBatch.attentionTotalVnd') ?? '0');
+  const ambiguousCount = Number(triggerMap.get('disbursementBatch.ambiguousCount') ?? 0);
+  const failedCount = Number(triggerMap.get('disbursementBatch.failedCount') ?? 0);
+  const partialCount = Number(triggerMap.get('disbursementBatch.partialCount') ?? 0);
+  const stuckQueuedCount = Number(triggerMap.get('disbursementBatch.stuckQueuedCount') ?? 0);
+  const stuckSubmittingCount = Number(triggerMap.get('disbursementBatch.stuckSubmittingCount') ?? 0);
+  const maxHoursWaiting = Number(triggerMap.get('disbursementBatch.maxHoursWaiting') ?? 0);
+  if (language === 'en') {
+    return `Disbursement batches needing attention ${period} (${bucketLabel}, as of ${asOfDate}): ${bucketBatchCount} batch(es) / ${bucketTotalVnd} VND in bucket (${attentionTotalCount} total / ${attentionTotalVnd} VND), ambiguous: ${ambiguousCount}, failed: ${failedCount}, partial: ${partialCount}, stuck queued: ${stuckQueuedCount}, stuck submitting: ${stuckSubmittingCount}, oldest waiting ${maxHoursWaiting} hour(s). Zero vendor names, bank accounts, references, error text, or UUIDs included. Manual review required; zero auto-dispatch, auto-cancel, or JE posting.`;
+  }
+  return `Lô chi hộ cần chú ý kỳ ${period} (${bucketLabel}, đến ${asOfDate}): ${bucketBatchCount} lô / ${bucketTotalVnd} VND trong nhóm (tổng ${attentionTotalCount} lô / ${attentionTotalVnd} VND), mơ hồ: ${ambiguousCount}, thất bại: ${failedCount}, một phần: ${partialCount}, kẹt chờ gửi: ${stuckQueuedCount}, kẹt đang gửi: ${stuckSubmittingCount}, chờ lâu nhất ${maxHoursWaiting} giờ. Không nêu tên nhà cung cấp, số tài khoản, mã tham chiếu, lý do lỗi hay UUID. Cần kế toán kiểm tra thủ công; không tự động gửi lại, hủy hay ghi bút toán.`;
+}
+
+async function fetchDisbursementBatchAttentionCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowDisbursementBatchAttentionCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('finance')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+      ? rawPeriod
+      : null;
+  const rawAsOfDate = typeof ref.scalars.asOfDate === 'string' ? ref.scalars.asOfDate : null;
+  let asOfDate: string | null = null;
+  if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+    const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+    const parsed = new Date(Date.UTC(y, m - 1, d));
+    if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+      asOfDate = rawAsOfDate;
+    }
+  }
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const preferredBucket =
+    rawBucket === 'ambiguous' ||
+    rawBucket === 'failed' ||
+    rawBucket === 'partial' ||
+    rawBucket === 'stuck_queued_or_submitting'
+      ? rawBucket
+      : null;
+  const lookup = await ctx.query<FlowDisbursementBatchAttentionCandidateShape[]>(
+    'finance.flow.disbursement_batch_attention_eval',
+    {
+      legalEntityId,
+      ...(period ? { period } : {}),
+      ...(asOfDate ? { asOfDate } : {}),
+      ...(preferredBucket ? { preferredBucket } : {}),
+      limit: 1,
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const row = lookup.value[0];
+  if (!row || !row.hasData) return null;
+  return row;
+}
+
 interface FlowSealCertExpiringCandidateShape {
   readonly hasData: boolean;
   readonly status: 'active';
@@ -6002,6 +6173,7 @@ async function hydrateTriggerSnapshot(
     readonly bankFeedSyncAttentionCandidate?: FlowBankFeedSyncAttentionCandidateShape | null | 'module_disabled';
     readonly einvoiceDraftHealthCandidate?: FlowEinvoiceDraftHealthCandidateShape | null | 'module_disabled';
     readonly stockCountDraftOverdueCandidate?: FlowStockCountDraftOverdueCandidateShape | null | 'module_disabled';
+    readonly disbursementBatchAttentionCandidate?: FlowDisbursementBatchAttentionCandidateShape | null | 'module_disabled';
     readonly sealCertExpiringCandidate?: FlowSealCertExpiringCandidateShape | null | 'module_disabled';
     readonly scheduledSendMissedCandidate?: FlowScheduledSendMissedCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
@@ -8107,6 +8279,62 @@ async function hydrateTriggerSnapshot(
       values['stockCount.oldestCountDate'] = candidate.oldestCountDate;
       values['stockCount.needsReview'] = candidate.needsReview;
       values['stockCount.hasData'] = candidate.hasData;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.disbursement_batch.attention_needed': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.disbursementBatchAttentionCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly non-PII aggregate counts and decimal-string VND totals by status bucket
+      // (zero vendor names, bank accounts, references, error text, or batch/proposal/user UUIDs).
+      values['disbursementBatch.legalEntityId'] = candidate.legalEntityId;
+      values['disbursementBatch.asOfDate'] = candidate.asOfDate;
+      values['disbursementBatch.period'] = candidate.period;
+      values['disbursementBatch.bucket'] = candidate.bucket;
+      values['disbursementBatch.bucketLabel'] = flowDisbursementBatchAttentionBucketLabel(
+        candidate.bucket,
+        'vi',
+      );
+      values['disbursementBatch.bucketBatchCount'] = candidate.bucketBatchCount;
+      values['disbursementBatch.bucketTotalVnd'] = candidate.bucketTotalVnd;
+      values['disbursementBatch.attentionTotalCount'] = candidate.attentionTotalCount;
+      values['disbursementBatch.attentionTotalVnd'] = candidate.attentionTotalVnd;
+      values['disbursementBatch.ambiguousCount'] = candidate.ambiguousCount;
+      values['disbursementBatch.ambiguousTotalVnd'] = candidate.ambiguousTotalVnd;
+      values['disbursementBatch.failedCount'] = candidate.failedCount;
+      values['disbursementBatch.failedTotalVnd'] = candidate.failedTotalVnd;
+      values['disbursementBatch.partialCount'] = candidate.partialCount;
+      values['disbursementBatch.partialTotalVnd'] = candidate.partialTotalVnd;
+      values['disbursementBatch.stuckQueuedCount'] = candidate.stuckQueuedCount;
+      values['disbursementBatch.stuckSubmittingCount'] = candidate.stuckSubmittingCount;
+      values['disbursementBatch.stuckTotalCount'] = candidate.stuckTotalCount;
+      values['disbursementBatch.stuckTotalVnd'] = candidate.stuckTotalVnd;
+      values['disbursementBatch.maxHoursWaiting'] = candidate.maxHoursWaiting;
+      values['disbursementBatch.oldestBatchDate'] = candidate.oldestBatchDate;
+      values['disbursementBatch.needsReview'] = candidate.needsReview;
+      values['disbursementBatch.hasData'] = candidate.hasData;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -10434,6 +10662,15 @@ export const flowDispatch = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const disbursementBatchAttentionCandidate =
+      input.triggerEventType === 'finance.disbursement_batch.attention_needed'
+        ? await fetchDisbursementBatchAttentionCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const sealCertExpiringCandidate =
       input.triggerEventType === 'sign.seal_cert.expiring_soon'
         ? await fetchSealCertExpiringCandidateForDispatch(
@@ -10482,6 +10719,7 @@ export const flowDispatch = defineCommand({
         ...(bankFeedSyncAttentionCandidate !== undefined ? { bankFeedSyncAttentionCandidate } : {}),
         ...(einvoiceDraftHealthCandidate !== undefined ? { einvoiceDraftHealthCandidate } : {}),
         ...(stockCountDraftOverdueCandidate !== undefined ? { stockCountDraftOverdueCandidate } : {}),
+        ...(disbursementBatchAttentionCandidate !== undefined ? { disbursementBatchAttentionCandidate } : {}),
         ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
         ...(scheduledSendMissedCandidate !== undefined ? { scheduledSendMissedCandidate } : {}),
       },
@@ -10912,6 +11150,9 @@ export const flowDispatch = defineCommand({
           const isStockCountDraftOverdueReview =
             input.triggerEventType === 'finance.stock_count.draft_overdue' &&
             step.actionType === 'ai.summarize';
+          const isDisbursementBatchAttentionReview =
+            input.triggerEventType === 'finance.disbursement_batch.attention_needed' &&
+            step.actionType === 'ai.summarize';
           const isSealCertExpiringReview =
             input.triggerEventType === 'sign.seal_cert.expiring_soon' &&
             step.actionType === 'ai.summarize';
@@ -10984,6 +11225,8 @@ export const flowDispatch = defineCommand({
                                                   ? flowEinvoiceDraftHealthFallbackSummary(triggerMap, fallbackLang)
                                                   : isStockCountDraftOverdueReview
                                                     ? flowStockCountDraftOverdueFallbackSummary(triggerMap, fallbackLang)
+                                                    : isDisbursementBatchAttentionReview
+                                                      ? flowDisbursementBatchAttentionFallbackSummary(triggerMap, fallbackLang)
                                                   : isSealCertExpiringReview
                                           ? flowSealCertExpiringFallbackSummary(triggerMap, fallbackLang)
                                           : isScheduledSendMissedReview
@@ -11019,6 +11262,7 @@ export const flowDispatch = defineCommand({
             isBankFeedSyncAttentionReview ||
             isEinvoiceDraftHealthReview ||
             isStockCountDraftOverdueReview ||
+            isDisbursementBatchAttentionReview ||
             isSealCertExpiringReview ||
             isScheduledSendMissedReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
@@ -15317,6 +15561,40 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `Overdue draft stock count review (period=${String(hydratedValues['stockCount.period'] ?? '')}, asOfDate=${String(hydratedValues['stockCount.asOfDate'] ?? '')}, bucket=${String(hydratedValues['stockCount.bucket'] ?? '')}): bucketDraftCount=${String(hydratedValues['stockCount.bucketDraftCount'] ?? 0)}, attentionTotalCount=${String(hydratedValues['stockCount.attentionTotalCount'] ?? 0)}, overdue30dCount=${String(hydratedValues['stockCount.overdue30dCount'] ?? 0)}, overdue14dCount=${String(hydratedValues['stockCount.overdue14dCount'] ?? 0)}, overdue7dCount=${String(hydratedValues['stockCount.overdue7dCount'] ?? 0)}, priorMonthDraftCount=${String(hydratedValues['stockCount.priorMonthDraftCount'] ?? 0)}, priorMonthTotalCount=${String(hydratedValues['stockCount.priorMonthTotalCount'] ?? 0)}, closedMonthDraftCount=${String(hydratedValues['stockCount.closedMonthDraftCount'] ?? 0)}, maxDaysOld=${String(hydratedValues['stockCount.maxDaysOld'] ?? 0)}. Zero notes, amounts, item names, loss norms, or UUIDs provided. Human reviews and acts manually in Ludy Finance; zero auto-confirm, auto-cancel, or JE posting.`;
+  } else if (triggerEvent === 'finance.disbursement_batch.attention_needed') {
+    // Strict allowlist: keep only non-PII aggregate counts and decimal-string VND totals
+    // (excludes legalEntityId UUID, runKey, vendor names, bank accounts, references,
+    // error text, cancel reasons, and batch/proposal/user UUIDs).
+    const allowedDisbursementBatchKeys = new Set([
+      'disbursementBatch.asOfDate',
+      'disbursementBatch.period',
+      'disbursementBatch.bucket',
+      'disbursementBatch.bucketLabel',
+      'disbursementBatch.bucketBatchCount',
+      'disbursementBatch.bucketTotalVnd',
+      'disbursementBatch.attentionTotalCount',
+      'disbursementBatch.attentionTotalVnd',
+      'disbursementBatch.ambiguousCount',
+      'disbursementBatch.ambiguousTotalVnd',
+      'disbursementBatch.failedCount',
+      'disbursementBatch.failedTotalVnd',
+      'disbursementBatch.partialCount',
+      'disbursementBatch.partialTotalVnd',
+      'disbursementBatch.stuckQueuedCount',
+      'disbursementBatch.stuckSubmittingCount',
+      'disbursementBatch.stuckTotalCount',
+      'disbursementBatch.stuckTotalVnd',
+      'disbursementBatch.maxHoursWaiting',
+      'disbursementBatch.oldestBatchDate',
+      'disbursementBatch.needsReview',
+      'disbursementBatch.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedDisbursementBatchKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `Disbursement batch attention review (period=${String(hydratedValues['disbursementBatch.period'] ?? '')}, asOfDate=${String(hydratedValues['disbursementBatch.asOfDate'] ?? '')}, bucket=${String(hydratedValues['disbursementBatch.bucket'] ?? '')}): bucketBatchCount=${String(hydratedValues['disbursementBatch.bucketBatchCount'] ?? 0)}, bucketTotalVnd=${String(hydratedValues['disbursementBatch.bucketTotalVnd'] ?? '0')}, attentionTotalCount=${String(hydratedValues['disbursementBatch.attentionTotalCount'] ?? 0)}, attentionTotalVnd=${String(hydratedValues['disbursementBatch.attentionTotalVnd'] ?? '0')}, ambiguousCount=${String(hydratedValues['disbursementBatch.ambiguousCount'] ?? 0)}, failedCount=${String(hydratedValues['disbursementBatch.failedCount'] ?? 0)}, partialCount=${String(hydratedValues['disbursementBatch.partialCount'] ?? 0)}, stuckQueuedCount=${String(hydratedValues['disbursementBatch.stuckQueuedCount'] ?? 0)}, stuckSubmittingCount=${String(hydratedValues['disbursementBatch.stuckSubmittingCount'] ?? 0)}, maxHoursWaiting=${String(hydratedValues['disbursementBatch.maxHoursWaiting'] ?? 0)}. Zero vendor names, bank accounts, references, error text, or UUIDs provided. Human reviews and acts manually in Ludy Finance; zero auto-dispatch, auto-cancel, or JE posting.`;
   } else if (triggerEvent === 'sign.seal_cert.expiring_soon') {
     // Strict allowlist: keep only non-secret status, days remaining, and bucket counts
     // (excludes runKey, serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, and ciphertext).
@@ -15872,6 +16150,15 @@ export const flowAiPreflight = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const disbursementBatchAttentionCandidate =
+      triggerEvent === 'finance.disbursement_batch.attention_needed'
+        ? await fetchDisbursementBatchAttentionCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const sealCertExpiringCandidate =
       triggerEvent === 'sign.seal_cert.expiring_soon'
         ? await fetchSealCertExpiringCandidateForDispatch(
@@ -15920,6 +16207,7 @@ export const flowAiPreflight = defineCommand({
         ...(bankFeedSyncAttentionCandidate !== undefined ? { bankFeedSyncAttentionCandidate } : {}),
         ...(einvoiceDraftHealthCandidate !== undefined ? { einvoiceDraftHealthCandidate } : {}),
         ...(stockCountDraftOverdueCandidate !== undefined ? { stockCountDraftOverdueCandidate } : {}),
+        ...(disbursementBatchAttentionCandidate !== undefined ? { disbursementBatchAttentionCandidate } : {}),
         ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
         ...(scheduledSendMissedCandidate !== undefined ? { scheduledSendMissedCandidate } : {}),
       },
@@ -15989,6 +16277,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.bank_feed.sync_attention' &&
       triggerEvent !== 'finance.einvoice_draft.stuck_or_failed' &&
       triggerEvent !== 'finance.stock_count.draft_overdue' &&
+      triggerEvent !== 'finance.disbursement_batch.attention_needed' &&
       triggerEvent !== 'sign.seal_cert.expiring_soon' &&
       triggerEvent !== 'sign.scheduled_send.missed' &&
       typeof step.config.sourceText === 'string' &&
@@ -16082,6 +16371,8 @@ export const flowAiPreflight = defineCommand({
                                               ? flowEinvoiceDraftHealthFallbackSummary(snapshot.trigger, language)
                                               : triggerEvent === 'finance.stock_count.draft_overdue'
                                                 ? flowStockCountDraftOverdueFallbackSummary(snapshot.trigger, language)
+                                                : triggerEvent === 'finance.disbursement_batch.attention_needed'
+                                                  ? flowDisbursementBatchAttentionFallbackSummary(snapshot.trigger, language)
                                               : triggerEvent === 'sign.seal_cert.expiring_soon'
                                       ? flowSealCertExpiringFallbackSummary(snapshot.trigger, language)
                                       : triggerEvent === 'sign.scheduled_send.missed'
@@ -16106,6 +16397,7 @@ export const flowAiPreflight = defineCommand({
           triggerEvent === 'finance.bank_feed.sync_attention' ||
           triggerEvent === 'finance.einvoice_draft.stuck_or_failed' ||
           triggerEvent === 'finance.stock_count.draft_overdue' ||
+          triggerEvent === 'finance.disbursement_batch.attention_needed' ||
           triggerEvent === 'sign.seal_cert.expiring_soon' ||
           triggerEvent === 'sign.scheduled_send.missed'
             ? Boolean(resolvedFallback?.tainted)
@@ -19738,6 +20030,178 @@ async function evaluateFlowScheduleCandidates(
 
           if (stockRows.length < pageSize) break;
           const last: FlowStockCountDraftOverdueCandidateShape = stockRows[stockRows.length - 1]!;
+          afterLegalEntityId = last.legalEntityId;
+        }
+        break;
+      }
+
+      case 'finance.disbursement_batch.attention_needed': {
+        if (!ctx.installed('finance')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const keyPrefix = `sched:${flow.id}:disb:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let afterLegalEntityId: string | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const curEntityId: string | null = afterLegalEntityId;
+          const lookup: Lookup<FlowDisbursementBatchAttentionCandidateShape[]> =
+            await ctx.query<FlowDisbursementBatchAttentionCandidateShape[]>(
+              'finance.flow.disbursement_batch_attention_eval',
+              {
+                ...(flow.legal_entity_id !== null
+                  ? { legalEntityId: flow.legal_entity_id }
+                  : targetEntityIds
+                    ? { legalEntityIds: targetEntityIds }
+                    : {}),
+                limit: pageSize,
+                excludeRunKeys,
+                ...(curEntityId ? { afterLegalEntityId: curEntityId } : {}),
+              },
+            );
+          if (lookup.status !== 'ok') {
+            break;
+          }
+          const batchRows: FlowDisbursementBatchAttentionCandidateShape[] = lookup.value;
+          if (batchRows.length === 0) break;
+
+          for (const row of batchRows) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            // Evaluate flow conditions per active, non-excluded status bucket in priority order
+            // so a rejected higher-priority bucket never masks a lower-priority match
+            // and CONDITIONS_NOT_MET never burns dedup keys (#14219, #14500).
+            const candidateEntries: readonly FlowDisbursementBatchAttentionEntryShape[] =
+              row.matchingEntries && row.matchingEntries.length > 0
+                ? row.matchingEntries
+                : [
+                    {
+                      period: row.period,
+                      bucket: row.bucket,
+                      bucketBatchCount: row.bucketBatchCount,
+                      bucketTotalVnd: row.bucketTotalVnd,
+                      attentionTotalCount: row.attentionTotalCount,
+                      attentionTotalVnd: row.attentionTotalVnd,
+                      ambiguousCount: row.ambiguousCount,
+                      ambiguousTotalVnd: row.ambiguousTotalVnd,
+                      failedCount: row.failedCount,
+                      failedTotalVnd: row.failedTotalVnd,
+                      partialCount: row.partialCount,
+                      partialTotalVnd: row.partialTotalVnd,
+                      stuckQueuedCount: row.stuckQueuedCount,
+                      stuckSubmittingCount: row.stuckSubmittingCount,
+                      stuckTotalCount: row.stuckTotalCount,
+                      stuckTotalVnd: row.stuckTotalVnd,
+                      maxHoursWaiting: row.maxHoursWaiting,
+                      oldestBatchDate: row.oldestBatchDate,
+                      runKey: row.runKey,
+                    },
+                  ];
+            for (const entry of candidateEntries) {
+              const triggerMap = new Map<string, unknown>([
+                ['disbursementBatch.legalEntityId', row.legalEntityId],
+                ['disbursementBatch.asOfDate', row.asOfDate],
+                ['disbursementBatch.period', entry.period],
+                ['disbursementBatch.bucket', entry.bucket],
+                [
+                  'disbursementBatch.bucketLabel',
+                  flowDisbursementBatchAttentionBucketLabel(entry.bucket, 'vi'),
+                ],
+                ['disbursementBatch.bucketBatchCount', entry.bucketBatchCount],
+                ['disbursementBatch.bucketTotalVnd', entry.bucketTotalVnd],
+                ['disbursementBatch.attentionTotalCount', entry.attentionTotalCount],
+                ['disbursementBatch.attentionTotalVnd', entry.attentionTotalVnd],
+                ['disbursementBatch.ambiguousCount', entry.ambiguousCount],
+                ['disbursementBatch.ambiguousTotalVnd', entry.ambiguousTotalVnd],
+                ['disbursementBatch.failedCount', entry.failedCount],
+                ['disbursementBatch.failedTotalVnd', entry.failedTotalVnd],
+                ['disbursementBatch.partialCount', entry.partialCount],
+                ['disbursementBatch.partialTotalVnd', entry.partialTotalVnd],
+                ['disbursementBatch.stuckQueuedCount', entry.stuckQueuedCount],
+                ['disbursementBatch.stuckSubmittingCount', entry.stuckSubmittingCount],
+                ['disbursementBatch.stuckTotalCount', entry.stuckTotalCount],
+                ['disbursementBatch.stuckTotalVnd', entry.stuckTotalVnd],
+                ['disbursementBatch.maxHoursWaiting', entry.maxHoursWaiting],
+                ['disbursementBatch.oldestBatchDate', entry.oldestBatchDate],
+                ['disbursementBatch.needsReview', row.needsReview],
+                ['disbursementBatch.hasData', row.hasData],
+              ]);
+              if (
+                !evaluateFlowConditions(
+                  flowConditions,
+                  triggerMap,
+                  FLOW_TRIGGER_SPECS['finance.disbursement_batch.attention_needed'].fields,
+                )
+              ) {
+                continue;
+              }
+              const bucketRunKey = entry.runKey;
+              const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
+              if (await alreadyHasRun(idempotencyKey)) continue;
+              candidates.push({
+                triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+                triggerEventType: 'finance.disbursement_batch.attention_needed',
+                idempotencyKey,
+                rawPayload: {
+                  legalEntityId: row.legalEntityId,
+                  asOfDate: row.asOfDate,
+                  period: entry.period,
+                  bucket: entry.bucket,
+                },
+              });
+              break;
+            }
+          }
+
+          if (batchRows.length < pageSize) break;
+          const last: FlowDisbursementBatchAttentionCandidateShape = batchRows[batchRows.length - 1]!;
           afterLegalEntityId = last.legalEntityId;
         }
         break;

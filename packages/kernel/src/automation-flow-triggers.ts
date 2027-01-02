@@ -784,6 +784,35 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'stockCount.hasData': { kind: 'boolean' },
     },
   },
+  'finance.disbursement_batch.attention_needed': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'disbursementBatch.legalEntityId': { kind: 'string' },
+      'disbursementBatch.asOfDate': { kind: 'string' },
+      'disbursementBatch.period': { kind: 'string' },
+      'disbursementBatch.bucket': { kind: 'string' },
+      'disbursementBatch.bucketLabel': { kind: 'string' },
+      'disbursementBatch.bucketBatchCount': { kind: 'number' },
+      'disbursementBatch.bucketTotalVnd': { kind: 'decimal' },
+      'disbursementBatch.attentionTotalCount': { kind: 'number' },
+      'disbursementBatch.attentionTotalVnd': { kind: 'decimal' },
+      'disbursementBatch.ambiguousCount': { kind: 'number' },
+      'disbursementBatch.ambiguousTotalVnd': { kind: 'decimal' },
+      'disbursementBatch.failedCount': { kind: 'number' },
+      'disbursementBatch.failedTotalVnd': { kind: 'decimal' },
+      'disbursementBatch.partialCount': { kind: 'number' },
+      'disbursementBatch.partialTotalVnd': { kind: 'decimal' },
+      'disbursementBatch.stuckQueuedCount': { kind: 'number' },
+      'disbursementBatch.stuckSubmittingCount': { kind: 'number' },
+      'disbursementBatch.stuckTotalCount': { kind: 'number' },
+      'disbursementBatch.stuckTotalVnd': { kind: 'decimal' },
+      'disbursementBatch.maxHoursWaiting': { kind: 'number' },
+      'disbursementBatch.oldestBatchDate': { kind: 'string' },
+      'disbursementBatch.needsReview': { kind: 'boolean' },
+      'disbursementBatch.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -2150,6 +2179,40 @@ export function normalizeTriggerEvent(
         rawBucket === 'overdue_14d' ||
         rawBucket === 'overdue_7d' ||
         rawBucket === 'prior_month_draft'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.disbursement_batch.attention_needed': {
+      // Strictly exclude caller-supplied counts, amounts, vendor names, bank accounts,
+      // references, cancel reasons, error messages, or batch/proposal/user UUIDs.
+      // Aggregate counts and VND totals are always hydrated authoritatively via finance.flow.disbursement_batch_attention_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'ambiguous' ||
+        rawBucket === 'failed' ||
+        rawBucket === 'partial' ||
+        rawBucket === 'stuck_queued_or_submitting'
           ? rawBucket
           : null;
       return {
