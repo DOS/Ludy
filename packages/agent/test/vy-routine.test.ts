@@ -912,4 +912,227 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
       validateVyRoutineSummary('Ký kết có 2 hồ sơ xem quá 48 giờ.', skippedSignInput),
     ).toBeNull();
   });
+
+  it('scopes 30-day and 48-hour numeric verifier exemptions strictly to matched metric context (#14406 item 6)', () => {
+    const bothCompletedInput = {
+      routineName: 'Tổng hợp vận hành đầu ngày',
+      starterKind: 'custom',
+      instruction: 'Chỉ đọc số liệu tổng hợp không mật từ tài chính, nhân sự và ký kết.',
+      scheduledOn: '2026-12-28',
+      deterministicCounts: {
+        finance_pending_proposals: 2,
+        failed_files: 1,
+        hr_pending_approvals: 3,
+        hr_probation_ending_30d: 1,
+        hr_contract_expiring_30d: 2,
+        hr_journey_gaps_pending: 4,
+        hr_journey_gaps_overdue: 1,
+        sign_upcoming_renewals: 2,
+        sign_pending_post_seal: 3,
+        sign_overdue_installments: 1,
+        sign_stuck_viewed_48h: 2,
+      },
+      steps: [
+        {
+          stepKey: 'vy_finance_overview',
+          coworkerKey: 'gm',
+          domainRead: 'finance_overview',
+          status: 'completed' as const,
+          recordsReadCount: 3,
+          summary: 'Tổng quan tài chính: 2 đề xuất chờ duyệt, 1 tệp chứng từ lỗi',
+        },
+        {
+          stepKey: 'vy_hr_pulse',
+          coworkerKey: 'gm',
+          domainRead: 'hr_operations_pulse',
+          status: 'completed' as const,
+          recordsReadCount: 10,
+          summary: 'Nhịp vận hành nhân sự: 3 đề xuất chờ duyệt, 1 thử việc sắp hết hạn, 2 hợp đồng sắp hết hạn, 4 bước hành trình chưa xong (1 quá hạn)',
+        },
+        {
+          stepKey: 'vy_sign_ops',
+          coworkerKey: 'gm',
+          domainRead: 'sign_ops_pulse',
+          status: 'completed' as const,
+          recordsReadCount: 8,
+          summary: 'Vận hành ký kết: 2 hợp đồng sắp đến hạn gia hạn (30 ngày tới), 3 hồ sơ sau niêm phong đang chờ xử lý, 1 đợt thanh toán quá hạn, 2 hồ sơ đã xem chưa ký quá 48 giờ',
+        },
+      ],
+    };
+
+    const hrOnlyInput = {
+      ...bothCompletedInput,
+      steps: bothCompletedInput.steps.map((step) =>
+        step.domainRead === 'sign_ops_pulse' ? { ...step, status: 'skipped_unhired' as const } : step,
+      ),
+    };
+
+    const signOnlyInput = {
+      ...bothCompletedInput,
+      steps: bothCompletedInput.steps.map((step) =>
+        step.domainRead === 'hr_operations_pulse' ? { ...step, status: 'skipped_unhired' as const } : step,
+      ),
+    };
+
+    // 1. Legitimate window phrasing tied strictly to the matching read metric context (VI & EN, case/punctuation variants).
+    expect(
+      validateVyRoutineSummary(
+        'Nhân sự: 1 thử việc sắp hết hạn (30 ngày tới), 2 hợp đồng lao động sắp hết hạn trong 30 ngày.',
+        bothCompletedInput,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'HR: 1 probation ending in the next 30 days; 2 employee contracts expiring (30 DAYS).',
+        bothCompletedInput,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'Ký kết: 2 hợp đồng sắp đến hạn gia hạn (30 ngày tới), 2 hồ sơ đã xem chưa ký quá 48 giờ.',
+        bothCompletedInput,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'eSign: 2 upcoming renewals within 30 days; 2 envelopes viewed without signing for over 48 HOURS.',
+        bothCompletedInput,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'eSign: 2 contract renewals (next 30 days), 2 stuck viewed (>48 hours)!',
+        bothCompletedInput,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'Ký kết: 2 hồ sơ đã xem chưa ký (quá 48 giờ), 2 gia hạn trong vòng 30 ngày tới.',
+        bothCompletedInput,
+      ),
+    ).not.toBeNull();
+    // Starter prompt literal wording ("gia hạn 30 ngày") and common VI/EN paraphrases.
+    expect(
+      validateVyRoutineSummary('Ký kết có 2 gia hạn 30 ngày.', bothCompletedInput),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary('eSign: 2 renewals (in the next 30 days).', bothCompletedInput),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary('Nhân sự: 1 nhân sự sắp hết hạn thử việc trong 30 ngày.', bothCompletedInput),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary('Nhân sự: 2 hợp đồng nhân sự sắp hết hạn trong 30 ngày.', bothCompletedInput),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary('Ký kết: 2 tài liệu đã xem quá 48 giờ.', bothCompletedInput),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary('eSign: 2 viewed envelopes (>48 hours).', bothCompletedInput),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary('eSign: 2 envelopes stuck at viewed for over 48 hours.', bothCompletedInput),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'Ký kết: 1 đợt thanh toán quá hạn, 2 hợp đồng sắp đến hạn gia hạn (30 ngày tới).',
+        bothCompletedInput,
+      ),
+    ).not.toBeNull();
+
+    // Cross-domain step gating: HR cannot authorize sign windows, and sign cannot authorize HR windows.
+    expect(
+      validateVyRoutineSummary('Nhân sự: 1 thử việc sắp hết hạn trong 30 ngày tới.', hrOnlyInput),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary('Ký kết: 2 hợp đồng sắp đến hạn gia hạn (30 ngày tới).', hrOnlyInput),
+    ).toBeNull();
+    expect(
+      validateVyRoutineSummary('Ký kết: 2 hợp đồng sắp đến hạn gia hạn (30 ngày tới).', signOnlyInput),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary('Nhân sự: 1 thử việc sắp hết hạn trong 30 ngày tới.', signOnlyInput),
+    ).toBeNull();
+
+    // 2. Unsupported duration claims (overdue age, unrelated metrics, past window) must be rejected.
+    const unsupportedClaims = [
+      'Tài chính có 1 đợt thanh toán quá hạn 30 ngày.',
+      'Ký kết có 1 đợt thanh toán quá hạn 48 giờ.',
+      'Tài chính có 2 đề xuất chờ duyệt quá 48 giờ.',
+      'Tài chính có 1 tệp chứng từ lỗi quá 48 giờ.',
+      'Nhân sự có 1 bước hành trình quá hạn 30 ngày.',
+      'Nhân sự có 3 đề xuất chờ duyệt quá 30 ngày.',
+      'Nhân sự có 3 đề xuất chờ duyệt quá 48 giờ.',
+      'Ký kết có 3 hồ sơ sau niêm phong quá 48 giờ.',
+      'Ký kết có 3 hồ sơ sau niêm phong trong 30 ngày.',
+      'Ký kết có 3 hồ sơ sau niêm phong đã xem quá 48 giờ.',
+      'Ký kết có 2 hợp đồng quá hạn 30 ngày.',
+      'Ký kết có 2 hợp đồng sắp gia hạn quá hạn 30 ngày.',
+      'Nhân sự có 1 thử việc quá hạn 30 ngày.',
+      'Nhân sự có 1 thử việc sắp hết hạn đã quá hạn 30 ngày.',
+      'Nhân sự có 2 hợp đồng sắp hết hạn trong 30 ngày qua.',
+      'Ký kết có 2 gia hạn trong 30 ngày trước.',
+      'Ký kết có 2 gia hạn trễ 30 ngày.',
+      'Ký kết có 2 hồ sơ đã xem chưa ký quá hạn 48 giờ.',
+      'Ký kết có 2 hồ sơ đã xem chưa ký trong 48 giờ.',
+      'Ký kết có 2 hồ sơ đã xem quá 48 giờ trước.',
+      'Tài chính: 2 proposals pending over 48 hours.',
+      'HR: 1 contract overdue 30 days.',
+      'eSign: 1 installment overdue 30 days.',
+      'eSign: 3 post-seal envelopes viewed over 48 hours.',
+      'Trong 30 ngày tới cần lưu ý các khoản nợ.',
+      'Nhân sự có 2 đề xuất gia hạn trong 30 ngày.',
+      'Ký kết có 3 sau niêm phong hồ sơ đã xem quá 48 giờ.',
+      'Ký kết có 2 hợp đồng sắp đến hạn gia hạn (30 ngày tới',
+      'Ký kết có 2 hợp đồng sắp đến hạn gia hạn (30 ngày qua).',
+      'Ký kết có 2 hợp đồng sắp đến hạn gia hạn trong 30.5 ngày.',
+      'Ký kết có 2 hồ sơ đã xem chưa ký quá 48.5 giờ.',
+      'Nhân sự có 2 hợp đồng sắp hết hạn trong 20-30 ngày.',
+      'Nhân sự có 2 hợp đồng sắp hết hạn\n30 ngày quá hạn cho hóa đơn.',
+      'Ký kết có 2 gia hạn (30 ngày) quá hạn.',
+      'HR: 1 probation ending (30 days) overdue.',
+      'eSign: 2 renewals (30 days) ago.',
+      'eSign: 2 renewals (30 days) past due.',
+      'Ký kết có 2 hồ sơ đã xem chưa ký (48 giờ) trước.',
+      'Nhân sự có 2 hợp đồng sắp hết hạn trong 30 ngày đã qua.',
+      'Nhân sự có 1 thử việc sắp hết hạn trong 30 ngày vừa qua.',
+      'Ký kết có 2 gia hạn trong 30 ngày đã trễ.',
+      'Ký kết có 2 gia hạn trong 30 ngày sau niêm phong.',
+      'eSign: 2 renewals in 30 days past due.',
+      'eSign: 2 renewals in 30 days elapsed.',
+      'eSign: 2 renewals in 30 days (already overdue).',
+      'Ký kết có 2 hồ sơ đã xem chưa ký quá 48 giờ sau niêm phong.',
+      'Ký kết có 2 hồ sơ đã xem chưa ký quá 48 giờ đã trễ.',
+      'eSign: 2 envelopes viewed over 48 hours past due.',
+      `Ký kết có 2 hợp đồng quá hạn${' '.repeat(45)}gia hạn trong 30 ngày.`,
+      'eSign: 1 late contract renewal in 30 days.',
+      'Ký kết có 2 hợp đồng trễ gia hạn trong 30 ngày.',
+      'HR: 1 late probation ending in 30 days.',
+      'eSign: 3 post-seal pending envelopes viewed over 48 hours.',
+      'Ký kết có 1 đợt thanh toán quá hạn cho hợp đồng sắp đến hạn gia hạn (30 ngày).',
+      'Tài chính: 2 đề xuất duyệt gia hạn trong 30 ngày.',
+      'Tài chính: 2 công nợ gia hạn trong 30 ngày.',
+      'Ký kết có 2 gia hạn 30 ngày qua.',
+      'Ký kết có 2 gia hạn 30 ngày quá hạn.',
+      'Ký kết có 2 gia hạn 30 ngày trước.',
+      'Ký kết có 2 gia hạn trong 30 ngày tới đã quá hạn.',
+      'Ký kết có 2 gia hạn trong 30 ngày tới (đã trễ).',
+    ];
+    for (const bad of unsupportedClaims) {
+      expect(validateVyRoutineSummary(bad, bothCompletedInput), `expected rejection: ${bad}`).toBeNull();
+    }
+
+    // 3. Mixed digests: one valid metric window plus one unsupported duration claim must still be rejected.
+    const mixedBadClaims = [
+      'Ký kết có 2 gia hạn trong 30 ngày và 1 đợt thanh toán quá hạn 30 ngày.',
+      'Ký kết có 2 hồ sơ đã xem chưa ký quá 48 giờ và tài chính có 2 đề xuất chờ duyệt quá 48 giờ.',
+      'Nhân sự có 1 thử việc sắp hết hạn (30 ngày tới), 1 bước hành trình quá hạn 30 ngày.',
+      'eSign has 2 renewals in 30 days and 1 overdue installment at 30 days.',
+      'eSign has 2 envelopes viewed over 48 hours and 3 post-seal items waiting 48 hours.',
+      'Ký kết có 2 gia hạn trong 30 ngày (đã trễ 30 ngày).',
+    ];
+    for (const bad of mixedBadClaims) {
+      expect(validateVyRoutineSummary(bad, bothCompletedInput), `expected mixed rejection: ${bad}`).toBeNull();
+    }
+  });
 });
