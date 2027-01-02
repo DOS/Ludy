@@ -2548,6 +2548,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
     ],
   },
+  {
+    templateKey: 'stock_count_draft_overdue_review',
+    titleVi: 'Phiếu kiểm kê kho nháp quá hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Overdue draft stock counts -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện phiếu kiểm kê kho nháp quá hạn (từ 7 ngày trở lên hoặc thuộc tháng trước) cần xác nhận trước khi khóa sổ kho (sau khi khóa sổ chỉ có thể hủy). AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm tuổi (không nêu ghi chú, số lượng/giá trị hàng hóa hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động xác nhận, hủy hay hạch toán.',
+    descriptionEn:
+      'Automatically detects draft stock counts overdue by 7+ days or from a prior month that should be confirmed before the month stock is closed (afterwards they can only be cancelled). AI and deterministic fallback use age-bucket counts only (zero notes, amounts, item names, or UUIDs), create an R1 review task, and send a link-only notice. Zero auto-confirm, auto-cancel, or JE posting.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.stock_count.draft_overdue',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_stock_count_overdue',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng phiếu kiểm kê kho ở trạng thái nháp quá hạn chỉ dựa trên kỳ, nhóm tuổi và số lượng tổng hợp. Tuyệt đối không nêu ghi chú, tên hàng hóa, số tiền, tỷ lệ hao hụt, mã kho, mã UUID hay đề xuất tự động xác nhận hoặc hạch toán.',
+        },
+      },
+      {
+        id: 'create_stock_count_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát phiếu kiểm kê kho nháp quá hạn ({{trigger.stockCount.bucketLabel}})',
+          description:
+            '{{steps.summarize_stock_count_overdue.summary}}\nMở Ludy Tài chính (Kiểm kê kho) để đối chiếu và xác nhận bản nháp trước khi khóa sổ kho; các phiếu thuộc kỳ kho đã khóa chỉ có thể hủy. Hệ thống không tự động xác nhận hay ghi nhận bút toán.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
 ];
 
 export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(

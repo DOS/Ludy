@@ -761,6 +761,29 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'einvoiceDraft.hasData': { kind: 'boolean' },
     },
   },
+  'finance.stock_count.draft_overdue': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'stockCount.legalEntityId': { kind: 'string' },
+      'stockCount.asOfDate': { kind: 'string' },
+      'stockCount.period': { kind: 'string' },
+      'stockCount.bucket': { kind: 'string' },
+      'stockCount.bucketLabel': { kind: 'string' },
+      'stockCount.bucketDraftCount': { kind: 'number' },
+      'stockCount.attentionTotalCount': { kind: 'number' },
+      'stockCount.overdue30dCount': { kind: 'number' },
+      'stockCount.overdue14dCount': { kind: 'number' },
+      'stockCount.overdue7dCount': { kind: 'number' },
+      'stockCount.priorMonthDraftCount': { kind: 'number' },
+      'stockCount.priorMonthTotalCount': { kind: 'number' },
+      'stockCount.closedMonthDraftCount': { kind: 'number' },
+      'stockCount.maxDaysOld': { kind: 'number' },
+      'stockCount.oldestCountDate': { kind: 'string' },
+      'stockCount.needsReview': { kind: 'boolean' },
+      'stockCount.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -2093,6 +2116,40 @@ export function normalizeTriggerEvent(
         rawBucket === 'failed_or_rejected' ||
         rawBucket === 'stuck_submitting_or_pending' ||
         rawBucket === 'issued_missing_files'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.stock_count.draft_overdue': {
+      // Strictly exclude caller-supplied counts, notes, amounts, item names, loss norms,
+      // or row/warehouse/user/voucher UUIDs.
+      // Aggregate overdue draft counts are always hydrated authoritatively via finance.flow.stock_count_draft_overdue_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'overdue_30d' ||
+        rawBucket === 'overdue_14d' ||
+        rawBucket === 'overdue_7d' ||
+        rawBucket === 'prior_month_draft'
           ? rawBucket
           : null;
       return {
