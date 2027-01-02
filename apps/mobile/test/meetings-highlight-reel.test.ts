@@ -9,6 +9,7 @@ import {
   nextPlayableIndex,
   REEL_CAPTIONS_MAX,
   reelTargetsOf,
+  shouldPauseUnexpectedPlay,
   stepReelSelection,
   type ReelClip,
 } from '../src/screens/meetings/highlight-reel.ts';
@@ -190,6 +191,57 @@ describe('reel model', () => {
     expect(isExternalClipPause({ ...base, armedForKey: null })).toBe(false);
     expect(isExternalClipPause({ ...base, armedForKey: 'm:other' })).toBe(false);
     expect(isExternalClipPause({ ...base, wantsPlay: false })).toBe(false);
+  });
+
+  it('suppresses native auto-resume after OS pause while wantsPlay is false', () => {
+    const activeClip = clip(true);
+    // 1. OS pauses an armed clip mid-clip: JS transitions wantsPlay -> false.
+    const paused = isExternalClipPause({
+      wantsPlay: true,
+      armedForKey: 'm:h',
+      playKey: 'm:h',
+      snapshot: { status: 'paused', meetingId: 'm', didJustFinish: false },
+      clip: activeClip,
+      decisionAction: 'none',
+    });
+    expect(paused).toBe(true);
+    // 2. Native player resumes on foreground/interruption end while wantsPlay is false: must pause immediately.
+    expect(
+      shouldPauseUnexpectedPlay({
+        wantsPlay: false,
+        clip: activeClip,
+        snapshot: { status: 'playing', meetingId: 'm' },
+      }),
+    ).toBe(true);
+    // 3. Normal playback, paused snapshot, different meeting, or no clip must not trigger a spurious pause.
+    expect(
+      shouldPauseUnexpectedPlay({
+        wantsPlay: true,
+        clip: activeClip,
+        snapshot: { status: 'playing', meetingId: 'm' },
+      }),
+    ).toBe(false);
+    expect(
+      shouldPauseUnexpectedPlay({
+        wantsPlay: false,
+        clip: activeClip,
+        snapshot: { status: 'paused', meetingId: 'm' },
+      }),
+    ).toBe(false);
+    expect(
+      shouldPauseUnexpectedPlay({
+        wantsPlay: false,
+        clip: activeClip,
+        snapshot: { status: 'playing', meetingId: 'other' },
+      }),
+    ).toBe(false);
+    expect(
+      shouldPauseUnexpectedPlay({
+        wantsPlay: false,
+        clip: null,
+        snapshot: { status: 'playing', meetingId: 'm' },
+      }),
+    ).toBe(false);
   });
 
   it('clears the last caption after it ends only when the lines were cut at the cap', () => {

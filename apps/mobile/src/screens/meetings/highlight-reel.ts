@@ -140,6 +140,20 @@ export function isExternalClipPause(input: {
   return input.decisionAction !== 'stop';
 }
 
+/** True when native audio resumes for the current clip while the reel UI is paused (`wantsPlay === false`). */
+export function shouldPauseUnexpectedPlay(input: {
+  wantsPlay: boolean;
+  clip: ReelClip | null;
+  snapshot: { status: string; meetingId: string | null };
+}): boolean {
+  return (
+    !input.wantsPlay &&
+    input.clip !== null &&
+    input.snapshot.meetingId === input.clip.meetingId &&
+    input.snapshot.status === 'playing'
+  );
+}
+
 /** Entities the loaded meetings are linked to, for the scope chips. */
 export function reelTargetsOf(
   meetings: readonly { links?: readonly { kind: string; id: string; name: string }[] }[],

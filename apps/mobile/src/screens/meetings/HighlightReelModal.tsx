@@ -16,6 +16,7 @@ import {
   isExternalClipPause,
   nextPlayableIndex,
   reelTargetsOf,
+  shouldPauseUnexpectedPlay,
   stepReelSelection,
   type ReelClip,
   type ReelScope,
@@ -124,6 +125,11 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
   useEffect(() => () => void audio.dispose(), [audio, scope]);
 
   useEffect(() => {
+    // expo-audio can auto-resume natively after an interruption or foreground return: keep playback paused while UI is paused.
+    if (shouldPauseUnexpectedPlay({ wantsPlay, clip, snapshot })) {
+      audio.pause();
+      return;
+    }
     if (!wantsPlay || !clip || snapshot.meetingId !== clip.meetingId) return;
     if (snapshot.status === 'error') {
       // The button goes back to Play, so one tap retries.
