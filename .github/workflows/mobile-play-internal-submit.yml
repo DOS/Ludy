@@ -3,7 +3,7 @@ name: mobile-play-internal-submit
 # Ludy Mobile (@ludy/mobile) manual, keyless Google Play Internal Testing submit workflow (#14151):
 # - Triggered strictly by hand (`workflow_dispatch`). No push, pull_request, or schedule triggers.
 # - Hard-restricted to `refs/heads/main`, GitHub Environment `mobile-release`, and the `internal` testing track ONLY.
-# - Strict OIDC isolation across 3 jobs:
+# - Strict OIDC isolation across 4 jobs:
 #   1. `validate`: secret-free input and branch guard check (no environment, no `id-token`).
 #   2. `fetch-aab`: installs `@ludy/mobile` deps, runs `eas build:view`, downloads and verifies the `.aab`
 #      (package `vn.ludy.app`, `BundleConfig.pb`, `production` + `STORE`), and hands it off with a SHA-256 digest.
@@ -15,7 +15,7 @@ name: mobile-play-internal-submit
 #      `tools/ci/play-internal-submit.mjs`.
 #   4. `cleanup-artifact`: runs with `if: always()` after `fetch-aab`/`submit` on non-dry-run `main` dispatches
 #      and deletes the short-lived `verified-play-internal-aab` workflow artifact (keeping `actions: write`
-#      isolated away from the OIDC `submit` job).
+#      isolated away from the OIDC `submit` job; retry a failed submit via "Re-run all jobs").
 # - Zero static service-account `.json` keys, zero secrets/IDs/emails in repo, and never touches `apps/mobile/eas.json`
 #   (`submit.production` stays `{}`) or `mobile-eas-build.yml`.
 

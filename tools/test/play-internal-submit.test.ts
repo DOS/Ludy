@@ -404,7 +404,7 @@ describe('play-internal-submit AAB verification and request construction', () =>
           error: {
             status: 'INVALID_ARGUMENT',
             message:
-              'Bad\nrequest Bearer abc.def ya29.tok123 https://evil.example/x?a=1 projects/12345 user@example.com exact-secret',
+              'Bad\nrequest Bearer abc.def ya29.tok123 eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.sig https://evil.example/x?a=1 projects/12345/locations/global/workloadIdentityPools/p/providers/q user@example.com exact-secret',
           },
         }),
         { status: 400, headers: { 'content-type': 'application/json' } },
@@ -412,7 +412,22 @@ describe('play-internal-submit AAB verification and request construction', () =>
       'exact-secret',
     );
     expect(redacted).toBe(
-      ' (INVALID_ARGUMENT: Bad request Bearer [REDACTED] [REDACTED] [REDACTED_URL] projects/[REDACTED] [REDACTED_EMAIL] [REDACTED])',
+      ' (INVALID_ARGUMENT: Bad request Bearer [REDACTED] [REDACTED] [REDACTED] [REDACTED_URL] projects/[REDACTED] [REDACTED_EMAIL] [REDACTED])',
+    );
+
+    const projectProse = await readRedactedPlayError(
+      new Response(
+        JSON.stringify({
+          error: {
+            status: 'PERMISSION_DENIED',
+            message: 'Android Publisher API has not been used in project 123456789012 before or it is disabled.',
+          },
+        }),
+        { status: 403, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    expect(projectProse).toBe(
+      ' (PERMISSION_DENIED: Android Publisher API has not been used in project [REDACTED] before or it is disabled.)',
     );
 
     const invalidStatus = await readRedactedPlayError(
@@ -464,7 +479,7 @@ describe('play-internal-submit AAB verification and request construction', () =>
         start(controller) {
           controller.enqueue(new Uint8Array(10 * 1024));
           controller.enqueue(new Uint8Array(10 * 1024));
-          controller.close();
+          // Keep stream open so reader.cancel() triggers the source cancel callback.
         },
         cancel() {
           streamOverflowCancelled = true;
@@ -594,6 +609,8 @@ describe('play-internal-submit AAB verification and request construction', () =>
     expect(cleanupJob).toContain('always()');
     expect(cleanupJob).toContain("needs.fetch-aab.result != 'skipped'");
     expect(cleanupJob).toContain("inputs.dry_run != true");
+    expect(cleanupJob).toContain("github.event_name == 'workflow_dispatch'");
+    expect(cleanupJob).toContain("github.ref == 'refs/heads/main'");
     expect(cleanupJob).toContain('actions: write');
     expect(cleanupJob).not.toContain('id-token: write');
     expect(cleanupJob).not.toContain('environment:');

@@ -769,7 +769,8 @@ function sanitizePlayErrorMessage(raw, secretToken = '') {
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?\b/g, '[REDACTED]')
     .replace(/https?:\/\/[^\s'"]+/gi, '[REDACTED_URL]')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]')
-    .replace(/\bprojects\/[^\s/'"]+/gi, 'projects/[REDACTED]')
+    .replace(/\bprojects\/[^\s'"]+/gi, 'projects/[REDACTED]')
+    .replace(/\bproject\s+[^\s'"]*\d[^\s'"]*/gi, 'project [REDACTED]')
     .replace(/\s+/g, ' ')
     .trim();
   if (msg.length > MAX_ERROR_MESSAGE_CHARS) {
