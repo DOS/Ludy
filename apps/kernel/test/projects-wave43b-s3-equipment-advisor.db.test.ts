@@ -628,22 +628,23 @@ suite(
 
     it('preserves maintenance_started_at across metadata edits, clears on exit, and prioritizes idle rental burn under the 100-row scan cap (#12992)', async () => {
       const owner = await person('owner-12992', 'Chủ dự án 12992');
-      const { orgId } = await createOrg(db, {
-        name: 'Công ty Kiểm thử 12992',
-        slug: `w43b-12992-${randomUUID().slice(0, 8)}`,
-        ownerUserId: owner.userId,
-        locale: 'vi',
-        currency: 'VND',
-      });
-      const proj = await exec<{ projectId: string }>(orgId, owner.userId, 'projects.create', {
-        name: 'Dự án #12992',
-        key: 'P12992',
-        budgetCurrency: 'VND',
-      });
+      const { orgId } = await createOrg(rt, asUser(owner.userId), 'Công ty Kiểm thử 12992');
+      const proj = await exec<{ projectId: string }>(
+        orgId,
+        owner.userId,
+        'projects.project.create',
+        {
+          name: 'Dự án #12992',
+          visibility: 'org',
+          budgetCurrency: 'VND',
+        },
+      );
 
       const today = vietnamTodayIso();
       const yesterday = shiftIsoDate(today, -1);
       const twentyOneDaysAgo = shiftIsoDate(today, -21);
+      const thirtyOneDaysAgo = shiftIsoDate(today, -31);
+      const sixteenDaysAgo = shiftIsoDate(today, -16);
       const fifteenDaysAgo = shiftIsoDate(today, -15);
       const thirtyDaysLater = shiftIsoDate(today, 30);
 
@@ -762,6 +763,25 @@ suite(
         advisorFallback.assets.find((a) => a.id === maintAsset.asset.id)?.daysInMaintenance,
       ).toBeGreaterThanOrEqual(21);
 
+      // Restore a non-null maintenance_started_at before exiting so the test verifies real clearing
+      await withAdmin(async (c) => {
+        await c.query(
+          `UPDATE ludy_projects.project_equipment_assets
+              SET maintenance_started_at = $1::timestamptz,
+                  updated_at = $1::timestamptz
+            WHERE org_id = $2 AND id = $3`,
+          [backdatedIso, orgId, maintAsset.asset.id],
+        );
+      });
+      const beforeClearTs = await withAdmin(async (c) => {
+        const { rows } = await c.query<{ maintenance_started_at: Date | null }>(
+          `SELECT maintenance_started_at FROM ludy_projects.project_equipment_assets WHERE org_id = $1 AND id = $2`,
+          [orgId, maintAsset.asset.id],
+        );
+        return rows[0]?.maintenance_started_at ?? null;
+      });
+      expect(beforeClearTs?.toISOString()).toBe(backdatedIso);
+
       // Exiting maintenance clears maintenance_started_at
       await exec<ProjectEquipmentAssetMutateResult>(
         orgId,
@@ -856,12 +876,19 @@ suite(
       expect(dmgMaintTs).not.toBeNull();
 
       // 2) Prioritize idle-rental-burn checkouts ahead of fresh non-overdue rentals under 100-row cap
-      const scanProj = await exec<{ projectId: string }>(orgId, owner.userId, 'projects.create', {
-        name: 'Dự án quét >100 thiết bị thuê',
-        key: 'P12992S',
-        budgetCurrency: 'VND',
-      });
+      const scanProj = await exec<{ projectId: string }>(
+        orgId,
+        owner.userId,
+        'projects.project.create',
+        {
+          name: 'Dự án quét >100 thiết bị thuê',
+          visibility: 'org',
+          budgetCurrency: 'VND',
+        },
+      );
       let idleBurnCheckoutId = '';
+      let longRentalCheckoutId = '';
+      let zeroRateCheckoutId = '';
       await withAdmin(async (c) => {
         // Insert 101 fresh non-overdue active rented checkouts with expected_return_date set
         for (let i = 1; i <= 101; i += 1) {
@@ -896,8 +923,10 @@ suite(
           );
         }
 
-        // Insert 1 aged open rented checkout with daily_rental_rate = 0 (must stay in bucket 3)
+        // Insert 1 aged open rented checkout with daily_rental_rate = 0 (older than EQC-IDLE-001 so
+        // if daily_rental_rate > 0 were dropped from bucket 2 it would deterministically beat it).
         const zeroRateAssetId = randomUUID();
+        zeroRateCheckoutId = randomUUID();
         await c.query(
           `INSERT INTO ludy_projects.project_equipment_assets
              (org_id, id, code, name, category, ownership_kind, daily_rental_rate, currency, status, created_by)
@@ -910,10 +939,10 @@ suite(
            VALUES ($1, $2, $3, $4, 'EQC-ZERO-001', 'checked_out', 'Kỹ thuật', $5::timestamptz, NULL, 'good', 0.00, 'VND', $6)`,
           [
             orgId,
-            randomUUID(),
+            zeroRateCheckoutId,
             scanProj.projectId,
             zeroRateAssetId,
-            `${fifteenDaysAgo}T01:00:00.000Z`,
+            `${sixteenDaysAgo}T01:00:00.000Z`,
             owner.userId,
           ],
         );
@@ -940,6 +969,31 @@ suite(
             owner.userId,
           ],
         );
+
+        // Insert 1 non-overdue rented checkout aged 31 days with future expected_return_date
+        // (exercises the 30-day longRentalCutoffIso branch in bucket 2).
+        const longAssetId = randomUUID();
+        longRentalCheckoutId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_projects.project_equipment_assets
+             (org_id, id, code, name, category, ownership_kind, daily_rental_rate, currency, status, created_by)
+           VALUES ($1, $2, 'EQ-LONG-001', 'Máy nén khí thuê quá 30 ngày', 'machinery', 'rented', 400000.00, 'VND', 'checked_out', $3)`,
+          [orgId, longAssetId, owner.userId],
+        );
+        await c.query(
+          `INSERT INTO ludy_projects.project_equipment_checkouts
+             (org_id, id, project_id, asset_id, checkout_number, status, custodian_name, checked_out_at, expected_return_date, checkout_condition, daily_rental_rate, currency, created_by)
+           VALUES ($1, $2, $3, $4, 'EQC-LONG-001', 'checked_out', 'Kỹ thuật', $5::timestamptz, $6::date, 'good', 400000.00, 'VND', $7)`,
+          [
+            orgId,
+            longRentalCheckoutId,
+            scanProj.projectId,
+            longAssetId,
+            `${thirtyOneDaysAgo}T01:00:00.000Z`,
+            thirtyDaysLater,
+            owner.userId,
+          ],
+        );
       });
 
       const scanResult = await query<ProjectEquipmentAdvisorSource>(
@@ -949,11 +1003,18 @@ suite(
         { projectId: scanProj.projectId, locale: 'vi' },
       );
       expect(scanResult.checkouts).toHaveLength(100);
-      expect(scanResult.checkouts[0]?.id).toBe(idleBurnCheckoutId);
+      expect(scanResult.checkouts[0]?.id).toBe(longRentalCheckoutId);
+      expect(scanResult.checkouts[1]?.id).toBe(idleBurnCheckoutId);
+      expect(scanResult.checkouts.some((c) => c.id === zeroRateCheckoutId)).toBe(false);
       expect(scanResult.verifiedCategories).toContain('idle_rental_burn');
       expect(
         scanResult.deterministicFindings.some(
           (f) => f.category === 'idle_rental_burn' && f.checkoutId === idleBurnCheckoutId,
+        ),
+      ).toBe(true);
+      expect(
+        scanResult.deterministicFindings.some(
+          (f) => f.category === 'idle_rental_burn' && f.checkoutId === longRentalCheckoutId,
         ),
       ).toBe(true);
     });
