@@ -65685,6 +65685,7 @@ export const vi = {
         cancel: 'Hủy biên bản đối chiếu công nợ',
         mark_sent: 'Đánh dấu đã gửi biên bản đối chiếu công nợ',
         triage_dispute: 'Phân tích chênh lệch đối chiếu công nợ',
+        mark_triage_failed: 'Đánh dấu phân tích chênh lệch đối chiếu công nợ thất bại',
         list: 'Danh sách biên bản đối chiếu công nợ',
         get: 'Xem chi tiết biên bản đối chiếu công nợ',
       },
