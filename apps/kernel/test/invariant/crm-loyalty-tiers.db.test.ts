@@ -939,6 +939,36 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
       { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
 
+    // Seed 9 gold buyers with 10 email contact points (one live merged duplicate) to verify privacy masking counts distinct canonical parties.
+    const goldBuyers: string[] = [];
+    for (let i = 0; i < EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE - 1; i += 1) {
+      const { partyId } = await rt.execute<{ partyId: string }>(
+        'kernel.party.create',
+        { kind: 'person', name: `Gold Buyer ${i}`, email: `gold-${i}-14389@loyalty-inv.test` },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      );
+      await rt.execute<SalesOrder>(
+        'crm.sales_order.create_direct',
+        {
+          partyId,
+          currency: 'VND',
+          lines: [{ kind: 'item', description: 'Gói vàng', unit: 'gói', quantity: '1', unitPrice: '25000000', vatRate: '0%' }],
+        },
+        { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      );
+      goldBuyers.push(partyId);
+    }
+    const { partyId: goldLiveDup } = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Gold Live Dup 14389', email: 'gold-live-dup-14389@loyalty-inv.test' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.party.mark_duplicate',
+      { partyId: goldLiveDup, keepId: goldBuyers[0]! },
+      { actor: asUser(orgA.admin), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
     const { partyId: buyerB } = await rt.execute<{ partyId: string }>(
       'kernel.party.create',
       { kind: 'person', name: 'Org B Silver 14389', email: 'orgb-14389@loyalty-inv.test' },
@@ -1030,6 +1060,11 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
       { kind: 'segment', name: 'Hạng Bạc 14389', filter: { loyaltyTiers: ['silver'] } },
       { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
+    const goldSeg = await rt.execute<{ id: string }>(
+      'email.audience.create',
+      { kind: 'segment', name: 'Hạng Vàng 9 người 10 email 14389', filter: { loyaltyTiers: ['gold'] } },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
     const vipSeg = await rt.execute<{ id: string }>(
       'email.audience.create',
       { kind: 'segment', name: 'Hạng VIP nhỏ 14389', filter: { loyaltyTiers: ['vip'] } },
@@ -1053,11 +1088,12 @@ suite('Customer Loyalty Tiers, Repeat-Buyer LTV, AI Kill Switches & PDPL Invaria
     );
     const byId = new Map(mcpAudiences.audiences.map((a) => [a.id, a]));
     expect(byId.get(silverSeg.id)?.memberCount).toBe(EMAIL_BEHAVIOUR_MIN_SEGMENT_SIZE + 1);
+    expect(byId.get(goldSeg.id)?.memberCount).toBe(0);
     expect(byId.get(vipSeg.id)?.memberCount).toBe(0);
     expect(byId.get(ltvSeg.id)?.memberCount).toBe(0);
     expect(byId.get(repeatSeg.id)?.memberCount).toBe(0);
 
-    for (const segId of [silverSeg.id, vipSeg.id, ltvSeg.id, repeatSeg.id]) {
+    for (const segId of [silverSeg.id, goldSeg.id, vipSeg.id, ltvSeg.id, repeatSeg.id]) {
       const f = byId.get(segId)?.filter ?? {};
       expect(Object.hasOwn(f, 'loyaltyTiers')).toBe(false);
       expect(Object.hasOwn(f, 'minLtv')).toBe(false);

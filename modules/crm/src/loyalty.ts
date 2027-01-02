@@ -1737,7 +1737,7 @@ export const crmSegmentLoyaltyParties = defineQuery({
     }
 
     // Expand to include merged duplicate party IDs so contact_point.party_id matches email records linked to duplicates.
-    // Exclude erased parties and prioritize canonical keepers under a bounded LIMIT so a single page cannot grow unboundedly.
+    // Exclude erased parties and fail closed if expansion exceeds the per-page safety bound so duplicates are never silently dropped.
     const expandedRes = await sql<{ id: string }>`
       SELECT p.id
       FROM ludy_kernel.party p
@@ -1745,8 +1745,16 @@ export const crmSegmentLoyaltyParties = defineQuery({
         AND p.erased_at IS NULL
         AND (p.id = ANY(${canonicalIds}::uuid[]) OR p.duplicate_of = ANY(${canonicalIds}::uuid[]))
       ORDER BY CASE WHEN p.duplicate_of IS NULL THEN 0 ELSE 1 END, p.id
-      LIMIT ${LOYALTY_SEGMENT_EXPANDED_MAX_PARTIES}
+      LIMIT ${LOYALTY_SEGMENT_EXPANDED_MAX_PARTIES + 1}
     `.execute(ctx.trx);
+
+    if (expandedRes.rows.length > LOYALTY_SEGMENT_EXPANDED_MAX_PARTIES) {
+      throw new DomainError(
+        'SEGMENT_TOO_LARGE',
+        422,
+        'Phân khúc hạng thành viên có quá nhiều hồ sơ trùng đã gộp để mở rộng đầy đủ trên một trang',
+      );
+    }
 
     return zCrmSegmentLoyaltyPartiesResult.parse({
       partyIds: expandedRes.rows.map((r) => r.id),
