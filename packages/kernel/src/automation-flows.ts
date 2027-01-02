@@ -9186,6 +9186,7 @@ function computeTriggerDerivedStepIds(
   steps: readonly FlowStep[],
   upToExclusiveIndex: number,
   priorStepModes: ReadonlyMap<string, string>,
+  treatAiFallbackAsDerived = false,
 ): Set<string> {
   const derived = new Set<string>();
   const limit = Math.min(upToExclusiveIndex, steps.length);
@@ -9193,6 +9194,7 @@ function computeTriggerDerivedStepIds(
     const s = steps[i]!;
     if (
       priorStepModes.get(s.id) === 'ai_executed' ||
+      (treatAiFallbackAsDerived && priorStepModes.get(s.id) === 'ai_fallback') ||
       valueReferencesTriggerOrDerived(s.config, derived)
     ) {
       derived.add(s.id);
@@ -11539,8 +11541,15 @@ export const flowDispatch = defineCommand({
 
       switch (step.actionType) {
         case 'projects.flow.create_project_from_template': {
-          if (hydrated.confidential || hydrated.restrictedSource) {
-            const derivedSteps = computeTriggerDerivedStepIds(steps, stepIndex, priorStepModes);
+          const isDisbursementBatchFlow =
+            input.triggerEventType === 'finance.disbursement_batch.attention_needed';
+          if (hydrated.confidential || hydrated.restrictedSource || isDisbursementBatchFlow) {
+            const derivedSteps = computeTriggerDerivedStepIds(
+              steps,
+              stepIndex,
+              priorStepModes,
+              isDisbursementBatchFlow,
+            );
             if (valueReferencesTriggerOrDerived([step.config.name, step.config.description], derivedSteps)) {
               autoResult = { ok: false, errorCode: 'PRIVATE_SOURCE_VISIBILITY_LEAK' };
               break;
@@ -11698,14 +11707,22 @@ export const flowDispatch = defineCommand({
         }
 
         case 'kernel.flow.create_task': {
+          const isDisbursementBatchFlow =
+            input.triggerEventType === 'finance.disbursement_batch.attention_needed';
           if (
             hydrated.confidential ||
             hydrated.restrictedSource ||
-            input.triggerEventType === 'finance.disbursement_batch.attention_needed'
+            isDisbursementBatchFlow
           ) {
             // Refuse org-visible standalone tasks that interpolate restricted or manager-only
-            // trigger/derived fields, while preserving static fallback notices (#13631, #14500).
-            const derivedSteps = computeTriggerDerivedStepIds(steps, stepIndex, priorStepModes);
+            // trigger/derived fields (including ai_fallback summaries for disbursement batches),
+            // while preserving static fallback notices (#13631, #14500).
+            const derivedSteps = computeTriggerDerivedStepIds(
+              steps,
+              stepIndex,
+              priorStepModes,
+              isDisbursementBatchFlow,
+            );
             if (valueReferencesTriggerOrDerived([step.config.title, step.config.description], derivedSteps)) {
               autoResult = { ok: false, errorCode: 'PRIVATE_SOURCE_VISIBILITY_LEAK' };
               break;
@@ -11839,8 +11856,15 @@ export const flowDispatch = defineCommand({
         }
 
         case 'kernel.flow.add_conversation_note': {
-          if (hydrated.confidential || hydrated.restrictedSource) {
-            const derivedSteps = computeTriggerDerivedStepIds(steps, stepIndex, priorStepModes);
+          const isDisbursementBatchFlow =
+            input.triggerEventType === 'finance.disbursement_batch.attention_needed';
+          if (hydrated.confidential || hydrated.restrictedSource || isDisbursementBatchFlow) {
+            const derivedSteps = computeTriggerDerivedStepIds(
+              steps,
+              stepIndex,
+              priorStepModes,
+              isDisbursementBatchFlow,
+            );
             if (valueReferencesTriggerOrDerived(step.config.body, derivedSteps)) {
               autoResult = { ok: false, errorCode: 'PRIVATE_SOURCE_VISIBILITY_LEAK' };
               break;

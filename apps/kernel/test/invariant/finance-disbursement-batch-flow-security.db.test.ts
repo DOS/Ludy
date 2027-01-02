@@ -587,6 +587,55 @@ suite('finance.disbursement_batch.attention_needed security invariants (#14500)'
     expect(leakRes.status).toBe('failed');
     expect(leakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
 
+    // 6b. Custom flow chaining ai.summarize (AI off / ai_fallback, static config) into create_task is also blocked.
+    const fallbackLeakCreated = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Disbursement AI fallback task leak test',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.disbursement_batch.attention_needed',
+        triggerConfig: {},
+        conditions: { combinator: 'and', rules: [] },
+        steps: [
+          {
+            id: 'ai_sum',
+            kind: 'ai',
+            actionType: 'ai.summarize',
+            onAiUnavailable: 'use_deterministic_fallback',
+            config: { coworkerKey: 'finance', language: 'vi' },
+          },
+          {
+            id: 'leak_fallback_task',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: 'Disbursement review',
+              description: '{{steps.ai_sum.summary}}',
+            },
+          },
+        ],
+      },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const fallbackLeakFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: fallbackLeakCreated.id },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const fallbackLeakRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: fallbackLeakFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.disbursement_batch.attention_needed',
+        idempotencyKey: `sched:${fallbackLeakFlow.id}:disb:inv-fallback-leak-test`,
+        rawPayload: cand.rawPayload,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(fallbackLeakRes.status).toBe('failed');
+    expect(fallbackLeakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
+
     // 7. Demoted member actor cannot sweep or dispatch manager-only disbursement batches.
     const demotedCreated = await app.execute<FlowView>(
       'kernel.flow.create',
