@@ -33,15 +33,34 @@ export interface PlaywrightPageLike {
   };
 }
 
+export interface PlaywrightApiResponseLike {
+  status(): number;
+  url?(): string;
+  headers(): Record<string, string>;
+  headersArray?(): Array<{ name: string; value: string }>;
+  dispose?(): Promise<void>;
+}
+
+export interface PlaywrightRouteFetchOptions {
+  url?: string;
+  method?: string;
+  headers?: Record<string, string>;
+  maxRedirects?: number;
+}
+
 export interface PlaywrightRouteLike {
   request(): {
     url(): string;
+    method?(): string;
+    headers?(): Record<string, string>;
     isNavigationRequest(): boolean;
     resourceType(): string;
     frame?(): { parentFrame(): unknown } | null;
   };
   abort(errorCode?: string): Promise<void>;
   continue(): Promise<void>;
+  fetch?(options?: PlaywrightRouteFetchOptions): Promise<PlaywrightApiResponseLike>;
+  fulfill?(options?: { response?: PlaywrightApiResponseLike }): Promise<void>;
 }
 
 export interface PlaywrightPopupPageLike {
@@ -54,6 +73,16 @@ export interface PlaywrightContextLike {
   addInitScript(script: string): Promise<void>;
   route?(url: string, handler: (route: PlaywrightRouteLike) => Promise<void> | void): Promise<void>;
   on?(event: 'page', handler: (page: PlaywrightPopupPageLike) => void): void;
+  request?: {
+    fetch(
+      urlOrRequest: string,
+      options?: {
+        method?: string;
+        headers?: Record<string, string>;
+        maxRedirects?: number;
+      },
+    ): Promise<PlaywrightApiResponseLike>;
+  };
   close(): Promise<void>;
 }
 

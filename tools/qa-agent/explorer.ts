@@ -42,6 +42,7 @@ import {
   detectErrorPageState,
   redactUrlsInText,
   stripUrlQuery,
+  type PlaywrightApiResponseLike,
   type PlaywrightBrowserLike,
   type PlaywrightContextLike,
   type PlaywrightPageLike,
@@ -1246,6 +1247,179 @@ export function buildDryRunExplorerDecision(
   };
 }
 
+const HTTP_REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+const MAX_NAVIGATION_REDIRECT_HOPS = 5;
+const REDIRECT_DROPPED_BODY_HEADERS = new Set([
+  'content-encoding',
+  'content-language',
+  'content-length',
+  'content-location',
+  'content-type',
+  'cookie',
+]);
+
+type RedirectLocationResult =
+  | { readonly ok: true; readonly location: string }
+  | { readonly ok: false; readonly reason: string };
+
+function validateSafeSubframeTarget(
+  rawTarget: string,
+  baseUrl: string,
+  currentUrl?: string,
+): NavigationValidationResult {
+  let base: URL;
+  try {
+    base = new URL(baseUrl);
+  } catch {
+    return { allowed: false, reason: 'Invalid baseUrl configuration' };
+  }
+  if (base.protocol !== 'http:' && base.protocol !== 'https:') {
+    return { allowed: false, reason: `Unsupported baseUrl protocol ${base.protocol}` };
+  }
+
+  if (hasControlCharacters(rawTarget)) {
+    return { allowed: false, reason: 'Subframe target contains control characters' };
+  }
+  const trimmed = rawTarget.trim();
+  if (!trimmed) {
+    return { allowed: false, reason: 'Subframe target URL is empty' };
+  }
+  if (trimmed.includes('\\')) {
+    return { allowed: false, reason: 'Subframe target must not contain backslashes' };
+  }
+  if (trimmed.startsWith('//')) {
+    return { allowed: false, reason: 'Protocol-relative subframe URLs are blocked' };
+  }
+  if (DISALLOWED_SCHEMES.test(trimmed)) {
+    const scheme = trimmed.slice(0, trimmed.indexOf(':') + 1).toLowerCase();
+    return { allowed: false, reason: `Blocked disallowed subframe URL scheme (${scheme})` };
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^https?:/i.test(trimmed)) {
+    const scheme = trimmed.slice(0, trimmed.indexOf(':') + 1).toLowerCase();
+    return { allowed: false, reason: `Blocked non-HTTP(S) subframe URL scheme (${scheme})` };
+  }
+  if (/(?:%2e%2e|%2f\.\.|\.\.%2f)/i.test(trimmed)) {
+    return { allowed: false, reason: 'Encoded path traversal segments are blocked' };
+  }
+
+  let resolveBase = `${base.origin}/`;
+  if (currentUrl) {
+    try {
+      const parsedCurrent = new URL(currentUrl);
+      if (parsedCurrent.origin === base.origin) {
+        resolveBase = parsedCurrent.toString();
+      }
+    } catch {
+      // Fall back to base.origin
+    }
+  }
+
+  let resolved: URL;
+  try {
+    resolved = new URL(trimmed, resolveBase);
+  } catch {
+    return { allowed: false, reason: 'Malformed subframe URL' };
+  }
+
+  if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+    return { allowed: false, reason: `Blocked subframe URL protocol (${resolved.protocol})` };
+  }
+  if (resolved.username || resolved.password) {
+    return { allowed: false, reason: 'Subframe URL must not include embedded credentials' };
+  }
+  if (resolved.origin !== base.origin) {
+    return {
+      allowed: false,
+      reason: `Cross-origin subframe navigation blocked (${resolved.origin} !== ${base.origin})`,
+    };
+  }
+
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(resolved.pathname);
+  } catch {
+    return { allowed: false, reason: 'Malformed percent-encoding in subframe pathname' };
+  }
+  const segments = decodedPath.split('/').filter(Boolean);
+  if (segments.some((seg) => seg === '..' || seg === '.')) {
+    return { allowed: false, reason: 'Path traversal segments are blocked' };
+  }
+
+  const basePathPrefix = base.pathname.replace(/\/+$/, '');
+  const baseSegments = basePathPrefix ? basePathPrefix.split('/').filter(Boolean) : [];
+  const relativeSegments =
+    baseSegments.length > 0 &&
+    baseSegments.every((seg, idx) => segments[idx]?.toLowerCase() === seg.toLowerCase())
+      ? segments.slice(baseSegments.length)
+      : segments;
+
+  const firstSegment = relativeSegments[0]?.toLowerCase() ?? '';
+  if (AUTH_PATH_SEGMENTS.has(firstSegment)) {
+    return { allowed: false, reason: `Subframe navigation to auth route /${firstSegment} is blocked` };
+  }
+  for (const seg of relativeSegments.slice(1)) {
+    const lower = seg.toLowerCase();
+    if (lower === 'logout' || lower === 'signout' || lower === 'sign-out') {
+      return { allowed: false, reason: `Subframe navigation to session-ending segment "${lower}" is blocked` };
+    }
+  }
+
+  return { allowed: true, resolvedUrl: resolved.toString() };
+}
+
+function extractRedirectLocation(response: PlaywrightApiResponseLike): RedirectLocationResult {
+  if (response.headersArray) {
+    const matches = response
+      .headersArray()
+      .filter((entry) => entry.name.toLowerCase() === 'location');
+    if (matches.length === 0) {
+      return { ok: false, reason: 'missing Location header' };
+    }
+    if (matches.length > 1) {
+      return { ok: false, reason: 'multiple Location headers' };
+    }
+    const raw = matches[0]?.value ?? '';
+    if (hasControlCharacters(raw)) {
+      return { ok: false, reason: 'Location header contains control characters' };
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { ok: false, reason: 'empty Location header' };
+    }
+    return { ok: true, location: trimmed };
+  }
+
+  const headers = response.headers();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === 'location') {
+      if (hasControlCharacters(value)) {
+        return { ok: false, reason: 'Location header contains control characters' };
+      }
+      const trimmed = value.trim();
+      if (!trimmed) {
+        return { ok: false, reason: 'empty Location header' };
+      }
+      return { ok: true, location: trimmed };
+    }
+  }
+  return { ok: false, reason: 'missing Location header' };
+}
+
+function buildRedirectHeaders(
+  sourceHeaders: Record<string, string> | undefined,
+  dropBodyHeaders: boolean,
+): Record<string, string> | undefined {
+  if (!sourceHeaders) return undefined;
+  const next: Record<string, string> = {};
+  for (const [key, value] of Object.entries(sourceHeaders)) {
+    const lower = key.toLowerCase();
+    if (lower === 'cookie' || lower === 'host') continue;
+    if (dropBodyHeaders && REDIRECT_DROPPED_BODY_HEADERS.has(lower)) continue;
+    next[key] = value;
+  }
+  return next;
+}
+
 async function waitForPageReadyWithRetry(page: PlaywrightPageLike, scenarioId: string): Promise<void> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
@@ -1303,10 +1477,17 @@ export async function createPlaywrightExplorerDriver(options: {
     );
 
     if (context.route) {
+      const recordBlockedNav = (urlToSuppress: string, notice: string): void => {
+        guardAbortedUrls.add(stripUrlQuery(urlToSuppress));
+        if (popupErrors.length < 50) {
+          popupErrors.push(notice);
+        }
+      };
+
       await context.route('**/*', async (route) => {
         try {
           const req = route.request();
-          if (req.isNavigationRequest() && req.resourceType() === 'document') {
+          if (req.isNavigationRequest()) {
             const rawReqUrl = req.url();
             let isMainFrame = true;
             let frameUnavailable = false;
@@ -1322,47 +1503,141 @@ export async function createPlaywrightExplorerDriver(options: {
 
             if (frameUnavailable) {
               const stripped = stripUrlQuery(rawReqUrl);
-              guardAbortedUrls.add(stripped);
-              if (popupErrors.length < 50) {
-                popupErrors.push(`Aborted popup navigation before frame creation (${stripped})`);
-              }
+              recordBlockedNav(rawReqUrl, `Aborted popup navigation before frame creation (${stripped})`);
               await route.abort('blockedbyclient').catch(() => {});
               return;
             }
 
-            if (isMainFrame) {
-              const check = validateSafeNavigationTarget(rawReqUrl, options.baseUrl, options.orgSlug);
-              if (!check.allowed) {
-                guardAbortedUrls.add(stripUrlQuery(rawReqUrl));
-                if (popupErrors.length < 50) {
-                  popupErrors.push(`Aborted out-of-scope document navigation: ${check.reason}`);
-                }
-                await route.abort('blockedbyclient').catch(() => {});
-                return;
-              }
-            } else {
-              // Subframe policy: allow same-origin preview iframes, block cross-origin and disallowed schemes.
-              const rawSubUrl = rawReqUrl.trim();
-              const baseOrigin = new URL(options.baseUrl).origin;
-              let allowedSubframe = false;
-              try {
-                const subParsed = new URL(rawSubUrl);
-                allowedSubframe =
-                  (subParsed.protocol === 'http:' || subParsed.protocol === 'https:') &&
-                  subParsed.origin === baseOrigin;
-              } catch {
-                allowedSubframe = false;
-              }
-              if (!allowedSubframe) {
-                const stripped = stripUrlQuery(rawSubUrl);
-                guardAbortedUrls.add(stripped);
-                if (popupErrors.length < 50) {
-                  popupErrors.push(`Aborted out-of-origin subframe navigation (${stripped})`);
-                }
-                await route.abort('blockedbyclient').catch(() => {});
-                return;
-              }
+            const validateTarget = (target: string, currentUrl?: string): NavigationValidationResult =>
+              isMainFrame
+                ? validateSafeNavigationTarget(target, options.baseUrl, options.orgSlug, currentUrl)
+                : validateSafeSubframeTarget(target, options.baseUrl, currentUrl);
+
+            const initialCheck = validateTarget(rawReqUrl);
+            if (!initialCheck.allowed) {
+              const scopeLabel = isMainFrame ? 'document' : 'subframe';
+              recordBlockedNav(rawReqUrl, `Aborted out-of-scope ${scopeLabel} navigation: ${initialCheck.reason}`);
+              await route.abort('blockedbyclient').catch(() => {});
+              return;
             }
+
+            if (typeof route.fetch !== 'function' || typeof route.fulfill !== 'function') {
+              recordBlockedNav(
+                rawReqUrl,
+                `Aborted navigation (${stripUrlQuery(rawReqUrl)}): route.fetch/fulfill unavailable for redirect inspection`,
+              );
+              await route.abort('blockedbyclient').catch(() => {});
+              return;
+            }
+
+            // Inspect HTTP 3xx redirect chains hop-by-hop before fulfilling so out-of-scope
+            // redirect targets (login, another org, external origin, disallowed schemes) are
+            // never fetched or loaded by the browser.
+            let currentUrl = initialCheck.resolvedUrl;
+            let currentMethod = (req.method?.() ?? 'GET').toUpperCase();
+            let bodyDropped = false;
+            const originalHeaders = req.headers?.();
+
+            for (let hop = 0; hop <= MAX_NAVIGATION_REDIRECT_HOPS; hop += 1) {
+              let response: PlaywrightApiResponseLike;
+              try {
+                if (hop === 0) {
+                  response = await route.fetch({ maxRedirects: 0 });
+                } else if (bodyDropped && context.request?.fetch) {
+                  const headers = buildRedirectHeaders(originalHeaders, true);
+                  response = await context.request.fetch(currentUrl, {
+                    method: currentMethod,
+                    ...(headers !== undefined ? { headers } : {}),
+                    maxRedirects: 0,
+                  });
+                } else {
+                  const headers = buildRedirectHeaders(originalHeaders, bodyDropped);
+                  response = await route.fetch({
+                    url: currentUrl,
+                    method: currentMethod,
+                    ...(headers !== undefined ? { headers } : {}),
+                    maxRedirects: 0,
+                  });
+                }
+              } catch {
+                await route.abort('failed').catch(() => {});
+                return;
+              }
+
+              const status = response.status();
+              if (HTTP_REDIRECT_STATUS_CODES.has(status)) {
+                const locResult = extractRedirectLocation(response);
+                await response.dispose?.().catch(() => {});
+
+                if (!locResult.ok) {
+                  recordBlockedNav(
+                    rawReqUrl,
+                    `Aborted HTTP ${status} redirect from ${stripUrlQuery(currentUrl)}: ${locResult.reason}`,
+                  );
+                  await route.abort('blockedbyclient').catch(() => {});
+                  return;
+                }
+
+                const nextCheck = validateTarget(locResult.location, currentUrl);
+                if (!nextCheck.allowed) {
+                  const scopeLabel = isMainFrame ? '' : 'subframe ';
+                  recordBlockedNav(
+                    rawReqUrl,
+                    `Aborted out-of-scope ${scopeLabel}HTTP ${status} redirect from ${stripUrlQuery(currentUrl)}: ${nextCheck.reason}`,
+                  );
+                  await route.abort('blockedbyclient').catch(() => {});
+                  return;
+                }
+
+                if (hop >= MAX_NAVIGATION_REDIRECT_HOPS) {
+                  recordBlockedNav(
+                    rawReqUrl,
+                    `Aborted HTTP redirect loop exceeding ${MAX_NAVIGATION_REDIRECT_HOPS} hops from ${stripUrlQuery(rawReqUrl)}`,
+                  );
+                  await route.abort('blockedbyclient').catch(() => {});
+                  return;
+                }
+
+                if (
+                  ((status === 301 || status === 302) && currentMethod === 'POST') ||
+                  (status === 303 && currentMethod !== 'GET' && currentMethod !== 'HEAD')
+                ) {
+                  currentMethod = 'GET';
+                  bodyDropped = true;
+                }
+                currentUrl = nextCheck.resolvedUrl;
+                continue;
+              }
+
+              // Defense-in-depth: also verify the final response URL stayed within allowed scope.
+              const finalResponseUrl = response.url?.();
+              if (finalResponseUrl) {
+                const finalCheck = validateTarget(finalResponseUrl, currentUrl);
+                if (!finalCheck.allowed) {
+                  await response.dispose?.().catch(() => {});
+                  recordBlockedNav(
+                    rawReqUrl,
+                    `Aborted navigation response outside allowed scope: ${finalCheck.reason}`,
+                  );
+                  await route.abort('blockedbyclient').catch(() => {});
+                  return;
+                }
+              }
+
+              try {
+                await route.fulfill({ response }).catch(() => {});
+              } finally {
+                await response.dispose?.().catch(() => {});
+              }
+              return;
+            }
+
+            recordBlockedNav(
+              rawReqUrl,
+              `Aborted HTTP redirect loop exceeding ${MAX_NAVIGATION_REDIRECT_HOPS} hops from ${stripUrlQuery(rawReqUrl)}`,
+            );
+            await route.abort('blockedbyclient').catch(() => {});
+            return;
           }
           await route.continue().catch(() => {});
         } catch {
