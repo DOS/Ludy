@@ -4,7 +4,6 @@
 import type { QueryKey } from '@tanstack/react-query';
 import type {
   FilterAst,
-  MailThreadListInput,
   VyActivityFilter,
   VyOutputFilter,
 } from '@ludy/kernel-contract';
@@ -30,7 +29,12 @@ export function defaultMailFolderListInput(mailboxId: string): { mailboxId: stri
 
 export function mailQuickFilterToThreadListFlags(
   filter: MailPrefetchQuickFilter,
-): Pick<MailThreadListInput, 'unreadOnly' | 'flaggedOnly' | 'importantOnly' | 'attachmentsOnly'> {
+): {
+  unreadOnly?: true;
+  flaggedOnly?: true;
+  importantOnly?: true;
+  attachmentsOnly?: true;
+} {
   switch (filter) {
     case 'unread':
       return { unreadOnly: true };

@@ -2,7 +2,7 @@
 // Unit tests for hover-intent route prefetching on Calendar, Mail, Contacts/Companies, and Vy Workspace (#14489).
 import { readFileSync } from 'node:fs';
 import { QueryClient } from '@tanstack/react-query';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ON_CALENDAR_LAYERS } from '@ludy/kernel-contract';
 import { OPEN_TASK_STATUSES } from '../src/lib/agents.ts';
 import {
@@ -56,6 +56,7 @@ const state = vi.hoisted(() => ({
 vi.mock('../src/lib/org-modules.ts', () => ({
   installedModules: () => state.modules,
   setOrgModules: () => undefined,
+  subscribeOrgModules: () => () => undefined,
   useModulesVersion: () => 0,
 }));
 
@@ -129,13 +130,20 @@ vi.mock('../src/lib/api.ts', async () => {
   return {
     orpc: makeNode([]),
     client: makeNode([]),
+    orglessClient: makeNode([]),
     clientForOrg: () => makeNode([]),
+    apiFetch: vi.fn(),
+    fetchFile: vi.fn(),
+    fetchStreamTicket: vi.fn(),
     queryClient: state.client,
     getCurrentOrg: () => state.currentOrg,
     setCurrentOrg: (next: string | null) => {
       state.currentOrg = next;
     },
     isUnauthenticated: () => false,
+    takeOrgLeftNotice: () => null,
+    sendLiveChunk: async () => undefined,
+    uploadMeetingMedia: async () => ({}),
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   };
 });
@@ -189,16 +197,24 @@ async function flushPrefetches(): Promise<void> {
 
 function runRouteLoader(
   route: {
-    options: {
-      loaderDeps?: ((opts: { search: Record<string, unknown> }) => unknown) | undefined;
-      loader?: ((opts: { params: Record<string, string>; deps: unknown }) => unknown) | undefined;
+    readonly options: {
+      readonly loaderDeps?: unknown;
+      readonly loader?: unknown;
     };
   },
   slug: string,
   search: Record<string, unknown> = {},
 ): void {
-  const deps = route.options.loaderDeps ? route.options.loaderDeps({ search }) : {};
-  route.options.loader?.({ params: { slug }, deps });
+  const loaderDeps = route.options.loaderDeps as
+    | ((opts: { search: Record<string, unknown> }) => unknown)
+    | undefined;
+  const loader = route.options.loader as
+    | ((opts: { params: Record<string, string>; deps: unknown }) => unknown)
+    | undefined;
+  const deps = typeof loaderDeps === 'function' ? loaderDeps({ search }) : {};
+  if (typeof loader === 'function') {
+    loader({ params: { slug }, deps });
+  }
 }
 
 beforeAll(async () => {
@@ -218,6 +234,10 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('prefetchOrgInfiniteQuery (#14489)', () => {

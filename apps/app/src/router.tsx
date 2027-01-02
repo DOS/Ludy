@@ -1102,11 +1102,11 @@ function prefetchActiveOrg<
 
 // Opportunistically prefetches the first page of a read-only infinite query in the active org (#14489).
 function prefetchActiveOrgInfinite<
-  TQueryFnData,
-  TError,
-  TData,
-  TQueryKey extends QueryKey,
-  TPageParam,
+  TQueryFnData = unknown,
+  TError = Error,
+  TData = TQueryFnData,
+  TQueryKey extends QueryKey = QueryKey,
+  TPageParam = unknown,
 >(
   slug: string,
   options: FetchInfiniteQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>,
