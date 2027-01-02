@@ -109,8 +109,8 @@ import {
   type SessionValidationToken,
 } from './lib/query-cache-idb.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
-import { bumpCacheEpoch } from './lib/cache-epoch.ts';
-import { defaultMailThreadGetInput, invalidateAllMailPrefetch, normalizeMailUuid } from './lib/mail-prefetch.ts';
+import { bumpCacheEpoch, getCacheEpoch } from './lib/cache-epoch.ts';
+import { defaultMailThreadGetInput, invalidateAllMailPrefetch, normalizeMailUuid, prefetchMailThread } from './lib/mail-prefetch.ts';
 import { browserTimeZone } from './lib/my-work.ts';
 import { readMyWorkDisplayPrefs } from './lib/my-work-display-prefs.ts';
 import { projectsInstalled } from './lib/projects.ts';
@@ -2464,38 +2464,71 @@ export const mailRoute = createRoute({
     prefetchActiveOrg(params.slug, orpc.mail.providerStatus.queryOptions({ input: defaultMailProviderStatusInput() }));
     // When mailboxList (and folderList) are already cached in this org, warm folders and first thread page in parallel (#14489).
     // Strictly read-only metadata/list queries: never mint preview tickets, fetch remote images, or download attachments.
+    const requestedMailboxId = normalizeMailUuid(deps.mailbox);
     const cachedMailboxes = queryClient.getQueryData<ReadonlyArray<{ id: string }>>(mailboxListOptions.queryKey);
-    if (Array.isArray(cachedMailboxes) && cachedMailboxes.length > 0) {
-      const activeMailbox = resolveActiveMailMailbox(cachedMailboxes, deps.mailbox);
-      if (activeMailbox) {
-        const folderListOptions = orpc.mail.folderList.queryOptions({
-          input: defaultMailFolderListInput(activeMailbox.id),
-        });
-        prefetchActiveOrg(params.slug, folderListOptions);
-        if (deps.view !== 'attachments') {
-          const cachedFolders = queryClient.getQueryData<ReadonlyArray<{ id: string; kind: string }>>(
-            folderListOptions.queryKey,
-          );
-          if (Array.isArray(cachedFolders) && cachedFolders.length > 0) {
-            const activeFolder = resolveActiveMailFolder(cachedFolders, deps.folder);
-            prefetchActiveOrg(
-              params.slug,
-              orpc.mail.threadList.queryOptions({
-                input: defaultMailThreadListInput({
-                  mailboxId: activeMailbox.id,
-                  folderId: activeFolder?.id ?? null,
-                  filter: deps.filter,
-                }),
+    const activeMailbox =
+      Array.isArray(cachedMailboxes) && cachedMailboxes.length > 0
+        ? resolveActiveMailMailbox(cachedMailboxes, requestedMailboxId ?? undefined)
+        : null;
+    if (activeMailbox) {
+      const folderListOptions = orpc.mail.folderList.queryOptions({
+        input: defaultMailFolderListInput(activeMailbox.id),
+      });
+      prefetchActiveOrg(params.slug, folderListOptions);
+      if (deps.view !== 'attachments') {
+        const cachedFolders = queryClient.getQueryData<ReadonlyArray<{ id: string; kind: string }>>(
+          folderListOptions.queryKey,
+        );
+        if (Array.isArray(cachedFolders) && cachedFolders.length > 0) {
+          const activeFolder = resolveActiveMailFolder(cachedFolders, deps.folder);
+          prefetchActiveOrg(
+            params.slug,
+            orpc.mail.threadList.queryOptions({
+              input: defaultMailThreadListInput({
+                mailboxId: activeMailbox.id,
+                folderId: activeFolder?.id ?? null,
+                filter: deps.filter,
               }),
-            );
-          }
+            }),
+          );
         }
       }
     }
+    // Route ?thread= detail prefetch through bounded prefetchMailThread (2G/save-data, visibility, and LRU caps; #14507).
+    // Defer until open when mailbox or user scope is unresolved.
     if (deps.thread && deps.view !== 'attachments') {
       const threadId = normalizeMailUuid(deps.thread);
-      if (threadId) {
-        prefetchActiveOrg(params.slug, orpc.mail.threadGet.queryOptions({ input: defaultMailThreadGetInput(threadId) }));
+      const activeMailboxId = normalizeMailUuid(activeMailbox?.id);
+      const resolvedMailboxId =
+        activeMailboxId && (!deps.mailbox || (requestedMailboxId !== null && activeMailboxId === requestedMailboxId))
+          ? activeMailboxId
+          : null;
+      const me = queryClient.getQueryData<{ userId?: string }>(orpc.me.get.queryKey());
+      const userId = typeof me?.userId === 'string' ? me.userId.trim() || null : null;
+      if (threadId && resolvedMailboxId && userId) {
+        void prefetchMailThread(
+          {
+            queryClient,
+            orgSlug: params.slug,
+            userId,
+            mailboxId: resolvedMailboxId,
+            getCurrentOrg,
+            getQueryOptions: (id) =>
+              orpc.mail.threadGet.queryOptions({ input: defaultMailThreadGetInput(id) }),
+            isCancelled: () => !safeModuleInstalled('mail'),
+            getEpoch: () => getCacheEpoch(queryClient),
+          },
+          {
+            threadId,
+            mailboxId: resolvedMailboxId,
+            unreadCount: undefined,
+            isFlagged: undefined,
+            isImportant: undefined,
+            messageCount: undefined,
+            lastMessageAt: undefined,
+            updatedAt: undefined,
+          },
+        );
       }
     }
   },

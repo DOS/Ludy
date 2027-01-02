@@ -39,8 +39,8 @@ describe('CI and nightly typecheck concurrency (#4063)', () => {
     expect(rootTypecheck).toMatch(/\bpnpm\s+-r\s+--workspace-concurrency=1\s+typecheck\b/);
   });
 
-  // #9387: PR CI runs the root script's work in three parallel parts, each on its own runner.
-  it('splits PR CI typecheck into kernel, app and rest parts that together cover the root script', () => {
+  // #9387: PR CI runs the root script's work in five parallel parts, each on its own runner.
+  it('splits PR CI typecheck into kernel, app, kernel-pkg, modules and rest parts that together cover the root script', () => {
     const pkg = JSON.parse(readFileSync(`${ROOT}package.json`, 'utf8')) as {
       scripts?: Record<string, string>;
     };
@@ -53,17 +53,32 @@ describe('CI and nightly typecheck concurrency (#4063)', () => {
     expect(staticJob).not.toMatch(/pnpm typecheck/);
 
     const job = jobBlock(ci, 'typecheck');
-    expect(job).toMatch(/part:\s*\[kernel, app, rest\]/);
+    expect(job).toMatch(/part:\s*\[kernel, app, kernel-pkg, modules, rest\]/);
     expect(job).toMatch(/fail-fast:\s*false/);
     expect(job).toContain('kernel) pnpm --filter=@ludy/kernel-server typecheck ;;');
     expect(job).toContain('app) pnpm --filter=@ludy/app typecheck ;;');
-    const rest = /\n\s+(pnpm -r [^\n]+)/.exec(job)?.[1] ?? '';
+    expect(job).toContain('kernel-pkg) pnpm --filter=@ludy/kernel typecheck ;;');
+
+    const modulesCmd = /modules\)\s+(pnpm -r [^\n]+)/.exec(job)?.[1] ?? '';
+    expect(modulesCmd).toMatch(/(?:^|\s)--workspace-concurrency=1(?:\s|$)/);
+    const modulesFilters = [...modulesCmd.matchAll(/--filter=(\S+)/g)].map((m) => m[1]);
+    expect(modulesFilters).toEqual(["'./modules/*'"]);
+    expect(modulesCmd).toMatch(/\btypecheck\s*;;$/);
+
+    const restSection = /rest\)\n([\s\S]*?)\n\s*;;/.exec(job)?.[1] ?? '';
+    const rest = /\s*(pnpm -r [^\n]+)/.exec(restSection)?.[1] ?? '';
     expect(rest).toMatch(/(?:^|\s)--workspace-concurrency=1(?:\s|$)/);
     // Only exclusions, so every other workspace package (a new one too) is typechecked in the rest part.
     const filters = [...rest.matchAll(/--filter=(\S+)/g)].map((m) => m[1]);
-    expect(filters.sort()).toEqual(["'!@ludy/app'", "'!@ludy/kernel-server'", "'!ludy-monorepo'"]);
+    expect(filters.sort()).toEqual([
+      "'!./modules/*'",
+      "'!@ludy/app'",
+      "'!@ludy/kernel'",
+      "'!@ludy/kernel-server'",
+      "'!ludy-monorepo'",
+    ]);
     expect(rest).toMatch(/\btypecheck$/);
-    expect(job).toContain('pnpm exec tsc --noEmit -p tools/tsconfig.json');
+    expect(restSection).toContain('pnpm exec tsc --noEmit -p tools/tsconfig.json');
 
     const check = jobBlock(ci, 'check');
     expect(check).toMatch(/needs:\s*\[[^\]]*\btypecheck\b/);
