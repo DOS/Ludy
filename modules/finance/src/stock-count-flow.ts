@@ -107,12 +107,14 @@ function parseSqlCount(raw: string | null | undefined): number {
   return Number.isSafeInteger(n) && n >= 0 ? n : 0;
 }
 
-// Compact entity UUID + age bucket + YYYY-MM period + 12-hex bucket set fingerprint run key
+// Compact entity UUID + age bucket + YYYY-MM period + 12-hex newest-entrant fingerprint run key
 // (<= 71 chars, fitting sched:<flowId>:stockcnt:<runKey> <= 123 <= 160 chars) with zero notes,
 // amounts, item names, warehouse UUIDs, or raw stock_count UUIDs embedded.
-// The SQL fingerprint hashes (org_id, bucket, ordered id list) per bucket:
-//   - A newly overdue draft entering the bucket changes the fingerprint -> alerts immediately.
-//   - Editing a draft's note does not change id -> zero duplicate alert.
+// The SQL fingerprint hashes (org_id, bucket, max(created_at|count_date|id)) in O(1) memory:
+//   - A newly created overdue draft (even backdated) has a newer created_at -> alerts immediately.
+//   - Editing a draft's note does not change created_at, count_date, or id -> zero duplicate alert.
+//   - Confirming or cancelling an older draft while a newer draft remains keeps max() unchanged ->
+//     zero redundant re-alert when clearing a backlog FIFO.
 //   - Escalations (prior_month_draft -> overdue_7d -> overdue_14d -> overdue_30d) emit immediately.
 export function compactStockCountDraftOverdueRunKey(
   legalEntityId: string,
@@ -193,8 +195,7 @@ async function evaluateEntityStockCountDraftOverdue(
         pg_catalog.md5(
           ${ctx.orgId}::text || ':overdue_30d:' ||
           COALESCE(
-            pg_catalog.string_agg(sub.row_key, ',' ORDER BY sub.row_key)
-              FILTER (WHERE sub.days_old >= 30),
+            pg_catalog.max(sub.entrant_key) FILTER (WHERE sub.days_old >= 30),
             ''
           )
         ),
@@ -205,8 +206,7 @@ async function evaluateEntityStockCountDraftOverdue(
         pg_catalog.md5(
           ${ctx.orgId}::text || ':overdue_14d:' ||
           COALESCE(
-            pg_catalog.string_agg(sub.row_key, ',' ORDER BY sub.row_key)
-              FILTER (WHERE sub.days_old >= 14 AND sub.days_old < 30),
+            pg_catalog.max(sub.entrant_key) FILTER (WHERE sub.days_old >= 14 AND sub.days_old < 30),
             ''
           )
         ),
@@ -217,8 +217,7 @@ async function evaluateEntityStockCountDraftOverdue(
         pg_catalog.md5(
           ${ctx.orgId}::text || ':overdue_7d:' ||
           COALESCE(
-            pg_catalog.string_agg(sub.row_key, ',' ORDER BY sub.row_key)
-              FILTER (WHERE sub.days_old >= 7 AND sub.days_old < 14),
+            pg_catalog.max(sub.entrant_key) FILTER (WHERE sub.days_old >= 7 AND sub.days_old < 14),
             ''
           )
         ),
@@ -229,8 +228,7 @@ async function evaluateEntityStockCountDraftOverdue(
         pg_catalog.md5(
           ${ctx.orgId}::text || ':prior_month_draft:' ||
           COALESCE(
-            pg_catalog.string_agg(sub.row_key, ',' ORDER BY sub.row_key)
-              FILTER (WHERE sub.days_old < 7 AND sub.is_prior_month),
+            pg_catalog.max(sub.entrant_key) FILTER (WHERE sub.days_old < 7 AND sub.is_prior_month),
             ''
           )
         ),
@@ -239,7 +237,11 @@ async function evaluateEntityStockCountDraftOverdue(
       ) AS prior_month_draft_fp
     FROM (
       SELECT
-        c.id::text AS row_key,
+        (
+          pg_catalog.to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ||
+          '|' || c.count_date::text ||
+          '|' || c.id::text
+        ) AS entrant_key,
         c.count_date,
         GREATEST(0, (${asOfDate}::date - c.count_date)::int) AS days_old,
         (c.count_date < pg_catalog.date_trunc('month', ${asOfDate}::date)::date) AS is_prior_month,
@@ -400,9 +402,10 @@ async function findFlowStockCountDraftOverdueCandidates(
 
   const dbToday = await databaseToday(ctx.trx);
   const requestedAsOfDate = input.asOfDate ?? dbToday;
-  // Cap explicit future dates to databaseToday so a spoofed payload cannot flag fresh drafts early.
+  // Cap explicit future dates and periods to databaseToday so a spoofed payload cannot flag fresh drafts early.
   const asOfDate = requestedAsOfDate > dbToday ? dbToday : requestedAsOfDate;
-  const period = input.period ?? asOfDate.slice(0, 7);
+  const maxPeriod = asOfDate.slice(0, 7);
+  const period = input.period && input.period <= maxPeriod ? input.period : maxPeriod;
   const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
 
   // Single-entity path: resolve via resolveLegalEntity so cross-org / disallowed entity throws LEGAL_ENTITY_NOT_ALLOWED.

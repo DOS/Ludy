@@ -100,14 +100,15 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
     note?: string | null;
     lossNormPercent?: string;
     createdBy?: string | null;
+    createdAtSql?: string;
   }): Promise<{ id: string }> {
     const id = randomUUID();
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_finance.stock_count (
-           org_id, id, legal_entity_id, count_date, status, note, loss_norm_percent, created_by
+           org_id, id, legal_entity_id, count_date, status, note, loss_norm_percent, created_by, created_at
          ) VALUES (
-           $1, $2, $3, (${opts.countDateSql})::date, 'draft', $4, $5, $6
+           $1, $2, $3, (${opts.countDateSql})::date, 'draft', $4, $5, $6, ${opts.createdAtSql ?? 'pg_catalog.now()'}
          )`,
         [
           opts.orgId,
@@ -124,12 +125,28 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
           [opts.orgId, id],
         );
       } else if (opts.status === 'confirmed') {
-        // Empty confirmed count (zero moves / zero voucher_id) satisfies stock_count_tied.
+        // Seed one stock_item + 0-qty stock_count_line (zero moves) so stock_count_matches_books
+        // and stock_count_tied both return true, and keep confirmed_by = NULL for non-user admin ctx
+        // to satisfy stock_count_guard (20270328240000).
+        const itemId = randomUUID();
+        const itemCode = `SC-${id.slice(0, 8).toUpperCase()}`;
+        await c.query(
+          `INSERT INTO ludy_finance.stock_item (
+             org_id, id, legal_entity_id, code, name, unit, stock_account
+           ) VALUES ($1, $2, $3, $4, 'Confirmed Count Test Item', 'pcs', '156')`,
+          [opts.orgId, itemId, opts.legalEntityId, itemCode],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.stock_count_line (
+             org_id, legal_entity_id, count_id, item_id, counted_quantity
+           ) VALUES ($1, $2, $3, $4, 0)`,
+          [opts.orgId, opts.legalEntityId, id, itemId],
+        );
         await c.query(
           `UPDATE ludy_finance.stock_count
-           SET status = 'confirmed', confirmed_at = pg_catalog.now(), confirmed_by = $3
+           SET status = 'confirmed', confirmed_at = pg_catalog.now(), confirmed_by = NULL
            WHERE org_id = $1 AND id = $2`,
-          [opts.orgId, id, opts.createdBy ?? null],
+          [opts.orgId, id],
         );
       }
     });
@@ -293,6 +310,7 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
       note: secretNote,
       lossNormPercent: '2.50',
       createdBy: ownerA,
+      createdAtSql: `pg_catalog.now() - interval '2 hours'`,
     });
     const r14 = await seedStockCount({
       orgId: orgA,
@@ -326,7 +344,7 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
       note: 'CANCELLED-EXCLUDED',
       createdBy: ownerA,
     });
-    // Confirmed old count -> excluded.
+    // Confirmed matching count -> excluded.
     await seedStockCount({
       orgId: orgA,
       legalEntityId: entityA1,
@@ -335,26 +353,6 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
       note: 'CONFIRMED-EXCLUDED',
       createdBy: ownerA,
     });
-
-    // Close the stock period of the 35-day-old draft's month (always <= last month, 0 moves).
-    // If today - 35d falls inside a completed month, insert its stock_period row to verify closedMonthDraftCount = 1.
-    const r30MonthStart = await admin(async (c) => {
-      const mRes = await c.query<{ m: string; closed_ok: boolean }>(
-        `SELECT
-           pg_catalog.to_char(pg_catalog.date_trunc('month', '${todayIso}'::date - 35)::date, 'YYYY-MM-DD') AS m,
-           (pg_catalog.date_trunc('month', '${todayIso}'::date - 35)::date + interval '1 month' <= '${todayIso}'::date) AS closed_ok`,
-      );
-      const row = mRes.rows[0]!;
-      if (row.closed_ok) {
-        await c.query(
-          `INSERT INTO ludy_finance.stock_period (org_id, legal_entity_id, period_month, total_cost, closed_by)
-           VALUES ($1, $2, $3::date, 0, $4)`,
-          [orgA, entityA1, row.m, ownerA],
-        );
-      }
-      return row;
-    });
-    expect(r30MonthStart.closed_ok).toBe(true);
 
     // Zero nested R0 audit_event writes from eval query (#14104).
     const auditBefore = await admin(async (c) =>
@@ -393,7 +391,7 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
     expect(c0.overdue14dCount).toBe(1);
     expect(c0.overdue7dCount).toBe(1);
     expect(c0.priorMonthDraftCount).toBe(0);
-    expect(c0.closedMonthDraftCount).toBeGreaterThanOrEqual(1);
+    expect(c0.closedMonthDraftCount).toBe(0);
     expect(c0.maxDaysOld).toBe(35);
     expect(c0.runKey.length).toBeLessThanOrEqual(71);
 
@@ -426,30 +424,54 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
     );
     expect(evalAfterNoteEdit[0]?.runKey).toBe(c0.runKey);
 
-    // Adding a brand-new overdue draft in overdue_30d rotates the fingerprint immediately.
+    // Adding a brand-new overdue draft in overdue_30d (before closing its month so
+    // stock_count_guard never raises STOCK_COUNT_CLOSED) rotates the fingerprint immediately.
     const r30Second = await seedStockCount({
       orgId: orgA,
       legalEntityId: entityA1,
       countDateSql: `('${todayIso}'::date - 33)`,
       note: 'SECOND-30D-DRAFT',
       createdBy: ownerA,
+      createdAtSql: `pg_catalog.now() - interval '10 minutes'`,
     });
+
+    // Close the stock period of the 35-day-old draft's month (always <= last month, 0 moves).
+    const r30MonthStart = await admin(async (c) => {
+      const mRes = await c.query<{ m: string; closed_ok: boolean }>(
+        `SELECT
+           pg_catalog.to_char(pg_catalog.date_trunc('month', '${todayIso}'::date - 35)::date, 'YYYY-MM-DD') AS m,
+           (pg_catalog.date_trunc('month', '${todayIso}'::date - 35)::date + interval '1 month' <= '${todayIso}'::date) AS closed_ok`,
+      );
+      const row = mRes.rows[0]!;
+      if (row.closed_ok) {
+        await c.query(
+          `INSERT INTO ludy_finance.stock_period (org_id, legal_entity_id, period_month, total_cost, closed_by)
+           VALUES ($1, $2, $3::date, 0, $4)`,
+          [orgA, entityA1, row.m, ownerA],
+        );
+      }
+      return row;
+    });
+    expect(r30MonthStart.closed_ok).toBe(true);
+
     const evalAfterNewDraft = await worker.query<FlowStockCountDraftOverdueCandidate[]>(
       'finance.flow.stock_count_draft_overdue_eval',
       { legalEntityId: entityA1 },
       { orgId: orgA, actor: asSystem },
     );
     expect(evalAfterNewDraft[0]?.overdue30dCount).toBe(2);
+    expect(evalAfterNewDraft[0]?.closedMonthDraftCount).toBeGreaterThanOrEqual(1);
     expect(evalAfterNewDraft[0]?.runKey).not.toBe(c0.runKey);
     expect(JSON.stringify(evalAfterNewDraft[0])).not.toContain(r30Second.id);
 
-    // 2. Spoofed future asOfDate is capped to databaseToday (cannot flag fresh draft early).
+    // 2. Spoofed future asOfDate and period are capped to databaseToday (cannot flag fresh draft early).
     const futureEval = await worker.query<FlowStockCountDraftOverdueCandidate[]>(
       'finance.flow.stock_count_draft_overdue_eval',
-      { legalEntityId: entityA1, asOfDate: '2099-12-31' },
+      { legalEntityId: entityA1, asOfDate: '2099-12-31', period: '2099-12' },
       { orgId: orgA, actor: asSystem },
     );
     expect(futureEval[0]?.asOfDate).toBe(todayIso);
+    expect(futureEval[0]?.period).toBe(periodYm);
     expect(futureEval[0]?.attentionTotalCount).toBe(4);
 
     // 3. Calendar-independent prior_month_draft bucket test in orgPrior:
@@ -722,7 +744,22 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
     );
     expect(crossOrgDispatch.status).toBe('blocked');
 
-    // 10. Finance app disabled -> Runtime refuses eval with MODULE_OFF (404).
+    // 10. Cancelling the older overdue_30d draft keeps the newest-entrant runKey unchanged (zero re-alert).
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.stock_count SET status = 'cancelled' WHERE org_id = $1 AND id = $2`,
+        [orgA, r30.id],
+      );
+    });
+    const evalAfterCancelOlder = await worker.query<FlowStockCountDraftOverdueCandidate[]>(
+      'finance.flow.stock_count_draft_overdue_eval',
+      { legalEntityId: entityA1 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(evalAfterCancelOlder[0]?.overdue30dCount).toBe(1);
+    expect(evalAfterCancelOlder[0]?.runKey).toBe(evalAfterNewDraft[0]!.runKey);
+
+    // 11. Finance app disabled -> Runtime refuses eval with MODULE_OFF (404).
     await seedStockCount({
       orgId: orgOff,
       legalEntityId: entityOff1,
