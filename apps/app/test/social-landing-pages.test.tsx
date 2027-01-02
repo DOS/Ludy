@@ -6,7 +6,14 @@ import { describe, expect, it, vi as vitest } from 'vitest';
 import type { LandingPageCatalogItemInput, LandingPageCreateInput, LandingPageDetail } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';
-import { buildUtmUrl, landingPageUrl, saveLandingPage, slugFromTitle } from '../src/lib/social-landing-pages.ts';
+import {
+  buildUtmUrl,
+  landingPageUrl,
+  saveAndPublishLandingPage,
+  saveLandingPage,
+  shouldSendCatalogItems,
+  slugFromTitle,
+} from '../src/lib/social-landing-pages.ts';
 
 const AGENTS_SRC = readFileSync(
   fileURLToPath(new URL('../src/routes/agents.tsx', import.meta.url)),
@@ -121,5 +128,62 @@ describe('saving a landing page with its catalog (#12659)', () => {
     ).rejects.toThrow('refused');
     expect(created).toEqual(['new-page']);
     expect(api.update).not.toHaveBeenCalled();
+  });
+
+  it('always sends the catalog on the next save after save succeeds and publish fails (#12681)', async () => {
+    const api = {
+      ...makeApi(),
+      publish: vitest.fn(async () => answer('live-page')),
+    };
+    api.publish.mockRejectedValueOnce(new Error('page limit reached'));
+    let publishFailedAfterSave = false;
+
+    const changedItems: LandingPageCatalogItemInput[] = [{ ...items[0]!, unitPrice: '300000' }];
+    await expect(
+      saveAndPublishLandingPage(api, {
+        pageId: 'live-page',
+        payload,
+        catalogItems: changedItems,
+        onDraftCreated: () => undefined,
+        onSavedBeforePublishFail: () => {
+          publishFailedAfterSave = true;
+        },
+      }),
+    ).rejects.toThrow('page limit reached');
+    expect(publishFailedAfterSave).toBe(true);
+    expect(api.update).toHaveBeenCalledWith({ id: 'live-page', ...payload, catalogItems: changedItems });
+
+    // Even when the user reverts the price back to the stale page prop (catalogDirty === false), the next save sends it.
+    const sendCatalog = shouldSendCatalogItems(false, publishFailedAfterSave);
+    expect(sendCatalog).toBe(true);
+    await saveLandingPage(api, {
+      pageId: 'live-page',
+      payload,
+      catalogItems: sendCatalog ? items : null,
+      onDraftCreated: () => undefined,
+    });
+    expect(api.update).toHaveBeenLastCalledWith({ id: 'live-page', ...payload, catalogItems: items });
+
+    // A save failure before publish does not mark publish as failed after save.
+    let failedBeforePublish = false;
+    api.update.mockRejectedValueOnce(new Error('invalid catalog'));
+    api.publish.mockClear();
+    await expect(
+      saveAndPublishLandingPage(api, {
+        pageId: 'live-page',
+        payload,
+        catalogItems: changedItems,
+        onDraftCreated: () => undefined,
+        onSavedBeforePublishFail: () => {
+          failedBeforePublish = true;
+        },
+      }),
+    ).rejects.toThrow('invalid catalog');
+    expect(failedBeforePublish).toBe(false);
+    expect(api.publish).not.toHaveBeenCalled();
+    expect(shouldSendCatalogItems(false, failedBeforePublish)).toBe(false);
+    expect(PAGE_SRC).toContain('saveAndPublishLandingPage');
+    expect(PAGE_SRC.match(/shouldSendCatalogItems\(catalogDirty,\s*publishFailedAfterSaveRef\.current\)/g)).toHaveLength(2);
+    expect(PAGE_SRC).toContain('publishFailedAfterSaveRef.current = true');
   });
 });

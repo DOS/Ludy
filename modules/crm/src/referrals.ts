@@ -839,7 +839,7 @@ async function refereeHasPriorPurchaseInTrx(
     salesOrderId?: string | null | undefined;
     quoteId?: string | null | undefined;
     dealId?: string | null | undefined;
-    // An order paid after this moment is a later purchase, not a prior one.
+    // A purchase paid or won at or after this moment is a later purchase, not a prior one.
     ordersPaidFrom?: Date | null | undefined;
   } = {},
 ): Promise<boolean> {
@@ -868,6 +868,7 @@ async function refereeHasPriorPurchaseInTrx(
         WHERE q.org_id = ${ctx.orgId}::uuid
           AND q.party_id = ANY(${[...refereeCluster]}::uuid[])
           AND q.payment_status = 'paid'
+          AND (${paidFrom}::timestamptz IS NULL OR q.payment_paid_at IS NULL OR q.payment_paid_at < ${paidFrom}::timestamptz)
           AND (${exQuoteId}::uuid IS NULL OR q.id <> ${exQuoteId}::uuid)
           AND (${exDealId}::uuid IS NULL OR q.deal_id <> ${exDealId}::uuid)
           AND (
@@ -890,6 +891,7 @@ async function refereeHasPriorPurchaseInTrx(
          AND ps.kind = 'won'
         WHERE d.org_id = ${ctx.orgId}::uuid
           AND d.party_id = ANY(${[...refereeCluster]}::uuid[])
+          AND (${paidFrom}::timestamptz IS NULL OR LEAST(d.closed_at, d.referral_won_at) IS NULL OR LEAST(d.closed_at, d.referral_won_at) < ${paidFrom}::timestamptz)
           AND (${exDealId}::uuid IS NULL OR d.id <> ${exDealId}::uuid)
       )
     ) AS has_prior
