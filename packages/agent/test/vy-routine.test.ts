@@ -999,18 +999,24 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
       ),
     ).not.toBeNull();
     expect(
+      validateVyRoutineSummary('Tháng 2026-12: 5 nhóm lõi không có mục mở.', input),
+    ).not.toBeNull();
+    expect(
       validateVyRoutineSummary('Chốt sổ có 99 nhóm lõi đang mở.', input),
     ).toBeNull();
-    // Fixed 5-group phrase must not authorize fabricated bare counts or "5 nhóm lõi đang mở".
-    expect(
-      validateVyRoutineSummary('Chốt sổ có 5 sao kê chưa hạch toán.', input),
-    ).toBeNull();
-    expect(
-      validateVyRoutineSummary('Chốt sổ có 5 nhóm lõi đang mở.', input),
-    ).toBeNull();
-    expect(
-      validateVyRoutineSummary('Chốt sổ có 5 trong 5 nhóm đã kiểm đang mở.', input),
-    ).toBeNull();
+    // Strict allowlist must reject bare counts and intervening/leading open-group claims.
+    for (const rejected of [
+      'Chốt sổ có 5 sao kê chưa hạch toán.',
+      'Chốt sổ có 5 nhóm lõi đang mở.',
+      'Chốt sổ có 5 nhóm lõi còn mở.',
+      '5 nhóm lõi vẫn đang mở.',
+      'Đang mở 5 nhóm lõi.',
+      '5 core close groups remain open.',
+      '5 core groups are still open.',
+      'Chốt sổ có 5 trong 5 nhóm đã kiểm đang mở.',
+    ]) {
+      expect(validateVyRoutineSummary(rejected, input), rejected).toBeNull();
+    }
     const skippedCloseInput = {
       ...input,
       steps: input.steps.map((step) =>
