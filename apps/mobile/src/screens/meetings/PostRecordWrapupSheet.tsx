@@ -608,7 +608,6 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         if (
           !mountedRef.current ||
           !hydratedRef.current ||
-          role === 'viewer' ||
           scopeKeyRef.current !== activeScopeKey ||
           reconciledMeetingKeyRef.current !== attemptKey ||
           wrapupCache.epoch() !== startEpoch ||
@@ -662,7 +661,6 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         if (
           !mountedRef.current ||
           !hydratedRef.current ||
-          role === 'viewer' ||
           scopeKeyRef.current !== activeScopeKey ||
           reconciledMeetingKeyRef.current !== attemptKey ||
           wrapupCache.epoch() !== startEpoch ||
@@ -892,7 +890,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
   function handleSelectParty(partyId: string | null) {
     const cleanId = normalizeWrapupUuid(partyId);
-    const shouldTrackCandidates = !effectiveServerMeetingId;
+    const shouldTrackCandidates = !normalizeWrapupUuid(recordingServerMeetingId);
     let nextCandidates: string[] | undefined;
     if (shouldTrackCandidates) {
       addCandidateUuid(candidatePartyIdsRef.current, wrapupStateRef.current.partyId);
@@ -914,7 +912,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
   function handleSelectProject(projectId: string | null) {
     const cleanId = normalizeWrapupUuid(projectId);
-    const shouldTrackCandidates = !effectiveServerMeetingId;
+    const shouldTrackCandidates = !normalizeWrapupUuid(recordingServerMeetingId);
     let nextCandidates: string[] | undefined;
     if (shouldTrackCandidates) {
       addCandidateUuid(candidateProjectIdsRef.current, wrapupStateRef.current.projectId);
@@ -1267,7 +1265,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         initialProjectId: resolvedProjectOrigin,
         syncedPartyId: nextSyncedPartyId,
         syncedProjectId: nextSyncedProjectId,
-        linksReconciled: markReconciled,
+        linksReconciled: markReconciled || wrapupStateRef.current.linksReconciled,
         updatedAtMs: Date.now(),
       };
       if (markReconciled) {

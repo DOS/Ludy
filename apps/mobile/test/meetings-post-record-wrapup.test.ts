@@ -642,7 +642,7 @@ describe('Tenant-scoped chunked post-record wrap-up cache (#13105)', () => {
 
   it('lifts uploader-created partyId/projectId into the baseline when serverMeetingId first appears (#13131)', () => {
     const PARTY_2 = '11111111-1111-4111-8111-111111111112';
-    const PROJECT_2 = '22222222-2222-4222-8222-222222222222';
+    const PROJECT_2 = '22222222-2222-4222-8222-222222222229';
     const MEETING_2 = '33333333-3333-4333-8333-333333333334';
 
     // Recording started with no targets; user selected PARTY_1 & PROJECT_1 offline.
