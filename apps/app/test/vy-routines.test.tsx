@@ -937,6 +937,8 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     expect(closePulseCard?.textContent).not.toContain('Hỏi Ly');
     expect(closePulseCard?.textContent).not.toContain('Hỏi Uy');
     expect(closePulseCard?.textContent).not.toContain('Hỏi Dy');
+    expect(closePulseCard?.textContent).not.toContain('Hỏi My');
+    expect(closePulseCard?.textContent).not.toContain('Hỏi Ty');
     mockState.createHandler.mockClear();
     await act(async () => {
       clickNode(ownerContainer.querySelector('[data-testid="vy-starter-activate-monthly_ops_close_pulse"]')!);

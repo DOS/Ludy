@@ -113,6 +113,17 @@ const SIGN_48H_WINDOW_REGEXES = makeScopedWindowRegexes(
   WINDOW_48H_TRAILING_GUARD,
 );
 
+// Built-in close starters (monthly_finance_close_check, monthly_ops_close_pulse) and
+// finance_month_close_status step summaries literally refer to the 5 core close check groups.
+// Only blank the literal "5" when finance_month_close_status completed, never allowing bare "5"
+// or "5 nhóm lõi đang mở" claims.
+const CLOSE_5_GROUPS_REGEXES: readonly RegExp[] = [
+  /(?<![\p{L}\p{N}])(trong[ \t]+)(5)([ \t]+nhóm[ \t]+(?:(?:chốt[ \t]+sổ[ \t]+)?lõi|đã[ \t]+kiểm)(?![\p{L}\p{N}]))/giu,
+  /(?<![\p{L}\p{N}])((?:out[ \t]+of|of)[ \t]+)(5)([ \t]+(?:core[ \t]+)?(?:(?:month[- ]?close|close)[ \t]+)?(?:blocker[ \t]+)?groups?(?![\p{L}\p{N}]))/giu,
+  /((?<![\d.,/-]))(5)([ \t]+nhóm[ \t]+(?:chốt[ \t]+sổ[ \t]+)?(?:lõi|đã[ \t]+kiểm)(?![ \t]*(?:đang[ \t]+)?(?:mở|lỗi|chưa|thiếu|quá[ \t]+hạn|cần[ \t]+xử[ \t]+lý|phải[ \t]+xử[ \t]+lý))(?![\p{L}\p{N}]))/giu,
+  /((?<![\d.,/-]))(5)([ \t]+(?:core[ \t]+)?(?:(?:month[- ]?close|close)[ \t]+)?(?:blocker[ \t]+)?groups?(?![ \t]*(?:are[ \t]+)?(?:open|failing|blocked|pending|overdue|incomplete))(?![\p{L}\p{N}]))/giu,
+];
+
 function precedingClauseText(source: string, offset: number): string {
   const before = source.slice(0, offset);
   let start = 0;
@@ -146,6 +157,14 @@ function stripScopedWindowTokens(normalizedText: string, input: VyRoutineSynthes
   const hasCompletedSignOps = input.steps.some(
     (step) => step.status === 'completed' && step.domainRead === 'sign_ops_pulse',
   );
+  const hasCompletedMonthClose = input.steps.some(
+    (step) => step.status === 'completed' && step.domainRead === 'finance_month_close_status',
+  );
+  if (hasCompletedMonthClose) {
+    for (const re of CLOSE_5_GROUPS_REGEXES) {
+      out = out.replace(re, '$1 $3');
+    }
+  }
   if (hasCompletedHrPulse) {
     out = blankScopedWindowTokens(out, HR_30D_WINDOW_REGEXES);
   }

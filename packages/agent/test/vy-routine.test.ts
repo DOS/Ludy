@@ -936,7 +936,7 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
         hr_pending_approvals: 4,
         hr_probation_ending_30d: 1,
         hr_contract_expiring_30d: 2,
-        hr_journey_gaps_pending: 5,
+        hr_journey_gaps_pending: 4,
         hr_journey_gaps_overdue: 1,
         sign_upcoming_renewals: 2,
         sign_pending_post_seal: 3,
@@ -949,7 +949,7 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
           coworkerKey: 'gm',
           domainRead: 'finance_month_close_status',
           status: 'completed' as const,
-          recordsReadCount: 5,
+          recordsReadCount: 6,
           summary: 'Trạng thái chốt sổ (2026-12, needs_review): 2 nhóm lõi đang mở trong 5 nhóm đã kiểm (1 đề xuất, 3 sao kê chưa hạch toán, khóa sổ: chưa khóa).',
         },
         {
@@ -957,8 +957,8 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
           coworkerKey: 'gm',
           domainRead: 'hr_operations_pulse',
           status: 'completed' as const,
-          recordsReadCount: 12,
-          summary: 'Nhịp vận hành nhân sự: 4 đề xuất chờ duyệt, 1 thử việc sắp hết hạn, 2 hợp đồng sắp hết hạn, 5 bước hành trình chưa xong (1 quá hạn)',
+          recordsReadCount: 11,
+          summary: 'Nhịp vận hành nhân sự: 4 đề xuất chờ duyệt, 1 thử việc sắp hết hạn, 2 hợp đồng sắp hết hạn, 4 bước hành trình chưa xong (1 quá hạn)',
         },
         {
           stepKey: 'vy_sign_ops',
@@ -985,14 +985,40 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     expect(summary).not.toContain('ai_budget_fallback');
     expect(summary).not.toMatch(/[\u2013\u2014]/);
 
+    // No count or recordsReadCount equals 5; fixed "5 nhóm chốt sổ lõi" / "trong 5 nhóm đã kiểm" phrases remain valid.
     expect(
       validateVyRoutineSummary(
-        'Tháng 2026-12 còn 2 nhóm lõi đang mở, 3 sao kê chưa hạch toán; nhân sự có 4 đề xuất chờ duyệt và 1 thử việc sắp hết hạn trong 30 ngày; ký kết có 2 gia hạn trong 30 ngày và 2 hồ sơ đã xem chưa ký quá 48 giờ.',
+        'Tháng 2026-12: đã kiểm tra 5 nhóm chốt sổ lõi, có 2 trong 5 nhóm đã kiểm đang mở (3 sao kê chưa hạch toán); nhân sự có 4 đề xuất chờ duyệt và 1 thử việc sắp hết hạn trong 30 ngày; ký kết có 2 gia hạn trong 30 ngày và 2 hồ sơ đã xem chưa ký quá 48 giờ.',
+        input,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'Month 2026-12 checked 5 core close groups with 2 out of 5 core close groups open.',
         input,
       ),
     ).not.toBeNull();
     expect(
       validateVyRoutineSummary('Chốt sổ có 99 nhóm lõi đang mở.', input),
+    ).toBeNull();
+    // Fixed 5-group phrase must not authorize fabricated bare counts or "5 nhóm lõi đang mở".
+    expect(
+      validateVyRoutineSummary('Chốt sổ có 5 sao kê chưa hạch toán.', input),
+    ).toBeNull();
+    expect(
+      validateVyRoutineSummary('Chốt sổ có 5 nhóm lõi đang mở.', input),
+    ).toBeNull();
+    expect(
+      validateVyRoutineSummary('Chốt sổ có 5 trong 5 nhóm đã kiểm đang mở.', input),
+    ).toBeNull();
+    const skippedCloseInput = {
+      ...input,
+      steps: input.steps.map((step) =>
+        step.domainRead === 'finance_month_close_status' ? { ...step, status: 'skipped_unhired' as const } : step,
+      ),
+    };
+    expect(
+      validateVyRoutineSummary('Đã kiểm tra 5 nhóm chốt sổ lõi.', skippedCloseInput),
     ).toBeNull();
     const skippedSignInput = {
       ...input,
