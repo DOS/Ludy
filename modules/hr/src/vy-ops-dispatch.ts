@@ -5501,13 +5501,21 @@ async function buildCertificatesDisciplinePack(
 
   const formAccs = new Map<
     HrDisciplineForm,
-    { active: CertCounterAcc; dueNow: CertCounterAcc; upcoming: CertCounterAcc }
+    {
+      active: CertCounterAcc;
+      dueNow: CertCounterAcc;
+      upcoming: CertCounterAcc;
+      dueNowComplement: CertCounterAcc;
+      upcomingComplement: CertCounterAcc;
+    }
   >();
   for (const form of HR_DISCIPLINE_FORMS) {
     formAccs.set(form, {
       active: makeCertAcc(),
       dueNow: makeCertAcc(),
       upcoming: makeCertAcc(),
+      dueNowComplement: makeCertAcc(),
+      upcomingComplement: makeCertAcc(),
     });
   }
 
@@ -5549,8 +5557,14 @@ async function buildCertificatesDisciplinePack(
         }
       }
     }
-    if (!isDueNow) bumpCertAcc(expDueNowComplementAcc, row.employee_id);
-    if (!isUpcoming) bumpCertAcc(expUpcomingComplementAcc, row.employee_id);
+    if (!isDueNow) {
+      bumpCertAcc(expDueNowComplementAcc, row.employee_id);
+      if (formBucket) bumpCertAcc(formBucket.dueNowComplement, row.employee_id);
+    }
+    if (!isUpcoming) {
+      bumpCertAcc(expUpcomingComplementAcc, row.employee_id);
+      if (formBucket) bumpCertAcc(formBucket.upcomingComplement, row.employee_id);
+    }
   }
 
   const disciplineSuppressed = activeDiscAcc.employeeIds.size === 1;
@@ -5575,8 +5589,12 @@ async function buildCertificatesDisciplinePack(
       });
       continue;
     }
-    const dueNowSup = fb.dueNow.employeeIds.size === 1;
-    const upcomingSup = fb.upcoming.employeeIds.size === 1;
+    const dueNowSup =
+      fb.dueNow.employeeIds.size === 1 ||
+      (fb.dueNow.employeeIds.size > 0 && fb.dueNowComplement.employeeIds.size === 1);
+    const upcomingSup =
+      fb.upcoming.employeeIds.size === 1 ||
+      (fb.upcoming.employeeIds.size > 0 && fb.upcomingComplement.employeeIds.size === 1);
     visibleFormEntries.push({
       form,
       empCount: fb.active.employeeIds.size,

@@ -5269,6 +5269,65 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(res3Comp.pack.discipline.missingHearingMetadata.recordCount).toBeNull();
     }
 
+    // Per-form complement-of-one check (Codex P1): multiple forms both have not-due records
+    // globally (so global dueNow stays visible), while khien_trach's not-due complement belongs
+    // solely to d1 -> khien_trach.expungementDueNowCount must be suppressed.
+    const { orgId: org4Id } = await createOrg(rt, asUser(otherOwner), 'Vy Pack12 Form Comp Org');
+    const entity4Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org4Id],
+      )
+    ).rows[0]!.id;
+    const f1 = randomUUID();
+    const f2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $4, 'Form Comp Emp 1', 'active', $5),
+         ($1, $3, $4, 'Form Comp Emp 2', 'active', $5)`,
+      [org4Id, f1, f2, entity4Id, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_recognition_discipline
+         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
+       VALUES
+         ($1, $2, $8, $9, 'discipline', 'khien_trach', 'KT Due 1', $11::date, $11::date, 'R1', NULL, 'active', $14),
+         ($1, $3, $8, $10, 'discipline', 'khien_trach', 'KT Due 2', $11::date, $11::date, 'R2', NULL, 'active', $14),
+         ($1, $4, $8, $9, 'discipline', 'khien_trach', 'KT Not Due Only f1', $13::date, $13::date, 'R3', NULL, 'active', $14),
+         ($1, $5, $8, $9, 'discipline', 'keo_dai_nang_luong', 'KDNL Due 1', $12::date, $12::date, 'R4', NULL, 'active', $14),
+         ($1, $6, $8, $10, 'discipline', 'keo_dai_nang_luong', 'KDNL Due 2', $12::date, $12::date, 'R5', NULL, 'active', $14),
+         ($1, $7, $8, $10, 'discipline', 'keo_dai_nang_luong', 'KDNL Not Due f2', $13::date, $13::date, 'R6', NULL, 'active', $14)`,
+      [
+        org4Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity4Id,
+        f1,
+        f2,
+        addDaysIso(todayVn, -120),
+        addDaysIso(todayVn, -210),
+        addDaysIso(todayVn, -10),
+        otherOwner,
+      ],
+    );
+    const res4Form = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org4Id, idempotencyKey: `hr-vy-cd-fcomp-${randomUUID().slice(0, 8)}` },
+    );
+    if (res4Form.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res4Form.pack.discipline.suppressed).toBe(false);
+      expect(res4Form.pack.discipline.expungementDueNow.suppressed).toBe(false);
+      expect(
+        res4Form.pack.discipline.byForm.every((f) => f.expungementDueNowCount === null),
+      ).toBe(true);
+    }
+
     // Multi-cert delta contributor check (Codex P1): both a1 and a2 already expire in 30d;
     // adding one extra cert for a1 only at +45d must suppress expiring60d and expiringWithinHorizon(60).
     await adminPool.query(
