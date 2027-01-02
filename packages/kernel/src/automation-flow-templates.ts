@@ -2320,7 +2320,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     hasAiStep: true,
     buildSteps: (d) => [
       {
-        id: 'summarize_balance_confirmation_disputed',
+        id: 'summarize_bal_conf_disputed',
         kind: 'ai',
         actionType: 'ai.summarize',
         onAiUnavailable: 'use_deterministic_fallback',
@@ -2332,13 +2332,13 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         },
       },
       {
-        id: 'create_balance_confirmation_disputed_task',
+        id: 'create_bal_conf_disputed_task',
         kind: 'action',
         actionType: 'kernel.flow.create_task',
         config: {
           title: 'Rà soát công nợ chênh lệch ({{trigger.balanceConfirmation.bucketLabel}})',
           description:
-            '{{steps.summarize_balance_confirmation_disputed.summary}}\nMở Ludy Tài chính (Đối chiếu công nợ) để xem chi tiết tranh chấp và xử lý thủ công. Hệ thống không tự động gửi email hay hạch toán.',
+            '{{steps.summarize_bal_conf_disputed.summary}}\nMở Ludy Tài chính (Đối chiếu công nợ) để xem chi tiết tranh chấp và xử lý thủ công. Hệ thống không tự động gửi email hay hạch toán.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },
