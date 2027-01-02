@@ -5087,8 +5087,8 @@ const suppressedCertCountCell = (): HrVyOpsCertCountCell => ({
   employeeCount: null,
 });
 
-const singleEmployeeCountCell = (count: number): HrVyOpsCertCountCell => {
-  if (count === 1) {
+const singleEmployeeCountCell = (count: number, totalCount?: number): HrVyOpsCertCountCell => {
+  if (count === 1 || (totalCount !== undefined && totalCount - count === 1)) {
     return { suppressed: true, recordCount: null, employeeCount: null };
   }
   return { suppressed: false, recordCount: count, employeeCount: count };
@@ -5129,6 +5129,8 @@ export interface HrVyOpsCertsDiscAggregateInput {
   erasedDiscExcludedCount: number;
   discRows: readonly HrVyOpsDiscAggregateRow[];
   discTruncated: boolean;
+  /** Optional cap override for deterministic unit testing without seeding >5000 rows. */
+  discRowCap?: number;
 }
 
 /**
@@ -5141,18 +5143,23 @@ export interface HrVyOpsCertsDiscAggregateInput {
  *   expired/expiring counts only).
  * - `certificates.employeesWithoutValidCert` comes from SQL `COUNT(*)` over active employees
  *   with no completed, effective certificate (`completion_status = 'completed' AND issued_on <= asOf`
- *   and not expired).
- * - When `certsTruncated` is true (row count exceeded cap), `validCount`, `categories`, and all
- *   row-derived certificate subset cells are suppressed (`null`/`[]`) so partial-cap counts never
- *   masquerade as org totals, while uncapped SQL counts stay accurate (still k-anonymity gated).
+ *   and not expired), with both direct (`count === 1`) and complementary
+ *   (`activeEmployeeCount - count === 1`) PDPL suppression.
+ * - When `certsTruncated` or `discTruncated` is true (row count exceeded cap), all row-derived
+ *   totals and breakdowns for that domain are suppressed (`null`/`[]`) so partial-cap counts never
+ *   masquerade as org totals or report false zeroes, while uncapped SQL counts stay accurate
+ *   (still k-anonymity gated).
  */
 export function aggregateCertificatesDisciplinePack(
   input: HrVyOpsCertsDiscAggregateInput,
 ): HrVyOpsCertificatesDisciplinePack {
-  const { horizonDays, isGlobalPack, asOf, discRows, discTruncated } = input;
+  const { horizonDays, isGlobalPack, asOf } = input;
   const effectiveCertRowCap = input.certRowCap ?? HR_VY_OPS_CERTS_DISCIPLINE_ROW_CAP;
   const certsTruncated = input.certsTruncated || input.certRows.length > effectiveCertRowCap;
   const certRows = certsTruncated ? [] : input.certRows;
+  const effectiveDiscRowCap = input.discRowCap ?? HR_VY_OPS_CERTS_DISCIPLINE_ROW_CAP;
+  const discTruncated = input.discTruncated || input.discRows.length > effectiveDiscRowCap;
+  const discRows = discTruncated ? [] : input.discRows;
   const todayCal = parseIsoCalendarDate(asOf);
 
   let validSuppressed: boolean;
@@ -5579,255 +5586,280 @@ export function aggregateCertificatesDisciplinePack(
     categories = visibleCategoryEntries.map((entry) => entry.summary);
   }
 
-  const activeDiscAcc = makeCertAcc();
-  const expDueNowAcc = makeCertAcc();
-  const expUpcomingAcc = makeCertAcc();
-  const expDueNowComplementAcc = makeCertAcc();
-  const expUpcomingComplementAcc = makeCertAcc();
-  const expNeitherAcc = makeCertAcc();
-  const missingHearingAcc = makeCertAcc();
-  const missingHearingComplementAcc = makeCertAcc();
-  const expungedAcc = makeCertAcc();
+  let disciplineSuppressed: boolean;
+  let activeDiscCell: HrVyOpsCertCountCell;
+  let expungementDueNowCell: HrVyOpsCertCountCell;
+  let expungementUpcomingCell: HrVyOpsCertCountCell;
+  let missingHearingCell: HrVyOpsCertCountCell;
+  let expungedCell: HrVyOpsCertCountCell;
+  let byForm: HrVyOpsDisciplineFormSummary[];
+  let suppressedFormCount: number;
 
-  const formAccs = new Map<
-    HrDisciplineForm,
-    {
-      active: CertCounterAcc;
-      dueNow: CertCounterAcc;
-      upcoming: CertCounterAcc;
-      dueNowComplement: CertCounterAcc;
-      upcomingComplement: CertCounterAcc;
-      neither: CertCounterAcc;
+  if (discTruncated) {
+    // Suppress all row-derived discipline totals and form breakdowns when truncated so a
+    // partial slice (capped at 5000 rows) never reports false zeroes or skips reminders.
+    disciplineSuppressed = true;
+    activeDiscCell = suppressedCertCountCell();
+    expungementDueNowCell = suppressedCertCountCell();
+    expungementUpcomingCell = suppressedCertCountCell();
+    missingHearingCell = suppressedCertCountCell();
+    expungedCell = suppressedCertCountCell();
+    byForm = [];
+    suppressedFormCount = 0;
+  } else {
+    const activeDiscAcc = makeCertAcc();
+    const expDueNowAcc = makeCertAcc();
+    const expUpcomingAcc = makeCertAcc();
+    const expDueNowComplementAcc = makeCertAcc();
+    const expUpcomingComplementAcc = makeCertAcc();
+    const expNeitherAcc = makeCertAcc();
+    const missingHearingAcc = makeCertAcc();
+    const missingHearingComplementAcc = makeCertAcc();
+    const expungedAcc = makeCertAcc();
+
+    const formAccs = new Map<
+      HrDisciplineForm,
+      {
+        active: CertCounterAcc;
+        dueNow: CertCounterAcc;
+        upcoming: CertCounterAcc;
+        dueNowComplement: CertCounterAcc;
+        upcomingComplement: CertCounterAcc;
+        neither: CertCounterAcc;
+      }
+    >();
+    for (const form of HR_DISCIPLINE_FORMS) {
+      formAccs.set(form, {
+        active: makeCertAcc(),
+        dueNow: makeCertAcc(),
+        upcoming: makeCertAcc(),
+        dueNowComplement: makeCertAcc(),
+        upcomingComplement: makeCertAcc(),
+        neither: makeCertAcc(),
+      });
     }
-  >();
-  for (const form of HR_DISCIPLINE_FORMS) {
-    formAccs.set(form, {
-      active: makeCertAcc(),
-      dueNow: makeCertAcc(),
-      upcoming: makeCertAcc(),
-      dueNowComplement: makeCertAcc(),
-      upcomingComplement: makeCertAcc(),
-      neither: makeCertAcc(),
-    });
-  }
 
-  for (const row of discRows) {
-    if (row.discipline_form === null) continue;
-    if (row.status === 'expunged') {
-      bumpCertAcc(expungedAcc, row.employee_id);
-      continue;
-    }
-    bumpCertAcc(activeDiscAcc, row.employee_id);
-    const formBucket = formAccs.get(row.discipline_form);
-    if (formBucket) bumpCertAcc(formBucket.active, row.employee_id);
+    for (const row of discRows) {
+      if (row.discipline_form === null) continue;
+      if (row.status === 'expunged') {
+        bumpCertAcc(expungedAcc, row.employee_id);
+        continue;
+      }
+      bumpCertAcc(activeDiscAcc, row.employee_id);
+      const formBucket = formAccs.get(row.discipline_form);
+      if (formBucket) bumpCertAcc(formBucket.active, row.employee_id);
 
-    if (!row.has_hearing_date || !row.has_hearing_reference) {
-      bumpCertAcc(missingHearingAcc, row.employee_id);
-    } else {
-      bumpCertAcc(missingHearingComplementAcc, row.employee_id);
-    }
+      if (!row.has_hearing_date || !row.has_hearing_reference) {
+        bumpCertAcc(missingHearingAcc, row.employee_id);
+      } else {
+        bumpCertAcc(missingHearingComplementAcc, row.employee_id);
+      }
 
-    const issuedOn = isoDate(row.issued_on);
-    const expungedAfterOn =
-      row.expunged_after_on !== null
-        ? isoDate(row.expunged_after_on)
-        : computeDisciplineExpungedAfterOn(row.discipline_form, issuedOn);
-    let isDueNow = false;
-    let isUpcoming = false;
-    if (expungedAfterOn !== null && todayCal !== null) {
-      const expCal = parseIsoCalendarDate(expungedAfterOn);
-      if (expCal !== null) {
-        const daysUntil = diffCalendarDays(todayCal, expCal);
-        if (daysUntil <= 0) {
-          isDueNow = true;
-          bumpCertAcc(expDueNowAcc, row.employee_id);
-          if (formBucket) bumpCertAcc(formBucket.dueNow, row.employee_id);
-        } else if (daysUntil <= horizonDays) {
-          isUpcoming = true;
-          bumpCertAcc(expUpcomingAcc, row.employee_id);
-          if (formBucket) bumpCertAcc(formBucket.upcoming, row.employee_id);
+      const issuedOn = isoDate(row.issued_on);
+      const expungedAfterOn =
+        row.expunged_after_on !== null
+          ? isoDate(row.expunged_after_on)
+          : computeDisciplineExpungedAfterOn(row.discipline_form, issuedOn);
+      let isDueNow = false;
+      let isUpcoming = false;
+      if (expungedAfterOn !== null && todayCal !== null) {
+        const expCal = parseIsoCalendarDate(expungedAfterOn);
+        if (expCal !== null) {
+          const daysUntil = diffCalendarDays(todayCal, expCal);
+          if (daysUntil <= 0) {
+            isDueNow = true;
+            bumpCertAcc(expDueNowAcc, row.employee_id);
+            if (formBucket) bumpCertAcc(formBucket.dueNow, row.employee_id);
+          } else if (daysUntil <= horizonDays) {
+            isUpcoming = true;
+            bumpCertAcc(expUpcomingAcc, row.employee_id);
+            if (formBucket) bumpCertAcc(formBucket.upcoming, row.employee_id);
+          }
         }
       }
+      if (!isDueNow) {
+        bumpCertAcc(expDueNowComplementAcc, row.employee_id);
+        if (formBucket) bumpCertAcc(formBucket.dueNowComplement, row.employee_id);
+      }
+      if (!isUpcoming) {
+        bumpCertAcc(expUpcomingComplementAcc, row.employee_id);
+        if (formBucket) bumpCertAcc(formBucket.upcomingComplement, row.employee_id);
+      }
+      if (!isDueNow && !isUpcoming) {
+        bumpCertAcc(expNeitherAcc, row.employee_id);
+        if (formBucket) bumpCertAcc(formBucket.neither, row.employee_id);
+      }
     }
-    if (!isDueNow) {
-      bumpCertAcc(expDueNowComplementAcc, row.employee_id);
-      if (formBucket) bumpCertAcc(formBucket.dueNowComplement, row.employee_id);
-    }
-    if (!isUpcoming) {
-      bumpCertAcc(expUpcomingComplementAcc, row.employee_id);
-      if (formBucket) bumpCertAcc(formBucket.upcomingComplement, row.employee_id);
-    }
-    if (!isDueNow && !isUpcoming) {
-      bumpCertAcc(expNeitherAcc, row.employee_id);
-      if (formBucket) bumpCertAcc(formBucket.neither, row.employee_id);
-    }
-  }
 
-  const disciplineSuppressed = activeDiscAcc.employeeIds.size === 1;
-  const visibleFormEntries: Array<{
-    form: HrDisciplineForm;
-    empCount: number;
-    empIds: Set<string>;
-    dueNowEmpIds: Set<string>;
-    upcomingEmpIds: Set<string>;
-    summary: HrVyOpsDisciplineFormSummary;
-  }> = [];
-  const omittedFormEmployeeIds = new Set<string>();
-  const omittedFormSubEmployeeIds = {
-    dueNow: new Set<string>(),
-    upcoming: new Set<string>(),
-  };
-  let suppressedFormCount = 0;
+    disciplineSuppressed = activeDiscAcc.employeeIds.size === 1;
+    const visibleFormEntries: Array<{
+      form: HrDisciplineForm;
+      empCount: number;
+      empIds: Set<string>;
+      dueNowEmpIds: Set<string>;
+      upcomingEmpIds: Set<string>;
+      summary: HrVyOpsDisciplineFormSummary;
+    }> = [];
+    const omittedFormEmployeeIds = new Set<string>();
+    const omittedFormSubEmployeeIds = {
+      dueNow: new Set<string>(),
+      upcoming: new Set<string>(),
+    };
+    suppressedFormCount = 0;
 
-  for (const form of HR_DISCIPLINE_FORMS) {
-    const fb = formAccs.get(form)!;
-    if (fb.active.employeeIds.size === 0) continue;
-    if (disciplineSuppressed || fb.active.employeeIds.size === 1) {
-      suppressedFormCount += 1;
-      for (const id of fb.active.employeeIds) omittedFormEmployeeIds.add(id);
-      for (const id of fb.dueNow.employeeIds) omittedFormSubEmployeeIds.dueNow.add(id);
-      for (const id of fb.upcoming.employeeIds) omittedFormSubEmployeeIds.upcoming.add(id);
-      continue;
-    }
-    let dueNowSup =
-      fb.dueNow.employeeIds.size === 1 ||
-      (fb.dueNow.employeeIds.size > 0 && fb.dueNowComplement.employeeIds.size === 1);
-    let upcomingSup =
-      fb.upcoming.employeeIds.size === 1 ||
-      (fb.upcoming.employeeIds.size > 0 && fb.upcomingComplement.employeeIds.size === 1);
-    // Disjoint union complement inside each form (active - dueNow - upcoming).
-    if (!dueNowSup && !upcomingSup && fb.neither.employeeIds.size === 1) {
-      if (fb.upcoming.recordCount > 0) upcomingSup = true;
-      else if (fb.dueNow.recordCount > 0) dueNowSup = true;
-    }
-    visibleFormEntries.push({
-      form,
-      empCount: fb.active.employeeIds.size,
-      empIds: fb.active.employeeIds,
-      dueNowEmpIds: fb.dueNow.employeeIds,
-      upcomingEmpIds: fb.upcoming.employeeIds,
-      summary: {
+    for (const form of HR_DISCIPLINE_FORMS) {
+      const fb = formAccs.get(form)!;
+      if (fb.active.employeeIds.size === 0) continue;
+      if (disciplineSuppressed || fb.active.employeeIds.size === 1) {
+        suppressedFormCount += 1;
+        for (const id of fb.active.employeeIds) omittedFormEmployeeIds.add(id);
+        for (const id of fb.dueNow.employeeIds) omittedFormSubEmployeeIds.dueNow.add(id);
+        for (const id of fb.upcoming.employeeIds) omittedFormSubEmployeeIds.upcoming.add(id);
+        continue;
+      }
+      let dueNowSup =
+        fb.dueNow.employeeIds.size === 1 ||
+        (fb.dueNow.employeeIds.size > 0 && fb.dueNowComplement.employeeIds.size === 1);
+      let upcomingSup =
+        fb.upcoming.employeeIds.size === 1 ||
+        (fb.upcoming.employeeIds.size > 0 && fb.upcomingComplement.employeeIds.size === 1);
+      // Disjoint union complement inside each form (active - dueNow - upcoming).
+      if (!dueNowSup && !upcomingSup && fb.neither.employeeIds.size === 1) {
+        if (fb.upcoming.recordCount > 0) upcomingSup = true;
+        else if (fb.dueNow.recordCount > 0) dueNowSup = true;
+      }
+      visibleFormEntries.push({
         form,
-        suppressed: dueNowSup || upcomingSup,
-        activeCount: fb.active.recordCount,
-        expungementDueNowCount: dueNowSup ? null : fb.dueNow.recordCount,
-        expungementUpcomingCount: upcomingSup ? null : fb.upcoming.recordCount,
-      },
-    });
-  }
+        empCount: fb.active.employeeIds.size,
+        empIds: fb.active.employeeIds,
+        dueNowEmpIds: fb.dueNow.employeeIds,
+        upcomingEmpIds: fb.upcoming.employeeIds,
+        summary: {
+          form,
+          suppressed: dueNowSup || upcomingSup,
+          activeCount: fb.active.recordCount,
+          expungementDueNowCount: dueNowSup ? null : fb.dueNow.recordCount,
+          expungementUpcomingCount: upcomingSup ? null : fb.upcoming.recordCount,
+        },
+      });
+    }
 
-  // Row-level union complementary suppression on discipline forms: while the union of distinct
-  // employees across all omitted forms has size 1 (even if 1 employee spans multiple forms), drop
-  // the smallest visible partner form so active.recordCount - sum(visible) never isolates 1 person.
-  while (
-    !disciplineSuppressed &&
-    omittedFormEmployeeIds.size === 1 &&
-    visibleFormEntries.length > 0
-  ) {
-    visibleFormEntries.sort((a, b) => a.empCount - b.empCount || a.form.localeCompare(b.form));
-    const dropped = visibleFormEntries.shift()!;
-    suppressedFormCount += 1;
-    for (const id of dropped.empIds) omittedFormEmployeeIds.add(id);
-    for (const id of dropped.dueNowEmpIds) omittedFormSubEmployeeIds.dueNow.add(id);
-    for (const id of dropped.upcomingEmpIds) omittedFormSubEmployeeIds.upcoming.add(id);
-  }
-
-  const toDisciplineSubsetCell = (
-    acc: CertCounterAcc,
-    complementAcc: CertCounterAcc,
-  ): HrVyOpsCertCountCell => {
-    if (disciplineSuppressed) return suppressedCertCountCell();
-    // Track distinct employees owning records outside each subset AND the employeeCount
-    // difference against activeDiscAcc so neither recordCount nor employeeCount leaks 1 person.
-    if (
-      acc.employeeIds.size > 0 &&
-      (complementAcc.employeeIds.size === 1 ||
-        activeDiscAcc.employeeIds.size - acc.employeeIds.size === 1)
+    // Row-level union complementary suppression on discipline forms: while the union of distinct
+    // employees across all omitted forms has size 1 (even if 1 employee spans multiple forms), drop
+    // the smallest visible partner form so active.recordCount - sum(visible) never isolates 1 person.
+    while (
+      !disciplineSuppressed &&
+      omittedFormEmployeeIds.size === 1 &&
+      visibleFormEntries.length > 0
     ) {
-      return suppressedCertCountCell();
+      visibleFormEntries.sort((a, b) => a.empCount - b.empCount || a.form.localeCompare(b.form));
+      const dropped = visibleFormEntries.shift()!;
+      suppressedFormCount += 1;
+      for (const id of dropped.empIds) omittedFormEmployeeIds.add(id);
+      for (const id of dropped.dueNowEmpIds) omittedFormSubEmployeeIds.dueNow.add(id);
+      for (const id of dropped.upcomingEmpIds) omittedFormSubEmployeeIds.upcoming.add(id);
     }
-    return toCertCountCell(acc);
-  };
 
-  let expungementDueNowCell = toDisciplineSubsetCell(expDueNowAcc, expDueNowComplementAcc);
-  let expungementUpcomingCell = toDisciplineSubsetCell(expUpcomingAcc, expUpcomingComplementAcc);
-  // Disjoint union complement globally (active - dueNow - upcoming) for BOTH record and employee counts.
-  const unionDueUpcomingEmps = new Set<string>([
-    ...expDueNowAcc.employeeIds,
-    ...expUpcomingAcc.employeeIds,
-  ]);
-  if (
-    !disciplineSuppressed &&
-    !expungementDueNowCell.suppressed &&
-    !expungementUpcomingCell.suppressed &&
-    (expNeitherAcc.employeeIds.size === 1 ||
-      activeDiscAcc.employeeIds.size - unionDueUpcomingEmps.size === 1)
-  ) {
-    if (expUpcomingAcc.recordCount > 0) {
-      expungementUpcomingCell = suppressedCertCountCell();
-    } else if (expDueNowAcc.recordCount > 0) {
-      expungementDueNowCell = suppressedCertCountCell();
+    const toDisciplineSubsetCell = (
+      acc: CertCounterAcc,
+      complementAcc: CertCounterAcc,
+    ): HrVyOpsCertCountCell => {
+      if (disciplineSuppressed) return suppressedCertCountCell();
+      // Track distinct employees owning records outside each subset AND the employeeCount
+      // difference against activeDiscAcc so neither recordCount nor employeeCount leaks 1 person.
+      if (
+        acc.employeeIds.size > 0 &&
+        (complementAcc.employeeIds.size === 1 ||
+          activeDiscAcc.employeeIds.size - acc.employeeIds.size === 1)
+      ) {
+        return suppressedCertCountCell();
+      }
+      return toCertCountCell(acc);
+    };
+
+    expungementDueNowCell = toDisciplineSubsetCell(expDueNowAcc, expDueNowComplementAcc);
+    expungementUpcomingCell = toDisciplineSubsetCell(expUpcomingAcc, expUpcomingComplementAcc);
+    // Disjoint union complement globally (active - dueNow - upcoming) for BOTH record and employee counts.
+    const unionDueUpcomingEmps = new Set<string>([
+      ...expDueNowAcc.employeeIds,
+      ...expUpcomingAcc.employeeIds,
+    ]);
+    if (
+      !disciplineSuppressed &&
+      !expungementDueNowCell.suppressed &&
+      !expungementUpcomingCell.suppressed &&
+      (expNeitherAcc.employeeIds.size === 1 ||
+        activeDiscAcc.employeeIds.size - unionDueUpcomingEmps.size === 1)
+    ) {
+      if (expUpcomingAcc.recordCount > 0) {
+        expungementUpcomingCell = suppressedCertCountCell();
+      } else if (expDueNowAcc.recordCount > 0) {
+        expungementDueNowCell = suppressedCertCountCell();
+      }
     }
-  }
-  const missingHearingCell = toDisciplineSubsetCell(
-    missingHearingAcc,
-    missingHearingComplementAcc,
-  );
+    missingHearingCell = toDisciplineSubsetCell(
+      missingHearingAcc,
+      missingHearingComplementAcc,
+    );
 
-  const suppressFormSubColumn = (
-    metricKey: 'expungementDueNowCount' | 'expungementUpcomingCount',
-    omittedKey: 'dueNow' | 'upcoming',
-    empIdsKey: 'dueNowEmpIds' | 'upcomingEmpIds',
-    topCell: HrVyOpsCertCountCell,
-  ): HrVyOpsCertCountCell => {
-    if (disciplineSuppressed) return topCell;
-    if (topCell.suppressed) {
-      // Never let visible form sub-cells reconstruct a suppressed top-level total.
+    const suppressFormSubColumn = (
+      metricKey: 'expungementDueNowCount' | 'expungementUpcomingCount',
+      omittedKey: 'dueNow' | 'upcoming',
+      empIdsKey: 'dueNowEmpIds' | 'upcomingEmpIds',
+      topCell: HrVyOpsCertCountCell,
+    ): HrVyOpsCertCountCell => {
+      if (disciplineSuppressed) return topCell;
+      if (topCell.suppressed) {
+        // Never let visible form sub-cells reconstruct a suppressed top-level total.
+        for (const entry of visibleFormEntries) {
+          if (entry.summary[metricKey] !== null) {
+            entry.summary[metricKey] = null;
+            entry.summary.suppressed = true;
+          }
+        }
+        return topCell;
+      }
+      const hiddenEmployees = new Set<string>(omittedFormSubEmployeeIds[omittedKey]);
       for (const entry of visibleFormEntries) {
-        if (entry.summary[metricKey] !== null) {
-          entry.summary[metricKey] = null;
-          entry.summary.suppressed = true;
+        if (entry.summary[metricKey] === null) {
+          for (const id of entry[empIdsKey]) hiddenEmployees.add(id);
+        }
+      }
+      if (hiddenEmployees.size === 1) {
+        const candidates = visibleFormEntries
+          .filter((e) => e.summary[metricKey] !== null && (e.summary[metricKey] ?? 0) > 0)
+          .sort((a, b) => a[empIdsKey].size - b[empIdsKey].size || a.form.localeCompare(b.form));
+        if (candidates.length > 0) {
+          candidates[0]!.summary[metricKey] = null;
+          candidates[0]!.summary.suppressed = true;
+          for (const id of candidates[0]![empIdsKey]) hiddenEmployees.add(id);
+          if (hiddenEmployees.size === 1) {
+            return suppressedCertCountCell();
+          }
+        } else {
+          return suppressedCertCountCell();
         }
       }
       return topCell;
-    }
-    const hiddenEmployees = new Set<string>(omittedFormSubEmployeeIds[omittedKey]);
-    for (const entry of visibleFormEntries) {
-      if (entry.summary[metricKey] === null) {
-        for (const id of entry[empIdsKey]) hiddenEmployees.add(id);
-      }
-    }
-    if (hiddenEmployees.size === 1) {
-      const candidates = visibleFormEntries
-        .filter((e) => e.summary[metricKey] !== null && (e.summary[metricKey] ?? 0) > 0)
-        .sort((a, b) => a[empIdsKey].size - b[empIdsKey].size || a.form.localeCompare(b.form));
-      if (candidates.length > 0) {
-        candidates[0]!.summary[metricKey] = null;
-        candidates[0]!.summary.suppressed = true;
-        for (const id of candidates[0]![empIdsKey]) hiddenEmployees.add(id);
-        if (hiddenEmployees.size === 1) {
-          return suppressedCertCountCell();
-        }
-      } else {
-        return suppressedCertCountCell();
-      }
-    }
-    return topCell;
-  };
+    };
 
-  expungementDueNowCell = suppressFormSubColumn(
-    'expungementDueNowCount',
-    'dueNow',
-    'dueNowEmpIds',
-    expungementDueNowCell,
-  );
-  expungementUpcomingCell = suppressFormSubColumn(
-    'expungementUpcomingCount',
-    'upcoming',
-    'upcomingEmpIds',
-    expungementUpcomingCell,
-  );
-  visibleFormEntries.sort((a, b) => a.form.localeCompare(b.form));
+    expungementDueNowCell = suppressFormSubColumn(
+      'expungementDueNowCount',
+      'dueNow',
+      'dueNowEmpIds',
+      expungementDueNowCell,
+    );
+    expungementUpcomingCell = suppressFormSubColumn(
+      'expungementUpcomingCount',
+      'upcoming',
+      'upcomingEmpIds',
+      expungementUpcomingCell,
+    );
+    visibleFormEntries.sort((a, b) => a.form.localeCompare(b.form));
+    activeDiscCell = disciplineSuppressed ? suppressedCertCountCell() : toCertCountCell(activeDiscAcc);
+    expungedCell = toCertCountCell(expungedAcc);
+    byForm = visibleFormEntries.map((entry) => entry.summary);
+  }
 
   return {
     kind: 'certificates_and_discipline_compliance_pack',
@@ -5845,19 +5877,27 @@ export function aggregateCertificatesDisciplinePack(
       expiring60d: expiring60dCell,
       missingEvidence: missingEvidenceCell,
       missingEvidenceMandatory: missingEvidenceMandatoryCell,
-      employeesWithoutValidCert: singleEmployeeCountCell(input.employeesWithoutValidCertCount),
+      employeesWithoutValidCert: singleEmployeeCountCell(
+        input.employeesWithoutValidCertCount,
+        input.activeEmployeeCount,
+      ),
       categories,
-      suppressedCategoryCount,
+      // Avoid leaking how many distinct categories a single employee holds.
+      suppressedCategoryCount: validSuppressed
+        ? suppressedCategoryCount > 0
+          ? 1
+          : 0
+        : suppressedCategoryCount,
     },
     discipline: {
       erasedExcludedCount: input.erasedDiscExcludedCount,
       suppressed: disciplineSuppressed,
-      active: disciplineSuppressed ? suppressedCertCountCell() : toCertCountCell(activeDiscAcc),
+      active: activeDiscCell,
       expungementDueNow: expungementDueNowCell,
       expungementUpcoming: expungementUpcomingCell,
       missingHearingMetadata: missingHearingCell,
-      expunged: toCertCountCell(expungedAcc),
-      byForm: visibleFormEntries.map((entry) => entry.summary),
+      expunged: expungedCell,
+      byForm,
       // Avoid leaking how many distinct forms a single active employee holds.
       suppressedFormCount: disciplineSuppressed ? (suppressedFormCount > 0 ? 1 : 0) : suppressedFormCount,
     },
@@ -6012,7 +6052,7 @@ async function buildCertificatesDisciplinePack(
   });
 }
 
-function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
+export function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'payroll_close_readiness_pack': {
       // Avoid double-counting refused_lines/rules_commentary (already in flaggedCount/blockingRulesCount)
@@ -6420,32 +6460,36 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
         tasks.push({
           key: 'discipline.expungement_review',
           titleVi: expAnySuppressed
-            ? 'Rà soát xóa kỷ luật Điều 126 (số lượng ẩn theo PDPL)'
+            ? `Rà soát xóa kỷ luật Điều 126 (${pack.truncated ? 'số lượng ẩn' : 'số lượng ẩn theo PDPL'})`
             : `Rà soát xóa kỷ luật Điều 126 (${expCount} hồ sơ ẩn danh)`,
           titleEn: expAnySuppressed
-            ? 'Review Art. 126 discipline expungements (counts suppressed for PDPL)'
+            ? `Review Art. 126 discipline expungements (${pack.truncated ? 'counts suppressed' : 'counts suppressed for PDPL'})`
             : `Review Art. 126 discipline expungements (${expCount} anonymized items)`,
           priority: high ? 'high' : 'medium',
           count: expCount,
         });
       }
 
+      // Emit Art. 122 hearing reminder when discipline rows were truncated (suppressedFormCount === 0)
+      // while keeping the single-employee PDPL suppression case (suppressedFormCount > 0) consolidated.
+      const discTruncatedOnly = disc.suppressed && pack.truncated && disc.suppressedFormCount === 0;
       const hearingActive =
-        !disc.suppressed &&
-        (disc.missingHearingMetadata.suppressed ||
-          (disc.missingHearingMetadata.recordCount ?? 0) > 0);
+        discTruncatedOnly ||
+        (!disc.suppressed &&
+          (disc.missingHearingMetadata.suppressed ||
+            (disc.missingHearingMetadata.recordCount ?? 0) > 0));
       if (hearingActive) {
-        const hearingSuppressed = disc.missingHearingMetadata.suppressed;
+        const hearingSuppressed = discTruncatedOnly || disc.missingHearingMetadata.suppressed;
         const hearingCount = hearingSuppressed
           ? 0
           : (disc.missingHearingMetadata.recordCount ?? 0);
         tasks.push({
           key: 'discipline.hearing_metadata_review',
           titleVi: hearingSuppressed
-            ? 'Rà soát biên bản họp kỷ luật Điều 122 (số lượng ẩn theo PDPL)'
+            ? `Rà soát biên bản họp kỷ luật Điều 122 (${pack.truncated ? 'số lượng ẩn' : 'số lượng ẩn theo PDPL'})`
             : `Rà soát biên bản họp kỷ luật Điều 122 (${hearingCount} hồ sơ ẩn danh)`,
           titleEn: hearingSuppressed
-            ? 'Review Art. 122 discipline hearing metadata (counts suppressed for PDPL)'
+            ? `Review Art. 122 discipline hearing metadata (${pack.truncated ? 'counts suppressed' : 'counts suppressed for PDPL'})`
             : `Review Art. 122 discipline hearing metadata (${hearingCount} anonymized items)`,
           priority: 'medium',
           count: hearingCount,
