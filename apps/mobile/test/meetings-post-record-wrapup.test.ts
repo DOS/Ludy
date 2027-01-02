@@ -697,11 +697,11 @@ describe('Tenant-scoped chunked post-record wrap-up cache (#13105)', () => {
     expect(merged.initialPartyId).toBe(PARTY_1);
     expect(merged.initialProjectId).toBe(PROJECT_1);
 
-    // Preserves a non-null initialPartyId if recording.partyId was cleared mid-upload.
+    // Preserves a non-null initialPartyId if recording.partyId was cleared or switched mid-upload.
     const preTagged = makeRecord({
       recordingId: 'rec-pretagged',
       serverMeetingId: null,
-      partyId: null,
+      partyId: PARTY_2,
       projectId: null,
       initialPartyId: PARTY_1,
       initialProjectId: PROJECT_1,
@@ -711,7 +711,7 @@ describe('Tenant-scoped chunked post-record wrap-up cache (#13105)', () => {
     });
     const keptBaseline = liftWrapupLinkBaselineOnServerMeeting(preTagged, {
       serverMeetingId: MEETING_1,
-      partyId: null,
+      partyId: PARTY_2,
       projectId: null,
     });
     expect(keptBaseline.serverMeetingId).toBe(MEETING_1);
@@ -771,11 +771,16 @@ describe('Tenant-scoped chunked post-record wrap-up cache (#13105)', () => {
     const metaBefore = raw.get('ludy.meetings.postRecordWrapup.meta.v1');
     expect(metaBefore).toBeDefined();
 
-    // Transient chunk read failure: saveRecord and removeRecord must fail closed.
+    // Transient chunk read failure: saveRecord, removeRecord, and loadRecord must fail closed
+    // (loadRecord rejects so callers never mistake a read error for a missing record).
     failChunkReads = true;
     const failedSave = await cache.saveRecord(SCOPE_A, makeRecord({ recordingId: 'rec-new-3' }));
     expect(failedSave).toBeNull();
     expect(await cache.removeRecord(SCOPE_A, 'rec-sibling-1')).toBe(false);
+    await expect(cache.loadRecord(SCOPE_A, 'rec-sibling-1')).rejects.toThrow(
+      'KEYCHAIN_TEMPORARILY_UNAVAILABLE',
+    );
+    expect(await cache.loadAll(SCOPE_A)).toEqual({});
     expect(raw.get('ludy.meetings.postRecordWrapup.meta.v1')).toBe(metaBefore);
 
     // Once Keychain recovers, both sibling records are still intact and new save merges cleanly.

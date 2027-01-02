@@ -109,6 +109,18 @@ function isSessionActiveForWrapupScope(input: {
 }
 
 const NEXT_STEP_SAVE_DEBOUNCE_MS = 250;
+const MAX_RECONCILE_ATTEMPTS = 3;
+
+function mergePendingNextStep(
+  latest: PostRecordWrapupState,
+  pending: PostRecordWrapupState,
+): PostRecordWrapupState {
+  return {
+    ...latest,
+    nextStepText: pending.nextStepText,
+    updatedAtMs: Math.max(latest.updatedAtMs, pending.updatedAtMs),
+  };
+}
 
 function copy(locale: Locale, vi: string, en: string): string {
   return locale === 'en' ? en : vi;
@@ -197,6 +209,9 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
   const nextStepSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingNextStepPersistRef = useRef<PostRecordWrapupState | null>(null);
   const reconciledMeetingKeyRef = useRef<string | null>(null);
+  const reconcileAttemptsRef = useRef<{ key: string; count: number }>({ key: '', count: 0 });
+  const candidatePartyIdsRef = useRef<Set<string>>(new Set());
+  const candidateProjectIdsRef = useRef<Set<string>>(new Set());
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const onWrapupStateChangeRef = useRef(onWrapupStateChange);
@@ -227,8 +242,10 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })
       ) {
         const expectedEpoch = wrapupCache.epoch();
+        const latest = mergePendingNextStep(wrapupStateRef.current, pending);
+        wrapupStateRef.current = latest;
         void wrapupCache
-          .saveRecord(wrapupScope, pending, {
+          .saveRecord(wrapupScope, latest, {
             expectedEpoch,
             isSessionStillActive: () =>
               isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }),
@@ -293,6 +310,9 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     if (!visible || !recording || !wrapupScope || role === 'viewer') return;
     cancelPendingNextStepSave();
     reconciledMeetingKeyRef.current = null;
+    reconcileAttemptsRef.current = { key: '', count: 0 };
+    candidatePartyIdsRef.current.clear();
+    candidateProjectIdsRef.current.clear();
     const hydrateSeq = ++hydrateSeqRef.current;
     const startEpoch = wrapupCache.epoch();
     const targetScopeKey = scopeKey;
@@ -367,8 +387,18 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         ) {
           return;
         }
-        hydratedRef.current = true;
-        setHydrated(true);
+        // Fail closed on transient SecureStore read errors: keep editing/saving disabled so
+        // reopening never overwrites an unreadable saved wrap-up record (#13131).
+        hydratedRef.current = false;
+        setHydrated(false);
+        setFeedback({
+          tone: 'danger',
+          text: copy(
+            locale,
+            'Không thể đọc dữ liệu chốt việc đã lưu ngoại tuyến. Vui lòng đóng và mở lại.',
+            'Could not read your saved offline wrap-up state. Please close and reopen.',
+          ),
+        });
       });
   }, [
     visible,
@@ -415,6 +445,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     const current = wrapupStateRef.current;
     if (normalizeWrapupUuid(current.serverMeetingId) !== liveServerId) {
       reconciledMeetingKeyRef.current = null;
+      reconcileAttemptsRef.current = { key: '', count: 0 };
     }
     const next = liftWrapupLinkBaselineOnServerMeeting(current, {
       serverMeetingId: recordingServerMeetingId,
@@ -449,6 +480,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
       !visible ||
       !hydrated ||
       !hydratedRef.current ||
+      busyAction !== null ||
       isReadOnly ||
       role === 'viewer' ||
       !effectiveServerMeetingId ||
@@ -462,6 +494,11 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     if (reconciledMeetingKeyRef.current === attemptKey) {
       return;
     }
+    const priorAttempts =
+      reconcileAttemptsRef.current.key === attemptKey ? reconcileAttemptsRef.current.count : 0;
+    if (priorAttempts >= MAX_RECONCILE_ATTEMPTS) {
+      return;
+    }
     if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) {
       return;
     }
@@ -471,6 +508,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     }
 
     reconciledMeetingKeyRef.current = attemptKey;
+    reconcileAttemptsRef.current = { key: attemptKey, count: priorAttempts + 1 };
     const startEpoch = wrapupCache.epoch();
     const activeScopeKey = scopeKeyRef.current;
     const seqBefore = actionSeqRef.current;
@@ -483,14 +521,24 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
           role === 'viewer' ||
           scopeKeyRef.current !== activeScopeKey ||
           reconciledMeetingKeyRef.current !== attemptKey ||
-          actionSeqRef.current !== seqBefore ||
-          busyRef.current ||
           wrapupCache.epoch() !== startEpoch ||
           !isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }) ||
           normalizeWrapupUuid(wrapupStateRef.current.serverMeetingId) !==
             effectiveServerMeetingId ||
           wrapupStateRef.current.linksReconciled
         ) {
+          return;
+        }
+        if (actionSeqRef.current !== seqBefore || busyRef.current) {
+          // Discarded due to concurrent user action (Share/Copy/Sync/Complete); allow retry
+          // once the busy action settles instead of permanently latching the key (#13131).
+          reconciledMeetingKeyRef.current = null;
+          if (reconcileAttemptsRef.current.key === attemptKey) {
+            reconcileAttemptsRef.current = {
+              key: attemptKey,
+              count: Math.max(0, reconcileAttemptsRef.current.count - 1),
+            };
+          }
           return;
         }
         const rows = Array.isArray(listed) ? listed : [];
@@ -505,14 +553,37 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
           else if (kind === 'project') projectIds.push(targetId);
         }
         const current = wrapupStateRef.current;
+        // Only treat server links as this wrap-up's baseline when they match a target this
+        // wrap-up or its uploader selected/tracked; never mark unrelated web-added links for
+        // removal or silent replacement (#13131).
+        const partyCandidates = new Set<string>(candidatePartyIdsRef.current);
+        for (const id of [
+          current.partyId,
+          current.initialPartyId,
+          current.syncedPartyId,
+          normalizeWrapupUuid(recordingPartyId),
+        ]) {
+          if (id) partyCandidates.add(id);
+        }
+        const projectCandidates = new Set<string>(candidateProjectIdsRef.current);
+        for (const id of [
+          current.projectId,
+          current.initialProjectId,
+          current.syncedProjectId,
+          normalizeWrapupUuid(recordingProjectId),
+        ]) {
+          if (id) projectCandidates.add(id);
+        }
+        const matchedPartyIds = partyIds.filter((id) => partyCandidates.has(id));
+        const matchedProjectIds = projectIds.filter((id) => projectCandidates.has(id));
         const resolvedPartyId =
-          current.partyId && partyIds.includes(current.partyId)
+          current.partyId && matchedPartyIds.includes(current.partyId)
             ? current.partyId
-            : (partyIds[0] ?? null);
+            : (matchedPartyIds[0] ?? null);
         const resolvedProjectId =
-          current.projectId && projectIds.includes(current.projectId)
+          current.projectId && matchedProjectIds.includes(current.projectId)
             ? current.projectId
-            : (projectIds[0] ?? null);
+            : (matchedProjectIds[0] ?? null);
         const reconciled: PostRecordWrapupState = {
           ...current,
           serverMeetingId: effectiveServerMeetingId,
@@ -543,14 +614,21 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         if (isAuthBlockingError(err) || isStepUpRequired(err) || isMfaRequired(err)) {
           void session.reportKernelError(err);
           onCloseRef.current();
+          return;
         }
+        // Clear key on transient non-auth failure so reconnecting or a later state transition
+        // can retry up to MAX_RECONCILE_ATTEMPTS without spinning in a loop.
+        reconciledMeetingKeyRef.current = null;
       });
   }, [
     visible,
     hydrated,
+    busyAction,
     isReadOnly,
     role,
     effectiveServerMeetingId,
+    recordingPartyId,
+    recordingProjectId,
     onSyncLink,
     wrapupState.linksReconciled,
     wrapupScope,
@@ -698,7 +776,9 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     const pending = pendingNextStepPersistRef.current;
     cancelPendingNextStepSave();
     if (!pending) return Promise.resolve(true);
-    return persistWrapup(pending);
+    const latest = mergePendingNextStep(wrapupStateRef.current, pending);
+    wrapupStateRef.current = latest;
+    return persistWrapup(latest);
   }
 
   function handleCloseSheet() {
@@ -732,6 +812,14 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
   function handleSelectParty(partyId: string | null) {
     const cleanId = normalizeWrapupUuid(partyId);
+    if (!effectiveServerMeetingId) {
+      if (wrapupStateRef.current.partyId) {
+        candidatePartyIdsRef.current.add(wrapupStateRef.current.partyId);
+      }
+      if (cleanId) {
+        candidatePartyIdsRef.current.add(cleanId);
+      }
+    }
     const nextName = cleanId
       ? resolveWrapupTargetLabel(cleanId, partyTargets, wrapupStateRef.current.customerName)
       : null;
@@ -747,6 +835,14 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
   function handleSelectProject(projectId: string | null) {
     const cleanId = normalizeWrapupUuid(projectId);
+    if (!effectiveServerMeetingId) {
+      if (wrapupStateRef.current.projectId) {
+        candidateProjectIdsRef.current.add(wrapupStateRef.current.projectId);
+      }
+      if (cleanId) {
+        candidateProjectIdsRef.current.add(cleanId);
+      }
+    }
     const nextName = cleanId
       ? resolveWrapupTargetLabel(cleanId, projectTargets, wrapupStateRef.current.projectName)
       : null;
@@ -807,7 +903,9 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
       ) {
         return;
       }
-      void persistWrapup(toPersist);
+      const latest = mergePendingNextStep(wrapupStateRef.current, toPersist);
+      wrapupStateRef.current = latest;
+      void persistWrapup(latest);
     }, NEXT_STEP_SAVE_DEBOUNCE_MS);
   }
 

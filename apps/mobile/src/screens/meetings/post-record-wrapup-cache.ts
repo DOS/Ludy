@@ -578,7 +578,7 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
     | { status: 'ok'; records: Record<string, PostRecordWrapupState> }
     | { status: 'other_scope' }
     | { status: 'corrupt' }
-    | { status: 'read_error' };
+    | { status: 'read_error'; error: unknown };
 
   async function readRecordsForScopeUnlocked(
     meta: StoredMeta,
@@ -601,8 +601,8 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
         }
         parts.push(part);
       }
-    } catch {
-      return { status: 'read_error' };
+    } catch (error) {
+      return { status: 'read_error', error };
     }
     try {
       const parsed: unknown = JSON.parse(parts.join(''));
@@ -747,13 +747,14 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
           return null;
         }
         const [metaRes, cleanupRes] = await Promise.all([readMetaResult(), readCleanupResult()]);
-        if (!metaRes.ok) return null;
+        if (!metaRes.ok) throw metaRes.error;
         const meta = metaRes.value;
         if (cleanupRes.ok && cleanupRes.value.length > 0) {
           await flushCleanup(cleanupRes.value, meta?.gen);
         }
         if (!meta) return null;
         const readRes = await readRecordsForScopeUnlocked(meta, canonical);
+        if (readRes.status === 'read_error') throw readRes.error;
         if (readRes.status !== 'ok') return null;
         return (ownProp(readRes.records, cleanId) as PostRecordWrapupState | undefined) ?? null;
       });

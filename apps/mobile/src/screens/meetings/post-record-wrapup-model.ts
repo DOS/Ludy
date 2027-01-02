@@ -799,10 +799,10 @@ export function liftWrapupLinkBaselineOnServerMeeting(
     ...state,
     serverMeetingId: liveServerId,
     initialPartyId:
-      state.syncedPartyId === null ? (recordingPartyId ?? state.initialPartyId) : state.initialPartyId,
+      state.syncedPartyId === null ? (state.initialPartyId ?? recordingPartyId) : state.initialPartyId,
     initialProjectId:
       state.syncedProjectId === null
-        ? (recordingProjectId ?? state.initialProjectId)
+        ? (state.initialProjectId ?? recordingProjectId)
         : state.initialProjectId,
   };
 }

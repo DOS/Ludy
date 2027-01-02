@@ -1160,6 +1160,84 @@ describe('PostRecordWrapupSheet UI workflows (#13105)', () => {
     });
     expect(findByTestId(fbTree, 'wrapup-sync-links-button')).toBeUndefined();
     fallbackDriver.unmount();
+
+    // Unrelated web-added server links must NEVER be pulled into the removal baseline when
+    // the wrap-up has no matching selection/baseline (#13131).
+    const WEB_PARTY = '11111111-1111-4111-8111-111111111199';
+    const WEB_PROJECT = '22222222-2222-4222-8222-222222222299';
+    runtimeHarness.linksList.mockClear();
+    runtimeHarness.linksRemove.mockClear();
+    runtimeHarness.linksAdd.mockClear();
+    runtimeHarness.linksList.mockImplementation(async () => [
+      { id: 'web-party-x', kind: 'party', targetId: WEB_PARTY },
+      { id: 'web-project-x', kind: 'project', targetId: WEB_PROJECT },
+    ]);
+    const unrelatedRec = makeQueuedRecording({
+      id: 'rec-unrelated-web-links',
+      status: 'uploaded',
+      serverMeetingId: SERVER_MEETING_1,
+      partyId: null,
+      projectId: null,
+    });
+    const unrelatedDriver = createDriver(PostRecordWrapupSheet, {
+      ...baseProps,
+      recording: unrelatedRec,
+    });
+    let uTree = await unrelatedDriver.settle();
+    expect(runtimeHarness.linksList).toHaveBeenCalledWith({ meetingId: SERVER_MEETING_1 });
+    // Null selection + unrelated web links -> zero pending syncs, never emit remove!
+    expect(findByTestId(uTree, 'wrapup-sync-links-button')).toBeUndefined();
+
+    // Picking Customer B emits add B (never replace WEB_PARTY -> B).
+    const uParty2 = walkElements(
+      uTree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Công ty Ánh Dương',
+    )[0];
+    (uParty2!.props['onPress'] as () => void)();
+    uTree = await unrelatedDriver.settle();
+
+    const uSyncBtn = findByTestId(uTree, 'wrapup-sync-links-button');
+    expect(uSyncBtn).toBeDefined();
+    await (uSyncBtn!.props['onPress'] as () => Promise<void>)();
+    await unrelatedDriver.settle();
+    expect(runtimeHarness.linksRemove).not.toHaveBeenCalled();
+    expect(runtimeHarness.linksAdd).toHaveBeenCalledWith({
+      meetingId: SERVER_MEETING_1,
+      kind: 'party',
+      targetId: PARTY_2,
+    });
+    unrelatedDriver.unmount();
+
+    // Transient loadRecord failure keeps editing disabled and does not overwrite persisted state.
+    const protectedRec = makeQueuedRecording({
+      id: 'rec-load-read-error',
+      status: 'queued',
+      partyId: PARTY_1,
+      projectId: PROJECT_1,
+    });
+    const failingLoadCache = {
+      ...wrapupCache,
+      loadRecord: vi.fn(async () => {
+        throw new Error('KEYCHAIN_TEMPORARILY_UNAVAILABLE');
+      }),
+      saveRecord: vi.fn(wrapupCache.saveRecord),
+    };
+    const errDriver = createDriver(PostRecordWrapupSheet, {
+      ...baseProps,
+      recording: protectedRec,
+      wrapupCache: failingLoadCache,
+    });
+    const errTree = await errDriver.settle();
+    const errPartyChip = walkElements(
+      errTree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Công ty Minh Phát',
+    )[0];
+    expect(errPartyChip?.props['disabled']).toBe(true);
+    expect(failingLoadCache.saveRecord).not.toHaveBeenCalled();
+    expect(collectText(errTree).join(' ')).toContain(
+      'Không thể đọc dữ liệu chốt việc đã lưu ngoại tuyến',
+    );
+    errDriver.unmount();
   });
 
   it('keeps snapshotted notes, stable exclusions, and offline display names when uploader shrinks/clears pendingNotes while open and after remount', async () => {
