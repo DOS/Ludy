@@ -94,6 +94,8 @@ const VARIANCE_EXPLICIT_RE =
 const RELATIVE_MONTH_RE = /(?:\bthang\s+truoc\b|\blast\s+month\b)/;
 const VARIANCE_COMPARISON_CLAUSE_RE =
   /\s*(?:so\s+voi|doi\s+chieu\s+voi|(?<!doi\s)\bvoi|vs\.?|versus|compared\s+(?:to|with)|\bwith\b|\bto\b|against)\s+(?:(?:thang\s*)?(?:19|20)\d{2}-(?:0[1-9]|1[0-2])\b|(?:thang\s*)?(?:0?[1-9]|1[0-2])\/(?:19|20)\d{2}\b|thang\s*(?:1[0-2]|0?[1-9])(?!\d)(?:\s*(?:\/|-|nam)\s*(?:19|20)\d{2})?|thang\s+truoc\b|thang\s+nay\b|last\s+month\b|this\s+month\b|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b(?:\s+(?:19|20)\d{2})?)/gi;
+const VARIANCE_COMPARISON_CLAUSE_ORIG_RE =
+  /\s*(?:so\s+v[oớ]i|(?:đ|d)[oố]i\s+chi[eế]u\s+v[oớ]i|(?<!đ[oố]i\s)(?<!d[oố]i\s)(?<![\p{L}\p{N}_])v[oớ]i|vs\.?|versus|compared\s+(?:to|with)|(?<![\p{L}\p{N}_])with(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])to(?![\p{L}\p{N}_])|against)\s+(?:(?:th[aá]ng\s*)?(?:19|20)\d{2}-(?:0[1-9]|1[0-2])\b|(?:th[aá]ng\s*)?(?:0?[1-9]|1[0-2])\/(?:19|20)\d{2}\b|th[aá]ng\s*(?:1[0-2]|0?[1-9])(?!\d)(?:\s*(?:\/|-|n[aă]m)\s*(?:19|20)\d{2})?|th[aá]ng\s+tr[uư][oớ]c\b|th[aá]ng\s+n[aà]y\b|last\s+month\b|this\s+month\b|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b(?:\s+(?:19|20)\d{2})?)/giu;
 const PROBATION_CONTRACT_RE =
   /(?:thu viec|gia han|hop dong|het han|probation|contract renewal|art\.?\s*20|art\.?\s*25|dieu 20|dieu 25|phu luc)/;
 const JOURNEY_RE =
@@ -544,7 +546,7 @@ function extractSignals(
     ? text.replace(VARIANCE_COMPARISON_CLAUSE_RE, ' ')
     : text;
   const monthOrigText = isVarianceOnly
-    ? sanitized.replace(VARIANCE_COMPARISON_CLAUSE_RE, ' vs ')
+    ? sanitized.normalize('NFC').replace(VARIANCE_COMPARISON_CLAUSE_ORIG_RE, ' vs ')
     : sanitized;
 
   let extractedMonth: string | null;
@@ -972,6 +974,9 @@ export function validateHrVyOpsDispatchPlanOutput(
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   }
   if (output.baselineMonth != null && !zMonthStr.safeParse(output.baselineMonth).success) {
+    return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
+  }
+  if (output.baselineMonth != null && output.kind !== 'payroll_variance_review_pack') {
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   }
   if (output.horizonDays != null && (!Number.isInteger(output.horizonDays) || output.horizonDays < 1 || output.horizonDays > 90)) {

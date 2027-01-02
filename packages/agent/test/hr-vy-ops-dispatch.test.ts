@@ -1578,6 +1578,31 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
       month: '2026-01',
       baselineMonth: '2025-10',
     });
+    // Accented Vietnamese connectors paired with English month names strip cleanly before month extraction.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'So sánh lương tháng 3/2026 với January',
+        todayIso: '2026-12-31',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-03',
+      baselineMonth: '2026-01',
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'So sánh lương với January 2026',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-06',
+      baselineMonth: '2026-01',
+    });
     // Comparison-only month prompts keep defaultMonth as target and preserve extracted baselineMonth.
     expect(
       deterministicHrVyOpsPlanFallback({
@@ -1737,6 +1762,20 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
           horizonDays: 30,
           journeyFilter: 'all',
           rationale: 'Prepare payroll variance for 2026-06 vs 2026-12.',
+        },
+        nonAdjacentFacts,
+      ),
+    ).toMatchObject({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    // Reject non-null baselineMonth on non-variance packs before rationale figure checks.
+    expect(
+      validateHrVyOpsDispatchPlanOutput(
+        {
+          kind: 'attendance_approval_triage_pack',
+          month: null,
+          baselineMonth: '2011-07',
+          horizonDays: 30,
+          journeyFilter: 'all',
+          rationale: 'Pending triage with 11 items and 7 overdue.',
         },
         nonAdjacentFacts,
       ),
