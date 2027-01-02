@@ -20,7 +20,10 @@ import {
   kernelQueries,
   upsertIdentity,
 } from '@ludy/kernel';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { signCommands, signQueries } from '@ludy/mod-sign';
 import {
   VY_ROUTINE_STARTERS,
   validateRoutineSchedule,
@@ -1454,8 +1457,15 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
       ]),
     );
 
+    // Register finance, hr, and sign on a dedicated worker runtime so effectiveModules() treats all 3 apps as installed
+    // (mirroring production server startup) without altering earlier tests in this file.
+    const digestWorkerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands, ...hrCommands, ...signCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...hrQueries, ...signQueries],
+    });
+
     const sweepRes = await sweepVyRoutines({
-      runtime: workerRt,
+      runtime: digestWorkerRt,
       workerDb,
       writer: null,
       dueLimit: 100,
@@ -1506,7 +1516,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
       },
     };
     const sweepAiRes = await sweepVyRoutines({
-      runtime: workerRt,
+      runtime: digestWorkerRt,
       workerDb,
       writer: meteredWriter,
       dueLimit: 100,
