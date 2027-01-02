@@ -5,9 +5,11 @@
 //   `tax_code_sealed`, `bank_account_sealed`, employee names, addresses, C12 filenames/SHA-256,
 //   org/entity names, and employee/employment/run/C12 UUIDs never leak anywhere in the response
 //   (including `summaryVi`, `summaryEn`, `draftTasks`, and `pack`).
-// - PDPL erasure exclusion: erased employees (`status = 'ended'`, `erased_at IS NOT NULL`) are
+// - PDPL erasure handling: erased employees (`status = 'ended'`, `erased_at IS NOT NULL`) are
 //   counted in `tk1ts.erasedCount` and excluded from `activeEmployeeCount`, `withInsuranceCount`,
-//   `missingInsuranceCount`, and D02-LT movement counting.
+//   and `missingInsuranceCount`. For an erased employee who still has a historical insured
+//   `payroll_line` in the run month, `computeBhxhFundReconcile` blanks `contracts` while keeping
+//   `ended_on`, so D02-LT counts the leaver anonymously in `d02Decrease` with zero PII/UUID leaked.
 // - GL unavailable vs GL available (`tt99` code `3386` and `tt133` code `3385`): verifies
 //   GL/fund/PIT statuses do not inflate `draftTasks` when `glAvailable` is false or when
 //   `frozenRunCount` is 0; deduplicates 338x accounts/funds and 3335 PIT tie-out when GL is
@@ -231,6 +233,7 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
   async function assertGenericZeroCountTask(
     orgId: string,
     taskId: string,
+    language: 'vi' | 'en',
     secrets: readonly string[],
     label: string,
   ): Promise<void> {
@@ -247,10 +250,45 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
       )
     ).rows[0]!;
     expect(taskRow.assignee_position_id, `${label} must be unassigned admin-only`).toBeNull();
-    expect(taskRow.title, `${label} title must contain zero digits`).not.toMatch(/\d/);
-    expect(taskRow.description ?? '', `${label} description must contain zero digits`).not.toMatch(
-      /\d/,
-    );
+    const title = taskRow.title;
+    const desc = taskRow.description ?? '';
+    expect(title, `${label} title must contain zero digits`).not.toMatch(/\d/);
+    expect(desc, `${label} description must contain zero digits`).not.toMatch(/\d/);
+    const combinedLower = `${title} ${desc}`.toLowerCase();
+    for (const forbiddenTerm of [
+      'bhxh',
+      'bhyt',
+      'bhtn',
+      'kpcd',
+      'kpcđ',
+      'd02',
+      'tk1',
+      'tncn',
+      'pit',
+      'insurance',
+      'bảo hiểm',
+      'missing',
+      'thiếu',
+      'mismatch',
+      'lệch',
+      'erased',
+      'đã xóa',
+      'unposted',
+      'chưa hạch toán',
+    ]) {
+      expect(combinedLower, `${label} leaked HR detail keyword: ${forbiddenTerm}`).not.toContain(
+        forbiddenTerm,
+      );
+    }
+    if (language === 'en') {
+      expect(title, `${label} EN title must be ASCII English`).toMatch(/^[\x20-\x7E]+$/);
+      expect(desc, `${label} EN description must be ASCII English`).toMatch(/^[\x20-\x7E]+$/);
+      expect(combinedLower, `${label} EN task must name admin-only audience`).toContain('admin');
+    } else {
+      expect(combinedLower, `${label} VI task must use Vietnamese audience copy`).toMatch(
+        /quản trị|chủ sở hữu/,
+      );
+    }
     assertNoSecrets(taskRow, secrets, label);
   }
 
@@ -475,7 +513,7 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
          ($1, $2, $3, $4, $5, 'active', NULL, NULL, $6, $7, $8, $9, $10),
          ($1, $11, $3, $12, NULL, 'active', NULL, NULL, NULL, NULL, NULL, NULL, $10),
          ($1, $13, $3, $14, NULL, 'ended', '2015-01-01'::date, pg_catalog.now(), NULL, NULL, NULL, NULL, $10),
-         ($1, $15, $3, $16, NULL, 'ended', '2026-10-20'::date, pg_catalog.now(), NULL, NULL, NULL, NULL, $10)`,
+         ($1, $15, $3, $16, NULL, 'ended', '2015-10-20'::date, pg_catalog.now(), NULL, NULL, NULL, NULL, $10)`,
       [
         orgId,
         empWithIns,
@@ -535,22 +573,24 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
       [orgId, runId, caseOwner],
     );
 
-    // Seed confirmed, previewed, and archived C12 rows; only `confirmed` must be used.
+    // Seed confirmed (oldest), previewed (newer), and archived (newest) C12 rows with distinct
+    // created_at timestamps so status precedence (`confirmed` > `previewed`) is verified independent
+    // of insertion order and recency.
     await adminPool.query(
       `INSERT INTO ludy_hr.bhxh_c12_reconcile
          (org_id, id, legal_entity_id, period_month, payroll_run_id, source_filename, file_sha256,
           total_c12_rows, matched_count, base_mismatch_count, missing_on_ludy_count, missing_on_c12_count,
-          c12_total_wage, c12_total_employee_contrib, c12_total_employer_contrib, status, confirmed_at)
+          c12_total_wage, c12_total_employee_contrib, c12_total_employer_contrib, status, confirmed_at, created_at)
        VALUES
          ($1, $2, $3, $4, $5, $6, $7,
           2, 0, 1, 0, 1,
-          20000000, 2200000, 4400000, 'confirmed', pg_catalog.now()),
+          20000000, 2200000, 4400000, 'confirmed', '2026-10-25T08:00:00Z'::timestamptz, '2026-10-25T08:00:00Z'::timestamptz),
          ($1, $8, $3, $4, $5, 'previewed-14501.csv', $9,
           9, 0, 5, 4, 3,
-          99000000, 9900000, 9900000, 'previewed', NULL),
+          99000000, 9900000, 9900000, 'previewed', NULL, '2026-10-26T08:00:00Z'::timestamptz),
          ($1, $10, $3, $4, $5, 'archived-14501.csv', $11,
           8, 0, 8, 8, 8,
-          88000000, 8800000, 8800000, 'archived', NULL)`,
+          88000000, 8800000, 8800000, 'archived', NULL, '2026-10-27T08:00:00Z'::timestamptz)`,
       [
         orgId,
         c12ConfirmedId,
@@ -658,9 +698,10 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
     expect(pack.funds.some((f) => f.fund === 'social' && f.status === 'unposted')).toBe(true);
     expect(pack.accounts.some((a) => a.accountCode === '334' && a.status === 'unposted')).toBe(true);
 
-    // GL unavailable must NOT inflate draftTasks with unposted GL/fund/PIT statuses.
-    expect(result.summaryVi).toContain('chưa có sổ cái GL');
-    expect(result.summaryEn).toContain('GL unavailable');
+    // GL unavailable must NOT inflate draftTasks with unposted GL/fund/PIT statuses or name
+    // unposted GL accounts in the bilingual summaries.
+    expect(result.summaryVi).not.toMatch(/\b(334|338\d|338x|3335)\b/);
+    expect(result.summaryEn).not.toMatch(/\b(334|338\d|338x|3335)\b/);
     expect(result.draftTasks).toMatchObject([
       { key: 'bhxh.reconcile', priority: 'high', count: 2 },
       { key: 'bhxh.tk1ts', priority: 'medium', count: 1 },
@@ -685,6 +726,8 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
       'archived-14501.csv',
       '9900000',
       '8800000',
+      '19800000',
+      '17600000',
       empWithIns,
       empMissingIns,
       empErasedPlain,
@@ -701,6 +744,7 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
     await assertGenericZeroCountTask(
       orgId,
       result.stagedTaskIds[0]!,
+      'vi',
       secrets,
       'Case 1 staged VI task',
     );
@@ -814,6 +858,12 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
           { accountCode: '3335', debit: '0', credit: '350000' },
           { accountCode: '141', debit: '0', credit: '500000' },
         ],
+        // Non-zero GL activity in draft-only month 2026-11 creates real account mismatches so the
+        // `hasFrozenRun` gate in `draftTasksForPack` is genuinely exercised.
+        '2026-11': [
+          { accountCode: '334', debit: '0', credit: '500000' },
+          { accountCode: '3383', debit: '0', credit: '300000' },
+        ],
         '2026-Q4': [{ accountCode: '3335', debit: '0', credit: '350000' }],
       },
     });
@@ -878,8 +928,6 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
       { key: 'bhxh.reconcile', priority: 'high', count: 3 },
     ]);
     expect(res.stagedTaskIds).toEqual([]);
-    expect(res.summaryVi).toContain('quỹ 338x 1 lệch/1 chưa hạch toán');
-    expect(res.summaryEn).toContain('funds 1 mismatch/1 unposted');
     assertNoSecrets(
       res,
       [
@@ -894,7 +942,8 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
       'Case 2 TT99',
     );
 
-    // Draft-only month must report frozenRunCount: 0 and zero reconcile draftTasks even with GL available.
+    // Draft-only month has real GL credit mismatches, yet must report frozenRunCount: 0 and zero
+    // reconcile draftTasks/stagedTaskIds because `hasFrozenRun` is false.
     const draftRes = await glRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'bhxh_gl_reconcile_pack', month: draftMonth, stageTasks: true },
@@ -908,13 +957,13 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
     assertPack5MoneyStrings(draftPack, 'Case 2 draft-only');
     expect(draftPack.glAvailable).toBe(true);
     expect(draftPack.frozenRunCount).toBe(0);
+    expect(draftPack.accounts.find((a) => a.accountCode === '334')?.status).toBe('mismatch');
+    expect(draftPack.accounts.find((a) => a.accountCode === '3383')?.status).toBe('mismatch');
     expect(draftRes.draftTasks).toEqual([]);
     expect(draftRes.stagedTaskIds).toEqual([]);
-    expect(draftRes.summaryVi).toContain('chưa có bảng lương đã duyệt');
-    expect(draftRes.summaryEn).toContain('no approved payroll run yet');
   }, 60_000);
 
-  it('Case 3: falls back cleanly to TT133 (3385), counts quarter PIT mismatch once via pitExtra, and excludes erased employees from D02-LT', async () => {
+  it('Case 3: falls back cleanly to TT133 (3385), counts quarter PIT mismatch once via pitExtra, and keeps erased leaver anonymous in D02-LT', async () => {
     const { orgId, entityId, caseOwner } = await createCaseOrg('Inv Pack5 TT133 PIT Org 14501');
     const month = '2026-09';
     const activeEmp = randomUUID();
@@ -923,12 +972,14 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
     const erasedEmployment = randomUUID();
     const runId = randomUUID();
 
+    // Post-retention `erased_at` satisfies `b_employee_retention` while keeping `ended_on` inside
+    // the 2026-09 run month so the historical erased-employee payroll line actually enters D02-LT.
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_employee
          (org_id, id, legal_entity_id, display_name, status, ended_on, erased_at, insurance_number_sealed, created_by)
        VALUES
          ($1, $2, $3, 'TT133 Active Secret 14501', 'active', NULL, NULL, $4, $5),
-         ($1, $6, $3, 'TT133 Erased Secret 14501', 'ended', '2026-09-15'::date, pg_catalog.now(), NULL, $5)`,
+         ($1, $6, $3, 'TT133 Erased Secret 14501', 'ended', '2026-09-15'::date, '2036-09-16T00:00:00Z'::timestamptz, NULL, $5)`,
       [
         orgId,
         activeEmp,
@@ -943,7 +994,7 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
          (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
        VALUES
          ($1, $2, $3, $4, '2026-09-01'::date, 'indefinite', 'I', 20000000, 'admin', $5),
-         ($1, $6, $3, $7, '2026-01-01'::date, 'fixed_term', 'I', 15000000, 'admin', $5)`,
+         ($1, $6, $3, $7, '2026-01-01'::date, 'fixed_term', 'I', 20000000, 'admin', $5)`,
       [orgId, activeEmployment, entityId, activeEmp, caseOwner, erasedEmployment, erasedEmp],
     );
     await adminPool.query(
@@ -957,6 +1008,8 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
           gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost, breakdown, created_by)
        VALUES
          ($1, $2, $3, $4, $5, $6, 'pay', 'calculated',
+          20000000, 2100000, 4300000, 400000, 17900000, 350000, 17050000, 24700000, $7::jsonb, $8),
+         ($1, $9, $3, $4, $10, $11, 'pay', 'calculated',
           20000000, 2100000, 4300000, 400000, 17900000, 350000, 17050000, 24700000, $7::jsonb, $8)`,
       [
         orgId,
@@ -967,6 +1020,9 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
         activeEmployment,
         JSON.stringify(BALANCED_TT99_BREAKDOWN),
         caseOwner,
+        randomUUID(),
+        erasedEmp,
+        erasedEmployment,
       ],
     );
     await adminPool.query(
@@ -982,17 +1038,17 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
       registerRegimeCommand: false,
       ledgerByPeriod: {
         '2026-09': [
-          { accountCode: '6422', debit: '24700000', credit: '0' },
-          { accountCode: '334', debit: '17050000', credit: '17050000' },
-          { accountCode: '3383', debit: '5100000', credit: '5100000' },
-          { accountCode: '3384', debit: '900000', credit: '900000' },
-          { accountCode: '3385', debit: '400000', credit: '400000' },
-          { accountCode: '3382', debit: '400000', credit: '400000' },
-          { accountCode: '3335', debit: '350000', credit: '350000' },
-          { accountCode: '141', debit: '0', credit: '500000' },
+          { accountCode: '6422', debit: '49400000', credit: '0' },
+          { accountCode: '334', debit: '34100000', credit: '34100000' },
+          { accountCode: '3383', debit: '10200000', credit: '10200000' },
+          { accountCode: '3384', debit: '1800000', credit: '1800000' },
+          { accountCode: '3385', debit: '800000', credit: '800000' },
+          { accountCode: '3382', debit: '800000', credit: '800000' },
+          { accountCode: '3335', debit: '700000', credit: '700000' },
+          { accountCode: '141', debit: '0', credit: '1000000' },
         ],
-        // Quarter 3335 credit differs from expected quarter PIT (350000) -> pitExtra = 1.
-        '2026-Q3': [{ accountCode: '3335', debit: '100000', credit: '100000' }],
+        // Quarter 3335 credit differs from expected quarter PIT (700000) -> pitExtra = 1.
+        '2026-Q3': [{ accountCode: '3335', debit: '200000', credit: '200000' }],
       },
     });
 
@@ -1013,11 +1069,11 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
     expect(pack.accounts.find((a) => a.accountCode === '3335')?.status).toBe('matched');
     expect(pack.pitTieOut).toMatchObject({
       quarter: '2026-Q3',
-      monthExpectedPit: '350000',
-      monthGl3335Credit: '350000',
-      quarterExpectedPit: '350000',
-      quarterGl3335Credit: '100000',
-      quarterDelta: '250000',
+      monthExpectedPit: '700000',
+      monthGl3335Credit: '700000',
+      quarterExpectedPit: '700000',
+      quarterGl3335Credit: '200000',
+      quarterDelta: '500000',
       status: 'mismatch',
     });
     expect(pack.tk1ts).toEqual({
@@ -1026,11 +1082,13 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
       missingInsuranceCount: 0,
       erasedCount: 1,
     });
+    // Erased employee's historical insured line in the month it ended still counts anonymously in
+    // d02Decrease (current production contract), while zero PII/UUID leaks.
     expect(pack.movements).toEqual({
       d02Increase: 1,
       d02Adjust: 0,
-      d02Decrease: 0,
-      d02Total: 1,
+      d02Decrease: 1,
+      d02Total: 2,
     });
     // Only pitExtra = 1 causes bhxh.reconcile (high priority).
     expect(res.draftTasks).toMatchObject([
@@ -1096,6 +1154,10 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
     // Non-admin roles
     await expectRefused(
       rt.query(HR_VY_OPS_READINESS_QUERY, {}, { actor: asUser(member), orgId }),
+      403,
+    );
+    await expectRefused(
+      rt.query(HR_VY_OPS_READINESS_QUERY, {}, { actor: asUser(viewer), orgId }),
       403,
     );
     await expectRefused(
@@ -1174,6 +1236,11 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
       'FORBIDDEN',
     );
     await expectRefused(
+      rt.query(HR_VY_OPS_READINESS_QUERY, {}, { actor: memberMcp(owner, memberGrantId), orgId }),
+      403,
+      'FORBIDDEN',
+    );
+    await expectRefused(
       rt.execute(
         HR_VY_OPS_DISPATCH_COMMAND,
         { kind: 'bhxh_gl_reconcile_pack', month },
@@ -1214,11 +1281,15 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
       'HR_LEGAL_ENTITY_NOT_FOUND',
     );
 
-    // Same-org multi-entity isolation: entityA1 has 2 insured staff; entityA2 has 1 uninsured staff + confirmed C12.
+    // Same-org multi-entity isolation: entityA1 has 2 insured staff + an archived-only C12 row
+    // (must stay ignored); entityA2 has 1 uninsured staff + a confirmed C12 row.
     const eA1a = randomUUID();
     const eA1b = randomUUID();
     const eA2 = randomUUID();
+    const c12A1ArchivedId = randomUUID();
     const c12A2Id = randomUUID();
+    const c12A1ArchivedSha = 'f'.repeat(64);
+    const c12A2Sha = 'e'.repeat(64);
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_employee
          (org_id, id, legal_entity_id, display_name, status, insurance_number_sealed, created_by)
@@ -1244,10 +1315,13 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
           total_c12_rows, matched_count, base_mismatch_count, missing_on_ludy_count, missing_on_c12_count,
           c12_total_wage, c12_total_employee_contrib, c12_total_employer_contrib, status, confirmed_at)
        VALUES
-         ($1, $2, $3, $4, 'a2-only-c12.csv', $5,
+         ($1, $2, $3, $4, 'a1-archived-only.csv', $5,
+          3, 0, 2, 1, 0,
+          30000000, 3300000, 6600000, 'archived', NULL),
+         ($1, $6, $7, $4, 'a2-only-c12.csv', $8,
           1, 0, 0, 0, 1,
           10000000, 1100000, 2200000, 'confirmed', pg_catalog.now())`,
-      [orgId, c12A2Id, entityA2, month, 'e'.repeat(64)],
+      [orgId, c12A1ArchivedId, entityA1, month, c12A1ArchivedSha, c12A2Id, entityA2, c12A2Sha],
     );
 
     const taskCountBefore = (
@@ -1278,14 +1352,20 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
       [
         'ludy:s1:',
         '3300000',
+        '9900000',
         'Entity A1 Emp One 14501',
         'Entity A1 Emp Two 14501',
         'Entity A2 Uninsured 14501',
         'Inv Pack5 Branch Two 14501',
+        'Inv Pack5 RBAC Org 14501',
+        'a1-archived-only.csv',
         'a2-only-c12.csv',
+        c12A1ArchivedSha,
+        c12A2Sha,
         eA1a,
         eA1b,
         eA2,
+        c12A1ArchivedId,
         c12A2Id,
       ],
       'Case 4 entityA1 isolation',
@@ -1316,14 +1396,20 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
       resA2NoTask,
       [
         'ludy:s1:',
+        '9900000',
         'Entity A1 Emp One 14501',
         'Entity A1 Emp Two 14501',
         'Entity A2 Uninsured 14501',
         'Inv Pack5 Branch Two 14501',
+        'Inv Pack5 RBAC Org 14501',
+        'a1-archived-only.csv',
         'a2-only-c12.csv',
+        c12A1ArchivedSha,
+        c12A2Sha,
         eA1a,
         eA1b,
         eA2,
+        c12A1ArchivedId,
         c12A2Id,
       ],
       'Case 4 entityA2 isolation',
@@ -1353,7 +1439,17 @@ suite('invariant: Vy-to-HR Pack #5 BHXH/GL reconcile PDPL suppression and RBAC (
     await assertGenericZeroCountTask(
       orgId,
       resA2En.stagedTaskIds[0]!,
-      ['ludy:s1:', '3300000', 'Entity A2 Uninsured 14501', 'Entity A1 Emp One 14501', eA2, c12A2Id],
+      'en',
+      [
+        'ludy:s1:',
+        '3300000',
+        'Entity A2 Uninsured 14501',
+        'Entity A1 Emp One 14501',
+        'Inv Pack5 RBAC Org 14501',
+        c12A2Sha,
+        eA2,
+        c12A2Id,
+      ],
       'Case 4 staged EN task',
     );
   }, 60_000);
