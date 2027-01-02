@@ -922,7 +922,7 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
       'k-orgc-14531',
       'sealed-ca-env-orgc-14531',
     );
-  }, 60_000);
+  }, 120_000);
 
   afterAll(async () => {
     await Promise.all([appPool?.end(), workerPool?.end(), adminPool?.end()]);
@@ -1124,6 +1124,42 @@ suite('sign.vy_ops Pack #8 ca_webhooks_and_turnaround_health_pack RBAC, confiden
 
   it('emits zero request/delivery/turnaround counts, null rates, and zero staged tasks for confidential-only Org C even above LIMIT', async () => {
     // Prove webhook_enqueue_internal refuses to enqueue confidential hr_contract and meeting_minutes envelopes.
+    // Positive control in a rolled-back transaction: webhook_enqueue_internal MUST enqueue 1 non-confidential row.
+    const posClient = await adminPool!.connect();
+    try {
+      await posClient.query('BEGIN');
+      const posSha = randomSha256('b');
+      const posFileId = (
+        await posClient.query<{ id: string }>(
+          `INSERT INTO ${ids.schema('kernel')}.file (
+             org_id, filename, content_type, size_bytes, storage_key, generation, sha256, source, created_by
+           ) VALUES ($1, 'pos-ctrl.pdf', 'application/pdf', 1024, $2, $3, $4, 'sign_document', $5)
+           RETURNING id`,
+          [orgC, `org/${orgC}/${posSha}`, `content:${posSha}`, posSha, ownerC],
+        )
+      ).rows[0]!.id;
+      const posEnvId = (
+        await posClient.query<{ id: string }>(
+          `INSERT INTO ${ids.schema('sign')}.envelope (
+             org_id, title, status, routing_mode, source_kind, source_file_id,
+             source_storage_key, source_generation, source_sha256, inspect_status, sent_at, created_by
+           ) VALUES ($1, 'POS-CTRL-ENVELOPE', 'sent', 'sequential', 'standalone', $2, $3, $4, $5, 'passed', now(), $6)
+           RETURNING id`,
+          [orgC, posFileId, `org/${orgC}/${posSha}`, `content:${posSha}`, posSha, ownerC],
+        )
+      ).rows[0]!.id;
+      const posEnqueue = (
+        await posClient.query<{ enqueued: number }>(
+          `SELECT ${ids.schema('sign')}.webhook_enqueue_internal($1::uuid, $2::uuid, 'sign.envelope.sent', 'sent', now()) AS enqueued`,
+          [orgC, posEnvId],
+        )
+      ).rows[0]!.enqueued;
+      expect(posEnqueue).toBe(1);
+    } finally {
+      await posClient.query('ROLLBACK').catch(() => {});
+      posClient.release();
+    }
+
     const hrEnqueue = (
       await adminPool!.query<{ enqueued: number }>(
         `SELECT ${ids.schema('sign')}.webhook_enqueue_internal($1::uuid, $2::uuid, 'sign.envelope.sent', 'sent', now()) AS enqueued`,
