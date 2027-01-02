@@ -867,4 +867,96 @@ suite('Ludy Flows Wave 43-1 kernel.proposal.original_flagged (#14060)', () => {
       app.query('kernel.task.get', { id: nestedDraftTask.taskId }, { orgId: orgB, actor: asUser(ownerB) }),
     ).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
   });
+
+  it('hides tainted proposals and tainted extractions from untainted agent runs on nested flow tasks (#14146)', async () => {
+    const { agentId, positionId } = await app.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant', displayName: 'Agent Taint 14146', leScope: [entityA1] },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const cleanProposalId = randomUUID();
+    const taintedProposalId = randomUUID();
+    const taintedExtractionProposalId = randomUUID();
+    const fileId = randomUUID();
+    const extractionId = randomUUID();
+    const sha256 = createHash('sha256').update(`taint-14146-${fileId}`).digest('hex');
+
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.file (
+           org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by
+         ) VALUES ($1, $2, $3, $4, 'tainted-invoice.pdf', 'application/pdf', 256, 'upload', $5)`,
+        [orgA, fileId, sha256, `org/${orgA}/${sha256}`, ownerA],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.extraction (
+           org_id, id, file_id, legal_entity_id, method, status, tainted, result, completed_at
+         ) VALUES ($1, $2, $3, $4, 'einvoice_xml', 'done', true, '{}'::jsonb, pg_catalog.now())`,
+        [orgA, extractionId, fileId, entityA1],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.proposal (
+           org_id, id, legal_entity_id, kind, command, status, title, payload, eligible_approvers, authors, tainted, extraction_id
+         ) VALUES
+           ($1, $2, $3, 'finance.invoice.record', 'finance.invoice.record', 'pending', 'Clean proposal', '{}'::jsonb, ARRAY[$4::uuid], '[]'::jsonb, false, NULL),
+           ($1, $5, $3, 'finance.invoice.record', 'finance.invoice.record', 'pending', 'Tainted proposal', '{}'::jsonb, ARRAY[$4::uuid], '[]'::jsonb, true, NULL),
+           ($1, $6, $3, 'finance.invoice.record', 'finance.invoice.record', 'pending', 'Tainted extraction proposal', '{}'::jsonb, ARRAY[$4::uuid], '[]'::jsonb, false, $7)`,
+        [orgA, cleanProposalId, entityA1, ownerA, taintedProposalId, taintedExtractionProposalId, extractionId],
+      );
+    });
+
+    const createFlowTaskForAgent = (title: string, proposalId: string) =>
+      worker.execute<{ taskId: string }>(
+        'kernel.flow.create_task',
+        {
+          actingUserId: ownerA,
+          flowId: randomUUID(),
+          flowRunId: randomUUID(),
+          title,
+          assigneePositionId: positionId,
+          legalEntityId: entityA1,
+          sourceRef: { type: 'kernel.proposal', id: proposalId },
+          tainted: false,
+        },
+        { orgId: orgA, actor: asSystem },
+      );
+
+    const cleanTask = await createFlowTaskForAgent('Clean flow task', cleanProposalId);
+    const taintedTask = await createFlowTaskForAgent('Tainted proposal flow task', taintedProposalId);
+    const taintedExtTask = await createFlowTaskForAgent('Tainted extraction flow task', taintedExtractionProposalId);
+
+    const started = await worker.execute<{ runId: string | null }>(
+      'kernel.agent.run.start',
+      { agentId },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(started.runId).not.toBeNull();
+    const runId = started.runId!;
+    const agentActor = { type: 'agent' as const, agentId, runId };
+
+    // Confirm the run starts untainted.
+    await admin(async (c) => {
+      const r = await c.query<{ tainted: boolean }>('SELECT tainted FROM ludy_kernel.ai_run WHERE id = $1', [runId]);
+      expect(r.rows[0]?.tainted).toBe(false);
+    });
+
+    type AgentTaskView = { proposal: { id: string; title: string } | null };
+
+    // Untainted agent run sees the clean proposal, but receives proposal: null for both tainted cases.
+    const cleanView = await worker.query<AgentTaskView>('kernel.task.get', { id: cleanTask.taskId }, { orgId: orgA, actor: agentActor });
+    expect(cleanView.proposal).toMatchObject({ id: cleanProposalId, title: 'Clean proposal' });
+    const taintedView = await worker.query<AgentTaskView>('kernel.task.get', { id: taintedTask.taskId }, { orgId: orgA, actor: agentActor });
+    expect(taintedView.proposal).toBeNull();
+    const taintedExtView = await worker.query<AgentTaskView>('kernel.task.get', { id: taintedExtTask.taskId }, { orgId: orgA, actor: agentActor });
+    expect(taintedExtView.proposal).toBeNull();
+
+    // Tainted agent run receives both tainted proposals as expected.
+    await admin((c) => c.query('UPDATE ludy_kernel.ai_run SET tainted = true WHERE id = $1', [runId]));
+    const taintedRunProp = await worker.query<AgentTaskView>('kernel.task.get', { id: taintedTask.taskId }, { orgId: orgA, actor: agentActor });
+    expect(taintedRunProp.proposal).toMatchObject({ id: taintedProposalId, title: 'Tainted proposal' });
+    const taintedRunExt = await worker.query<AgentTaskView>('kernel.task.get', { id: taintedExtTask.taskId }, { orgId: orgA, actor: agentActor });
+    expect(taintedRunExt.proposal).toMatchObject({ id: taintedExtractionProposalId, title: 'Tainted extraction proposal' });
+
+    await worker.execute('kernel.agent.run.finish', { runId, outcome: 'succeeded' }, { orgId: orgA, actor: asSystem });
+  });
 });

@@ -1850,6 +1850,8 @@ export const delegateTask = defineCommand({
 const zProposalRef = z.object({ type: z.literal('kernel.proposal'), id: zId });
 const zNestedFlowProposalRef = z.object({
   type: z.literal('kernel.automation_flow'),
+  flowId: zId,
+  flowRunId: zId,
   ref: zProposalRef,
 });
 
@@ -2463,19 +2465,33 @@ export const taskGet = defineQuery({
     const proposalId = extractTaskProposalRefId(task.source_ref);
     if (proposalId) {
       let proposalQuery = ctx.trx
-        .selectFrom('ludy_kernel.proposal')
-        .select(['id', 'kind', 'title', 'status', 'payload'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', proposalId);
+        .selectFrom('ludy_kernel.proposal as p')
+        .leftJoin('ludy_kernel.extraction as e', (j) => j.onRef('e.org_id', '=', 'p.org_id').onRef('e.id', '=', 'p.extraction_id'))
+        .select([
+          'p.id',
+          'p.kind',
+          'p.title',
+          'p.status',
+          'p.payload',
+          'p.tainted as proposal_tainted',
+          'p.extraction_id',
+          'e.tainted as extraction_tainted',
+        ])
+        .where('p.org_id', '=', ctx.orgId)
+        .where('p.id', '=', proposalId);
       // Match the task's legal entity when entity-scoped so a flow task in entity A cannot
       // resolve a proposal from entity B even for org-wide readers (#14146).
       if (task.legal_entity_id !== null) {
-        proposalQuery = proposalQuery.where('legal_entity_id', '=', task.legal_entity_id);
+        proposalQuery = proposalQuery.where('p.legal_entity_id', '=', task.legal_entity_id);
       }
       const row = await proposalQuery.executeTakeFirst();
       if (row) {
-        const payload = zChecksPayload.safeParse(row.payload);
-        proposal = { id: row.id, title: vyLyDraftTitleForRole(row.kind, row.title, ctx.role), status: row.status, checks: payload.success ? payload.data.checks : null };
+        // Untainted agent runs must not receive tainted proposal content even when linked via an untainted flow task (#14146).
+        const proposalTainted = row.proposal_tainted || (row.extraction_id !== null ? row.extraction_tainted !== false : false);
+        if (!ctx.agent || ctx.agent.tainted || !proposalTainted) {
+          const payload = zChecksPayload.safeParse(row.payload);
+          proposal = { id: row.id, title: vyLyDraftTitleForRole(row.kind, row.title, ctx.role), status: row.status, checks: payload.success ? payload.data.checks : null };
+        }
       }
     }
     return {
