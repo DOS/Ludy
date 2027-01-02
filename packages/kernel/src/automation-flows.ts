@@ -2564,25 +2564,17 @@ async function fetchSealCertExpiringCandidateForDispatch(
     rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
       ? rawPeriod
       : null;
-  const rawAsOfDate = typeof ref.scalars.asOfDate === 'string' ? ref.scalars.asOfDate : null;
-  let asOfDate: string | null = null;
-  if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
-    const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
-    const parsed = new Date(Date.UTC(y, m - 1, d));
-    if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
-      asOfDate = rawAsOfDate;
-    }
-  }
   const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
   const preferredBucket =
     rawBucket === 'expired' || rawBucket === 'd7' || rawBucket === 'd14' || rawBucket === 'd30'
       ? rawBucket
       : null;
+  // Evaluate against live DB clock (pg_catalog.now()) matching evaluateFlowScheduleCandidates;
+  // never truncate live dispatch to 00:00:00Z from caller asOfDate or threshold-day alerts skew across buckets.
   const lookup = await ctx.query<FlowSealCertExpiringCandidateShape | null>(
     'sign.flow.seal_cert_expiring_eval',
     {
       ...(period ? { period } : {}),
-      ...(asOfDate ? { asOfDate } : {}),
       ...(preferredBucket ? { preferredBucket } : {}),
     },
   );
@@ -5294,6 +5286,8 @@ async function hydrateTriggerSnapshot(
       values['sealCert.thirtyDayCount'] = candidate.thirtyDayCount;
       values['sealCert.needsReview'] = candidate.needsReview;
       values['sealCert.hasData'] = candidate.hasData;
+      // Intentional runtime confidential: false so metered AI and R1 task interpolation run on strictly non-secret fields;
+      // offboarding export omission remains enforced via offboarding.ts and FLOW_TRIGGER_SPECS.
       return { ok: true, values, recordEntityId: null, confidential: false };
     }
 
@@ -17150,7 +17144,6 @@ async function evaluateFlowScheduleCandidates(
           triggerEventType: 'sign.seal_cert.expiring_soon',
           idempotencyKey,
           rawPayload: {
-            asOfDate: row.asOfDate,
             period: row.period,
             bucket: row.bucket,
           },

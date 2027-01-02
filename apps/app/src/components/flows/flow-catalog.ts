@@ -1208,7 +1208,6 @@ export const DRY_RUN_SUPPORTED_TRIGGERS: ReadonlySet<string> = new Set([
   'sign.obligation.renewal_due',
   'sign.installment.due',
   'sign.envelope.attention_needed',
-  'sign.seal_cert.expiring_soon',
 ]);
 
 export type FlowDisplayStatus = 'enabled' | 'paused' | 'error' | 'draft' | 'archived';

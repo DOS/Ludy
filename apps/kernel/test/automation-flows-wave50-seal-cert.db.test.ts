@@ -640,6 +640,41 @@ suite('Ludy Flows Wave 50-2 sign.seal_cert.expiring_soon (#14385)', () => {
     expect(sweepExpired.candidates).toHaveLength(1);
     expect(sweepExpired.candidates[0]!.idempotencyKey).toContain(`:expired:${periodYm}`);
 
+    // Regression: cert expiring strictly between 00:00:00Z and now() on the same UTC day
+    // must classify identically on sweep and dispatch (never skewed to 00:00:00Z / d7).
+    const sameDayExpiredIso = await admin(async (c) => {
+      const res = await c.query<{ ts: string }>(
+        `SELECT (
+           (pg_catalog.date_trunc('day', pg_catalog.now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+           + ((pg_catalog.now() - (pg_catalog.date_trunc('day', pg_catalog.now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')) / 2)
+         )::text AS ts`,
+      );
+      return new Date(res.rows[0]!.ts).toISOString();
+    });
+    await upsertSealConfig({
+      orgId: orgA,
+      mode: 'pkcs12',
+      enabled: true,
+      validUntilIso: sameDayExpiredIso,
+      updatedBy: ownerA,
+    });
+    const sameDayDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.seal_cert.expiring_soon',
+        idempotencyKey: `sched:${flow.id}:sealcert:same-day-clock-parity`,
+        rawPayload: {
+          asOfDate: todayIso,
+          period: periodYm,
+          bucket: 'expired',
+        },
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sameDayDispatch.status).toBe('succeeded');
+
     // Member-owned flow fails closed on sweep and dispatch.
     await admin(async (c) => {
       await c.query(

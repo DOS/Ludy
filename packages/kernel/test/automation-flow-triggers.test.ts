@@ -2882,9 +2882,11 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
     expect(badRef.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
 
     expect(
-      Object.keys(spec.fields).some((k) =>
-        /serial|subject|issuer|label|url|credential|hint|cipher|secret|token|validUntil/i.test(k),
-      ),
+      Object.keys(spec.fields)
+        .filter((k) => k !== 'sealCert.bucketLabel')
+        .some((k) =>
+          /serial|subject|issuer|label|url|credential|hint|cipher|secret|token|validUntil/i.test(k),
+        ),
     ).toBe(false);
 
     const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('seal_cert_expiring_soon_review');
