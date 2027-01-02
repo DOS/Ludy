@@ -19,6 +19,7 @@
 //    11. working_capital_and_inventory_health_pack -> reads financeWorkingCapitalWorkbench + financeInventoryHealthWorkbench (zero post/send/transfer)
 //    12. tax_filing_and_purchase_reconcile_pack -> reads collectMissing/reconcilePeriod + financeCitEstimate + loadFctPeriodExposure + tax_filing_receipt (zero post/send/file)
 //    13. close_intelligence_and_cap_guard_pack -> reads computeVarianceMemo + computeCashflowTaxTrends + computeCloseSummaryDraft + financeCapitalizationGuard + evaluateTbSupportingRollForwardPeriod + stockCloseCheck (zero post/send/file)
+//    14. reconciliation_requests_and_sync_health_pack -> read-only aggregate SQL over balance_confirmation_request, document_request/item, einvoice_notice (VN-only), and misa_amis_push (zero PII/free-text, zero post/send/file/push)
 // - finance.vy_ly.draft_acknowledge (R3 proposal command, owner/admin, four-eyes, fresh step-up):
 //   records human review/acknowledgment only. ZERO ledger posting, ZERO outbound send, ZERO bank transfer.
 // - executeVyLyReadTool: strictly read-only LY_FINANCE_TOOLS wrapper gated on Ly hired/enabled readiness
@@ -353,6 +354,12 @@ export function computeVyLyDispatchRequestHash(
                             lookbackMonths: input.lookbackMonths ?? 6,
                             lang: input.lang ?? 'vi',
                           }
+                      : input.kind === 'reconciliation_requests_and_sync_health_pack'
+                        ? {
+                            kind: input.kind,
+                            legalEntityId: legalEntityId.toLowerCase(),
+                            lang: input.lang ?? 'vi',
+                          }
                     : input.kind === 'ar_reminder_drafts'
             ? {
                 kind: input.kind,
@@ -453,7 +460,8 @@ type VyLyDraftProposalType =
   | 'cit_evidence_and_expense_variance_pack'
   | 'working_capital_and_inventory_health_pack'
   | 'tax_filing_and_purchase_reconcile_pack'
-  | 'close_intelligence_and_cap_guard_pack';
+  | 'close_intelligence_and_cap_guard_pack'
+  | 'reconciliation_requests_and_sync_health_pack';
 
 async function findExistingDraftProposal(
   ctx: CommandContext,
@@ -4771,6 +4779,426 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
   });
 }
 
+async function handleReconciliationRequestsAndSyncHealthPackDispatch(
+  ctx: CommandContext,
+  legalEntityId: string,
+  input: Extract<VyLyDispatchInput, { kind: 'reconciliation_requests_and_sync_health_pack' }>,
+  requestHash: string,
+): Promise<VyLyDispatchResult> {
+  if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới điều phối được gói đối soát yêu cầu và sức khỏe đồng bộ',
+    );
+  }
+  const existing = await findExistingDraftProposal(
+    ctx,
+    legalEntityId,
+    'reconciliation_requests_and_sync_health_pack',
+    input.idempotencyKey,
+  );
+  if (existing) {
+    return reuseResultFromProposal(
+      'reconciliation_requests_and_sync_health_pack',
+      legalEntityId,
+      input.idempotencyKey,
+      requestHash,
+      existing,
+    );
+  }
+
+  const queryCtx = ctx as unknown as QueryContext;
+  const dbToday = await databaseToday(ctx.trx);
+  // Live snapshot pack: current statuses and now()-relative aging cannot be reconstructed for past dates.
+  const effectiveAsOf = dbToday;
+  const lang = input.lang ?? 'vi';
+
+  const locale = await orgLocale(ctx);
+  const currency = locale.baseCurrency.trim().toUpperCase();
+  const isGlobal = locale.localizationPack === 'global';
+  const effBooks = await effectiveBooksRegime(queryCtx, legalEntityId, effectiveAsOf);
+  const regime = effBooks.regime;
+
+  // Run read-only aggregate SQL sequentially on ctx.trx (single pg.Client).
+  // Strictly zero PII, free-text, token hashes, correct_text, reason, org_refno, params, or row UUIDs.
+  const bcRes = await sql<{
+    total_count: number;
+    draft_count: number;
+    sent_count: number;
+    viewed_count: number;
+    confirmed_count: number;
+    disputed_count: number;
+    cancelled_count: number;
+    triage_none_count: number;
+    triage_pending_count: number;
+    triage_completed_count: number;
+    triage_failed_count: number;
+    aged_over_7d_count: number;
+  }>`
+    SELECT
+      COUNT(*)::int AS total_count,
+      COUNT(*) FILTER (WHERE status = 'draft')::int AS draft_count,
+      COUNT(*) FILTER (WHERE status = 'sent')::int AS sent_count,
+      COUNT(*) FILTER (WHERE status = 'viewed')::int AS viewed_count,
+      COUNT(*) FILTER (WHERE status = 'confirmed')::int AS confirmed_count,
+      COUNT(*) FILTER (WHERE status = 'disputed')::int AS disputed_count,
+      COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled_count,
+      COUNT(*) FILTER (WHERE triage_status = 'none')::int AS triage_none_count,
+      COUNT(*) FILTER (WHERE triage_status = 'pending')::int AS triage_pending_count,
+      COUNT(*) FILTER (WHERE triage_status = 'completed')::int AS triage_completed_count,
+      COUNT(*) FILTER (WHERE triage_status = 'failed')::int AS triage_failed_count,
+      COUNT(*) FILTER (
+        WHERE status IN ('sent', 'viewed')
+          AND created_at < pg_catalog.now() - interval '7 days'
+      )::int AS aged_over_7d_count
+    FROM ludy_finance.balance_confirmation_request
+    WHERE org_id = ${ctx.orgId}
+      AND legal_entity_id = ${legalEntityId}
+  `.execute(ctx.trx);
+  const bcRow = bcRes.rows[0];
+  const balanceConfirmations = {
+    totalCount: Number(bcRow?.total_count ?? 0),
+    draftCount: Number(bcRow?.draft_count ?? 0),
+    sentCount: Number(bcRow?.sent_count ?? 0),
+    viewedCount: Number(bcRow?.viewed_count ?? 0),
+    confirmedCount: Number(bcRow?.confirmed_count ?? 0),
+    disputedCount: Number(bcRow?.disputed_count ?? 0),
+    cancelledCount: Number(bcRow?.cancelled_count ?? 0),
+    triageNoneCount: Number(bcRow?.triage_none_count ?? 0),
+    triagePendingCount: Number(bcRow?.triage_pending_count ?? 0),
+    triageCompletedCount: Number(bcRow?.triage_completed_count ?? 0),
+    triageFailedCount: Number(bcRow?.triage_failed_count ?? 0),
+    agedOver7dCount: Number(bcRow?.aged_over_7d_count ?? 0),
+  };
+
+  const docReqRes = await sql<{
+    total_count: number;
+    open_count: number;
+    overdue_count: number;
+    reminder_due_count: number;
+    completed_count: number;
+    cancelled_count: number;
+  }>`
+    SELECT
+      COUNT(*)::int AS total_count,
+      COUNT(*) FILTER (WHERE r.status IN ('draft', 'sent', 'partially_received'))::int AS open_count,
+      COUNT(*) FILTER (
+        WHERE r.status IN ('draft', 'sent', 'partially_received')
+          AND r.due_date < ${effectiveAsOf}::date
+      )::int AS overdue_count,
+      COUNT(*) FILTER (
+        WHERE r.status IN ('draft', 'sent', 'partially_received')
+          AND r.next_remind_at IS NOT NULL
+          AND r.next_remind_at <= pg_catalog.now()
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_finance.document_request_item i
+            WHERE i.org_id = r.org_id
+              AND i.request_id = r.id
+              AND i.legal_entity_id = r.legal_entity_id
+              AND i.status IN ('pending', 'received')
+          )
+      )::int AS reminder_due_count,
+      COUNT(*) FILTER (WHERE r.status = 'completed')::int AS completed_count,
+      COUNT(*) FILTER (WHERE r.status = 'cancelled')::int AS cancelled_count
+    FROM ludy_finance.document_request r
+    WHERE r.org_id = ${ctx.orgId}
+      AND r.legal_entity_id = ${legalEntityId}
+  `.execute(ctx.trx);
+  const docReqRow = docReqRes.rows[0];
+
+  const docItemRes = await sql<{
+    total_item_count: number;
+    pending_item_count: number;
+    received_pending_review_count: number;
+    matched_item_count: number;
+    waived_item_count: number;
+  }>`
+    SELECT
+      COUNT(*)::int AS total_item_count,
+      COUNT(*) FILTER (
+        WHERE i.status = 'pending'
+          AND r.status IN ('draft', 'sent', 'partially_received')
+      )::int AS pending_item_count,
+      COUNT(*) FILTER (
+        WHERE i.status = 'received'
+          AND r.status IN ('draft', 'sent', 'partially_received')
+      )::int AS received_pending_review_count,
+      COUNT(*) FILTER (WHERE i.status = 'matched')::int AS matched_item_count,
+      COUNT(*) FILTER (WHERE i.status = 'waived')::int AS waived_item_count
+    FROM ludy_finance.document_request r
+    JOIN ludy_finance.document_request_item i
+      ON i.org_id = r.org_id
+      AND i.request_id = r.id
+      AND i.legal_entity_id = r.legal_entity_id
+    WHERE r.org_id = ${ctx.orgId}
+      AND r.legal_entity_id = ${legalEntityId}
+  `.execute(ctx.trx);
+  const docItemRow = docItemRes.rows[0];
+
+  const documentRequests = {
+    totalCount: Number(docReqRow?.total_count ?? 0),
+    openCount: Number(docReqRow?.open_count ?? 0),
+    overdueCount: Number(docReqRow?.overdue_count ?? 0),
+    reminderDueCount: Number(docReqRow?.reminder_due_count ?? 0),
+    completedCount: Number(docReqRow?.completed_count ?? 0),
+    cancelledCount: Number(docReqRow?.cancelled_count ?? 0),
+    totalItemCount: Number(docItemRow?.total_item_count ?? 0),
+    pendingItemCount: Number(docItemRow?.pending_item_count ?? 0),
+    receivedPendingReviewCount: Number(docItemRow?.received_pending_review_count ?? 0),
+    matchedItemCount: Number(docItemRow?.matched_item_count ?? 0),
+    waivedItemCount: Number(docItemRow?.waived_item_count ?? 0),
+  };
+
+  let einvoiceNotices = {
+    applies: !isGlobal,
+    totalCount: 0,
+    pendingAnyCount: 0,
+    buyerNoticeTodoCount: 0,
+    formTodoCount: 0,
+    completedCount: 0,
+  };
+  if (!isGlobal) {
+    const noticeRes = await sql<{
+      total_count: number;
+      pending_any_count: number;
+      buyer_notice_todo_count: number;
+      form_todo_count: number;
+      completed_count: number;
+    }>`
+      SELECT
+        COUNT(*)::int AS total_count,
+        COUNT(*) FILTER (
+          WHERE buyer_notice_state = 'todo' OR form_state = 'todo'
+        )::int AS pending_any_count,
+        COUNT(*) FILTER (WHERE buyer_notice_state = 'todo')::int AS buyer_notice_todo_count,
+        COUNT(*) FILTER (WHERE form_state = 'todo')::int AS form_todo_count,
+        COUNT(*) FILTER (
+          WHERE buyer_notice_state = 'sent' AND form_state = 'filed'
+        )::int AS completed_count
+      FROM ludy_finance.einvoice_notice
+      WHERE org_id = ${ctx.orgId}
+        AND legal_entity_id = ${legalEntityId}
+    `.execute(ctx.trx);
+    const noticeRow = noticeRes.rows[0];
+    einvoiceNotices = {
+      applies: true,
+      totalCount: Number(noticeRow?.total_count ?? 0),
+      pendingAnyCount: Number(noticeRow?.pending_any_count ?? 0),
+      buyerNoticeTodoCount: Number(noticeRow?.buyer_notice_todo_count ?? 0),
+      formTodoCount: Number(noticeRow?.form_todo_count ?? 0),
+      completedCount: Number(noticeRow?.completed_count ?? 0),
+    };
+  }
+
+  const misaRes = await sql<{
+    total_count: number;
+    queued_count: number;
+    sending_count: number;
+    sent_count: number;
+    accepted_count: number;
+    refused_count: number;
+    ambiguous_count: number;
+    failed_count: number;
+    aged_ambiguous_over_3d_count: number;
+  }>`
+    SELECT
+      COUNT(*)::int AS total_count,
+      COUNT(*) FILTER (WHERE state = 'queued')::int AS queued_count,
+      COUNT(*) FILTER (WHERE state = 'sending')::int AS sending_count,
+      COUNT(*) FILTER (WHERE state = 'sent')::int AS sent_count,
+      COUNT(*) FILTER (WHERE state = 'accepted')::int AS accepted_count,
+      COUNT(*) FILTER (WHERE state = 'refused')::int AS refused_count,
+      COUNT(*) FILTER (WHERE state = 'ambiguous')::int AS ambiguous_count,
+      COUNT(*) FILTER (WHERE state = 'failed')::int AS failed_count,
+      COUNT(*) FILTER (
+        WHERE state = 'ambiguous'
+          AND updated_at < pg_catalog.now() - interval '3 days'
+      )::int AS aged_ambiguous_over_3d_count
+    FROM ludy_finance.misa_amis_push
+    WHERE org_id = ${ctx.orgId}
+      AND legal_entity_id = ${legalEntityId}
+  `.execute(ctx.trx);
+  const misaRow = misaRes.rows[0];
+  const misaAmisSync = {
+    totalCount: Number(misaRow?.total_count ?? 0),
+    queuedCount: Number(misaRow?.queued_count ?? 0),
+    sendingCount: Number(misaRow?.sending_count ?? 0),
+    sentCount: Number(misaRow?.sent_count ?? 0),
+    acceptedCount: Number(misaRow?.accepted_count ?? 0),
+    refusedCount: Number(misaRow?.refused_count ?? 0),
+    ambiguousCount: Number(misaRow?.ambiguous_count ?? 0),
+    failedCount: Number(misaRow?.failed_count ?? 0),
+    agedAmbiguousOver3dCount: Number(misaRow?.aged_ambiguous_over_3d_count ?? 0),
+  };
+
+  const hasAnyData =
+    balanceConfirmations.totalCount > 0 ||
+    documentRequests.totalCount > 0 ||
+    documentRequests.totalItemCount > 0 ||
+    (einvoiceNotices.applies && einvoiceNotices.totalCount > 0) ||
+    misaAmisSync.totalCount > 0;
+
+  if (!hasAnyData) {
+    ctx.audit({
+      dispatch_kind: 'reconciliation_requests_and_sync_health_pack',
+      legal_entity_id: legalEntityId,
+      dispatch_key: input.idempotencyKey,
+      as_of_date: effectiveAsOf,
+      localization_pack: locale.localizationPack,
+      status: 'empty',
+      no_data: true,
+      item_count: 0,
+      posted_entries_created: 0,
+      outbound_sends_created: 0,
+      bank_transfers_created: 0,
+    });
+    return zVyLyDispatchResult.parse({
+      kind: 'reconciliation_requests_and_sync_health_pack',
+      status: 'empty',
+      legalEntityId,
+      idempotencyKey: input.idempotencyKey,
+      packKey: null,
+      currency,
+      itemCount: 0,
+      totalAmount: '0',
+      createdProposalIds: [],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    });
+  }
+
+  const bcAttentionCount =
+    balanceConfirmations.agedOver7dCount + balanceConfirmations.disputedCount;
+  const docAttentionCount =
+    documentRequests.overdueCount + documentRequests.receivedPendingReviewCount;
+  const einvoiceAttentionCount = einvoiceNotices.applies ? einvoiceNotices.pendingAnyCount : 0;
+  const misaAttentionCount =
+    misaAmisSync.refusedCount + misaAmisSync.ambiguousCount + misaAmisSync.failedCount;
+  const itemCount =
+    bcAttentionCount + docAttentionCount + einvoiceAttentionCount + misaAttentionCount;
+
+  const einvoiceBriefEn = einvoiceNotices.applies
+    ? `04/SS pending ${einvoiceNotices.pendingAnyCount}`
+    : '04/SS skipped (global)';
+  const einvoiceBriefVi = einvoiceNotices.applies
+    ? `04/SS chờ ${einvoiceNotices.pendingAnyCount}`
+    : '04/SS bỏ qua (global)';
+  const reviewBrief = (
+    lang === 'en'
+      ? `As of ${effectiveAsOf}: balance confirmations ${balanceConfirmations.agedOver7dCount} sent/viewed (created >7d) / ${balanceConfirmations.disputedCount} disputed (${balanceConfirmations.triagePendingCount} triage pending), doc requests ${documentRequests.overdueCount} overdue / ${documentRequests.receivedPendingReviewCount} received review / ${documentRequests.reminderDueCount} remind due, ${einvoiceBriefEn}, MISA sync ${misaAmisSync.refusedCount} refused / ${misaAmisSync.ambiguousCount} ambiguous (${misaAmisSync.agedAmbiguousOver3dCount} >3d) / ${misaAmisSync.failedCount} failed. Review only.`
+      : `Đến ${effectiveAsOf}: xác nhận công nợ ${balanceConfirmations.agedOver7dCount} đã gửi/xem (tạo >7 ngày) / ${balanceConfirmations.disputedCount} tranh chấp (${balanceConfirmations.triagePendingCount} chờ phân loại), yêu cầu chứng từ ${documentRequests.overdueCount} quá hạn / ${documentRequests.receivedPendingReviewCount} chờ duyệt / ${documentRequests.reminderDueCount} đến hạn nhắc, ${einvoiceBriefVi}, MISA ${misaAmisSync.refusedCount} từ chối / ${misaAmisSync.ambiguousCount} treo (${misaAmisSync.agedAmbiguousOver3dCount} >3 ngày) / ${misaAmisSync.failedCount} lỗi. Chỉ rà soát.`
+  ).slice(0, 600);
+
+  const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({
+    source: 'vy_to_ly',
+    draftType: 'reconciliation_requests_and_sync_health_pack',
+    legalEntityId,
+    dispatchKey: input.idempotencyKey,
+    dispatchRequestHash: requestHash,
+    asOfDate: effectiveAsOf,
+    currency,
+    localizationPack: locale.localizationPack,
+    regime,
+    balanceConfirmations,
+    documentRequests,
+    einvoiceNotices,
+    misaAmisSync,
+    reviewBrief,
+    totalAmount: '0',
+    itemCount,
+    taintedAiInput: Boolean(input.taintedAiInput),
+    requiresHumanApproval: true,
+    outboundSendAllowed: false,
+    ledgerPostAllowed: false,
+    bankTransferAllowed: false,
+    autoFilingAllowed: false,
+  });
+
+  const titleEinvoiceSuffix = einvoiceNotices.applies
+    ? `, ${einvoiceNotices.pendingAnyCount} 04/SS`
+    : '';
+  const title = `Vy -> Ly: Đối soát yêu cầu & sức khỏe đồng bộ đến ${effectiveAsOf} (${balanceConfirmations.agedOver7dCount} XNCN tạo >7 ngày, ${documentRequests.overdueCount} YC quá hạn${titleEinvoiceSuffix}, ${misaAttentionCount} MISA cần xử lý) - Chỉ rà soát`.slice(0, 300);
+  const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VY_LY_DRAFT_ACK_COMMAND);
+  const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  if (!actorUserId) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới điều phối được tác vụ Vy -> Ly');
+  }
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_kernel.proposal')
+    .values({
+      org_id: ctx.orgId,
+      kind: VY_LY_DRAFT_PROPOSAL_KIND,
+      command: VY_LY_DRAFT_ACK_COMMAND,
+      title,
+      payload: JSON.stringify(payload),
+      eligible_approvers: approvers,
+      authors: JSON.stringify([{ type: 'user', id: actorUserId }]),
+      tainted: true,
+      legal_entity_id: legalEntityId,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+
+  ctx.audit({
+    dispatch_kind: 'reconciliation_requests_and_sync_health_pack',
+    legal_entity_id: legalEntityId,
+    dispatch_key: input.idempotencyKey,
+    as_of_date: effectiveAsOf,
+    localization_pack: locale.localizationPack,
+    proposal_id: inserted.id,
+    bc_aged_over_7d: balanceConfirmations.agedOver7dCount,
+    bc_disputed: balanceConfirmations.disputedCount,
+    bc_triage_pending: balanceConfirmations.triagePendingCount,
+    doc_overdue: documentRequests.overdueCount,
+    doc_received_pending_review: documentRequests.receivedPendingReviewCount,
+    doc_reminder_due: documentRequests.reminderDueCount,
+    einvoice_applies: einvoiceNotices.applies,
+    einvoice_pending_any: einvoiceNotices.pendingAnyCount,
+    misa_refused: misaAmisSync.refusedCount,
+    misa_ambiguous: misaAmisSync.ambiguousCount,
+    misa_aged_ambiguous_over_3d: misaAmisSync.agedAmbiguousOver3dCount,
+    misa_failed: misaAmisSync.failedCount,
+    item_count: itemCount,
+    total_amount: '0',
+    currency,
+    posted_entries_created: 0,
+    outbound_sends_created: 0,
+    bank_transfers_created: 0,
+    tainted: true,
+  });
+  await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', `Vy giao Ly tổng hợp đối soát yêu cầu và sức khỏe đồng bộ đến ${effectiveAsOf} chờ rà soát (chưa gửi hay ghi sổ)`);
+  await ctx.emit('finance.vy_ly.draft_created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND, draftType: 'reconciliation_requests_and_sync_health_pack' });
+
+  return zVyLyDispatchResult.parse({
+    kind: 'reconciliation_requests_and_sync_health_pack',
+    status: 'prepared',
+    legalEntityId,
+    idempotencyKey: input.idempotencyKey,
+    packKey: null,
+    currency,
+    itemCount,
+    totalAmount: '0',
+    createdProposalIds: [inserted.id],
+    reusedProposalIds: [],
+    skippedCount: 0,
+    failedCount: 0,
+    postedEntriesCreated: 0,
+    outboundSendsCreated: 0,
+    bankTransfersCreated: 0,
+    requiresHumanApproval: true,
+    tainted: true,
+  });
+}
+
 export const vyLyReadinessQuery = defineQuery({
   name: 'finance.vy_ly.readiness',
   input: z.strictObject({}),
@@ -4864,6 +5292,9 @@ export const vyLyDispatchCommand = defineCommand({
     if (input.kind === 'close_intelligence_and_cap_guard_pack') {
       return handleCloseIntelligenceAndCapGuardPackDispatch(ctx, legalEntityId, input, requestHash);
     }
+    if (input.kind === 'reconciliation_requests_and_sync_health_pack') {
+      return handleReconciliationRequestsAndSyncHealthPackDispatch(ctx, legalEntityId, input, requestHash);
+    }
     return handleApPayoutBatchDraftDispatch(ctx, legalEntityId, input, requestHash);
   },
 });
@@ -4925,6 +5356,8 @@ export const vyLyDraftAcknowledgeCommand = defineCommand({
                     ? '/accounting/tax-calendar'
                     : payload.draftType === 'close_intelligence_and_cap_guard_pack'
                       ? '/accounting/month-end'
+                    : payload.draftType === 'reconciliation_requests_and_sync_health_pack'
+                      ? '/bank'
                     : payload.draftType === 'books_health_and_unusual_entries_pack' ||
                         payload.draftType === 'bad_debt_and_cash_forecast_pack' ||
                         payload.draftType === 'cit_evidence_and_expense_variance_pack' ||
