@@ -1694,7 +1694,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
             )}
             {linked && (
               <div id="hr-my-documents" tabIndex={-1} className="rounded-xl outline-none">
-                <HrSelfEmployeeDocumentsCard />
+                <HrSelfEmployeeDocumentsCard isGlobalOrg={orgPackReady ? isGlobalOrg : undefined} />
               </div>
             )}
             {linked && <HrSelfCertificatesCard />}
