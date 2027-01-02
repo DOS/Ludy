@@ -379,6 +379,8 @@ const CRM_READS: readonly string[] = [
   // #12846 (Wave I2, graduated from Step 0 #12856): crm.mcp.lifecycle_due and crm.wake.lifecycle_due moved to REACHABLE.
   // #12849 (Wave I5, graduated from Step 0 #12884): crm.mcp.restock_waitlist and crm.wake.restock_waitlist moved to REACHABLE.
   // #13307 (Help Center Slice 2, graduated from Step 0 #13336): crm.mcp.help_articles moved to REACHABLE.
+  // #14389 (Step 0, from #12499 item 6): internal CRM read port for loyalty-filtered Email audience counts (`email.mcp.audiences` / `computeAudienceCounts()`). Returns only deduplicated org-scoped party IDs (UUIDs only, zero PII: never names, emails, phones, addresses, override reasons, or amounts) and is never exposed as a public MCP tool. Keeps `access: ['owner', 'admin', 'member']` so human members can still preview loyalty segments in the app, while refusing member-bound MCP grants and non-owner/admin MCP actors with 403 in the handler. Step 1 adds `mcp: { scope: 'ludy.read' }` and graduates into REACHABLE with invariant pins in `test/invariant/crm-loyalty-tiers.db.test.ts`.
+  'crm.segment.loyalty_parties:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2), `kernel.wake.contact_shares:ludy.read` (#8183), and `kernel.wake.comment_leads:ludy.read` (#12845, Step 0 #12857) graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
