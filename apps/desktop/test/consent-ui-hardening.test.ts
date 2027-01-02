@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hardening tests for apps/desktop/src/capture/ui/consent-ui.ts (#10527, #10757).
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { RECORDING_NOTICE } from '../src/capture/consent.ts';
@@ -18,6 +17,7 @@ import {
   resolveQuickTitleLanguage,
   type ConsentViewState,
 } from '../src/capture/ui/consent-ui.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 interface FakeOption {
   value: string;
@@ -904,7 +904,7 @@ describe('consent-ui hardening (#10527)', () => {
   it('uses replaceChildren instead of innerHTML and strips bidi overrides, control chars, and lone surrogates in cleanSingleLine', async () => {
     // 1. Source-level invariants: zero innerHTML, zero runtime imports, zero navigator.clipboard, zero em dashes.
     const consentUiSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/consent-ui.ts', import.meta.url)), 'utf8');
-    const stripped = stripTypeScriptTypes(consentUiSrc, { mode: 'strip' });
+    const stripped = stripTypes(consentUiSrc);
     expect(consentUiSrc).not.toContain('innerHTML');
     expect(consentUiSrc).not.toContain('navigator.clipboard');
     expect(consentUiSrc).not.toContain('\u2014');

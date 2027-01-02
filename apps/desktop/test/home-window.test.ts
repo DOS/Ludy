@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for the Ludy Desktop Home window, upcoming meetings, macOS permissions, and bundle allowlist (#8280/#8420).
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -44,6 +43,7 @@ import {
 import { CAPTURE_UI_SPECS } from '../src/capture/desktop-capture.ts';
 import { resolveUiBundleFile } from '../src/capture/ui-bundle.ts';
 import { describeTray, type ShellModel } from '../src/tray-model.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 const baseModel = (over: Partial<ShellModel> = {}): ShellModel => ({
   auth: { kind: 'signed-out' },
@@ -1215,7 +1215,7 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     const homeUiSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-ui.ts', import.meta.url)), 'utf8');
     const homeModelSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-model.ts', import.meta.url)), 'utf8');
     const homeHtml = readFileSync(fileURLToPath(new URL('../src/capture/ui/home.html', import.meta.url)), 'utf8');
-    expect(stripTypeScriptTypes(homeUiSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
+    expect(stripTypes(homeUiSrc)).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
     expect(homeHtml).toContain('id="home-recent-filters"');
     expect(homeHtml).toContain('id="home-recent-empty"');
     expect(homeHtml).not.toMatch(/\sstyle=/);
@@ -3178,7 +3178,7 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
 
     // Critical runtime bundle invariant: home-model.ts stripped to JS must have ZERO runtime ES module imports.
     const homeModelSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-model.ts', import.meta.url)), 'utf8');
-    expect(stripTypeScriptTypes(homeModelSrc, { mode: 'strip' })).not.toMatch(/^\s*import\b/m);
+    expect(stripTypes(homeModelSrc)).not.toMatch(/^\s*import\b/m);
     expect(homeModelSrc).not.toContain('\u2014');
   });
 

@@ -196,6 +196,8 @@ describe('CI desktop-build deduplication, CLI flag validation, and binary verifi
     }
     expect(() => parsePackageArgs(['--version', '0.1.0', '--version', '0.1.1'])).toThrow(/multiple times/);
 
+    // package.mjs is a Node script: it needs stripTypeScriptTypes of node:module, which Bun (the nightly canary, #2872) lacks.
+    if (process.versions.bun) return;
     const script = fileURLToPath(new URL('../scripts/package.mjs', import.meta.url));
     await expect(runExecFile(process.execPath, [script, '--skip-nativex'])).rejects.toThrow(/Unknown argument for package\.mjs/);
   });

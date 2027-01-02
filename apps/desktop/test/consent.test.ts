@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Verifies desktop recording notice stays byte-for-byte identical to packages/meeting-recorder/src/notice.ts, plus consent & 409 copy rules.
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -31,11 +30,12 @@ import {
   formatConsentOptionsSummary,
   type ConsentViewState,
 } from '../src/capture/ui/consent-ui.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 async function loadCanonicalNotice(): Promise<typeof RECORDING_NOTICE> {
   const path = fileURLToPath(new URL('../../../packages/meeting-recorder/src/notice.ts', import.meta.url));
   const raw = readFileSync(path, 'utf8');
-  const js = stripTypeScriptTypes(raw, { mode: 'strip' });
+  const js = stripTypes(raw);
   const mod = (await import(`data:text/javascript;base64,${Buffer.from(js, 'utf8').toString('base64')}`)) as {
     RECORDING_NOTICE: typeof RECORDING_NOTICE;
   };
@@ -1590,7 +1590,7 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
   it('keeps consent-ui standalone with zero runtime imports, zero direct clipboard calls, and zero em dashes (#9717)', () => {
     const consentUiSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/consent-ui.ts', import.meta.url)), 'utf8');
     const consentHtml = readFileSync(fileURLToPath(new URL('../src/capture/ui/consent.html', import.meta.url)), 'utf8');
-    const stripped = stripTypeScriptTypes(consentUiSrc, { mode: 'strip' });
+    const stripped = stripTypes(consentUiSrc);
 
     expect(stripped).not.toMatch(/\bimport\s+[^'"]*['"]\.\.?\//);
     expect(consentUiSrc).not.toContain('navigator.clipboard');

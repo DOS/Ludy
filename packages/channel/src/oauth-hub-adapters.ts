@@ -230,10 +230,12 @@ async function dispatchSecret<TInput extends { secret: string }, TResult>(
   resolve: SecretResolver,
   input: TInput,
   signal: AbortSignal | undefined,
-  onFailure: (failure: SecretFailure) => TResult,
+  // The methods alone decide TResult: a fallback is one member of the result union, and typescript@next would otherwise
+  // infer that member as the whole type (#2872).
+  onFailure: (failure: SecretFailure) => NoInfer<TResult>,
   directMethod: ((input: TInput) => Promise<TResult>) | undefined,
   hubMethod: ((input: TInput) => Promise<TResult>) | undefined,
-  onUnsupported: () => TResult,
+  onUnsupported: () => NoInfer<TResult>,
 ): Promise<TResult> {
   const res = await resolve(input.secret, signal);
   if (!res.ok) return onFailure(res);

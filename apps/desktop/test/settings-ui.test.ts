@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DOM and keyboard-shortcut unit tests for Settings window (shortcut capture, OS reserved keys, Option+key, serverHost, signed-out UX).
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
@@ -14,6 +13,7 @@ import {
   validateHotkeyConflicts,
   type SettingsViewState,
 } from '../src/capture/ui/settings-ui.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 interface FakeEvent {
   preventDefault(): void;
@@ -472,7 +472,7 @@ describe('settings-ui DOM behavior and HTML copy', () => {
     // Invariants: settings-ui.ts stays strictly zero-runtime-imports and settings.html carries conflict preview + reset-all button cleanly.
     const settingsUiSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/settings-ui.ts', import.meta.url)), 'utf8');
     const settingsHtml = readFileSync(fileURLToPath(new URL('../src/capture/ui/settings.html', import.meta.url)), 'utf8');
-    expect(stripTypeScriptTypes(settingsUiSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
+    expect(stripTypes(settingsUiSrc)).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
     expect(settingsUiSrc).not.toContain('\u2014');
     expect(settingsHtml).not.toContain('\u2014');
     expect(settingsHtml).toContain('id="hotkey-conflict-preview"');

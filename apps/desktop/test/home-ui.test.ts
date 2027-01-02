@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hardening unit and DOM tests for Desktop Home UI controller (apps/desktop/src/capture/ui/home-ui.ts, #10743).
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { HomeAgendaPrep, HomeRecentFilterId, HomeViewState } from '../src/capture/ui/home-model.ts';
@@ -15,6 +14,7 @@ import {
   parseStrictIsoMsLocal,
   visibleHomeStatusLines,
 } from '../src/capture/ui/home-ui.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 interface FakeElement {
   id: string;
@@ -199,7 +199,7 @@ const flush = async () => {
 describe('home-ui.ts hardening (#10743)', () => {
   it('stays self-contained with zero runtime imports and zero em dashes', () => {
     const src = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-ui.ts', import.meta.url)), 'utf8');
-    expect(stripTypeScriptTypes(src, { mode: 'strip' })).not.toMatch(/^\s*import\b/m);
+    expect(stripTypes(src)).not.toMatch(/^\s*import\b/m);
     expect(src).not.toContain('\u2014');
   });
 

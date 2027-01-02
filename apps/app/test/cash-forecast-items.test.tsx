@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CashForecastItems as Items, CashForecastItemView } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { catalog } from '../src/i18n/runtime.ts';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
 vi.mock('../src/lib/api.ts', () => {
   // orpc.<a>.<b>.queryOptions() gives the path as its key; nothing is ever fetched.
@@ -24,6 +24,8 @@ vi.mock('../src/lib/api.ts', () => {
   return { orpc: node([]), errorMessage: (e: unknown) => String(e), queryClient: {} };
 });
 
+// useFormat() reads the active locale when provider.tsx loads. Pin it: Bun has no navigator.languages (#2872).
+setActiveLocale('en');
 const { CashForecastItems, draftErrors } = await import('../src/components/cash-forecast-items.tsx');
 
 const ENTITY = '0192f0aa-1111-7222-8333-944445555777';
