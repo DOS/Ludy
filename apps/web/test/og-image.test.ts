@@ -101,6 +101,7 @@ describe('local OG image fonts (#5208)', () => {
       'BeVietnamPro-Regular.ttf': 400,
       'BeVietnamPro-SemiBold.ttf': 600,
     };
+    expect(listed.map(([, file]) => file).sort()).toEqual(Object.keys(expectedWeights).sort());
 
     for (const [, file, expectedSha] of listed) {
       const fileName = file as string;
