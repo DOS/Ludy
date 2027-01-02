@@ -1219,29 +1219,38 @@ async function flushPendingWritebacks(args: {
 
         const movedMessages = mapMoved(result.movedMessages);
         const deferred = result.hasDeferredMessages === true;
-        const deferAck = incompleteMove || deferred;
+        const unlocatedMoved = result.hasUnlocatedMovedMessages === true;
+        const shouldFailForUnlocated = unlocatedMoved && !incompleteMove;
+        const deferMoveAck = incompleteMove || deferred || unlocatedMoved;
+        const deferFlagAck = incompleteMove || deferred;
+        const shouldRecordFail = deferred || shouldFailForUnlocated;
+        if (unlocatedMoved && incompleteMove && !deferred) {
+          console.warn(
+            `[mail-writeback] advancing past unlocated moved UID(s) for thread ${item.threadId.slice(0, 8)}; next folder sync will reconcile`,
+          );
+        }
         await executeWithCredential('mail.sync.writeback_ack', {
           mailboxId,
           threadId: item.threadId,
           expectedWritebackGen: item.writebackGen,
           ...claimedLeaseField,
-          appliedMoveGen: deferAck ? null : item.pendingMoveGen,
+          appliedMoveGen: deferMoveAck ? null : item.pendingMoveGen,
           movedFolderId: moveTo !== null ? item.pendingMoveFolderId : null,
           movedMessages,
-          appliedReadGen: deferAck ? null : item.pendingReadGen,
-          appliedFlagGen: deferAck ? null : item.pendingFlagGen,
-          ...(deferred ? {} : { nextMessageCursor: incompleteMove ? item.nextMessageCursor : null }),
+          appliedReadGen: deferFlagAck ? null : item.pendingReadGen,
+          appliedFlagGen: deferFlagAck ? null : item.pendingFlagGen,
+          ...(deferred || shouldFailForUnlocated ? {} : { nextMessageCursor: incompleteMove ? item.nextMessageCursor : null }),
         });
-        if (deferred) {
+        if (shouldRecordFail) {
           await executeWithCredential('mail.sync.writeback_fail', {
             mailboxId,
             threadId: item.threadId,
             ...claimedLeaseField,
-            errorCode: 'MAILBOX_WRITEBACK_DEFERRED_ID',
+            errorCode: deferred ? 'MAILBOX_WRITEBACK_DEFERRED_ID' : 'MAILBOX_WRITEBACK_UNLOCATED_MOVE',
             permanent: false,
             appliedMoveGen: item.pendingMoveGen,
-            appliedReadGen: item.pendingReadGen,
-            appliedFlagGen: item.pendingFlagGen,
+            appliedReadGen: deferred ? item.pendingReadGen : null,
+            appliedFlagGen: deferred ? item.pendingFlagGen : null,
           }).catch(() => undefined);
         }
       } catch (error) {

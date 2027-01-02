@@ -4995,6 +4995,272 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     });
   });
 
+  it('advances writeback pagination past unlocated moved UIDs without stalling or wiping flags (#14406)', async () => {
+    const executed: Array<{ cmd: string; input: Record<string, unknown> }> = [];
+    const page1Cursor = { createdAt: '2027-01-01T00:00:00.000Z', id: '00000000-0000-4000-8000-000000000321' };
+    const claimedItems: MailSyncWritebackPendingView['items'] = [
+      // Claim 1: intermediate page with unlocated moved UID only -> advance cursor, do not record fail.
+      {
+        threadId: '00000000-0000-4000-8000-000000000121',
+        writebackGen: 2,
+        providerThreadId: 'imap:INBOX:77:21',
+        pendingMoveFolderId: '00000000-0000-4000-8000-000000000201',
+        pendingMoveGen: 1,
+        targetFolderKind: 'archive',
+        targetProviderFolderId: 'Archive',
+        targetFolderMissing: false,
+        removeProviderFolderIds: [],
+        pendingRead: true,
+        pendingReadGen: 2,
+        pendingFlag: true,
+        pendingFlagGen: 3,
+        attempts: 0,
+        hasMoreMessages: true,
+        nextMessageCursor: page1Cursor,
+        messages: [
+          {
+            messageId: '00000000-0000-4000-8000-000000000321',
+            folderId: '00000000-0000-4000-8000-000000000200',
+            folderKind: 'inbox',
+            providerFolderId: 'INBOX',
+            providerMessageId: 'imap:INBOX:77:21',
+            providerUid: 21,
+            expectedUidvalidity: 77,
+            rfcMessageId: '<m21@example.com>',
+            eligibleForMove: true,
+            eligibleForRead: true,
+            duplicateUids: [],
+          },
+        ],
+      },
+      // Claim 2: final page with unlocated moved UID -> ack flags, keep move retryable, omit cursor, fail with UNLOCATED_MOVE.
+      {
+        threadId: '00000000-0000-4000-8000-000000000122',
+        writebackGen: 3,
+        providerThreadId: 'imap:INBOX:77:22',
+        pendingMoveFolderId: '00000000-0000-4000-8000-000000000201',
+        pendingMoveGen: 4,
+        targetFolderKind: 'archive',
+        targetProviderFolderId: 'Archive',
+        targetFolderMissing: false,
+        removeProviderFolderIds: [],
+        pendingRead: true,
+        pendingReadGen: 5,
+        pendingFlag: false,
+        pendingFlagGen: 6,
+        attempts: 0,
+        hasMoreMessages: false,
+        nextMessageCursor: null,
+        messages: [
+          {
+            messageId: '00000000-0000-4000-8000-000000000322',
+            folderId: '00000000-0000-4000-8000-000000000200',
+            folderKind: 'inbox',
+            providerFolderId: 'INBOX',
+            providerMessageId: 'imap:INBOX:77:22',
+            providerUid: 22,
+            expectedUidvalidity: 77,
+            rfcMessageId: '<m22@example.com>',
+            eligibleForMove: true,
+            eligibleForRead: true,
+            duplicateUids: [],
+          },
+        ],
+      },
+      // Claim 3: intermediate page with both unattempted (deferred) and unlocated -> hold cursor and record DEFERRED_ID.
+      {
+        threadId: '00000000-0000-4000-8000-000000000123',
+        writebackGen: 4,
+        providerThreadId: 'imap:INBOX:77:23',
+        pendingMoveFolderId: '00000000-0000-4000-8000-000000000201',
+        pendingMoveGen: 7,
+        targetFolderKind: 'archive',
+        targetProviderFolderId: 'Archive',
+        targetFolderMissing: false,
+        removeProviderFolderIds: [],
+        pendingRead: true,
+        pendingReadGen: 8,
+        pendingFlag: true,
+        pendingFlagGen: 9,
+        attempts: 0,
+        hasMoreMessages: true,
+        nextMessageCursor: page1Cursor,
+        messages: [
+          {
+            messageId: '00000000-0000-4000-8000-000000000323',
+            folderId: '00000000-0000-4000-8000-000000000200',
+            folderKind: 'inbox',
+            providerFolderId: 'INBOX',
+            providerMessageId: 'imap:INBOX:77:23',
+            providerUid: 23,
+            expectedUidvalidity: 77,
+            rfcMessageId: '<m23@example.com>',
+            eligibleForMove: true,
+            eligibleForRead: true,
+            duplicateUids: [],
+          },
+        ],
+      },
+    ];
+    let claimIdx = 0;
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const secret = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'pw' };
+    const sealed = broker.seal(JSON.stringify(secret), mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'));
+    const makeRuntime = () =>
+      ({
+        appOn: async () => true,
+        query: async (name: string) => {
+          if (name === 'mail.mailbox.worker_context') {
+            return {
+              mailboxId: MAILBOX_ID,
+              scope: 'private',
+              ownerUserId: null,
+              provider: 'imap_smtp',
+              emailAddress: 'u@example.com',
+              status: 'active',
+              syncCursor: null,
+              lastSyncedAt: null,
+              imapHost: 'imap.example.com',
+              imapPort: 993,
+              smtpHost: 'smtp.example.com',
+              smtpPort: 465,
+              credential: {
+                keyId: sealed.keyId,
+                envelope: sealed.envelope.toString('base64'),
+                tokenExpiresAt: null,
+              },
+            } satisfies MailMailboxWorkerContextView;
+          }
+          return null;
+        },
+        execute: async (cmd: string, input: Record<string, unknown>) => {
+          if (cmd === 'mail.sync.writeback_claim') {
+            const next = claimIdx < claimedItems.length ? [claimedItems[claimIdx++]!] : [];
+            return { items: next };
+          }
+          executed.push({ cmd, input });
+          return {};
+        },
+      }) as unknown as Runtime;
+
+    let wbCalls = 0;
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      openSyncSession() {
+        return {
+          async listFoldersDetailed() {
+            return { folders: [], foldersComplete: true };
+          },
+          async syncFolder() {
+            throw new Error('should not sync');
+          },
+          async applyThreadChanges() {
+            wbCalls += 1;
+            if (wbCalls === 1) {
+              return {
+                movedMessages: [
+                  {
+                    messageId: '00000000-0000-4000-8000-000000000321',
+                    providerUid: 91,
+                    destinationUidvalidity: '77',
+                  },
+                ],
+                hasUnlocatedMovedMessages: true,
+              };
+            }
+            if (wbCalls === 2) {
+              return {
+                movedMessages: [],
+                hasUnlocatedMovedMessages: true,
+              };
+            }
+            return {
+              movedMessages: [],
+              hasDeferredMessages: true,
+              hasUnlocatedMovedMessages: true,
+            };
+          },
+          async close() {},
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime: makeRuntime(),
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID, writebackOnly: true },
+    );
+
+    expect(wbCalls).toBe(3);
+    expect(executed).toHaveLength(5);
+    expect(executed[0]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: '00000000-0000-4000-8000-000000000121',
+        appliedMoveGen: null,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+        nextMessageCursor: page1Cursor,
+        movedFolderId: '00000000-0000-4000-8000-000000000201',
+        movedMessages: [
+          {
+            messageId: '00000000-0000-4000-8000-000000000321',
+            providerUid: 91,
+            providerMessageId: 'imap:Archive:77:91',
+          },
+        ],
+      },
+    });
+    expect(executed[1]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: '00000000-0000-4000-8000-000000000122',
+        appliedMoveGen: null,
+        appliedReadGen: 5,
+        appliedFlagGen: 6,
+      },
+    });
+    expect(executed[1]!.input).not.toHaveProperty('nextMessageCursor');
+    expect(executed[2]).toMatchObject({
+      cmd: 'mail.sync.writeback_fail',
+      input: {
+        threadId: '00000000-0000-4000-8000-000000000122',
+        errorCode: 'MAILBOX_WRITEBACK_UNLOCATED_MOVE',
+        permanent: false,
+        appliedMoveGen: 4,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+      },
+    });
+    expect(executed[3]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: '00000000-0000-4000-8000-000000000123',
+        appliedMoveGen: null,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+      },
+    });
+    expect(executed[3]!.input).not.toHaveProperty('nextMessageCursor');
+    expect(executed[4]).toMatchObject({
+      cmd: 'mail.sync.writeback_fail',
+      input: {
+        threadId: '00000000-0000-4000-8000-000000000123',
+        errorCode: 'MAILBOX_WRITEBACK_DEFERRED_ID',
+        permanent: false,
+        appliedMoveGen: 7,
+        appliedReadGen: 8,
+        appliedFlagGen: 9,
+      },
+    });
+  });
+
   it('persists and clears per-folder condstoreSynced marker across idle and transition IMAP sync passes (#14317)', async () => {
     const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
     const sealed = broker.seal(
