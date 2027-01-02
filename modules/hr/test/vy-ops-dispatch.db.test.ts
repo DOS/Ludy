@@ -5410,6 +5410,9 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(
         res5Part.pack.certificates.categories.every((c) => c.expiredCount === null),
       ).toBe(true);
+      // Mandatory complement against validCount (valid=3, expiredMandatory=2 -> residual belongs solely to c1).
+      expect(res5Part.pack.certificates.expiredMandatory.suppressed).toBe(true);
+      expect(res5Part.pack.certificates.expiredMandatory.recordCount).toBeNull();
       // Discipline union complement: active=5, dueNow=2, upcoming=2 -> residual belongs solely to c1.
       expect(res5Part.pack.discipline.active.recordCount).toBe(5);
       expect(res5Part.pack.discipline.expungementDueNow.suppressed).toBe(false);
@@ -5417,6 +5420,62 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(res5Part.pack.discipline.expungementUpcoming.recordCount).toBeNull();
       expect(
         res5Part.pack.discipline.byForm.every((f) => f.expungementUpcomingCount === null),
+      ).toBe(true);
+    }
+
+    // Fixed-window binary complement check (Codex P1): horizonDays=30, w1 and w2 both expire in 15d,
+    // w1 also holds 1 expired cert -> valid=3, expiring30d/expiring60d/expiringWithinHorizon all suppressed
+    // and synchronized across equal-window fields and category sub-columns.
+    const { orgId: org6Id } = await createOrg(rt, asUser(otherOwner), 'Vy Pack12 Fixed Window Comp Org');
+    const entity6Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org6Id],
+      )
+    ).rows[0]!.id;
+    const w1 = randomUUID();
+    const w2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $4, 'Win Emp 1', 'active', $5),
+         ($1, $3, $4, 'Win Emp 2', 'active', $5)`,
+      [org6Id, w1, w2, entity6Id, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES
+         ($1, $2, $5, $6, 'fire_pccc', 'certificate', 'completed', true, 'Soon 1', $8::date, $9::date, 'valid', $11),
+         ($1, $3, $5, $7, 'fire_pccc', 'certificate', 'completed', true, 'Soon 2', $8::date, $9::date, 'valid', $11),
+         ($1, $4, $5, $6, 'fire_pccc', 'certificate', 'completed', true, 'Expired w1', $8::date, $10::date, 'valid', $11)`,
+      [
+        org6Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity6Id,
+        w1,
+        w2,
+        addDaysIso(todayVn, -400),
+        addDaysIso(todayVn, 15),
+        addDaysIso(todayVn, -5),
+        otherOwner,
+      ],
+    );
+    const res6Win = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org6Id, idempotencyKey: `hr-vy-cd-win-${randomUUID().slice(0, 8)}` },
+    );
+    if (res6Win.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res6Win.pack.certificates.validCount).toBe(3);
+      expect(res6Win.pack.certificates.expired.suppressed).toBe(true);
+      expect(res6Win.pack.certificates.expiringWithinHorizon.suppressed).toBe(true);
+      expect(res6Win.pack.certificates.expiring30d.suppressed).toBe(true);
+      expect(res6Win.pack.certificates.expiring60d.suppressed).toBe(true);
+      expect(
+        res6Win.pack.certificates.categories.every((c) => c.expiringWithinHorizonCount === null),
       ).toBe(true);
     }
 

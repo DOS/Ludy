@@ -5248,6 +5248,7 @@ async function buildCertificatesDisciplinePack(
   const expiredAcc = makeCertAcc();
   const expiredComplementAcc = makeCertAcc();
   const expiredMandatoryAcc = makeCertAcc();
+  const expiredMandatoryComplementAcc = makeCertAcc();
   const expiredNonMandatoryAcc = makeCertAcc();
   const expiringHorizonAcc = makeCertAcc();
   const expiringHorizonComplementAcc = makeCertAcc();
@@ -5257,6 +5258,7 @@ async function buildCertificatesDisciplinePack(
   const missingEvidenceAcc = makeCertAcc();
   const missingEvidenceComplementAcc = makeCertAcc();
   const missingEvidenceMandatoryAcc = makeCertAcc();
+  const missingEvidenceMandatoryComplementAcc = makeCertAcc();
   const missingEvidenceNonMandatoryAcc = makeCertAcc();
 
   const catAccs = new Map<
@@ -5287,6 +5289,7 @@ async function buildCertificatesDisciplinePack(
 
   const expiringDaysEntries: Array<{ employeeId: string; daysRemaining: number }> = [];
   const validOutsideDaysEntries: Array<{ employeeId: string; effectiveDays: number | null }> = [];
+  const allValidDaysEntries: Array<{ employeeId: string; effectiveDays: number | null }> = [];
 
   for (const row of certRows) {
     const bucket = catAccs.get(row.category);
@@ -5298,6 +5301,7 @@ async function buildCertificatesDisciplinePack(
     const isEffectiveCompleted = row.completion_status === 'completed' && issuedOn <= asOf;
     const expiresOn = row.expires_on === null ? null : isoDate(row.expires_on);
     let isExpired = false;
+    let isExpiredMandatory = false;
     let isExpiringHorizon = false;
     let effectiveDays: number | null = null;
     if (isEffectiveCompleted) {
@@ -5310,8 +5314,12 @@ async function buildCertificatesDisciplinePack(
         isExpired = true;
         bumpCertAcc(expiredAcc, row.employee_id);
         bumpCertAcc(bucket.expired, row.employee_id);
-        if (row.is_mandatory) bumpCertAcc(expiredMandatoryAcc, row.employee_id);
-        else bumpCertAcc(expiredNonMandatoryAcc, row.employee_id);
+        if (row.is_mandatory) {
+          isExpiredMandatory = true;
+          bumpCertAcc(expiredMandatoryAcc, row.employee_id);
+        } else {
+          bumpCertAcc(expiredNonMandatoryAcc, row.employee_id);
+        }
       } else if (expiryState === 'expiring_soon') {
         isExpiringHorizon = true;
         bumpCertAcc(expiringHorizonAcc, row.employee_id);
@@ -5329,6 +5337,10 @@ async function buildCertificatesDisciplinePack(
         }
       }
     }
+    allValidDaysEntries.push({ employeeId: row.employee_id, effectiveDays });
+    if (!isExpiredMandatory) {
+      bumpCertAcc(expiredMandatoryComplementAcc, row.employee_id);
+    }
     if (!isExpired) {
       bumpCertAcc(expiredComplementAcc, row.employee_id);
       bumpCertAcc(bucket.expiredComplement, row.employee_id);
@@ -5343,14 +5355,22 @@ async function buildCertificatesDisciplinePack(
       bumpCertAcc(bucket.outsideExpAndHorizon, row.employee_id);
     }
 
+    let isMissingEvidenceMandatory = false;
     if (!row.has_evidence_file && (row.is_mandatory || row.record_kind === 'certificate')) {
       bumpCertAcc(missingEvidenceAcc, row.employee_id);
       bumpCertAcc(bucket.missingEvidence, row.employee_id);
-      if (row.is_mandatory) bumpCertAcc(missingEvidenceMandatoryAcc, row.employee_id);
-      else bumpCertAcc(missingEvidenceNonMandatoryAcc, row.employee_id);
+      if (row.is_mandatory) {
+        isMissingEvidenceMandatory = true;
+        bumpCertAcc(missingEvidenceMandatoryAcc, row.employee_id);
+      } else {
+        bumpCertAcc(missingEvidenceNonMandatoryAcc, row.employee_id);
+      }
     } else {
       bumpCertAcc(missingEvidenceComplementAcc, row.employee_id);
       bumpCertAcc(bucket.missingEvidenceComplement, row.employee_id);
+    }
+    if (!isMissingEvidenceMandatory) {
+      bumpCertAcc(missingEvidenceMandatoryComplementAcc, row.employee_id);
     }
   }
 
@@ -5369,6 +5389,17 @@ async function buildCertificatesDisciplinePack(
     if (windowAccByDays.get(days)!.employeeIds.size === 1) {
       suppressedWindows.add(days);
     }
+    // Check binary complement (valid \ expiring[days]), including expired/uncompleted/no-expiry rows.
+    const binaryComplementEmps = new Set<string>();
+    for (const item of allValidDaysEntries) {
+      if (item.effectiveDays === null || item.effectiveDays < 0 || item.effectiveDays > days) {
+        binaryComplementEmps.add(item.employeeId);
+      }
+    }
+    if (binaryComplementEmps.size === 1 && windowAccByDays.get(days)!.employeeIds.size > 0) {
+      suppressedWindows.add(days);
+    }
+    // Check 3-way disjoint union complement (valid \ (expired U expiring[days])).
     const outsideWinEmps = new Set<string>();
     for (const item of validOutsideDaysEntries) {
       if (item.effectiveDays === null || item.effectiveDays > days) {
@@ -5400,11 +5431,11 @@ async function buildCertificatesDisciplinePack(
     suppressedWindows.has(days) ? suppressedCertCountCell() : toCertCountCell(windowAccByDays.get(days)!);
 
   let expiringHorizonCell = windowCellFor(horizonDays);
-  const expiring30dCell = windowCellFor(30);
-  const expiring60dCell = windowCellFor(60);
+  let expiring30dCell = windowCellFor(30);
+  let expiring60dCell = windowCellFor(60);
 
-  // Guard binary complements against validCount (expired, expiringHorizon, missingEvidence)
-  // AND paired mandatory/non-mandatory subsets directly via contributor sets.
+  // Guard binary complements against validCount (expired, expiredMandatory, expiringHorizon,
+  // missingEvidence, missingEvidenceMandatory) AND paired mandatory/non-mandatory subsets directly.
   const expiredComplementSup =
     expiredAcc.employeeIds.size > 0 && expiredComplementAcc.employeeIds.size === 1;
   const expiredCellBase = expiredComplementSup
@@ -5412,7 +5443,9 @@ async function buildCertificatesDisciplinePack(
     : toCertCountCell(expiredAcc);
   const expiredMandatorySup =
     expiredMandatoryAcc.employeeIds.size === 1 ||
-    (expiredMandatoryAcc.employeeIds.size > 0 && expiredNonMandatoryAcc.employeeIds.size === 1);
+    (expiredMandatoryAcc.employeeIds.size > 0 && expiredNonMandatoryAcc.employeeIds.size === 1) ||
+    (expiredMandatoryAcc.employeeIds.size > 0 &&
+      expiredMandatoryComplementAcc.employeeIds.size === 1);
   const expiredMandatoryCell = expiredMandatorySup
     ? suppressedCertCountCell()
     : toCertCountCell(expiredMandatoryAcc);
@@ -5445,7 +5478,9 @@ async function buildCertificatesDisciplinePack(
     : toCertCountCell(missingEvidenceAcc);
   const missingEvidenceMandatorySup =
     missingEvidenceMandatoryAcc.employeeIds.size === 1 ||
-    (missingEvidenceMandatoryAcc.employeeIds.size > 0 && missingEvidenceNonMandatoryAcc.employeeIds.size === 1);
+    (missingEvidenceMandatoryAcc.employeeIds.size > 0 && missingEvidenceNonMandatoryAcc.employeeIds.size === 1) ||
+    (missingEvidenceMandatoryAcc.employeeIds.size > 0 &&
+      missingEvidenceMandatoryComplementAcc.employeeIds.size === 1);
   const missingEvidenceMandatoryCell = missingEvidenceMandatorySup
     ? suppressedCertCountCell()
     : toCertCountCell(missingEvidenceMandatoryAcc);
@@ -5569,6 +5604,11 @@ async function buildCertificatesDisciplinePack(
     'soonEmpCount',
     expiringWithinHorizonFinal,
   );
+  // Keep equal-window cells synchronized if expiringWithinHorizon was suppressed above.
+  if (expiringWithinHorizonFinal.suppressed) {
+    if (horizonDays === 30) expiring30dCell = suppressedCertCountCell();
+    if (horizonDays === 60) expiring60dCell = suppressedCertCountCell();
+  }
   missingEvidenceCell = suppressCategorySubColumn(
     'missingEvidenceCount',
     'miss',
