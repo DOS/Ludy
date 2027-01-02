@@ -739,11 +739,11 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     // Seed a published mini-catalog landing page + Campaign QR bound to CTV code.
     const slug = `ctv-shop-${randomUUID().slice(0, 8)}`;
     const itemId = randomUUID();
-    const pageId = await admin(async (c) => {
-      const lp = await c.query<{ id: string }>(
+    const { id: pageId, updatedAt: pageUpdatedAt } = await admin(async (c) => {
+      const lp = await c.query<{ id: string; updated_at: string }>(
         `INSERT INTO ludy_social.landing_page (org_id, slug, status, title, headline, catalog_enabled, created_by, updated_by, published_at)
          VALUES ($1::uuid, $2, 'published', 'Bo Qua Tet CTV', 'Dat mua nhanh', true, $3::uuid, $3::uuid, now())
-         RETURNING id`,
+         RETURNING id, pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`,
         [orgId, slug, owner],
       );
       await c.query(
@@ -751,7 +751,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
          VALUES ($1::uuid, $2::uuid, $3::uuid, 1, 'custom', 'Hop Qua Dac Biet', 800000.0000, 'VND', '0%', true, $4::uuid)`,
         [orgId, itemId, lp.rows[0]!.id, owner],
       );
-      return lp.rows[0]!.id;
+      return { id: lp.rows[0]!.id, updatedAt: lp.rows[0]!.updated_at };
     });
 
     const qr = await rt.execute<{ item: { id: string; code: string; affiliateCode: string | null } }>(
@@ -891,6 +891,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     // Public landing-page checkout with valid CTV code attributes order cleanly.
     const checkedOut = await landingPageCheckout(rt, slug, {
       pageId,
+      pageUpdatedAt,
       name: 'Khach Mua Qua Link CTV',
       phone: '0900000004',
       email: 'buyer-ctv-link@affiliates.test',
@@ -913,6 +914,7 @@ suite('CRM External Collaborator (CTV / KOC) Affiliate Commissions (#12847, Wave
     // Public checkout with CTV's own email (self-purchase) succeeds without error/enumeration, leaving attribution NULL!
     const selfCheckout = await landingPageCheckout(rt, slug, {
       pageId,
+      pageUpdatedAt,
       name: 'CTV Tu Mua',
       phone: '0900000001',
       email: 'qr-ai-ctv1@affiliates.test',

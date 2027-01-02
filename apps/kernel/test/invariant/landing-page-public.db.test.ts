@@ -23,6 +23,7 @@ import {
   type LandingPageDetail,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { loadConfig } from '../../src/config.ts';
 import { createHttpApp } from '../../src/http.ts';
@@ -574,11 +575,27 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
       { actor: asUser(org.owner), orgId: org.orgId },
     );
     const item = saved.catalogItems[0]!;
-    const app = makeApp();
+    // Register CRM alongside Social so landingPageCheckoutAllowed() enables /promo-check and /checkout.
+    const catalogRt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...socialCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries, ...crmQueries],
+    });
+    const app = makeApp({ runtime: catalogRt });
+    await catalogRt.execute(
+      'crm.promo_code.create',
+      {
+        code: 'GIAM50K',
+        name: 'Ưu đãi 50k',
+        discountKind: 'fixed',
+        discountValue: '50000',
+        currency: 'VND',
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
 
     // Promo-check 200 HTML re-render filters safeValues through landingValuesForView:
-    // stale pageUpdatedAt keeps typed fields but clears consent; mismatched pageId drops all typed fields;
-    // matching pageId + pageUpdatedAt preserves consent checked.
+    // stale pageUpdatedAt keeps typed fields but clears consent; mismatched pageId drops all typed fields
+    // and hides promoPreview; matching pageId + pageUpdatedAt preserves consent checked.
     const promoForm = (pageId: string, pageUpdatedAt: string) =>
       app.request(`/p/${slug}/promo-check`, {
         method: 'POST',
@@ -589,6 +606,7 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
           [`qty_${item.id}`]: '1',
           buyerName: 'Promo Visitor',
           phone: '0900001285',
+          promoCode: 'GIAM50K',
           consent: 'on',
         }).toString(),
       });
@@ -597,6 +615,8 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
     expect(stalePromo.status).toBe(200);
     const stalePromoHtml = await stalePromo.text();
     expect(stalePromoHtml).toContain('0900001285');
+    expect(stalePromoHtml).toContain('<div class="summary-box"');
+    expect(stalePromoHtml).toContain('GIAM50K');
     expect(stalePromoHtml).not.toMatch(/<input[^>]*name="consent"[^>]*checked/);
 
     const movedPromo = await promoForm(randomUUID(), pub.updatedAt);
@@ -604,12 +624,16 @@ suite('campaign landing pages public edge & DB security invariants (#12123)', ()
     const movedPromoHtml = await movedPromo.text();
     expect(movedPromoHtml).not.toContain('0900001285');
     expect(movedPromoHtml).not.toContain('Promo Visitor');
+    expect(movedPromoHtml).not.toContain('<div class="summary-box"');
+    expect(movedPromoHtml).not.toContain('GIAM50K');
     expect(movedPromoHtml).not.toMatch(/<input[^>]*name="consent"[^>]*checked/);
 
     const freshPromo = await promoForm(pub.id, pub.updatedAt);
     expect(freshPromo.status).toBe(200);
     const freshPromoHtml = await freshPromo.text();
     expect(freshPromoHtml).toContain('0900001285');
+    expect(freshPromoHtml).toContain('<div class="summary-box"');
+    expect(freshPromoHtml).toContain('GIAM50K');
     expect(freshPromoHtml).toMatch(/<input[^>]*name="consent"[^>]*checked/);
 
     // SQL definer rejects missing, blank, or invalid pageUpdatedAt with 22023 before promo-code lookup.
