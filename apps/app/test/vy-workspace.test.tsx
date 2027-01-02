@@ -689,17 +689,10 @@ describe('VyWorkspacePage', () => {
     });
     expect(container.querySelector('[data-testid="coworker-chat-empty"]')).not.toBeNull();
 
-    // Collapsing Left Sidebar hides desktop aside and exposes reopen trigger in top strip.
-    await act(async () => {
-      clickNode(sidebar.querySelector('[data-testid="vy-left-sidebar-collapse"]')!);
-    });
-    expect(container.querySelector('[data-testid="vy-left-sidebar"]')).toBeNull();
-    const expandLeft = container.querySelector('[data-testid="vy-left-sidebar-expand"]')!;
-    expect(expandLeft).not.toBeNull();
-    await act(async () => {
-      clickNode(expandLeft);
-    });
-    expect(container.querySelector('[data-testid="vy-left-sidebar"]')).not.toBeNull();
+    // Desktop Left Sidebar has no collapse toggle and exposes a bounded resize handle (#14472).
+    expect(sidebar.querySelector('[data-testid="vy-left-sidebar-collapse"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-left-sidebar-expand"]')).toBeNull();
+    expect(sidebar.querySelector('[data-testid="sidebar-resize-handle-vy-threads"]')).not.toBeNull();
 
     // User's persisted expanded brief choice survives remount even when active threads exist.
     await act(async () => {

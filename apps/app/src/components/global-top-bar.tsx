@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Persistent 40px slim Global Top Bar for desktop (>= md) across every org screen (#4923 Phase 2, #4926, #7958, #13300, #13345):
-// left Logo (Vy home link) + optional `[` collapse toggle, center Cmd+K search trigger, and compact right utility
+// Persistent 40px slim Global Top Bar for desktop (>= md) across every org screen (#4923 Phase 2, #4926, #7958, #13300, #13345, #14472):
+// left Logo (Vy home link), center Cmd+K search trigger, and compact right utility
 // cluster (conditional AI meter pill, slim icon-only Vy drawer trigger on non-/vy screens, universal `+` quick-create, Notifications bell).
 import type { Ref } from 'react';
 import { Link } from '@tanstack/react-router';
@@ -23,9 +23,6 @@ import { WhatsNewPopover } from './whats-new-popover.tsx';
 export interface GlobalTopBarProps {
   slug: string;
   pathname: string;
-  hasSecondary?: boolean | undefined;
-  secondaryCollapsed: boolean;
-  onToggleSecondary?: (() => void) | undefined;
   onOpenPalette: () => void;
   paletteKeys: string;
   quickCreateItems: readonly QuickCreateItem[];
@@ -40,7 +37,6 @@ export interface GlobalTopBarProps {
   identityPending?: boolean | undefined;
   onOpenShortcuts?: (() => void) | undefined;
   headerRef?: Ref<HTMLElement>;
-  toggleRef?: Ref<HTMLButtonElement>;
 }
 
 const iconLinkClass = (active: boolean) =>
@@ -63,9 +59,6 @@ function isNotificationsPath(pathname: string): boolean {
 export function GlobalTopBar({
   slug,
   pathname,
-  hasSecondary = true,
-  secondaryCollapsed,
-  onToggleSecondary,
   onOpenPalette,
   paletteKeys,
   quickCreateItems,
@@ -80,7 +73,6 @@ export function GlobalTopBar({
   identityPending = false,
   onOpenShortcuts,
   headerRef,
-  toggleRef,
 }: GlobalTopBarProps) {
   const t = useTranslations('nav');
   const tp = useTranslations('palette');
@@ -116,7 +108,7 @@ export function GlobalTopBar({
         insetTitleBar && 'pl-[76px] [-webkit-app-region:drag]',
       )}
     >
-      {/* Left slot: persistent Logo -> /vy + optional `[` secondary menu toggle */}
+      {/* Left slot: persistent Logo -> /vy */}
       <div className={cn('flex shrink-0 items-center gap-1', insetTitleBar && '[-webkit-app-region:no-drag]')}>
         <Tooltip>
           <TooltipTrigger
@@ -134,28 +126,6 @@ export function GlobalTopBar({
           </TooltipTrigger>
           <TooltipContent>{gmName}</TooltipContent>
         </Tooltip>
-        {hasSecondary && onToggleSecondary && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  ref={toggleRef}
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={onToggleSecondary}
-                  aria-label={secondaryCollapsed ? t('expandSidebar') : t('collapseSidebar')}
-                  aria-expanded={!secondaryCollapsed}
-                  data-testid="sidebar-toggle-btn"
-                  className="size-7 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
-                />
-              }
-            >
-              <NavIcon name={secondaryCollapsed ? 'sidebarExpand' : 'sidebarCollapse'} className="size-4" />
-            </TooltipTrigger>
-            <TooltipContent>{secondaryCollapsed ? t('expandSidebar') : t('collapseSidebar')}</TooltipContent>
-          </Tooltip>
-        )}
       </div>
 
       {/* Center slot: global Cmd+K / Ctrl K search trigger */}

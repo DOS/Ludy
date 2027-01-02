@@ -6,7 +6,7 @@
 // - Keyboard navigation (j/k/r/a/f/e/s/#/c/Escape/?//) auto-suppressed inside editable fields & IME + WCAG 2.1 SC 2.1.4 toggle.
 // - aria-live="polite" region announcing navigation, sync, remote-image, and composer state changes.
 // - 100% functional with AI off; zero coworker chatbots or separate AI chat drawers.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { resolveMailReplyRecipients } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
@@ -971,6 +971,12 @@ export function MailWorkspace({
   const showFoldersPane = mobilePane === 'folders';
   const showListPane = mobilePane === 'list';
   const showReaderPane = mobilePane === 'reader' || mobilePane === 'compose';
+  const foldersResize = useResizableSidebar({
+    id: 'mail-folders',
+    minWidth: 180,
+    defaultWidth: 232,
+    maxWidth: 360,
+  });
 
   return (
     <div
@@ -978,8 +984,9 @@ export function MailWorkspace({
       data-testid="mail-workspace"
       data-mobile-pane={mobilePane}
       data-ai-enabled={aiEnabled ? 'true' : 'false'}
+      style={{ '--ludy-mail-folders-w': `${foldersResize.width}px` } as CSSProperties}
       className={cn(
-        'relative grid h-full min-h-0 w-full grid-cols-1 overflow-hidden bg-background text-foreground lg:grid-cols-[232px_340px_minmax(0,1fr)] xl:grid-cols-[240px_360px_minmax(0,1fr)]',
+        'relative grid h-full min-h-0 w-full grid-cols-1 overflow-hidden bg-background text-foreground lg:grid-cols-[var(--ludy-mail-folders-w)_340px_minmax(0,1fr)] xl:grid-cols-[var(--ludy-mail-folders-w)_360px_minmax(0,1fr)]',
         className,
       )}
     >
@@ -993,7 +1000,7 @@ export function MailWorkspace({
         {announcement}
       </div>
 
-      <div className={cn('min-h-0 flex-col', showFoldersPane ? 'flex' : 'hidden lg:flex')}>
+      <div className={cn('relative min-h-0 flex-col', showFoldersPane ? 'flex' : 'hidden lg:flex')}>
         <MailFolderRail
           mailboxes={mailboxes}
           selectedMailboxId={effectiveMailboxId}
@@ -1019,6 +1026,11 @@ export function MailWorkspace({
           syncing={syncStatus?.state === 'syncing'}
           isPinned={isPinned}
           onTogglePin={onTogglePin}
+        />
+        <SidebarResizeHandle
+          controller={foldersResize}
+          label="Đổi độ rộng thư mục thư"
+          breakpoint="lg"
         />
       </div>
 

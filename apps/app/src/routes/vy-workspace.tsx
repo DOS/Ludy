@@ -48,7 +48,6 @@ import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import {
   toggleVyPinnedThreadId,
   useVyBriefCollapsed,
-  useVyLeftSidebarOpen,
   useVyPinnedThreadIds,
   useVyRightPanelOpen,
 } from '../lib/shell-cache.ts';
@@ -66,6 +65,7 @@ import {
   type VyRailItem,
 } from '../lib/vy-today.ts';
 import type { VyEntityRef } from '../lib/vy-tool-trace.ts';
+import { useResizableSidebar } from '../lib/resizable-sidebar.ts';
 import { VyLeftSidebar } from '../components/vy/vy-left-sidebar.tsx';
 import { VyActivityDrawer, type VySelectedActivity } from '../components/vy/vy-activity-drawer.tsx';
 import type { VyKnownEntity } from '../components/vy/vy-entity-chip.tsx';
@@ -98,7 +98,6 @@ export const VY_DESKTOP_COMPACT_MIN_PX = 1024;
 // AppRail occupies 56px collapsed or 200px expanded; xl Left Sidebar (244px) + Right Rail (352px) + 520px min center = 1116px.
 const APP_RAIL_COLLAPSED_WIDTH_PX = 56;
 const APP_RAIL_EXPANDED_WIDTH_PX = 200;
-const VY_WIDE_AVAILABLE_MIN_PX = 244 + 352 + 520;
 
 export interface VyWorkspaceLayoutInput {
   viewportWidth: number;
@@ -110,6 +109,8 @@ export interface VyWorkspaceLayoutInput {
   appRailCollapsed?: boolean | undefined;
   /** Expanded desktop AppRail width in px when `appRailCollapsed` is false; defaults to 200. */
   appRailExpandedWidth?: number | undefined;
+  /** Desktop left sidebar width in px; defaults to 244. */
+  leftSidebarWidth?: number | undefined;
 }
 
 export interface VyWorkspaceLayoutState {
@@ -134,6 +135,7 @@ export function resolveVyWorkspaceLayout(input: VyWorkspaceLayoutInput): VyWorks
     compactPreferredSide,
     appRailCollapsed = true,
     appRailExpandedWidth = APP_RAIL_EXPANDED_WIDTH_PX,
+    leftSidebarWidth = 244,
   } = input;
   if (viewportWidth < VY_DESKTOP_COMPACT_MIN_PX) {
     return {
@@ -143,7 +145,8 @@ export function resolveVyWorkspaceLayout(input: VyWorkspaceLayoutInput): VyWorks
     };
   }
   const availableWidth = viewportWidth - (appRailCollapsed ? APP_RAIL_COLLAPSED_WIDTH_PX : appRailExpandedWidth);
-  if (viewportWidth < VY_DESKTOP_WIDE_MIN_PX || availableWidth < VY_WIDE_AVAILABLE_MIN_PX) {
+  const wideMinAvailable = leftSidebarWidth + 352 + 520;
+  if (viewportWidth < VY_DESKTOP_WIDE_MIN_PX || availableWidth < wideMinAvailable) {
     if (compactPreferredSide === null) {
       return {
         mode: 'compact-desktop',
@@ -257,7 +260,12 @@ export function VyWorkspacePage() {
   const viewportWidth = useViewportWidth();
   const [appRailCollapsed] = useAppRailCollapsed();
   const [appRailExpandedWidth] = useAppRailWidth();
-  const [leftPrefOpen, setLeftPrefOpen] = useVyLeftSidebarOpen();
+  const vySidebarResize = useResizableSidebar({
+    id: 'vy-threads',
+    minWidth: 200,
+    defaultWidth: 244,
+    maxWidth: 360,
+  });
   const [rightPrefOpen, setRightPrefOpen] = useVyRightPanelOpen();
   const [compactPreferredSide, setCompactPreferredSide] = useState<'left' | 'right' | null>('right');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -373,11 +381,12 @@ export function VyWorkspacePage() {
 
   const layoutState = resolveVyWorkspaceLayout({
     viewportWidth,
-    leftPrefOpen,
+    leftPrefOpen: true,
     rightPrefOpen,
     compactPreferredSide,
     appRailCollapsed,
     appRailExpandedWidth,
+    leftSidebarWidth: vySidebarResize.width,
   });
 
   // Dismiss mobile slide-over Sheets when viewport grows into desktop so modal overlay/focus trap cannot lock desktop.
@@ -388,25 +397,11 @@ export function VyWorkspacePage() {
     }
   }, [layoutState.mode]);
 
-  const handleToggleDesktopLeft = useCallback(() => {
-    if (layoutState.mode === 'compact-desktop') {
-      if (layoutState.showDesktopLeft) {
-        setLeftPrefOpen(false);
-        setCompactPreferredSide(null);
-      } else {
-        setLeftPrefOpen(true);
-        setCompactPreferredSide('left');
-      }
-      return;
-    }
-    setLeftPrefOpen((prev) => !prev);
-  }, [layoutState.mode, layoutState.showDesktopLeft, setLeftPrefOpen]);
-
   const handleToggleDesktopRight = useCallback(() => {
     if (layoutState.mode === 'compact-desktop') {
       if (layoutState.showDesktopRight) {
         setRightPrefOpen(false);
-        setCompactPreferredSide(null);
+        setCompactPreferredSide('left');
       } else {
         setRightPrefOpen(true);
         setCompactPreferredSide('right');
@@ -1238,7 +1233,7 @@ export function VyWorkspacePage() {
     >
       <ScreenTitle name={t('title', { name: gmName })} />
 
-      {/* Column 1: Collapsible Left Vy Sidebar (desktop aside + mobile left slide-over Sheet) */}
+      {/* Column 1: Resizable Left Vy Sidebar (desktop aside + mobile left slide-over Sheet) */}
       <VyLeftSidebar
         slug={slug}
         gmName={coworkers.gm}
@@ -1256,8 +1251,8 @@ export function VyWorkspacePage() {
         onTogglePinThread={handleTogglePinThread}
         onSelectThread={handleSidebarSelectThread}
         onNewThread={handleNewThread}
-        collapsed={!layoutState.showDesktopLeft}
-        onToggleCollapsed={handleToggleDesktopLeft}
+        hiddenDesktop={!layoutState.showDesktopLeft}
+        resizeController={vySidebarResize}
         mobileOpen={mobileSidebarOpen}
         onMobileOpenChange={setMobileSidebarOpen}
       />
@@ -1324,19 +1319,6 @@ export function VyWorkspacePage() {
           collapsed={briefCollapsed}
           onToggleCollapsed={handleToggleBrief}
           variant="strip"
-          leadingSlot={
-            layoutState.mode !== 'mobile' && !layoutState.showDesktopLeft ? (
-              <button
-                type="button"
-                onClick={handleToggleDesktopLeft}
-                aria-label={t('sidebar.expand')}
-                data-testid="vy-left-sidebar-expand"
-                className="hidden size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:inline-flex"
-              >
-                <NavIcon name="sidebarExpand" className="size-4" />
-              </button>
-            ) : null
-          }
           trailingSlot={
             layoutState.mode !== 'mobile' && !layoutState.showDesktopRight ? (
               <button

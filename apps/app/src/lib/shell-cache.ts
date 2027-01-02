@@ -15,7 +15,13 @@ import {
 } from './app-rail-prefs.ts';
 import { clearLastActiveVyThreadIds } from './coworker-chat-cache.ts';
 import { parseOrgPathname } from './org-path.ts';
-import { SIDEBAR_COLLAPSED_STORAGE_KEY, resetSidebarCollapsed } from './sidebar-rail.ts';
+import {
+  MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY,
+  SIDEBAR_COLLAPSED_STORAGE_KEY,
+  resetMessengerSidebarCollapsed,
+  resetSidebarCollapsed,
+} from './sidebar-rail.ts';
+import { resetStoredSidebarWidth } from './resizable-sidebar.ts';
 import { VY_DOCK_MINIMIZED_STORAGE_KEY, resetVyDockMinimized } from './vy-floating-dock.ts';
 
 export const SHELL_CHROME_STORAGE_KEY = 'ludy-shell-chrome-v1';
@@ -208,6 +214,8 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
     memoryChrome = DEFAULT_CHROME;
     storageWriteFailed = false;
     resetSidebarCollapsed();
+    resetMessengerSidebarCollapsed();
+    resetStoredSidebarWidth();
     resetAppRailCollapsed();
     resetAppRailWidth();
     resetAppRailOrder();
@@ -222,6 +230,8 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
     // Also wipe companion shell chrome keys when an explicit storage handle is passed (unit tests).
     try {
       store?.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY);
+      store?.removeItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY);
+      resetStoredSidebarWidth(undefined, store);
       store?.removeItem(APP_RAIL_COLLAPSED_STORAGE_KEY);
       store?.removeItem(APP_RAIL_WIDTH_STORAGE_KEY);
       store?.removeItem(VY_DOCK_MINIMIZED_STORAGE_KEY);

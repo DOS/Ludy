@@ -367,9 +367,6 @@ describe('TodoQuickAddBar & ShellNav SSR rendering (#3556)', () => {
       <GlobalTopBar
         slug="acme"
         pathname="/acme/my-work"
-        hasSecondary
-        secondaryCollapsed={false}
-        onToggleSecondary={() => undefined}
         onOpenPalette={() => undefined}
         paletteKeys="Ctrl K"
         quickCreateItems={fullQuickCreate}
@@ -389,9 +386,6 @@ describe('TodoQuickAddBar & ShellNav SSR rendering (#3556)', () => {
       <GlobalTopBar
         slug="acme"
         pathname="/acme/my-work"
-        hasSecondary
-        secondaryCollapsed={false}
-        onToggleSecondary={() => undefined}
         onOpenPalette={() => undefined}
         paletteKeys="Ctrl K"
         quickCreateItems={[]}

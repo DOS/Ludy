@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Channel, DM, and Object-linked Thread sidebar for Ludy Messenger (#9639, #13395, Refs #9274):
 // DingTalk/Lark-style `Chat v` filter header + single `+` quick-create menu (search unified in GlobalTopBar Cmd+K).
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MessengerChannelView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -41,6 +41,9 @@ export interface MessengerChannelSidebarProps {
   onOpenStartDm: () => void;
   canCreateChannel: boolean;
   isPending?: boolean | undefined;
+  /** Desktop-only collapse action (Chat/Messenger is the only app keeping a desktop collapse toggle, #14472). */
+  onCollapseDesktop?: (() => void) | undefined;
+  collapseButtonRef?: Ref<HTMLButtonElement> | undefined;
 }
 
 const FILTER_SET: ReadonlySet<string> = new Set(MESSENGER_SIDEBAR_FILTERS);
@@ -60,6 +63,8 @@ export function MessengerChannelSidebar({
   onOpenStartDm,
   canCreateChannel,
   isPending = false,
+  onCollapseDesktop,
+  collapseButtonRef,
 }: MessengerChannelSidebarProps) {
   const t = useTranslations('messenger.sidebar');
   const tc = useTranslations('common');
@@ -291,6 +296,7 @@ export function MessengerChannelSidebar({
           </DropdownMenuContent>
         </DropdownMenu>
 
+        <div className="flex shrink-0 items-center gap-0.5">
         {canCreateChannel ? (
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -326,6 +332,22 @@ export function MessengerChannelSidebar({
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}
+        {onCollapseDesktop ? (
+          <Button
+            ref={collapseButtonRef}
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={onCollapseDesktop}
+            aria-label={t('collapseSidebar')}
+            aria-expanded="true"
+            data-testid="messenger-sidebar-collapse"
+            className="hidden size-8 shrink-0 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground lg:inline-flex"
+          >
+            <NavIcon name="sidebarCollapse" className="size-4" />
+          </Button>
+        ) : null}
+        </div>
       </div>
 
       <div className="app-shell-scroll min-h-0 flex-1 space-y-5 overflow-y-auto p-3">

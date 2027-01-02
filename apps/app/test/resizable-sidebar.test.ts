@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Bounded desktop sidebar resize helpers, persistence, keyboard stepping, and accessible separator tests (#14472).
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  SIDEBAR_RESIZE_LARGE_STEP_PX,
+  SIDEBAR_RESIZE_STEP_PX,
+  clampSidebarWidth,
+  nextSidebarWidthForKey,
+  parseStoredSidebarWidth,
+  readStoredSidebarWidth,
+  resetStoredSidebarWidth,
+  sidebarWidthStorageKey,
+  useResizableSidebar,
+  writeStoredSidebarWidth,
+} from '../src/lib/resizable-sidebar.ts';
+import { SidebarResizeHandle } from '../src/components/sidebar-resize-handle.tsx';
+
+class MemoryStorage {
+  readonly values = new Map<string, string>();
+  get length(): number {
+    return this.values.size;
+  }
+  key(index: number): string | null {
+    return [...this.values.keys()][index] ?? null;
+  }
+  getItem(key: string): string | null {
+    return this.values.get(key) ?? null;
+  }
+  setItem(key: string, value: string): void {
+    this.values.set(key, value);
+  }
+  removeItem(key: string): void {
+    this.values.delete(key);
+  }
+  clear(): void {
+    this.values.clear();
+  }
+}
+
+const BOUNDS = { minWidth: 180, defaultWidth: 224, maxWidth: 360 } as const;
+
+beforeEach(() => {
+  vi.unstubAllGlobals();
+  resetStoredSidebarWidth();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  resetStoredSidebarWidth();
+});
+
+describe('clampSidebarWidth & parseStoredSidebarWidth (#14472)', () => {
+  it('clamps values strictly within [minWidth, maxWidth] and rounds to integers', () => {
+    expect(clampSidebarWidth(100, 180, 360, 224)).toBe(180);
+    expect(clampSidebarWidth(500, 180, 360, 224)).toBe(360);
+    expect(clampSidebarWidth(249.6, 180, 360, 224)).toBe(250);
+    expect(clampSidebarWidth(Number.NaN, 180, 360, 224)).toBe(224);
+    expect(clampSidebarWidth(Number.POSITIVE_INFINITY, 180, 360, 224)).toBe(224);
+    expect(clampSidebarWidth(100, 300, 200, 224)).toBe(300);
+  });
+
+  it('parses valid stored numbers, clamps out-of-range values, and falls back on malformed strings', () => {
+    expect(parseStoredSidebarWidth('280', BOUNDS)).toBe(280);
+    expect(parseStoredSidebarWidth('120', BOUNDS)).toBe(180);
+    expect(parseStoredSidebarWidth('999', BOUNDS)).toBe(360);
+    expect(parseStoredSidebarWidth(' 245.4 ', BOUNDS)).toBe(245);
+    expect(parseStoredSidebarWidth(null, BOUNDS)).toBe(224);
+    expect(parseStoredSidebarWidth('', BOUNDS)).toBe(224);
+    expect(parseStoredSidebarWidth('224px', BOUNDS)).toBe(224);
+    expect(parseStoredSidebarWidth('abc', BOUNDS)).toBe(224);
+  });
+});
+
+describe('localStorage persistence & reset (#14472)', () => {
+  it('persists clamped widths per sidebar key, deletes key at default width, and wipes all keys on reset', () => {
+    const store = new MemoryStorage();
+    expect(readStoredSidebarWidth('shell-secondary', BOUNDS, store)).toBe(224);
+
+    expect(writeStoredSidebarWidth('shell-secondary', 290, BOUNDS, store)).toBe(290);
+    expect(store.getItem(sidebarWidthStorageKey('shell-secondary'))).toBe('290');
+    expect(readStoredSidebarWidth('shell-secondary', BOUNDS, store)).toBe(290);
+
+    // Other sidebar keys remain independent.
+    expect(writeStoredSidebarWidth('calendar-filters', 310, { minWidth: 200, defaultWidth: 240, maxWidth: 360 }, store)).toBe(310);
+    expect(readStoredSidebarWidth('calendar-filters', { minWidth: 200, defaultWidth: 240, maxWidth: 360 }, store)).toBe(310);
+
+    // Out-of-bounds write clamps cleanly.
+    expect(writeStoredSidebarWidth('shell-secondary', 999, BOUNDS, store)).toBe(360);
+    expect(store.getItem(sidebarWidthStorageKey('shell-secondary'))).toBe('360');
+
+    // Resetting back to default removes the key to keep localStorage tidy.
+    expect(writeStoredSidebarWidth('shell-secondary', 224, BOUNDS, store)).toBe(224);
+    expect(store.getItem(sidebarWidthStorageKey('shell-secondary'))).toBeNull();
+
+    // Unrelated keys survive global sidebar-width reset.
+    store.setItem('ludy-theme', 'dark');
+    resetStoredSidebarWidth(undefined, store);
+    expect(store.getItem(sidebarWidthStorageKey('calendar-filters'))).toBeNull();
+    expect(store.getItem('ludy-theme')).toBe('dark');
+  });
+
+  it('falls back gracefully to in-memory width when localStorage throws on read or write', () => {
+    const throwingStore = {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('quota exceeded');
+      },
+      removeItem: () => {
+        throw new Error('quota exceeded');
+      },
+    };
+    vi.stubGlobal('window', { localStorage: throwingStore });
+    expect(readStoredSidebarWidth('vy-threads', BOUNDS)).toBe(224);
+    expect(() => writeStoredSidebarWidth('vy-threads', 300, BOUNDS)).not.toThrow();
+    expect(readStoredSidebarWidth('vy-threads', BOUNDS)).toBe(300);
+    expect(() => resetStoredSidebarWidth('vy-threads')).not.toThrow();
+    expect(readStoredSidebarWidth('vy-threads', BOUNDS)).toBe(224);
+  });
+});
+
+describe('nextSidebarWidthForKey (#14472)', () => {
+  it('supports ArrowLeft/ArrowRight (+/-16px, Shift +/-32px), Home, and End with clamping', () => {
+    expect(nextSidebarWidthForKey('ArrowRight', false, 224, BOUNDS, 'left')).toBe(224 + SIDEBAR_RESIZE_STEP_PX);
+    expect(nextSidebarWidthForKey('ArrowLeft', false, 224, BOUNDS, 'left')).toBe(224 - SIDEBAR_RESIZE_STEP_PX);
+    expect(nextSidebarWidthForKey('ArrowRight', true, 224, BOUNDS, 'left')).toBe(224 + SIDEBAR_RESIZE_LARGE_STEP_PX);
+    expect(nextSidebarWidthForKey('ArrowLeft', true, 224, BOUNDS, 'left')).toBe(224 - SIDEBAR_RESIZE_LARGE_STEP_PX);
+    expect(nextSidebarWidthForKey('Home', false, 280, BOUNDS, 'left')).toBe(180);
+    expect(nextSidebarWidthForKey('End', false, 200, BOUNDS, 'left')).toBe(360);
+    expect(nextSidebarWidthForKey('ArrowRight', true, 350, BOUNDS, 'left')).toBe(360);
+    expect(nextSidebarWidthForKey('ArrowLeft', true, 190, BOUNDS, 'left')).toBe(180);
+    expect(nextSidebarWidthForKey('ArrowRight', false, 224, BOUNDS, 'right')).toBe(224 - SIDEBAR_RESIZE_STEP_PX);
+    expect(nextSidebarWidthForKey('Enter', false, 224, BOUNDS, 'left')).toBeNull();
+  });
+});
+
+describe('SidebarResizeHandle SSR & accessibility (#14472)', () => {
+  it('renders vertical separator with complete ARIA range metadata and keyboard focusability', () => {
+    vi.stubGlobal('window', undefined);
+
+    function Probe() {
+      const controller = useResizableSidebar({
+        id: 'shell-secondary',
+        minWidth: 180,
+        defaultWidth: 224,
+        maxWidth: 360,
+      });
+      return createElement(SidebarResizeHandle, {
+        controller,
+        label: 'Resize navigation sidebar',
+        breakpoint: 'md',
+      });
+    }
+
+    const html = renderToStaticMarkup(createElement(Probe));
+    expect(html).toContain('role="separator"');
+    expect(html).toContain('aria-orientation="vertical"');
+    expect(html).toContain('aria-label="Resize navigation sidebar"');
+    expect(html).toContain('aria-valuemin="180"');
+    expect(html).toContain('aria-valuemax="360"');
+    expect(html).toContain('aria-valuenow="224"');
+    expect(html).toContain('tabindex="0"');
+    expect(html).toContain('data-testid="sidebar-resize-handle-shell-secondary"');
+    expect(html).toContain('md:flex');
+    expect(html).toContain('w-2');
+    expect(html).toContain('cursor-col-resize');
+  });
+});
