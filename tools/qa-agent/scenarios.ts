@@ -20,7 +20,6 @@ export interface ExplorerScenario {
   readonly startRouteTemplate: string;
   readonly viewport: ViewportSpec;
   readonly theme: Theme;
-  readonly maxSteps: number;
   readonly allowSidebarCollapse?: boolean;
   readonly goal: string;
   readonly checkpoints: readonly ExplorerCheckpoint[];
@@ -55,7 +54,6 @@ export const EXPLORER_SCENARIOS: readonly ExplorerScenario[] = [
     startRouteTemplate: '/{slug}/overview',
     viewport: DEFAULT_DESKTOP_VIEWPORT,
     theme: 'light',
-    maxSteps: 10,
     goal:
       'Verify the authenticated Ludy workspace shell (40px Global Top Bar, 64px primary app rail, sidebar navigation, single vertical scrollbar) and navigate to Calendar to inspect layout, controls, and Vietnamese typography.',
     checkpoints: [
@@ -94,7 +92,6 @@ export const EXPLORER_SCENARIOS: readonly ExplorerScenario[] = [
     startRouteTemplate: '/{slug}/documents',
     viewport: DEFAULT_DESKTOP_VIEWPORT,
     theme: 'light',
-    maxSteps: 12,
     goal:
       'Inspect Finance purchase documents, sales invoices, and the approval queue in read-only mode. Check tabular right-aligned money columns, status badges, filter bar alignment, and absence of double scrollbars or errors.',
     checkpoints: [
@@ -134,7 +131,6 @@ export const EXPLORER_SCENARIOS: readonly ExplorerScenario[] = [
     startRouteTemplate: '/{slug}/deals',
     viewport: DEFAULT_DESKTOP_VIEWPORT,
     theme: 'light',
-    maxSteps: 12,
     goal:
       'Inspect the CRM deal pipeline board/list, open an existing deal detail page when present, and verify stage clarity, contact metadata, numeric totals, and single-scrollbar layout integrity.',
     checkpoints: [
@@ -168,12 +164,17 @@ export const EXPLORER_SCENARIOS: readonly ExplorerScenario[] = [
   },
 ];
 
-export function resolveScenarioRoute(routeTemplate: string, orgSlug: string): string {
+export function resolveScenarioRoute(routeTemplate: string, orgSlug: string, baseUrl?: string): string {
   if (!SLUG_PATTERN.test(orgSlug)) {
     throw new Error(`Invalid orgSlug "${orgSlug}"`);
   }
-  const path = routeTemplate.replaceAll('{slug}', encodeURIComponent(orgSlug));
-  return path.startsWith('/') ? path : `/${path}`;
+  const rawPath = routeTemplate.replaceAll('{slug}', encodeURIComponent(orgSlug));
+  const normalizedPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  if (!baseUrl) {
+    return normalizedPath;
+  }
+  const basePathPrefix = new URL(baseUrl).pathname.replace(/\/+$/, '');
+  return `${basePathPrefix}${normalizedPath}`;
 }
 
 export function buildScenarioStartUrl(baseUrl: string, scenario: ExplorerScenario, orgSlug: string): string {
