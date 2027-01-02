@@ -12,6 +12,7 @@ import {
   type MailMessageBeginSendResult,
   type MailSyncApplyInput,
   type MailSyncImapStateView,
+  type MailSyncWritebackPendingView,
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
