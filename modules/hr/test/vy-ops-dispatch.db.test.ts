@@ -5483,7 +5483,13 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     // u1 is the sole owner of 2 solo categories (safety_atld, food_hygiene) and 2 solo forms
     // (khien_trach, cach_chuc) alongside visible 2-employee partners (fire_pccc, keo_dai_nang_luong).
     // Both partner rows must be suppressed so validCount/active minus sum(visible) cannot isolate u1.
-    const { orgId: org7Id } = await createOrg(rt, asUser(otherOwner), 'Vy Pack12 Union Hide Org');
+    const extraOwner = await upsertIdentity(db, {
+      issuer: 'hr-vy-cd',
+      subject: `extra-${randomUUID()}`,
+      email: `extra-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const { orgId: org7Id } = await createOrg(rt, asUser(extraOwner), 'Vy Pack12 Union Hide Org');
     const entity7Id = (
       await adminPool.query<{ id: string }>(
         `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
@@ -5499,7 +5505,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
          ($1, $2, $5, 'Union Emp 1', 'active', $6),
          ($1, $3, $5, 'Union Emp 2', 'active', $6),
          ($1, $4, $5, 'Union Emp 3', 'active', $6)`,
-      [org7Id, u1, u2, u3, entity7Id, otherOwner],
+      [org7Id, u1, u2, u3, entity7Id, extraOwner],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.employee_certificate
@@ -5520,7 +5526,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
         u2,
         u3,
         addDaysIso(todayVn, -100),
-        otherOwner,
+        extraOwner,
       ],
     );
     await adminPool.query(
@@ -5542,19 +5548,76 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
         u2,
         u3,
         addDaysIso(todayVn, -120),
-        otherOwner,
+        extraOwner,
       ],
     );
     const res7Union = await rt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
-      { actor: asUser(otherOwner), orgId: org7Id, idempotencyKey: `hr-vy-cd-union-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(extraOwner), orgId: org7Id, idempotencyKey: `hr-vy-cd-union-${randomUUID().slice(0, 8)}` },
     );
     if (res7Union.pack.kind === 'certificates_and_discipline_compliance_pack') {
       expect(res7Union.pack.certificates.categories).toEqual([]);
       expect(res7Union.pack.certificates.suppressedCategoryCount).toBe(3);
       expect(res7Union.pack.discipline.byForm).toEqual([]);
       expect(res7Union.pack.discipline.suppressedFormCount).toBe(3);
+    }
+
+    // Window employeeCount difference check (Codex P1 PRRT_kwDOT_fCws7LSW1f):
+    // A and B expire in 30d (employeeCount=2); A and C expire in 31-60d (deltaEmployees={A,C}, size=2,
+    // yet 60d employeeCount=3 -> 3 - 2 = 1 reveals solo new employee C -> expiring60d MUST be suppressed).
+    const { orgId: org8Id } = await createOrg(rt, asUser(extraOwner), 'Vy Pack12 EmpCount Diff Org');
+    const entity8Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org8Id],
+      )
+    ).rows[0]!.id;
+    const edA = randomUUID();
+    const edB = randomUUID();
+    const edC = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $5, 'EmpDiff A', 'active', $6),
+         ($1, $3, $5, 'EmpDiff B', 'active', $6),
+         ($1, $4, $5, 'EmpDiff C', 'active', $6)`,
+      [org8Id, edA, edB, edC, entity8Id, extraOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES
+         ($1, $2, $6, $7, 'fire_pccc', 'certificate', 'completed', true, '30d A', $10::date, $11::date, 'valid', $13),
+         ($1, $3, $6, $8, 'fire_pccc', 'certificate', 'completed', true, '30d B', $10::date, $11::date, 'valid', $13),
+         ($1, $4, $6, $7, 'fire_pccc', 'certificate', 'completed', true, '45d A', $10::date, $12::date, 'valid', $13),
+         ($1, $5, $6, $9, 'fire_pccc', 'certificate', 'completed', true, '45d C', $10::date, $12::date, 'valid', $13)`,
+      [
+        org8Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity8Id,
+        edA,
+        edB,
+        edC,
+        addDaysIso(todayVn, -200),
+        addDaysIso(todayVn, 15),
+        addDaysIso(todayVn, 45),
+        extraOwner,
+      ],
+    );
+    const res8EmpDiff = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 60, language: 'en' },
+      { actor: asUser(extraOwner), orgId: org8Id, idempotencyKey: `hr-vy-cd-ediff-${randomUUID().slice(0, 8)}` },
+    );
+    if (res8EmpDiff.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res8EmpDiff.pack.certificates.expiring30d.suppressed).toBe(false);
+      expect(res8EmpDiff.pack.certificates.expiring30d.employeeCount).toBe(2);
+      expect(res8EmpDiff.pack.certificates.expiring60d.suppressed).toBe(true);
+      expect(res8EmpDiff.pack.certificates.expiringWithinHorizon.suppressed).toBe(true);
     }
 
     // Multi-cert delta contributor check (Codex P1): both a1 and a2 already expire in 30d;

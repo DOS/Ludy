@@ -5412,17 +5412,20 @@ async function buildCertificatesDisciplinePack(
   }
   for (let i = 0; i < sortedWindowDays.length; i += 1) {
     const innerDays = sortedWindowDays[i]!;
+    const innerEmpCount = windowAccByDays.get(innerDays)!.employeeIds.size;
     for (let j = i + 1; j < sortedWindowDays.length; j += 1) {
       const outerDays = sortedWindowDays[j]!;
-      // Track distinct employees owning records strictly inside (innerDays, outerDays] so a single
-      // employee holding extra certs across windows is caught even when overall headcount matches.
+      const outerEmpCount = windowAccByDays.get(outerDays)!.employeeIds.size;
+      // Track BOTH distinct employees owning records strictly inside (innerDays, outerDays] AND
+      // the employeeCount set difference (outerEmpCount - innerEmpCount) so neither recordCount
+      // nor employeeCount leaks a single-employee increment across nested windows.
       const deltaEmployees = new Set<string>();
       for (const item of expiringDaysEntries) {
         if (item.daysRemaining > innerDays && item.daysRemaining <= outerDays) {
           deltaEmployees.add(item.employeeId);
         }
       }
-      if (deltaEmployees.size === 1) {
+      if (deltaEmployees.size === 1 || outerEmpCount - innerEmpCount === 1) {
         suppressedWindows.add(outerDays);
       }
     }
@@ -5444,6 +5447,8 @@ async function buildCertificatesDisciplinePack(
   const expiredMandatorySup =
     expiredMandatoryAcc.employeeIds.size === 1 ||
     (expiredMandatoryAcc.employeeIds.size > 0 && expiredNonMandatoryAcc.employeeIds.size === 1) ||
+    (expiredMandatoryAcc.employeeIds.size > 0 &&
+      expiredAcc.employeeIds.size - expiredMandatoryAcc.employeeIds.size === 1) ||
     (expiredMandatoryAcc.employeeIds.size > 0 &&
       expiredMandatoryComplementAcc.employeeIds.size === 1);
   const expiredMandatoryCell = expiredMandatorySup
@@ -5479,6 +5484,8 @@ async function buildCertificatesDisciplinePack(
   const missingEvidenceMandatorySup =
     missingEvidenceMandatoryAcc.employeeIds.size === 1 ||
     (missingEvidenceMandatoryAcc.employeeIds.size > 0 && missingEvidenceNonMandatoryAcc.employeeIds.size === 1) ||
+    (missingEvidenceMandatoryAcc.employeeIds.size > 0 &&
+      missingEvidenceAcc.employeeIds.size - missingEvidenceMandatoryAcc.employeeIds.size === 1) ||
     (missingEvidenceMandatoryAcc.employeeIds.size > 0 &&
       missingEvidenceMandatoryComplementAcc.employeeIds.size === 1);
   const missingEvidenceMandatoryCell = missingEvidenceMandatorySup
@@ -5789,9 +5796,13 @@ async function buildCertificatesDisciplinePack(
     complementAcc: CertCounterAcc,
   ): HrVyOpsCertCountCell => {
     if (disciplineSuppressed) return suppressedCertCountCell();
-    // Track distinct employees owning records outside each subset so multi-record employees
-    // cannot mask a solo contributor in the remaining discipline records.
-    if (acc.employeeIds.size > 0 && complementAcc.employeeIds.size === 1) {
+    // Track distinct employees owning records outside each subset AND the employeeCount
+    // difference against activeDiscAcc so neither recordCount nor employeeCount leaks 1 person.
+    if (
+      acc.employeeIds.size > 0 &&
+      (complementAcc.employeeIds.size === 1 ||
+        activeDiscAcc.employeeIds.size - acc.employeeIds.size === 1)
+    ) {
       return suppressedCertCountCell();
     }
     return toCertCountCell(acc);
@@ -5799,12 +5810,17 @@ async function buildCertificatesDisciplinePack(
 
   let expungementDueNowCell = toDisciplineSubsetCell(expDueNowAcc, expDueNowComplementAcc);
   let expungementUpcomingCell = toDisciplineSubsetCell(expUpcomingAcc, expUpcomingComplementAcc);
-  // Disjoint union complement globally (active - dueNow - upcoming).
+  // Disjoint union complement globally (active - dueNow - upcoming) for BOTH record and employee counts.
+  const unionDueUpcomingEmps = new Set<string>([
+    ...expDueNowAcc.employeeIds,
+    ...expUpcomingAcc.employeeIds,
+  ]);
   if (
     !disciplineSuppressed &&
     !expungementDueNowCell.suppressed &&
     !expungementUpcomingCell.suppressed &&
-    expNeitherAcc.employeeIds.size === 1
+    (expNeitherAcc.employeeIds.size === 1 ||
+      activeDiscAcc.employeeIds.size - unionDueUpcomingEmps.size === 1)
   ) {
     if (expUpcomingAcc.recordCount > 0) {
       expungementUpcomingCell = suppressedCertCountCell();
