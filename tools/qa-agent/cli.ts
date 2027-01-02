@@ -315,6 +315,11 @@ export function redactUrlsInText(text: string): string {
 
 const AUTH_REDIRECT_PREFIXES = ['/login', '/mfa', '/onboarding'] as const;
 
+function normalizePathname(pathname: string): string {
+  const collapsed = pathname.replace(/\/+$/, '');
+  return collapsed || '/';
+}
+
 export function assertAuthenticatedNavigation(requestedUrl: string, finalUrl: string): void {
   const req = new URL(requestedUrl);
   const fin = new URL(finalUrl);
@@ -323,8 +328,8 @@ export function assertAuthenticatedNavigation(requestedUrl: string, finalUrl: st
       `Session redirected cross-origin from ${req.origin}${req.pathname} to ${fin.origin}${fin.pathname} (possible OAuth login redirect; check --storage-state)`,
     );
   }
-  const reqPath = req.pathname;
-  const finPath = fin.pathname;
+  const reqPath = normalizePathname(req.pathname);
+  const finPath = normalizePathname(fin.pathname);
   for (const prefix of AUTH_REDIRECT_PREFIXES) {
     const reqOnPrefix = reqPath === prefix || reqPath.startsWith(`${prefix}/`);
     const finOnPrefix = finPath === prefix || finPath.startsWith(`${prefix}/`);
@@ -332,6 +337,37 @@ export function assertAuthenticatedNavigation(requestedUrl: string, finalUrl: st
       throw new Error(`Session redirected from ${reqPath} to ${finPath} (check --storage-state)`);
     }
   }
+  if (finPath !== reqPath) {
+    throw new Error(`Unexpected redirect from ${reqPath} to ${finPath} (module may be disabled or route unavailable)`);
+  }
+}
+
+export function assertCaptureReady(state: { readonly ready: boolean; readonly textLen: number }, screenName: string): void {
+  if (!state.ready) {
+    throw new Error(`Screen "${screenName}" did not become ready within 15s (stuck loading, pending bar, or aria-busy)`);
+  }
+}
+
+const NOT_MEMBER_PATTERNS = [
+  /bạn không thuộc tổ chức này/i,
+  /not a member of this organization/i,
+  /không có quyền truy cập tổ chức/i,
+] as const;
+
+const NOT_FOUND_PATTERNS = [
+  /không tìm thấy trang/i,
+  /page not found/i,
+  /\b404\b.*not found/i,
+] as const;
+
+export function detectErrorPageState(bodyText: string): string | null {
+  for (const re of NOT_MEMBER_PATTERNS) {
+    if (re.test(bodyText)) return 'not-member';
+  }
+  for (const re of NOT_FOUND_PATTERNS) {
+    if (re.test(bodyText)) return 'not-found';
+  }
+  return null;
 }
 
 export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
@@ -348,7 +384,7 @@ export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
       let cached = xScrollCache.get(cur);
       if (cached === undefined) {
         const ox = window.getComputedStyle(cur).overflowX;
-        cached = ox === 'auto' || ox === 'scroll';
+        cached = ox === 'auto' || ox === 'scroll' || ox === 'hidden' || ox === 'clip';
         xScrollCache.set(cur, cached);
       }
       if (cached) return true;
@@ -438,12 +474,14 @@ export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
     }
   }
 
+  const bodyText = document.body.innerText || '';
   return {
     horizontalOverflowPx,
     nestedVerticalScrollbars,
     clippedHeaderButtons,
     brokenImages,
-    bodyTextLength: (document.body.innerText || '').length,
+    bodyTextLength: bodyText.length,
+    bodyTextSample: bodyText.slice(0, 2000),
     hasUnexpectedSidebarCollapse,
     scrollerScrollHeight,
     scrollerClientHeight,
@@ -456,6 +494,7 @@ interface RawDomMetrics {
   readonly clippedHeaderButtons: number;
   readonly brokenImages: number;
   readonly bodyTextLength: number;
+  readonly bodyTextSample: string;
   readonly hasUnexpectedSidebarCollapse: boolean;
   readonly scrollerScrollHeight: number;
   readonly scrollerClientHeight: number;
@@ -583,7 +622,8 @@ async function captureWithPlaywright(
     });
 
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    await page.evaluate<{ ready: boolean; textLen: number }>(`${WAIT_FOR_READY_FN_SOURCE}(15000)`);
+    const readyState = await page.evaluate<{ ready: boolean; textLen: number }>(`${WAIT_FOR_READY_FN_SOURCE}(15000)`);
+    assertCaptureReady(readyState, screen.name);
     await page.waitForTimeout(250);
 
     assertAuthenticatedNavigation(url, page.url());
@@ -596,8 +636,12 @@ async function captureWithPlaywright(
     if (domMetrics.bodyTextLength < 20) {
       throw new Error(`Rendered page appears blank or near-empty (${domMetrics.bodyTextLength} chars) for ${screen.name}`);
     }
+    const errorPageState = detectErrorPageState(domMetrics.bodyTextSample);
+    if (errorPageState !== null) {
+      throw new Error(`Rendered page for ${screen.name} is an error state (${errorPageState})`);
+    }
 
-    const { scrollerScrollHeight, scrollerClientHeight, ...telemetryMetrics } = domMetrics;
+    const { scrollerScrollHeight, scrollerClientHeight, bodyTextSample: _sample, ...telemetryMetrics } = domMetrics;
     const rawTelemetry = {
       ...telemetryMetrics,
       consoleErrors,
@@ -827,6 +871,25 @@ function maybeCreateIssues(args: CliArgs, issuesPath: string, payloads: ReturnTy
   if (!args.repo) {
     console.log(`Refusing to post issues without --repo <owner/repo>. Payloads written to ${issuesPath}.`);
     return;
+  }
+  if (payloads.length === 0) {
+    console.log('No eligible findings to post.');
+    return;
+  }
+  const existingLabelsRaw = execFileSync(
+    'gh',
+    ['label', 'list', '--repo', args.repo, '--limit', '200', '--json', 'name'],
+    { encoding: 'utf8' },
+  );
+  const existingLabels = new Set(
+    (JSON.parse(existingLabelsRaw) as { name: string }[]).map((entry) => entry.name),
+  );
+  const requiredLabels = new Set(payloads.flatMap((p) => p.labels));
+  const missingLabels = [...requiredLabels].filter((label) => !existingLabels.has(label));
+  if (missingLabels.length > 0) {
+    throw new Error(
+      `Missing required label(s) in ${args.repo}: ${missingLabels.join(', ')}. Create them first with gh label create. Payloads remain at ${issuesPath}.`,
+    );
   }
   const tmpDir = mkdtempSync(join(tmpdir(), 'ludy-qa-issues-'));
   try {

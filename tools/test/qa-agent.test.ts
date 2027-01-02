@@ -35,6 +35,8 @@ import {
 } from '../qa-agent/report.ts';
 import {
   assertAuthenticatedNavigation,
+  assertCaptureReady,
+  detectErrorPageState,
   DOM_TELEMETRY_FN_SOURCE,
   orderCapturesForCritic,
   parseCliArgs,
@@ -232,6 +234,8 @@ describe('qa-agent HTML XSS escaping and issue payloads', () => {
 
     const issues = buildGitHubIssuePayloads(report);
     expect(issues.length).toBe(1);
+    expect(issues[0]?.labels).toEqual(['qa-agent', 'priority:P3']);
+    expect(issues[0]?.title).toContain('[P1]');
     expect(issues[0]?.body).not.toContain('<script>');
     expect(issues[0]?.body).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
 
@@ -617,10 +621,21 @@ describe('qa-agent dry-run pipeline', () => {
     ).toThrow('/mfa');
     expect(() =>
       assertAuthenticatedNavigation(
+        'https://staging.example.test/demo/ads',
+        'https://staging.example.test/demo/vy',
+      ),
+    ).toThrow('Unexpected redirect');
+    expect(() =>
+      assertAuthenticatedNavigation(
         'https://staging.example.test/demo/documents',
-        'https://staging.example.test/demo/documents',
+        'https://staging.example.test/demo/documents/',
       ),
     ).not.toThrow();
+    expect(() => assertCaptureReady({ ready: false, textLen: 120 }, 'documents')).toThrow('did not become ready');
+    expect(() => assertCaptureReady({ ready: true, textLen: 120 }, 'documents')).not.toThrow();
+    expect(detectErrorPageState('Bạn không thuộc tổ chức này')).toBe('not-member');
+    expect(detectErrorPageState('Không tìm thấy trang')).toBe('not-found');
+    expect(detectErrorPageState('Hóa đơn mua vào')).toBeNull();
 
     tmpDir = mkdtempSync(join(tmpdir(), 'ludy-qa-agent-missing-state-'));
     const args = parseCliArgs([

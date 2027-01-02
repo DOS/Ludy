@@ -267,7 +267,8 @@ export function buildGitHubIssuePayloads(
     ];
     payloads.push({
       title,
-      labels: ['qa-agent', `priority:${first.severity}`],
+      // Keep unverified AI-generated findings as priority:P3 for triage; preserve QA severity in title/body.
+      labels: ['qa-agent', 'priority:P3'],
       body: bodyLines.join('\n'),
     });
   }
