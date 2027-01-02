@@ -74,6 +74,7 @@ import {
   applyProjectProofProposalOnServer,
   archiveProjectProofOnServer,
   buildProjectProofWebUrl,
+  buildProofAdvisorRunSig,
   buildProofUpdatePatch,
   buildProposalIdempotencyActionKey,
   canCreateProofPin,
@@ -89,6 +90,8 @@ import {
   fetchProjectProofRevisionPreviewOnServer,
   filterProjectProofs,
   formatBytesShort,
+  isProofAdvisorRunSigCurrent,
+  isTargetProofActive,
   linkProjectProofPinTaskOnServer,
   loadProjectProofDetailFromServer,
   loadProjectProofsFromServer,
@@ -106,6 +109,7 @@ import {
   resolveProjectProofPinOnServer,
   selectPinsForRevision,
   sharedProofsIdempotencyStore,
+  shouldReloadProofAfterMutationOutcome,
   shouldRetainProofIdempotencyKeyAfterError,
   sortProofRevisionsNewestFirst,
   tapToProofPercentCoords,
@@ -332,10 +336,10 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
 
   // Click-only @Vy Proof Advisor state
   const [advisorRunning, setAdvisorRunning] = useState(false);
+  const advisorRunningRef = useRef(false);
   const [advisorResult, setAdvisorResult] = useState<ProofAdvisorApiResult | null>(null);
-  const [advisorScopeSig, setAdvisorScopeSig] = useState<string | null>(null);
   const advisorScopeSigRef = useRef<string | null>(null);
-  advisorScopeSigRef.current = advisorScopeSig;
+  const advisorRunSeqRef = useRef<number | null>(null);
   const [advisorError, setAdvisorError] = useState<string | null>(null);
   const [replyDraftText, setReplyDraftText] = useState('');
   const [confirmedProposalIds, setConfirmedProposalIds] = useState<ReadonlySet<string>>(new Set());
@@ -359,6 +363,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
     detailLoadSeqRef.current += 1;
     advisorFenceRef.current.invalidate();
     setAccessDenied(false);
+    advisorRunningRef.current = false;
     setAdvisorRunning(false);
     setSelectedProofId(null);
     selectedProofIdRef.current = null;
@@ -371,7 +376,8 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
     setImageNaturalSize(null);
     setPreviewState({ revisionId: null, loading: false, error: false, data: null });
     setAdvisorResult(null);
-    setAdvisorScopeSig(null);
+    advisorRunSeqRef.current = null;
+    advisorScopeSigRef.current = null;
     setAdvisorError(null);
     setReplyDraftText('');
     setConfirmedProposalIds(new Set());
@@ -412,6 +418,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
     detailLoadSeqRef.current += 1;
     advisorFenceRef.current.invalidate();
     setDetailLoading(false);
+    advisorRunningRef.current = false;
     setAdvisorRunning(false);
     setDetail(null);
     setDetailIsLive(false);
@@ -422,7 +429,8 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
     setImageNaturalSize(null);
     setPreviewState({ revisionId: null, loading: false, error: false, data: null });
     setAdvisorResult(null);
-    setAdvisorScopeSig(null);
+    advisorRunSeqRef.current = null;
+    advisorScopeSigRef.current = null;
     setAdvisorError(null);
   }, []);
 
@@ -442,19 +450,25 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
   const handleFatalOutcomeSideEffects = useCallback(
     async (
       outcome: Extract<ProofsActionOutcome<never>, { ok: false }>,
-      options?: { source?: 'list' | 'detail' | 'preview' | 'mutation'; proofId?: string | null },
+      options: { source: 'list' | 'detail' | 'preview' | 'mutation'; proofId: string | null },
     ) => {
-      const source = options?.source ?? 'mutation';
-      const proofId = options?.proofId ?? selectedProofIdRef.current;
+      const { source, proofId } = options;
       const action = classifyProofFatalAction(outcome, source);
+      const activeMatchesProof = isTargetProofActive(selectedProofIdRef.current, proofId);
 
       if (action === 'none' || action === 'preview-only') {
+        if (shouldReloadProofAfterMutationOutcome(outcome, source)) {
+          if (proofId && activeMatchesProof) {
+            void loadDetailRef.current?.(proofId);
+          }
+          void loadListRef.current?.({ isRefresh: true });
+        }
         return;
       }
 
       if (action === 'refresh-permissions') {
         setFeedback({ tone: 'danger', text: t('teamwork.proofs.error.forbidden') });
-        if (proofId && selectedProofIdRef.current === proofId) {
+        if (proofId && activeMatchesProof) {
           void loadDetailRef.current?.(proofId);
         }
         void loadListRef.current?.({ isRefresh: true });
@@ -463,7 +477,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
 
       if (action === 'mfa') {
         setNeedsMfa(true);
-        if (source === 'detail' || source === 'preview') {
+        if ((source === 'detail' || source === 'preview') && activeMatchesProof) {
           clearDetailViewState();
         }
       } else if (action === 'clear-all') {
@@ -479,10 +493,13 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
         setAccessDenied(true);
         clearAllProofsState();
       } else if (action === 'drop-proof') {
-        clearDetailViewState();
-        if (proofId) {
+        if (activeMatchesProof) {
+          clearDetailViewState();
           setSelectedProofId(null);
           selectedProofIdRef.current = null;
+          setFeedback({ tone: 'warn', text: mapOutcomeErrorMessage(outcome) });
+        }
+        if (proofId) {
           setSnapshot((prev) =>
             prev
               ? {
@@ -492,10 +509,14 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
                 }
               : prev,
           );
-          setFeedback({ tone: 'warn', text: mapOutcomeErrorMessage(outcome) });
         }
       } else if (action === 'drop-detail') {
-        clearDetailViewState();
+        if (activeMatchesProof) {
+          clearDetailViewState();
+          if (source === 'detail') {
+            setDetailError(t('teamwork.proofs.detailLoadError'));
+          }
+        }
         if (proofId) {
           setSnapshot((prev) =>
             prev
@@ -505,9 +526,6 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
                 }
               : prev,
           );
-          if (source === 'detail') {
-            setDetailError(t('teamwork.proofs.detailLoadError'));
-          }
         }
       }
 
@@ -590,7 +608,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
             .catch(() => undefined);
         }
       } else {
-        await handleFatalOutcomeSideEffects(outcome, { source: 'list' });
+        await handleFatalOutcomeSideEffects(outcome, { source: 'list', proofId: null });
         if (!isStillCurrent(capturedScope) || seq !== listLoadSeqRef.current) return;
         const fatalAction = classifyProofFatalAction(outcome, 'list');
         if (
@@ -735,6 +753,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
     (proof: CachedProofItem) => {
       detailLoadSeqRef.current += 1;
       advisorFenceRef.current.invalidate();
+      advisorRunningRef.current = false;
       setAdvisorRunning(false);
       setSelectedProofId(proof.id);
       selectedProofIdRef.current = proof.id;
@@ -755,7 +774,8 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
       setDecisionNote('');
       setSelectedPinId(null);
       setAdvisorResult(null);
-      setAdvisorScopeSig(null);
+      advisorRunSeqRef.current = null;
+      advisorScopeSigRef.current = null;
       setAdvisorError(null);
       setReplyDraftText('');
       setConfirmedProposalIds(new Set());
@@ -770,6 +790,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
   const closeProofDetail = useCallback(() => {
     detailLoadSeqRef.current += 1;
     advisorFenceRef.current.invalidate();
+    advisorRunningRef.current = false;
     setAdvisorRunning(false);
     setSelectedProofId(null);
     selectedProofIdRef.current = null;
@@ -782,7 +803,8 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
     setImageNaturalSize(null);
     setPreviewState({ revisionId: null, loading: false, error: false, data: null });
     setAdvisorResult(null);
-    setAdvisorScopeSig(null);
+    advisorRunSeqRef.current = null;
+    advisorScopeSigRef.current = null;
     setAdvisorError(null);
     setFeedback(null);
   }, []);
@@ -851,6 +873,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
     }
     const controller = new AbortController();
     const capturedScope = scopeKey;
+    const capturedProofId = selectedProofIdRef.current;
     setPreviewState({ revisionId: revId, loading: true, error: false, data: null });
 
     void fetchProjectProofRevisionPreviewOnServer(
@@ -872,7 +895,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
       } else {
         void handleFatalOutcomeSideEffects(outcome, {
           source: 'preview',
-          proofId: selectedProofIdRef.current,
+          proofId: capturedProofId,
         });
         setPreviewState({ revisionId: revId, loading: false, error: true, data: null });
       }
@@ -957,7 +980,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
           if (!shouldRetainProofIdempotencyKeyAfterError(outcome.kind)) {
             idempotencyStore.clearKey(scopeKey, actionKey);
           }
-          await handleFatalOutcomeSideEffects(outcome);
+          await handleFatalOutcomeSideEffects(outcome, { source: 'mutation', proofId: null });
           setFeedback({ tone: 'danger', text: mapOutcomeErrorMessage(outcome) });
         }
       } finally {
@@ -1164,7 +1187,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
             await loadList({ isRefresh: true });
           }
         } else {
-          await handleFatalOutcomeSideEffects(outcome);
+          await handleFatalOutcomeSideEffects(outcome, { source: 'mutation', proofId });
           if (selectedProofIdRef.current === proofId) {
             setFeedback({ tone: 'danger', text: mapOutcomeErrorMessage(outcome) });
           }
@@ -1261,7 +1284,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
           if (!shouldRetainProofIdempotencyKeyAfterError(outcome.kind)) {
             idempotencyStore.clearKey(scopeKey, actionKey);
           }
-          await handleFatalOutcomeSideEffects(outcome);
+          await handleFatalOutcomeSideEffects(outcome, { source: 'mutation', proofId });
           if (selectedProofIdRef.current === proofId) {
             setFeedback({ tone: 'danger', text: mapOutcomeErrorMessage(outcome) });
           }
@@ -1311,7 +1334,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
           if (!shouldRetainProofIdempotencyKeyAfterError(outcome.kind)) {
             idempotencyStore.clearKey(scopeKey, actionKey);
           }
-          await handleFatalOutcomeSideEffects(outcome);
+          await handleFatalOutcomeSideEffects(outcome, { source: 'mutation', proofId });
           if (selectedProofIdRef.current === proofId) {
             setFeedback({ tone: 'danger', text: mapOutcomeErrorMessage(outcome) });
           }
@@ -1357,7 +1380,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
           if (!shouldRetainProofIdempotencyKeyAfterError(outcome.kind)) {
             idempotencyStore.clearKey(scopeKey, actionKey);
           }
-          await handleFatalOutcomeSideEffects(outcome);
+          await handleFatalOutcomeSideEffects(outcome, { source: 'mutation', proofId });
           if (selectedProofIdRef.current === proofId) {
             setFeedback({ tone: 'danger', text: mapOutcomeErrorMessage(outcome) });
           }
@@ -1437,7 +1460,10 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
                   if (!shouldRetainProofIdempotencyKeyAfterError(outcome.kind)) {
                     idempotencyStore.clearKey(scopeKey, actionKey);
                   }
-                  await handleFatalOutcomeSideEffects(outcome);
+                  await handleFatalOutcomeSideEffects(outcome, {
+                    source: 'mutation',
+                    proofId: proof.id,
+                  });
                   if (selectedProofIdRef.current === proof.id) {
                     setFeedback({ tone: 'danger', text: mapOutcomeErrorMessage(outcome) });
                   }
@@ -1454,7 +1480,14 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
 
   // Click-only @Vy Proof Advisor trigger (NEVER called automatically on mount or proof switch)
   async function handleRunVyAdvisor() {
-    if (!detail || isOfflineOrReadOnly || !effectiveCanManage) return;
+    if (
+      !detail ||
+      isOfflineOrReadOnly ||
+      !effectiveCanManage ||
+      actionLockRef.current.isBusy()
+    ) {
+      return;
+    }
     const proofId = detail.proof.id;
     const fenceScope = {
       orgId: orgId ?? orgSlug,
@@ -1463,8 +1496,9 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
     };
     const seq = advisorFenceRef.current.begin(fenceScope);
     const capturedScope = scopeKey;
-    const sig = `${fenceScope.orgId}|${fenceScope.projectId}|${fenceScope.proofId}`;
+    const sig = buildProofAdvisorRunSig(fenceScope, seq);
 
+    advisorRunningRef.current = true;
     setAdvisorRunning(true);
     setAdvisorError(null);
     try {
@@ -1485,13 +1519,20 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
         return;
       }
       if (outcome.ok) {
+        advisorRunSeqRef.current = seq;
+        advisorScopeSigRef.current = sig;
         setAdvisorResult(outcome.value);
-        setAdvisorScopeSig(sig);
         setReplyDraftText(outcome.value.clientReplyDraft);
         setConfirmedProposalIds(new Set());
         setAppliedProposalCounts({});
       } else {
-        await handleFatalOutcomeSideEffects(outcome);
+        await handleFatalOutcomeSideEffects(outcome, { source: 'mutation', proofId });
+        if (
+          !isStillCurrentProof(capturedScope, proofId) ||
+          !advisorFenceRef.current.isCurrent(seq, fenceScope)
+        ) {
+          return;
+        }
         setAdvisorError(t('teamwork.proofs.advisor.error', { gm: gmName }));
       }
     } finally {
@@ -1499,6 +1540,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
         isStillCurrentProof(capturedScope, proofId) &&
         advisorFenceRef.current.isCurrent(seq, fenceScope)
       ) {
+        advisorRunningRef.current = false;
         setAdvisorRunning(false);
       }
     }
@@ -1515,10 +1557,26 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
   }
 
   async function handleApplyProposal(proposal: ProofAdvisorTaskProposal) {
-    if (!detail || !advisorResult || isOfflineOrReadOnly || !effectiveCanManage) return;
+    if (
+      !detail ||
+      !advisorResult ||
+      advisorRunningRef.current ||
+      advisorRunning ||
+      isOfflineOrReadOnly ||
+      !effectiveCanManage
+    ) {
+      return;
+    }
     const proofId = detail.proof.id;
-    const expectedSig = `${orgId ?? orgSlug}|${projectId}|${proofId}`;
-    if (advisorScopeSigRef.current !== expectedSig) {
+    const fenceScope = {
+      orgId: orgId ?? orgSlug,
+      projectId,
+      proofId,
+    };
+    const capturedRunSeq = advisorRunSeqRef.current;
+    const expectedSig =
+      capturedRunSeq !== null ? buildProofAdvisorRunSig(fenceScope, capturedRunSeq) : null;
+    if (!isProofAdvisorRunSigCurrent(advisorScopeSigRef.current, expectedSig, fenceScope)) {
       setFeedback({ tone: 'warn', text: t('teamwork.proofs.advisor.staleError', { gm: gmName }) });
       return;
     }
@@ -1555,7 +1613,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
             idempotencyKey,
             isScopeCurrent: () =>
               isStillCurrentProof(capturedScope, proofId) &&
-              advisorScopeSigRef.current === expectedSig,
+              isProofAdvisorRunSigCurrent(advisorScopeSigRef.current, expectedSig, fenceScope),
           },
           (err) => onKernelErrorRef.current?.(err),
         );
@@ -1563,7 +1621,10 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
         if (outcome.ok) {
           idempotencyStore.clearKey(scopeKey, actionKey);
           const count = outcome.value.linkedPinIds.length;
-          if (selectedProofIdRef.current === proofId && advisorScopeSigRef.current === expectedSig) {
+          if (
+            isStillCurrentProof(capturedScope, proofId) &&
+            isProofAdvisorRunSigCurrent(advisorScopeSigRef.current, expectedSig, fenceScope)
+          ) {
             setAppliedProposalCounts((prev) => ({ ...prev, [proposal.id]: count }));
             setFeedback({
               tone: 'info',
@@ -1575,7 +1636,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
           if (!shouldRetainProofIdempotencyKeyAfterError(outcome.kind)) {
             idempotencyStore.clearKey(scopeKey, actionKey);
           }
-          await handleFatalOutcomeSideEffects(outcome);
+          await handleFatalOutcomeSideEffects(outcome, { source: 'mutation', proofId });
           if (selectedProofIdRef.current === proofId) {
             setFeedback({
               tone: 'danger',
@@ -2089,12 +2150,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
 
                       {/* Contained image rect overlay: excludes letterbox bars so taps & pins align 1:1 with web/portal */}
                       {containedRect ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t('teamwork.proofs.preview.canvasA11y', {
-                            no: String(activeRevision.revisionNo),
-                          })}
-                          onPress={handleOverlayTap}
+                        <View
                           style={{
                             position: 'absolute',
                             left: containedRect.left,
@@ -2103,97 +2159,122 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
                             height: containedRect.height,
                           }}
                         >
-                          {/* Numbered Pin Badges (>= 44pt touch target centered at xPct%, yPct% of the image) */}
-                          {activePins.map((pin) => {
-                            const leftPct = percentStringToPositionRatio(pin.xPct);
-                            const topPct = percentStringToPositionRatio(pin.yPct);
-                            const isSelected = selectedPinId === pin.id;
-                            const bgColor =
-                              pin.status === 'resolved'
-                                ? palette.success
-                                : pin.tainted
-                                  ? palette.warning
-                                  : palette.primary;
-                            return (
-                              <Pressable
-                                key={pin.id}
-                                accessibilityRole="button"
-                                accessibilityLabel={t('teamwork.proofs.preview.pinMarkerA11y', {
-                                  no: String(pin.pinNo),
-                                  x: pin.xPct,
-                                  y: pin.yPct,
-                                })}
-                                onPress={(e) => {
-                                  e.stopPropagation();
-                                  setSelectedPinId(pin.id);
-                                }}
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('teamwork.proofs.preview.canvasA11y', {
+                              no: String(activeRevision.revisionNo),
+                            })}
+                            onPress={handleOverlayTap}
+                            style={{
+                              position: 'absolute',
+                              left: 0,
+                              top: 0,
+                              right: 0,
+                              bottom: 0,
+                            }}
+                          />
+                          {/* Sibling pin overlay with box-none so VoiceOver traverses pin markers independently of the canvas tap button */}
+                          <View
+                            pointerEvents="box-none"
+                            style={{
+                              position: 'absolute',
+                              left: 0,
+                              top: 0,
+                              right: 0,
+                              bottom: 0,
+                            }}
+                          >
+                            {/* Numbered Pin Badges (>= 44pt touch target centered at xPct%, yPct% of the image) */}
+                            {activePins.map((pin) => {
+                              const leftPct = percentStringToPositionRatio(pin.xPct);
+                              const topPct = percentStringToPositionRatio(pin.yPct);
+                              const isSelected = selectedPinId === pin.id;
+                              const bgColor =
+                                pin.status === 'resolved'
+                                  ? palette.success
+                                  : pin.tainted
+                                    ? palette.warning
+                                    : palette.primary;
+                              return (
+                                <Pressable
+                                  key={pin.id}
+                                  accessibilityRole="button"
+                                  accessibilityLabel={t('teamwork.proofs.preview.pinMarkerA11y', {
+                                    no: String(pin.pinNo),
+                                    x: pin.xPct,
+                                    y: pin.yPct,
+                                  })}
+                                  onPress={() => {
+                                    setSelectedPinId(pin.id);
+                                  }}
+                                  style={{
+                                    position: 'absolute',
+                                    left: `${leftPct}%`,
+                                    top: `${topPct}%`,
+                                    width: 44,
+                                    height: 44,
+                                    marginLeft: -22,
+                                    marginTop: -22,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                  }}
+                                >
+                                  <View
+                                    style={{
+                                      minWidth: 28,
+                                      height: 28,
+                                      borderRadius: 14,
+                                      backgroundColor: bgColor,
+                                      borderWidth: isSelected ? 3 : 2,
+                                      borderColor: palette.background,
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      paddingHorizontal: 4,
+                                    }}
+                                  >
+                                    <Text
+                                      style={{
+                                        color: palette.primaryText,
+                                        fontSize: 12,
+                                        fontWeight: '700',
+                                      }}
+                                    >
+                                      {pin.pinNo}
+                                    </Text>
+                                  </View>
+                                </Pressable>
+                              );
+                            })}
+
+                            {/* Draft Pin Position Marker */}
+                            {!isOfflineOrReadOnly && canPin ? (
+                              <View
+                                pointerEvents="none"
                                 style={{
                                   position: 'absolute',
-                                  left: `${leftPct}%`,
-                                  top: `${topPct}%`,
-                                  width: 44,
-                                  height: 44,
-                                  marginLeft: -22,
-                                  marginTop: -22,
+                                  left: `${draftXRatio}%`,
+                                  top: `${draftYRatio}%`,
+                                  width: 24,
+                                  height: 24,
+                                  marginLeft: -12,
+                                  marginTop: -12,
+                                  borderRadius: 12,
+                                  borderWidth: 2,
+                                  borderColor: palette.danger,
+                                  backgroundColor: palette.surface,
                                   alignItems: 'center',
                                   justifyContent: 'center',
                                 }}
                               >
-                                <View
-                                  style={{
-                                    minWidth: 28,
-                                    height: 28,
-                                    borderRadius: 14,
-                                    backgroundColor: bgColor,
-                                    borderWidth: isSelected ? 3 : 2,
-                                    borderColor: palette.background,
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    paddingHorizontal: 4,
-                                  }}
+                                <Text
+                                  style={{ color: palette.danger, fontSize: 12, fontWeight: '700' }}
                                 >
-                                  <Text
-                                    style={{
-                                      color: palette.primaryText,
-                                      fontSize: 12,
-                                      fontWeight: '700',
-                                    }}
-                                  >
-                                    {pin.pinNo}
-                                  </Text>
-                                </View>
-                              </Pressable>
-                            );
-                          })}
-
-                          {/* Draft Pin Position Marker */}
-                          {!isOfflineOrReadOnly && canPin ? (
-                            <View
-                              pointerEvents="none"
-                              style={{
-                                position: 'absolute',
-                                left: `${draftXRatio}%`,
-                                top: `${draftYRatio}%`,
-                                width: 24,
-                                height: 24,
-                                marginLeft: -12,
-                                marginTop: -12,
-                                borderRadius: 12,
-                                borderWidth: 2,
-                                borderColor: palette.danger,
-                                backgroundColor: palette.surface,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                              }}
-                            >
-                              <Text
-                                style={{ color: palette.danger, fontSize: 12, fontWeight: '700' }}
-                              >
-                                +
-                              </Text>
-                            </View>
-                          ) : null}
-                        </Pressable>
+                                  +
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                        </View>
                       ) : null}
                     </View>
                   </View>
@@ -2479,7 +2560,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
                   }
                   accessibilityLabel={t('teamwork.proofs.advisor.triggerA11y', { gm: gmName })}
                   busy={advisorRunning}
-                  disabled={isOfflineOrReadOnly || advisorRunning}
+                  disabled={isOfflineOrReadOnly || advisorRunning || anyMutationBusy}
                   onPress={() => void handleRunVyAdvisor()}
                 />
 
@@ -2676,7 +2757,10 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
                                   label={t('teamwork.proofs.advisor.confirmCheckbox')}
                                   checked={isConfirmed}
                                   disabled={
-                                    isOfflineOrReadOnly || isApplying || eligiblePins.length === 0
+                                    isOfflineOrReadOnly ||
+                                    isApplying ||
+                                    advisorRunning ||
+                                    eligiblePins.length === 0
                                   }
                                   onToggle={() => {
                                     setConfirmedProposalIds((prev) => {
@@ -2700,6 +2784,7 @@ export function ProjectProofsSheet(props: ProjectProofsSheetProps) {
                                   disabled={
                                     isOfflineOrReadOnly ||
                                     anyMutationBusy ||
+                                    advisorRunning ||
                                     !isConfirmed ||
                                     eligiblePins.length === 0
                                   }
