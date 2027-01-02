@@ -22,6 +22,7 @@ export interface GeminiClientConfig {
   readonly timeoutMs?: number;
   readonly retryDelayMs?: number;
   readonly maxAttempts?: number;
+  readonly maxOutputTokens?: number;
   readonly onAttempt?: () => void;
   readonly fetchImpl?: typeof fetch;
 }
@@ -91,7 +92,11 @@ export function buildStudioEndpoint(config: {
   };
 }
 
-export function buildGenerateContentPayload(prompt: BuiltPrompt, screenshotBase64?: string): Record<string, unknown> {
+export function buildGenerateContentPayload(
+  prompt: BuiltPrompt,
+  screenshotBase64?: string,
+  maxOutputTokens = 16384,
+): Record<string, unknown> {
   const userParts: Record<string, unknown>[] = [{ text: prompt.userPrompt }];
   if (screenshotBase64 && screenshotBase64.trim().length > 0) {
     userParts.push({
@@ -114,7 +119,7 @@ export function buildGenerateContentPayload(prompt: BuiltPrompt, screenshotBase6
     generationConfig: {
       responseMimeType: 'application/json',
       temperature: 0.1,
-      maxOutputTokens: 8192,
+      maxOutputTokens,
     },
   };
 }
@@ -205,6 +210,13 @@ function extractCandidateText(envelope: unknown): string {
   if (!first || typeof first !== 'object') {
     throw new Error('Malformed Gemini response envelope: invalid candidate');
   }
+  const finishReason = (first as { finishReason?: unknown }).finishReason;
+  if (typeof finishReason === 'string' && finishReason !== 'STOP' && finishReason !== 'FINISH_REASON_UNSPECIFIED') {
+    if (finishReason === 'MAX_TOKENS') {
+      throw new Error('Gemini output truncated (finishReason=MAX_TOKENS); increase maxOutputTokens');
+    }
+    throw new Error(`Gemini response stopped early (finishReason=${finishReason})`);
+  }
   const content = (first as { content?: unknown }).content;
   if (!content || typeof content !== 'object') {
     throw new Error('Malformed Gemini response envelope: missing candidate content');
@@ -256,7 +268,9 @@ export async function invokeGeminiCritic(
   if (maxAttempts === 0) {
     throw new Error('Gemini request skipped: attempt budget exhausted');
   }
-  const body = JSON.stringify(buildGenerateContentPayload(prompt, capture.screenshotBase64));
+  const body = JSON.stringify(
+    buildGenerateContentPayload(prompt, capture.screenshotBase64, config.maxOutputTokens ?? 16384),
+  );
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     config.onAttempt?.();

@@ -291,6 +291,7 @@ interface PlaywrightPageLike {
   on(event: 'requestfailed', handler: (req: { url(): string; failure(): { errorText?: string } | null }) => void): void;
   url(): string;
   goto(url: string, options: { waitUntil: 'networkidle' | 'domcontentloaded'; timeout: number }): Promise<unknown>;
+  setViewportSize(size: { width: number; height: number }): Promise<void>;
   waitForTimeout(ms: number): Promise<void>;
   evaluate<R>(expression: string): Promise<R>;
   screenshot(options: { path: string; fullPage: boolean }): Promise<Uint8Array>;
@@ -335,7 +336,44 @@ export function assertAuthenticatedNavigation(requestedUrl: string, finalUrl: st
 
 export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
   const docEl = document.documentElement;
-  const horizontalOverflowPx = Math.max(0, docEl.scrollWidth - docEl.clientWidth);
+  let horizontalOverflowPx = Math.max(0, docEl.scrollWidth - docEl.clientWidth);
+
+  const shellScroller = document.querySelector('[data-app-shell-scroller]');
+  const mainContent = document.querySelector('#main-content') || shellScroller;
+  const clipContainer = shellScroller || mainContent;
+  const xScrollCache = new Map();
+  const hasHorizontalScrollAncestor = (el, stopAt) => {
+    let cur = el.parentElement;
+    while (cur && cur !== stopAt && cur !== document.body) {
+      let cached = xScrollCache.get(cur);
+      if (cached === undefined) {
+        const ox = window.getComputedStyle(cur).overflowX;
+        cached = ox === 'auto' || ox === 'scroll';
+        xScrollCache.set(cur, cached);
+      }
+      if (cached) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+  if (clipContainer) {
+    horizontalOverflowPx = Math.max(horizontalOverflowPx, clipContainer.scrollWidth - clipContainer.clientWidth);
+    const cRect = clipContainer.getBoundingClientRect();
+    if (cRect.width > 0) {
+      const descendants = Array.from(clipContainer.querySelectorAll('*'));
+      for (const el of descendants) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        const delta = rect.right - cRect.right;
+        if (delta > 2 && !hasHorizontalScrollAncestor(el, clipContainer)) {
+          horizontalOverflowPx = Math.max(horizontalOverflowPx, delta);
+        }
+      }
+    }
+  }
+
+  const scrollerScrollHeight = shellScroller ? shellScroller.scrollHeight : docEl.scrollHeight;
+  const scrollerClientHeight = shellScroller ? shellScroller.clientHeight : docEl.clientHeight;
 
   const scrollCache = new Map();
   const isVerticallyScrollable = (el) => {
@@ -407,6 +445,8 @@ export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
     brokenImages,
     bodyTextLength: (document.body.innerText || '').length,
     hasUnexpectedSidebarCollapse,
+    scrollerScrollHeight,
+    scrollerClientHeight,
   };
 })`;
 
@@ -417,6 +457,8 @@ interface RawDomMetrics {
   readonly brokenImages: number;
   readonly bodyTextLength: number;
   readonly hasUnexpectedSidebarCollapse: boolean;
+  readonly scrollerScrollHeight: number;
+  readonly scrollerClientHeight: number;
 }
 
 interface PlaywrightModuleLike {
@@ -433,6 +475,48 @@ function loadPlaywright(): PlaywrightModuleLike {
     const reqLocal = createRequire(import.meta.url);
     return reqLocal('playwright') as PlaywrightModuleLike;
   }
+}
+
+const MAX_EXPANDED_CAPTURE_HEIGHT = 4800;
+
+const WAIT_FOR_READY_FN_SOURCE = `((timeoutMs) => new Promise((resolve) => {
+  const started = Date.now();
+  const check = () => {
+    const main = document.querySelector('#main-content') || document.querySelector('main');
+    const pendingBar = document.querySelector('[data-testid="route-pending-bar"]');
+    const busy = document.querySelector('[aria-busy="true"]');
+    const textLen = (document.body && document.body.innerText ? document.body.innerText.trim().length : 0);
+    if ((main && !pendingBar && !busy && textLen >= 20) || Date.now() - started >= timeoutMs) {
+      resolve({ ready: Boolean(main && !pendingBar && !busy), textLen });
+      return;
+    }
+    setTimeout(check, 200);
+  };
+  check();
+}))`;
+
+export function orderCapturesForCritic(captures: readonly ScreenCapture[]): ScreenCapture[] {
+  const byScreen = new Map<string, ScreenCapture[]>();
+  for (const capture of captures) {
+    const list = byScreen.get(capture.screen) ?? [];
+    list.push(capture);
+    byScreen.set(capture.screen, list);
+  }
+  const ordered: ScreenCapture[] = [];
+  let round = 0;
+  while (true) {
+    let added = false;
+    for (const list of byScreen.values()) {
+      const item = list[round];
+      if (item) {
+        ordered.push(item);
+        added = true;
+      }
+    }
+    if (!added) break;
+    round += 1;
+  }
+  return ordered;
 }
 
 async function captureWithPlaywright(
@@ -499,7 +583,8 @@ async function captureWithPlaywright(
     });
 
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    await page.waitForTimeout(1000);
+    await page.evaluate<{ ready: boolean; textLen: number }>(`${WAIT_FOR_READY_FN_SOURCE}(15000)`);
+    await page.waitForTimeout(250);
 
     assertAuthenticatedNavigation(url, page.url());
 
@@ -508,9 +593,13 @@ async function captureWithPlaywright(
       isDesktop: viewport.width >= 1024,
     });
     const domMetrics = await page.evaluate<RawDomMetrics>(`${DOM_TELEMETRY_FN_SOURCE}(${evalArgs})`);
+    if (domMetrics.bodyTextLength < 20) {
+      throw new Error(`Rendered page appears blank or near-empty (${domMetrics.bodyTextLength} chars) for ${screen.name}`);
+    }
 
+    const { scrollerScrollHeight, scrollerClientHeight, ...telemetryMetrics } = domMetrics;
     const rawTelemetry = {
-      ...domMetrics,
+      ...telemetryMetrics,
       consoleErrors,
       pageErrors,
       failedRequests,
@@ -520,10 +609,20 @@ async function captureWithPlaywright(
       throw new Error(`Invalid telemetry collected for ${screen.name}: ${checked.error}`);
     }
 
+    // Expand viewport height to capture below-the-fold content inside the clipped desktop app-shell scroller.
+    if (viewport.width >= 768 && scrollerScrollHeight > scrollerClientHeight + 4) {
+      const targetHeight = Math.min(scrollerScrollHeight + 80, MAX_EXPANDED_CAPTURE_HEIGHT);
+      if (targetHeight > viewport.height) {
+        await page.setViewportSize({ width: viewport.width, height: targetHeight });
+        await page.waitForTimeout(150);
+      }
+    }
+
     mkdirSync(screenshotsDir, { recursive: true });
     const fileName = `${screen.name}-${viewport.width}x${viewport.height}-${theme}.png`.replace(/[^a-z0-9._-]+/gi, '_');
     const screenshotPath = join(screenshotsDir, fileName);
     const buf = await page.screenshot({ path: screenshotPath, fullPage: true });
+    assertAuthenticatedNavigation(url, page.url());
     return {
       screen: screen.name,
       url,
@@ -621,7 +720,7 @@ export async function runQaPipeline(options: PipelineOptions): Promise<PipelineR
   let criticReviewed = 0;
   let criticSkippedDueToCap = 0;
 
-  for (const capture of captures) {
+  for (const capture of orderCapturesForCritic(captures)) {
     const viewportLabel = `${capture.viewport.width}x${capture.viewport.height}`;
     const detFindings = deriveTelemetryFindings(capture);
     if (detFindings.length > 0) telemetryFailures += detFindings.length;

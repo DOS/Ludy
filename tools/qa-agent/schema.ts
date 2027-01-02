@@ -419,6 +419,19 @@ export function deriveTelemetryFindings(capture: ScreenCapture): QaFinding[] {
     });
   }
 
+  if (t.bodyTextLength < 20) {
+    out.push({
+      severity: 'P0',
+      screen: capture.screen,
+      viewport,
+      theme: capture.theme,
+      category: 'console_network_error',
+      title: `Blank or near-empty page rendered (${t.bodyTextLength} chars)`,
+      evidence: `Rendered document body text length was ${t.bodyTextLength} characters at ${viewport}.`,
+      suggestedFix: 'Verify route loading, auth state, and error boundaries for this screen.',
+    });
+  }
+
   if (t.hasUnexpectedSidebarCollapse) {
     out.push({
       severity: 'P2',

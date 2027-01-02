@@ -106,7 +106,7 @@ export const RUBRIC_RULES: readonly RubricRule[] = [
     category: 'cross_app_consistency',
     title: 'Consistent cross-app styling and shell chrome',
     criteria:
-      'Every authenticated org screen keeps the 48px Global Top Bar, fixed 64px primary app rail, visible Logo mark, shared SegmentedControl toggles, token-only colors, and container radii <= 12px.',
+      'Every authenticated org screen keeps the 40px Global Top Bar on desktop (md:min-h-10) and 60px header on mobile (min-h-15), fixed 64px primary app rail, visible Logo mark, shared SegmentedControl toggles, token-only colors, and container radii <= 12px.',
     defaultSeverity: 'P2',
   },
   {
