@@ -205,11 +205,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13588 (Vy Workspace v2 Slice 4 Step 1, graduated from Step 0b #13608): personal_data_redact_vy_channels and personal_data_count_vy_channels graduated to EXEMPT below.
   // #13619 (Epic #13392 Slice 3, graduated from Step 0 #13629, ADR-0049): all 7 ludy_meetings sealed-context summary email preview definers graduated to EXEMPT below.
   // #13678 (graduated from Step 0 #13688): ludy_kernel.channel_hub_grant_active_user_ids(uuid[]) graduated to EXEMPT below.
-  [
-    'ludy_sign.is_confidential_flow_file(uuid,uuid,text)',
-    'sealed-context definer (requires ctx_org_id matching p_org_id, fails closed returning true on NULL or mismatched org context); returns boolean only for whether a file or storage_key belongs to an hr_contract, meeting_minutes, or private retained envelope (no metadata leaked), only reachable from sign.flow.propose_draft and sign.envelope_draft.create_approved after Runtime enforces MODULE_OFF and entitlement (#13747)',
-    { reason: '#13747 (Step 0 pre-register ludy_sign.is_confidential_flow_file before PR #13760)', expires: '2027-07-31' },
-  ],
+  // #13780 (graduated from #13747 / PR #13760 / Step 0 #13767 / Step 0b #13770): ludy_sign.is_confidential_flow_file(uuid,uuid,text) graduated to EXEMPT below.
   // #13753 (Wave 37-3, graduated from Step 0b #13771): all 4 PDPL-safe read-only HR definers graduated to EXEMPT below.
   // #13812 (graduated from Step 0b #13859): all 3 ludy_kernel.conversation_outbound_* sealed-context definers graduated to EXEMPT below.
   // #14249 (Step 2 follow-up to #13946, graduated from Step 0 #14233 / Step 1 #14239): ludy_mail.mailbox_credential_open_for_reconnect(uuid) graduated to EXEMPT below.
@@ -952,6 +948,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_sign.check_project_acceptance_source(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.correct_signer_recipient(uuid,uuid,text,text,text,text,boolean,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.freeze_envelope_deposit_snapshot(uuid,uuid,text,uuid,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_sign.is_confidential_flow_file(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id matching p_org_id, fails closed returning true on NULL or mismatched org context); returns boolean only for whether a file or storage_key belongs to an hr_contract, meeting_minutes, or private retained envelope (no metadata leaked), only reachable from sign.flow.propose_draft and sign.envelope_draft.create_approved after Runtime enforces MODULE_OFF and entitlement (#13747)'],
   ['ludy_sign.is_exportable_envelope(uuid,text,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.is_exportable_envelope_id(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.is_exportable_sign_file(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
