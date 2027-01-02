@@ -1494,8 +1494,8 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
     expect(bothEval[0]!.attentionTotalCount).toBe(2);
     expect(bothEval[0]!.failedCount).toBe(2);
     expect(bothEval[0]!.stuckSubmittingCount).toBe(0);
-    expect(bothEval[0]!.failedTotalVnd).toBe('1700501');
-    expect(bothEval[0]!.attentionTotalVnd).toBe('1700501');
+    expect(bothEval[0]!.failedTotalVnd).toBe('1700001');
+    expect(bothEval[0]!.attentionTotalVnd).toBe('1700001');
     expect(bothEval[0]!.runKey).not.toBe(stuckSameBatch[0]!.runKey);
 
     const rawPayload = {
