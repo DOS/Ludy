@@ -2279,8 +2279,6 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
       const actionQueue: Array<ReturnType<typeof deferred<boolean>>> = [];
       const recordCalls: string[] = [];
       const recordQueue: Array<ReturnType<typeof deferred<boolean>>> = [];
-      const prepCalls: string[] = [];
-      const prepQueue: Array<ReturnType<typeof deferred<boolean>>> = [];
       const recentCalls: string[] = [];
       const recentQueue: Array<ReturnType<typeof deferred<boolean>>> = [];
       let micCalls = 0;
@@ -2307,12 +2305,6 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
           recordCalls.push(eventId);
           const d = deferred<boolean>();
           recordQueue.push(d);
-          return d.promise;
-        },
-        homeOpenPrepMeeting: (meetingId: string) => {
-          prepCalls.push(meetingId);
-          const d = deferred<boolean>();
-          prepQueue.push(d);
           return d.promise;
         },
         homeOpenRecentMeeting: (meetingId: string) => {
@@ -2379,7 +2371,8 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
       actionQueue[2]!.resolve(true);
       await flush();
 
-      // Rapid double-click on record-event, open-prep, open-recent, mic, settings, and all 3 refresh buttons.
+      // Rapid double-click on record-event, open-recent, mic, settings, and all 3 refresh buttons.
+      // Prep-meeting IPC was removed (#14460, #14507), so clicking open-prep is a safe no-op.
       const recordEventBtn = walk(env1.elements.upcomingList).find((n) => n.dataset.eventId === agendaId)!;
       const openPrepBtn = walk(env1.elements.upcomingList).find((n) => n.dataset.prepMeetingId === prevMeetingId)!;
       const openRecentBtn = walk(env1.elements.recentList).find((n) => n.dataset.meetingId === recentMeetingId)!;
@@ -2388,7 +2381,6 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
 
       recordEventBtn.listeners.click?.[0]?.();
       recordEventBtn.listeners.click?.[0]?.();
-      openPrepBtn.listeners.click?.[0]?.();
       openPrepBtn.listeners.click?.[0]?.();
       openRecentBtn.listeners.click?.[0]?.();
       openRecentBtn.listeners.click?.[0]?.();
@@ -2406,7 +2398,6 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
       env1.fakeWin.dispatch('keydown', { key: 'F5', preventDefault: () => undefined });
 
       expect(recordCalls).toEqual([agendaId]);
-      expect(prepCalls).toEqual([prevMeetingId]);
       expect(recentCalls).toEqual([recentMeetingId]);
       expect(micCalls).toBe(1);
       expect(settingsCalls).toEqual(['audio-capture']);
@@ -2416,7 +2407,6 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
 
       // Reject every in-flight IPC call -> zero unhandled rejections and locks release for next click.
       recordQueue[0]!.reject(new Error('record err'));
-      prepQueue[0]!.reject(new Error('prep err'));
       recentQueue[0]!.reject(new Error('recent err'));
       micQueue[0]!.reject(new Error('mic err'));
       settingsQueue[0]!.reject(new Error('settings err'));
@@ -2426,7 +2416,6 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
       await flush();
 
       recordEventBtn.listeners.click?.[0]?.();
-      openPrepBtn.listeners.click?.[0]?.();
       openRecentBtn.listeners.click?.[0]?.();
       micBtn.listeners.click?.[0]?.();
       audioSettingsBtn.listeners.click?.[0]?.();
@@ -2435,7 +2424,6 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
       env1.elements.permsRefresh.listeners.click?.[0]?.();
 
       expect(recordCalls).toEqual([agendaId, agendaId]);
-      expect(prepCalls).toEqual([prevMeetingId, prevMeetingId]);
       expect(recentCalls).toEqual([recentMeetingId, recentMeetingId]);
       expect(micCalls).toBe(2);
       expect(settingsCalls).toEqual(['audio-capture', 'audio-capture']);
@@ -2444,7 +2432,6 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
       expect(permsRefreshCalls).toBe(2);
 
       recordQueue[1]!.resolve(true);
-      prepQueue[1]!.resolve(true);
       recentQueue[1]!.resolve(true);
       micQueue[1]!.resolve(true);
       settingsQueue[1]!.resolve(true);

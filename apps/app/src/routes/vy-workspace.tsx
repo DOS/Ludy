@@ -1341,7 +1341,6 @@ export function VyWorkspacePage() {
               <button
                 type="button"
                 onClick={() => setCompactPreferredSide('left')}
-                aria-label={t('sidebar.expand')}
                 data-testid="vy-compact-conversations-btn"
                 className="hidden items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:inline-flex"
               >

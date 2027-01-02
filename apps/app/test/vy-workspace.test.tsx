@@ -818,6 +818,11 @@ describe('VyWorkspacePage', () => {
     expect(compactContainer.querySelector('[data-testid="vy-left-sidebar"]')).toBeNull();
     const compactSwitchBtn = compactContainer.querySelector('[data-testid="vy-compact-conversations-btn"]');
     expect(compactSwitchBtn).not.toBeNull();
+    // WCAG 2.5.3 Label in Name (#14507): expose visible text directly without a mismatched aria-label override.
+    expect(compactSwitchBtn!.getAttribute('aria-label')).toBeNull();
+    expect(compactSwitchBtn!.getAttribute('aria-labelledby')).toBeNull();
+    expect(compactSwitchBtn!.textContent?.trim()).toBe('Hội thoại');
+    expect(compactSwitchBtn!.querySelector('[data-slot="nav-icon"]')?.getAttribute('aria-hidden')).toBe('true');
     await act(async () => {
       clickNode(compactSwitchBtn!);
     });
