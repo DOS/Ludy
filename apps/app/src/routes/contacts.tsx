@@ -62,6 +62,12 @@ import {
   selectIdleWarmContactIds,
 } from '../lib/crm-prefetch.ts';
 import { captureCurrentOrg } from '../lib/project-optimistic.ts';
+import {
+  CRM_PARTY_VIEW_SCOPE,
+  contactsListOrgQueryKey,
+  defaultCrmCustomFieldsListInput,
+  defaultCrmLoyaltyTiersInput,
+} from '../lib/rail-route-prefetch.ts';
 import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import {
@@ -93,7 +99,7 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { toast } from '../lib/toast.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 
-const SCOPE = 'crm.party';
+const SCOPE = CRM_PARTY_VIEW_SCOPE;
 // The search waits for a pause in typing, so one request goes out per word and not per key.
 const SEARCH_PAUSE_MS = 300;
 // The words of each sort option, by its `field:dir` value.
@@ -297,7 +303,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   });
   const contacts = useInfiniteQuery({
     ...listOptions,
-    queryKey: [...listOptions.queryKey, slug],
+    queryKey: contactsListOrgQueryKey(listOptions.queryKey, slug),
     enabled: !appliedTooManyFilters,
     // Keep the current org's list mounted while a debounced search or filter refetches without leaking rows across org switches (#9125).
     placeholderData: (previousData, previousQuery) =>
@@ -414,7 +420,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   };
   const customFieldsQuery = useQuery({
     ...orpc.crm.crmCustomFields.list.queryOptions({
-      input: { entityType: mode === 'companies' ? 'company' : 'contact' },
+      input: defaultCrmCustomFieldsListInput(mode),
     }),
     retry: false,
     staleTime: 60_000,
@@ -424,7 +430,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     [customFieldsQuery.data],
   );
   const loyaltyTiersQuery = useQuery({
-    ...orpc.crm.loyalty.tiers.queryOptions({ input: {} }),
+    ...orpc.crm.loyalty.tiers.queryOptions({ input: defaultCrmLoyaltyTiersInput() }),
     retry: false,
     staleTime: 60_000,
   });

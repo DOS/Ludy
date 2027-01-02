@@ -39,7 +39,13 @@ import {
 import { readLastActiveVyThreadId, writeLastActiveVyThreadId } from '../lib/coworker-chat-cache.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
-import { OPEN_TASK_STATUSES } from '../lib/agents.ts';
+import {
+  defaultVyActivityListInput,
+  defaultVyOutputsListInput,
+  defaultVyPendingInboxInput,
+  defaultVyRoutinesListInput,
+  defaultVyTasksListInput,
+} from '../lib/rail-route-prefetch.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
@@ -612,10 +618,7 @@ export function VyWorkspacePage() {
 
   const vyActivityQuery = useQuery({
     ...orpc.vy.activity.list.queryOptions({
-      input: {
-        filter: serverActivityFilter,
-        limit: 60,
-      },
+      input: defaultVyActivityListInput(serverActivityFilter),
     }),
     staleTime: 30_000,
     placeholderData: keepPreviousOrgData,
@@ -626,10 +629,7 @@ export function VyWorkspacePage() {
 
   const vyOutputsQuery = useQuery({
     ...orpc.vy.outputs.list.queryOptions({
-      input: {
-        kind: outputsKindFilter,
-        limit: 50,
-      },
+      input: defaultVyOutputsListInput(outputsKindFilter),
     }),
     staleTime: 30_000,
     placeholderData: keepPreviousOrgData,
@@ -649,7 +649,7 @@ export function VyWorkspacePage() {
   });
 
   const tasksQuery = useQuery({
-    ...orpc.tasks.list.queryOptions({ input: { mine: true, status: [...OPEN_TASK_STATUSES] } }),
+    ...orpc.tasks.list.queryOptions({ input: defaultVyTasksListInput() }),
     staleTime: 30_000,
     placeholderData: keepPreviousOrgData,
     refetchInterval: every,
@@ -658,7 +658,7 @@ export function VyWorkspacePage() {
 
   // Shares the live query key already warmed by OrgLayout so pending proposal badge stays in sync with zero extra load.
   const pendingInboxQuery = useQuery({
-    ...orpc.inbox.list.queryOptions({ input: { status: 'pending' } }),
+    ...orpc.inbox.list.queryOptions({ input: defaultVyPendingInboxInput() }),
     staleTime: 30_000,
     placeholderData: keepPreviousOrgData,
     refetchInterval: every,
@@ -667,7 +667,7 @@ export function VyWorkspacePage() {
   });
 
   const vyRoutinesCountQuery = useQuery({
-    ...orpc.vy.routines.list.queryOptions({ input: { includeArchived: false, limit: 50 } }),
+    ...orpc.vy.routines.list.queryOptions({ input: defaultVyRoutinesListInput() }),
     staleTime: 60_000,
     placeholderData: keepPreviousOrgData,
     retry: false,
@@ -836,7 +836,7 @@ export function VyWorkspacePage() {
   // Titles for the chips in the chat come from the unfiltered list, so a chip does not change with the rail's filter tab.
   // It is the rail's own query on the default tab, and has no refresh interval of its own on the others.
   const allActivityQuery = useQuery({
-    ...orpc.vy.activity.list.queryOptions({ input: { filter: 'all', limit: 60 } }),
+    ...orpc.vy.activity.list.queryOptions({ input: defaultVyActivityListInput('all') }),
     staleTime: 30_000,
     retry: false,
     enabled: Boolean(orgId),

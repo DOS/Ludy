@@ -69,6 +69,7 @@ import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/a
 import { useAppRailHidden } from '../lib/app-rail-prefs.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { buildCalendarUnifiedRangeInput } from '../lib/calendar-range.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { captureCurrentOrg } from '../lib/project-optimistic.ts';
 import { keepOf } from '../lib/calendar-oauth.ts';
@@ -258,14 +259,14 @@ export function CalendarPage() {
   const streamLive = useStreamLive();
   const unifiedQuery = useQuery({
     ...orpc.calendar.unifiedRange.queryOptions({
-      input: {
-        from: range.fromIso,
-        to: range.toIso,
+      input: buildCalendarUnifiedRangeInput({
+        fromIso: range.fromIso,
+        toIso: range.toIso,
         timeZone,
-        layers: enabledLayers.length > 0 ? enabledLayers : ['my_calendar'],
-        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
-        ...(selectedTeammateIds.length > 0 ? { teammateUserIds: selectedTeammateIds } : {}),
-      },
+        enabledLayers,
+        legalEntityId: entity.legalEntityId,
+        teammateUserIds: selectedTeammateIds,
+      }),
     }),
     enabled: enabledLayers.length > 0,
     staleTime: 30_000,
