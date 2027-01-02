@@ -44,6 +44,8 @@ import { GlobalFinanceSetupCard } from '../components/finance/global-finance-set
 import { ExecutiveKpiStrip } from '../components/finance/executive-kpi-strip.tsx';
 import { CfoFlashReportCard } from '../components/finance/cfo-flash-report-card.tsx';
 import { ClosingDossierPdfCard } from '../components/finance/closing-dossier-pdf-card.tsx';
+import { ReceiptCaptureCard } from '../components/finance/receipt-capture.tsx';
+import { SimpleOwnerView } from '../components/finance/simple-owner-view.tsx';
 import { PartnerRequestsPanel } from '../components/finance/partner-requests-panel.tsx';
 import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
 import { LyAutopilotControlCenter } from '../components/finance/ly-autopilot-control-center.tsx';
@@ -64,6 +66,7 @@ import { orpc } from '../lib/api.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { OVERVIEW_CARDS, OVERVIEW_TABS, chartBars, chartHasData, directionOf, monthNumber, percentSize, toneOf, type Direction, type OverviewCard, type OverviewTab } from '../lib/finance-overview.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
+import { useOverviewScreenView, type OverviewView } from '../lib/finance-owner-view.ts';
 
 const TONE_CLASS = { good: 'text-success', bad: 'text-destructive', neutral: 'text-muted-foreground' } as const;
 const ARROW: Record<Direction, string> = { up: '▲', down: '▼', flat: '■' };
@@ -457,24 +460,61 @@ export function OverviewCards({
   );
 }
 
+// Simple for an owner, Accountant for the full screen (#13865).
+function ViewToggle({ value, disabled, onChange }: { value: OverviewView; disabled: boolean; onChange: (next: OverviewView) => void }) {
+  const t = useTranslations('financeOverview.view');
+  return (
+    <SegmentedControl value={value} disabled={disabled} onValueChange={onChange} size="sm" className="pointer-coarse:h-auto" aria-label={t('label')} data-testid="overview-view-toggle">
+      <SegmentedControlItem value="simple" className="pointer-coarse:min-h-11" data-testid="overview-view-simple">
+        {t('simple')}
+      </SegmentedControlItem>
+      <SegmentedControlItem value="detailed" className="pointer-coarse:min-h-11" data-testid="overview-view-detailed">
+        {t('detailed')}
+      </SegmentedControlItem>
+    </SegmentedControl>
+  );
+}
+
+function RangePicker({ value, onChange }: { value: OverviewRange; onChange: (next: OverviewRange) => void }) {
+  const t = useTranslations('financeOverview');
+  return (
+    <label className="flex items-center gap-2 text-xs text-subtle-foreground">
+      <span className="whitespace-nowrap">{t('range.label')}</span>
+      <NativeSelect className="w-auto min-w-44 min-h-11 text-xs md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={value} onChange={(e) => onChange(e.target.value as OverviewRange)}>
+        {OVERVIEW_RANGES.map((r) => (
+          <NativeSelectOption key={r} value={r}>
+            {t(`range.${r}`)}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+    </label>
+  );
+}
+
 export function AccountingOverviewPage() {
   const t = useTranslations('financeOverview');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const entity = useChosenEntity();
   const chosenKind = (entity.entities.find((e) => e.id === entity.legalEntityId) ?? (entity.entities.length === 1 ? entity.entities[0] : undefined))?.kind;
-  const [range, setRange] = useState<OverviewRange>('last_30_days');
+  const [rangeChoice, setRangeChoice] = useState<OverviewRange | null>(null);
   const [basis, setBasis] = useState<AccountingBasis>('accrual');
   const location = useLocation();
   const [activeTab, setActiveTab] = useUrlTab(OVERVIEW_TABS, 'overview', 'tab', location);
   useEffect(() => {
     setBasis('accrual');
   }, [slug, entity.legalEntityId]);
-  const input = { range, basis, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
-  const live = useStreamLive();
-  const orgCurrency = useOrgCurrency();
   const org = useQuery(orpc.org.get.queryOptions());
   const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
+  const me = useQuery({ ...orpc.me.get.queryOptions(), staleTime: 60_000 });
+  const [view, chooseView] = useOverviewScreenView({ orgId: orgMatchesSlug ? org.data?.orgId : undefined, userId: me.data?.userId }, activeTab, 'overview', setActiveTab);
+  // The choice is kept per org and user, so the toggle waits for both.
+  const viewReady = orgMatchesSlug && me.data !== undefined;
+  // Money in and out exist for a calendar period only, so the simple view starts on this month.
+  const range = rangeChoice ?? (view === 'simple' ? 'this_month' : 'last_30_days');
+  const input = { range, basis: view === 'simple' ? 'accrual' as const : basis, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
+  const live = useStreamLive();
+  const orgCurrency = useOrgCurrency();
   const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
   const bookCurrency = orgMatchesSlug
     ? normalizeOrgCurrency(org.data?.baseCurrency ?? orgCurrency)
@@ -493,6 +533,39 @@ export function AccountingOverviewPage() {
   const overview = useQuery({ ...orpc.financeOverview.get.queryOptions({ input }), enabled: entity.ready, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
   const data = overview.data;
 
+  // Who may add documents to intake: the same roles as the intake screen, hidden until the role is known.
+  const role = orgMatchesSlug ? org.data?.role : undefined;
+  const receiptCapture = entity.ready && (role === 'owner' || role === 'admin' || role === 'member') && (
+    <ReceiptCaptureCard key={`${slug}:${entity.legalEntityId ?? 'default'}`} slug={slug} legalEntityId={entity.legalEntityId} />
+  );
+
+  if (view === 'simple') {
+    return (
+      <PageCanvas>
+        <PageHeader
+          title={t('title')}
+          subtitle={t('simple.subtitle')}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <ViewToggle value={view} disabled={!viewReady} onChange={chooseView} />
+              <RangePicker value={range} onChange={setRangeChoice} />
+            </div>
+          }
+        />
+        {overview.isError && <LoadError error={overview.error} refetch={overview.refetch} isFetching={overview.isFetching} />}
+        {!data && !overview.isError && (
+          <div aria-busy="true" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="simple-owner-skeleton">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <CardSkeleton key={i} className="min-h-32" />
+            ))}
+          </div>
+        )}
+        {data && (data.empty ? <FirstSteps slug={slug} /> : <SimpleOwnerView data={data} slug={slug} legalEntityId={entity.legalEntityId} />)}
+        {receiptCapture}
+      </PageCanvas>
+    );
+  }
+
   return (
     <PageCanvas>
       <PageHeader
@@ -501,6 +574,7 @@ export function AccountingOverviewPage() {
         info={t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <ViewToggle value={view} disabled={!viewReady} onChange={chooseView} />
             <SegmentedControl
               value={basis}
               onValueChange={setBasis}
@@ -524,19 +598,11 @@ export function AccountingOverviewPage() {
                 {t('basis.cash')}
               </SegmentedControlItem>
             </SegmentedControl>
-            <label className="flex items-center gap-2 text-xs text-subtle-foreground">
-              <span className="whitespace-nowrap">{t('range.label')}</span>
-              <NativeSelect className="w-auto min-w-44 min-h-11 text-xs md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
-                {OVERVIEW_RANGES.map((r) => (
-                  <NativeSelectOption key={r} value={r}>
-                    {t(`range.${r}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
+            <RangePicker value={range} onChange={setRangeChoice} />
           </div>
         }
       />
+      {receiptCapture}
       <BooksHealthCard slug={slug} isGlobalPack={isGlobalOrg} />
       {isGlobalOrg && !activeIntlRegime && <GlobalFinanceInfoNote className="mb-4" />}
       {activeIntlRegime && booksEffective.data && (
