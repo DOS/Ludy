@@ -212,6 +212,13 @@ function resolveStarterCopy(
         instruction: t('starters.morning_ops_executive_digest.instruction'),
         scheduleLabel: t('starters.morning_ops_executive_digest.scheduleLabel'),
       };
+    case 'monthly_ops_close_pulse':
+      return {
+        name: t('starters.monthly_ops_close_pulse.name'),
+        description: t('starters.monthly_ops_close_pulse.description'),
+        instruction: t('starters.monthly_ops_close_pulse.instruction'),
+        scheduleLabel: t('starters.monthly_ops_close_pulse.scheduleLabel'),
+      };
   }
 }
 

@@ -84252,6 +84252,12 @@ export const vi = {
           instruction: 'Tổng hợp tài chính, nhân sự ẩn danh và ký kết không mật (trừ hợp đồng nhân sự, biên bản họp). Chỉ đọc, không tạo việc.',
           scheduleLabel: 'Thứ 2 - Thứ 6, 08:00',
         },
+        monthly_ops_close_pulse: {
+          name: 'Tổng hợp chốt sổ vận hành đầu tháng',
+          description: '{gm} tổng hợp nhanh 5 nhóm chốt sổ lõi, nhân sự (ẩn danh, riêng tư) và ký kết (không mật) sáng mùng 1 hàng tháng. Chỉ đọc.',
+          instruction: 'Tổng hợp 5 nhóm chốt sổ lõi, nhân sự ẩn danh và ký kết không mật (trừ HĐ nhân sự, biên bản). Chỉ đọc, không ghi sổ hay khóa kỳ.',
+          scheduleLabel: 'Ngày 1 hàng tháng, 08:00',
+        },
       },
       runStatuses: {
         queued: 'Đang xếp hàng',

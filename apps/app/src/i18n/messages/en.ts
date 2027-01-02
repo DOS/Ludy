@@ -84246,6 +84246,12 @@ export const en = {
           instruction: 'Summarize finance, anonymized HR counts, and non-confidential eSign counts (no HR contracts or minutes). Read-only.',
           scheduleLabel: 'Mon - Fri, 08:00',
         },
+        monthly_ops_close_pulse: {
+          name: 'Monthly ops close pulse',
+          description: '{gm} combines month-close blocker status, private HR counts, and non-confidential eSign counts on the 1st of each month. Read-only.',
+          instruction: 'Summarize 5-group close status, anonymized HR, and non-confidential eSign counts (no HR contracts or minutes). Read-only.',
+          scheduleLabel: '1st of month, 08:00',
+        },
       },
       runStatuses: {
         queued: 'Queued',

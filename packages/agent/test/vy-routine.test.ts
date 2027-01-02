@@ -913,6 +913,98 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     ).toBeNull();
   });
 
+  it('includes all 20 cross-module counts in deterministic monthly_ops_close_pulse summary (#14503)', () => {
+    const input = {
+      routineName: 'Tổng hợp chốt sổ vận hành đầu tháng',
+      starterKind: 'custom',
+      instruction: 'Chỉ đọc số liệu tổng hợp không mật từ chốt sổ kế toán, nhân sự và ký kết.',
+      scheduledOn: '2027-01-01',
+      deterministicCounts: {
+        ai_off_fallback: true,
+        ai_budget_fallback: true,
+        month_close_month: '2026-12',
+        month_close_has_data: true,
+        month_close_partial_check: true,
+        month_close_band: 'needs_review',
+        month_close_open_items: 2,
+        month_close_pending_proposals: 1,
+        month_close_unbooked_bank_lines: 3,
+        month_close_period_locked: false,
+        month_close_vat_filed: false,
+        month_close_stock_closed: true,
+        month_close_portal_lists_count: 2,
+        hr_pending_approvals: 4,
+        hr_probation_ending_30d: 1,
+        hr_contract_expiring_30d: 2,
+        hr_journey_gaps_pending: 5,
+        hr_journey_gaps_overdue: 1,
+        sign_upcoming_renewals: 2,
+        sign_pending_post_seal: 3,
+        sign_overdue_installments: 1,
+        sign_stuck_viewed_48h: 2,
+      },
+      steps: [
+        {
+          stepKey: 'vy_month_close',
+          coworkerKey: 'gm',
+          domainRead: 'finance_month_close_status',
+          status: 'completed' as const,
+          recordsReadCount: 5,
+          summary: 'Trạng thái chốt sổ (2026-12, needs_review): 2 nhóm lõi đang mở trong 5 nhóm đã kiểm (1 đề xuất, 3 sao kê chưa hạch toán, khóa sổ: chưa khóa).',
+        },
+        {
+          stepKey: 'vy_hr_pulse',
+          coworkerKey: 'gm',
+          domainRead: 'hr_operations_pulse',
+          status: 'completed' as const,
+          recordsReadCount: 12,
+          summary: 'Nhịp vận hành nhân sự: 4 đề xuất chờ duyệt, 1 thử việc sắp hết hạn, 2 hợp đồng sắp hết hạn, 5 bước hành trình chưa xong (1 quá hạn)',
+        },
+        {
+          stepKey: 'vy_sign_ops',
+          coworkerKey: 'gm',
+          domainRead: 'sign_ops_pulse',
+          status: 'completed' as const,
+          recordsReadCount: 8,
+          summary: 'Vận hành ký kết: 2 hợp đồng sắp đến hạn gia hạn (30 ngày tới), 3 hồ sơ sau niêm phong đang chờ xử lý, 1 đợt thanh toán quá hạn, 2 hồ sơ đã xem chưa ký quá 48 giờ',
+        },
+      ],
+    };
+
+    const summary = buildDeterministicRoutineSummary(input);
+    expect(summary).toContain('month_close_month: 2026-12');
+    expect(summary).toContain('month_close_open_items: 2');
+    expect(summary).toContain('month_close_unbooked_bank_lines: 3');
+    expect(summary).toContain('hr_pending_approvals: 4');
+    expect(summary).toContain('hr_journey_gaps_overdue: 1');
+    expect(summary).toContain('sign_upcoming_renewals: 2');
+    expect(summary).toContain('sign_pending_post_seal: 3');
+    expect(summary).toContain('sign_overdue_installments: 1');
+    expect(summary).toContain('sign_stuck_viewed_48h: 2');
+    expect(summary).not.toContain('ai_off_fallback');
+    expect(summary).not.toContain('ai_budget_fallback');
+    expect(summary).not.toMatch(/[\u2013\u2014]/);
+
+    expect(
+      validateVyRoutineSummary(
+        'Tháng 2026-12 còn 2 nhóm lõi đang mở, 3 sao kê chưa hạch toán; nhân sự có 4 đề xuất chờ duyệt và 1 thử việc sắp hết hạn trong 30 ngày; ký kết có 2 gia hạn trong 30 ngày và 2 hồ sơ đã xem chưa ký quá 48 giờ.',
+        input,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary('Chốt sổ có 99 nhóm lõi đang mở.', input),
+    ).toBeNull();
+    const skippedSignInput = {
+      ...input,
+      steps: input.steps.map((step) =>
+        step.domainRead === 'sign_ops_pulse' ? { ...step, status: 'skipped_unhired' as const } : step,
+      ),
+    };
+    expect(
+      validateVyRoutineSummary('Ký kết có 2 hồ sơ đã xem chưa ký quá 48 giờ.', skippedSignInput),
+    ).toBeNull();
+  });
+
   it('scopes 30-day and 48-hour numeric verifier exemptions strictly to matched metric context (#14406 item 6)', () => {
     const bothCompletedInput = {
       routineName: 'Tổng hợp vận hành đầu ngày',

@@ -206,7 +206,8 @@ export function buildDeterministicRoutineSummary(input: VyRoutineSynthesisInput)
         key !== 'ai_off_fallback' &&
         key !== 'ai_budget_fallback',
     )
-    .slice(0, 12)
+    // Cross-module starters such as monthly_ops_close_pulse emit up to 20 keys across finance, HR, and eSign.
+    .slice(0, 24)
     .map(([key, value]) => `${key}: ${String(value)}`);
 
   const stepLines = input.steps.slice(0, 6).map((step) => {
