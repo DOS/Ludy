@@ -1112,7 +1112,7 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     // Hashed reservation (sha256 IS NOT NULL) is never deleted by release_failed_reservation.
     await runtime.execute(
       'kernel.file.upload.admit',
-      { sizeBytes: 128, sha256: sha256(`hashed-draw-${orgB}`) },
+      { sizeBytes: capBytes, sha256: sha256(`hashed-draw-${orgB}`) },
       { actor: asUser(otherOwner.id), orgId: orgB },
     );
     const hashedIdB = await admin(async (c) => {
@@ -1125,7 +1125,7 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     expect(
       await runtime.execute<{ released: boolean }>(
         'kernel.file.upload.release_failed_reservation',
-        { reservationId: hashedIdB, sizeBytes: 128, reason: 'commit_failed' },
+        { reservationId: hashedIdB, sizeBytes: capBytes, reason: 'commit_failed' },
         { actor: asUser(otherOwner.id), orgId: orgB },
       ),
     ).toEqual({ released: false });
