@@ -121,6 +121,7 @@ import { usageQueries } from './usage-limits.ts';
 import { homeLayoutQueries, type HomeLayoutAppsOptions } from './home-layout.ts';
 import { memberNavPrefsQueries } from './member-nav-prefs.ts';
 import { hrMinutesAttachQueries } from './hr-minutes-attach.ts';
+import { assertCanUploadHrSelfDocument } from './files.ts';
 import { orgApiKeyQueries } from './api-keys.ts';
 import { buildCoworkerChatQueries } from './coworker-chat.ts';
 import { externalConnectorQueries } from './external-connectors.ts';
@@ -1954,16 +1955,20 @@ async function canReadHrEvidenceFile(
     actor_type: string | null;
     user_id: string | null;
     le_scope: string[] | null;
+    kind: string | null;
   }>`
     SELECT ludy_kernel.ctx_actor_type() AS actor_type,
            ludy_kernel.ctx_user_id()::text AS user_id,
-           ludy_kernel.ctx_le_scope()::text[] AS le_scope
+           ludy_kernel.ctx_le_scope()::text[] AS le_scope,
+           (ludy_kernel.ctx_verified()) ->> 'kind' AS kind
   `.execute(ctx.trx);
   const actorType = ctxRows[0]?.actor_type ?? null;
   const userId = ctxRows[0]?.user_id ?? null;
   const leScope = ctxRows[0]?.le_scope ?? [];
+  const kind = ctxRows[0]?.kind ?? '';
   if (actorType === 'system') return true;
   if (actorType !== 'user' || !userId) return false;
+  if (kind.startsWith('mcp_') || kind === 'member_vy') return false;
 
   const member = await ctx.trx
     .selectFrom('ludy_kernel.tenant_member')
@@ -1973,18 +1978,34 @@ async function canReadHrEvidenceFile(
     .executeTakeFirst();
   if (!member || member.role === 'viewer') return false;
 
-  // Attached evidence: rely on ludy_hr.employee_certificate RLS (owner/admin in le_scope,
-  // or member linked to that exact employee via ludy_hr.is_self_employee), plus an explicit
-  // defense-in-depth le_scope check on legal_entity_id.
-  const attached = await sql<{ ok: number }>`
-    SELECT 1 AS ok
-      FROM ludy_hr.employee_certificate c
-     WHERE c.org_id = ${ctx.orgId}::uuid
-       AND c.file_id = ${file.id}::uuid
-       AND ('*' = ANY (${leScope}::text[]) OR c.legal_entity_id::text = ANY (${leScope}::text[]))
-     LIMIT 1
+  // Attached evidence: rely on ludy_hr.employee_certificate and ludy_hr.employee_document RLS
+  // (owner/admin in le_scope, or member linked to that exact employee via ludy_hr.is_self_employee),
+  // plus an explicit defense-in-depth le_scope check on legal_entity_id. For members, employee_document
+  // self-read also requires the HR app to be enabled for the org (ADR-0053).
+  const isMember = member.role === 'member';
+  const attached = await sql<{ ok: boolean }>`
+    SELECT (
+      EXISTS (
+        SELECT 1
+          FROM ludy_hr.employee_certificate c
+         WHERE c.org_id = ${ctx.orgId}::uuid
+           AND c.file_id = ${file.id}::uuid
+           AND ('*' = ANY (${leScope}::text[]) OR c.legal_entity_id::text = ANY (${leScope}::text[]))
+      )
+      OR (
+        (${!isMember}::boolean OR ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr'))
+        AND EXISTS (
+          SELECT 1
+            FROM ludy_hr.employee_document d
+           WHERE d.org_id = ${ctx.orgId}::uuid
+             AND d.file_id = ${file.id}::uuid
+             AND d.erased_at IS NULL
+             AND ('*' = ANY (${leScope}::text[]) OR d.legal_entity_id::text = ANY (${leScope}::text[]))
+        )
+      )
+    ) AS ok
   `.execute(ctx.trx);
-  if (attached.rows.length > 0) return true;
+  if (attached.rows[0]?.ok === true) return true;
 
   // Unattached upload/detached evidence:
   // - Whole-org owner/admin ('*' in le_scope) may preview and attach any unattached hr_evidence file so
@@ -2002,9 +2023,47 @@ async function canReadHrEvidenceFile(
     ) {
       return true;
     }
+    return false;
+  }
+
+  // Linked active employee self-upload preview/attach (#14515 Option B):
+  // Only the uploading member's own entity-pinned upload may be read before attachment, and ONLY when
+  // ludy_hr.is_file_attached_to_other_employee confirms it is not currently or historically attached
+  // to another (or erased) employee row (blocking downgraded ex-admin leaks hidden by RLS/le_scope).
+  if (
+    member.role === 'member' &&
+    file.created_by === userId &&
+    file.upload_entity_id !== null &&
+    (leScope.includes('*') || leScope.includes(file.upload_entity_id))
+  ) {
+    const appRows = await sql<{ enabled: boolean }>`
+      SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled
+    `.execute(ctx.trx);
+    if (!appRows.rows[0]?.enabled) return false;
+    const empRows = await sql<{ legal_entity_id: string }>`
+      SELECT e.legal_entity_id::text AS legal_entity_id
+        FROM ludy_hr.payroll_employee e
+       WHERE e.org_id = ${ctx.orgId}::uuid
+         AND e.user_id = ${userId}::uuid
+         AND e.status = 'active'
+         AND e.erased_at IS NULL
+       LIMIT 1
+    `.execute(ctx.trx);
+    if (empRows.rows[0]?.legal_entity_id !== file.upload_entity_id) return false;
+    const otherAttached = await sql<{ attached: boolean }>`
+      SELECT ludy_hr.is_file_attached_to_other_employee(${file.id}::uuid) AS attached
+    `.execute(ctx.trx);
+    return otherAttached.rows[0]?.attached === false;
   }
   return false;
 }
+
+export const hrSelfDocumentUploadCheck = defineQuery({
+  name: 'kernel.hr_self_document.can_upload',
+  input: z.object({}),
+  access: ['owner', 'admin', 'member'],
+  handler: async (ctx) => assertCanUploadHrSelfDocument(ctx),
+});
 
 export interface AccessibleOrgFile {
   id: string;
@@ -2243,5 +2302,5 @@ export function kernelQueries(
   });
   const vyQueries = buildMemberVyQueries({ billingSnapshot: options.billingSnapshot });
   const cwQueries = buildCoworkerChatQueries({ billingSnapshot: options.billingSnapshot });
-  return [orgDetailQuery(options), ...userAvatarQueries, orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQs, ...agentProfileQs, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries, ...automationFlowQueries, ...vyActivityQueries, ...vyChannelQueries, ...vyRoutineQueries];
+  return [orgDetailQuery(options), ...userAvatarQueries, orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, hrSelfDocumentUploadCheck, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQs, ...agentProfileQs, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries, ...automationFlowQueries, ...vyActivityQueries, ...vyChannelQueries, ...vyRoutineQueries];
 }

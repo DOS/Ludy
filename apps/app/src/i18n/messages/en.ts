@@ -67753,6 +67753,9 @@ export const en = {
       },
     },
     kernel: {
+      hr_self_document: {
+        can_upload: 'Check eligibility to upload a self-service HR document',
+      },
       pos: {
         list: 'List read-only POS connections',
         request_test: 'Queue a read-only POS connection test',

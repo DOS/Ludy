@@ -141,7 +141,7 @@ function DocumentEditorForm({
     setUploadError(null);
     setUploading(true);
     try {
-      const uploaded = await uploadFiles([file], 'document');
+      const uploaded = await uploadFiles([file], 'hr_evidence');
       const stored = uploaded.files[0];
       if (stored) {
         setFileId(stored.fileId);
@@ -1137,7 +1137,7 @@ export function HrSelfEmployeeDocumentsCard({
     setUploadError(null);
     setUploading(true);
     try {
-      const uploaded = await uploadFiles([file], 'document');
+      const uploaded = await uploadFiles([file], 'hr_self_document');
       const stored = uploaded.files[0];
       if (stored) {
         setFileId(stored.fileId);

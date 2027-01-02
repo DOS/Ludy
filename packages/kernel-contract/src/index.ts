@@ -246,7 +246,8 @@ export const MEETING_VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'
 // agreement: the signed agreement of an e-invoice correction (#2504), a PDF or an image, stored with source 'agreement': never extracted, never in the Inbox. Direct and staged uploads.
 // expense_receipt: a standalone receipt for a TK 141 expense claim (#13193), a PDF or an image, stored with source 'expense_receipt': never extracted, never in the Inbox, reuses existing upload/email files cleanly. Direct and staged uploads.
 // hr_evidence: HR certificate, training, and skill evidence (#13235), a PDF or an image, stored with source 'hr_evidence': never extracted, never in the Inbox, isolated from agreements and accounting documents, HR/self-scoped on read. Direct and staged uploads.
-export const UPLOAD_PURPOSES = ['document', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'agreement', 'expense_receipt', 'hr_evidence'] as const;
+// hr_self_document: employee self-service HR document vault upload (#14515 Option B), a PDF or an image, stored with source 'hr_evidence' for active linked employees while keeping 'hr_evidence' strictly owner/admin-only.
+export const UPLOAD_PURPOSES = ['document', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'agreement', 'expense_receipt', 'hr_evidence', 'hr_self_document'] as const;
 // An import spreadsheet is an .xlsx workbook (a ZIP container) of at most this size.
 export const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';

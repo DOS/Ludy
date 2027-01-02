@@ -67786,6 +67786,9 @@ export const vi = {
       },
     },
     kernel: {
+      hr_self_document: {
+        can_upload: 'Kiểm tra quyền tự tải lên tài liệu hồ sơ nhân sự',
+      },
       pos: {
         list: 'Xem danh sách kết nối POS chỉ đọc',
         request_test: 'Gửi yêu cầu kiểm tra kết nối POS chỉ đọc',

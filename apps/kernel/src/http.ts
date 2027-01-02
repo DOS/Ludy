@@ -12242,8 +12242,9 @@ export function createHttpApp(deps: HttpDeps) {
         throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: chứng từ chi phí chỉ nhận tệp PDF, JPG, PNG hoặc WEBP`);
       }
       if (bytes.byteLength > MAX_UPLOAD_BYTES) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá 25 MB`);
-    } else if (purpose === 'hr_evidence') {
-      // HR certificate, training, and skill evidence (#13235): a PDF or image, isolated and never sent to Finance extraction.
+    } else if (purpose === 'hr_evidence' || purpose === 'hr_self_document') {
+      // HR certificate, training, skill, and self-service vault evidence (#13235, #14515 Option B):
+      // a PDF or image, isolated and never sent to Finance extraction.
       if (!type || !HR_EVIDENCE_TYPES.includes(type)) {
         throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: minh chứng nhân sự chỉ nhận tệp PDF, JPG, PNG hoặc WEBP`);
       }
@@ -12273,6 +12274,21 @@ export function createHttpApp(deps: HttpDeps) {
       if (purpose === 'social' && type) size = imageSize(bytes, type);
     }
     if (!type) throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: không nhận dạng được tệp`);
+    let effectiveLegalEntityId = legalEntityId;
+    if (purpose === 'hr_self_document') {
+      // Pre-check eligibility and employee legal entity BEFORE reserving quota or writing bytes to storage (#14515 Option B).
+      const check = await runtime.query<{ role: 'owner' | 'admin' | 'member'; legalEntityId: string | null }>(
+        'kernel.hr_self_document.can_upload',
+        {},
+        { actor: actorOf(user), orgId },
+      );
+      if (check.role === 'member') {
+        if (effectiveLegalEntityId !== undefined && effectiveLegalEntityId !== check.legalEntityId) {
+          throw new DomainError('LEGAL_ENTITY_NOT_ALLOWED', 403, 'Bạn không có quyền với sổ sách của pháp nhân này');
+        }
+        effectiveLegalEntityId = check.legalEntityId ?? undefined;
+      }
+    }
     const storageKey = fileKey(orgId, sha256);
     // The org's daily upload cap (#7253), before the blob is written: it reserves these bytes (none for a file the org
     // already stores), and refuses with UPLOAD_LIMIT_REACHED, or on any failure to count, so nothing is stored.
@@ -12298,13 +12314,16 @@ export function createHttpApp(deps: HttpDeps) {
                   ? 'agreement'
                   : purpose === 'expense_receipt'
                     ? 'expense_receipt'
-                    : purpose === 'hr_evidence'
+                    : purpose === 'hr_evidence' || purpose === 'hr_self_document'
                       ? 'hr_evidence'
                       : 'upload',
+        ...(purpose === 'hr_self_document' ? { uploadPurpose: 'hr_self_document' } : {}),
         ...(durationMs === undefined ? {} : { durationMs }),
         ...(size ? { imageWidth: size.width, imageHeight: size.height } : {}),
-        // A document or HR evidence (#1764, #13285): the entity it belongs to, which the command checks the uploader sees.
-        ...((purpose === 'document' || purpose === 'hr_evidence') && legalEntityId !== undefined ? { legalEntityId } : {}),
+        // A document or HR evidence (#1764, #13285, #14515): the entity it belongs to, which the command checks the uploader sees.
+        ...((purpose === 'document' || purpose === 'hr_evidence' || purpose === 'hr_self_document') && effectiveLegalEntityId !== undefined
+          ? { legalEntityId: effectiveLegalEntityId }
+          : {}),
       },
       { actor: actorOf(user), orgId },
     );
@@ -12465,7 +12484,7 @@ export function createHttpApp(deps: HttpDeps) {
     if (value === 'import') return 'import';
     if (value === 'agreement') return 'agreement';
     if (value === 'expense_receipt') return 'expense_receipt';
-    if (value === 'hr_evidence') {
+    if (value === 'hr_evidence' || value === 'hr_self_document') {
       if (!runtime.installed('hr')) throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
       return value;
     }
@@ -12490,7 +12509,7 @@ export function createHttpApp(deps: HttpDeps) {
     if (purpose === 'sign_document' && !(await requireAppOn(orgId, 'sign'))) {
       throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
     }
-    if (purpose === 'hr_evidence' && !(await requireAppOn(orgId, 'hr'))) {
+    if ((purpose === 'hr_evidence' || purpose === 'hr_self_document') && !(await requireAppOn(orgId, 'hr'))) {
       throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
     }
     if (purpose === 'social' && runtime.installed('social') && !(await requireAppOn(orgId, 'social'))) {
@@ -12502,6 +12521,9 @@ export function createHttpApp(deps: HttpDeps) {
   function assertUploadPurposeRole(purpose: UploadPurpose, role: string, user: AuthUser): void {
     if (purpose === 'hr_evidence' && (user.extension || (role !== 'owner' && role !== 'admin'))) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tải lên minh chứng nhân sự');
+    }
+    if (purpose === 'hr_self_document' && (user.extension || (role !== 'owner' && role !== 'admin' && role !== 'member'))) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền tải lên tài liệu hồ sơ nhân sự');
     }
   }
 
@@ -12736,7 +12758,11 @@ export function createHttpApp(deps: HttpDeps) {
           if (
             claim.purpose === 'meeting_audio' ||
             claim.purpose === 'meeting_video' ||
-            ((claim.purpose === 'hr_evidence' || purpose === 'hr_evidence') && claim.purpose !== purpose)
+            ((claim.purpose === 'hr_evidence' ||
+              purpose === 'hr_evidence' ||
+              claim.purpose === 'hr_self_document' ||
+              purpose === 'hr_self_document') &&
+              claim.purpose !== purpose)
           ) {
             throw new DomainError('INVALID_PURPOSE', 400, 'Mục đích tệp không khớp với lượt đăng ký tải lên');
           }

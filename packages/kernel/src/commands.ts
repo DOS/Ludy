@@ -79,7 +79,7 @@ import { imageSizeCommands } from './image-sizes.ts';
 import { admitAvatarUpload, admitAvatarUploadCommand, userAvatarCommands } from './user-avatar.ts';
 import { fileHoldCommands } from './evidence-holds.ts';
 import { extractionCommands, legalEntityMoveRefused, readAgainIn, refuseWhileReextracting } from './extraction.ts';
-import { ingestFileRow, zIngestFile } from './files.ts';
+import { assertCanUploadHrSelfDocument, ingestFileRow, zIngestFile } from './files.ts';
 import { createOrgCommand, myOrgs, orgCreateCommand, type OrgCreateLimits, type OrgSummary } from './identity.ts';
 import { syncExternalOrgCommand, syncExternalOrgSystemCommand } from './external-org-sync.ts';
 import {
@@ -568,6 +568,9 @@ export function beginUploadCommand(
       }
       if (input.purpose === 'hr_evidence' && ctx.role !== 'owner' && ctx.role !== 'admin') {
         throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tải lên minh chứng nhân sự');
+      }
+      if (input.purpose === 'hr_self_document') {
+        await assertCanUploadHrSelfDocument(ctx);
       }
       // Resolve commercial storage quota before acquiring the per-user upload lock (Section 3.5 / 4.4).
       const storageQuota = await resolveSoftHardQuota(options?.billingSnapshot, ctx.orgId, 'storageBytes');

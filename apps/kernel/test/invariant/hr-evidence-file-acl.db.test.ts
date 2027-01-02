@@ -1066,6 +1066,7 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       userId: string,
       label: string,
       source: 'hr_evidence' | 'upload' = 'hr_evidence',
+      uploadPurpose?: 'hr_self_document',
     ) => {
       const bytes = new TextEncoder().encode(`%PDF-1.4 ${label}-${randomUUID()}`);
       const sha256 = shaOf(bytes);
@@ -1079,6 +1080,7 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
           storageKey: `org/${o.orgId}/${sha256}`,
           generation: `content:${sha256}`,
           source,
+          ...(uploadPurpose ? { uploadPurpose } : {}),
         },
         { actor: asUser(userId), orgId: o.orgId },
       );
@@ -1091,8 +1093,6 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
     const fileSharedA = await ingestFile(o.admin, 'doc-shared-a');
     const fileSharedDoc = await ingestFile(o.admin, 'doc-shared-doc');
     const fileSharedC = await ingestFile(o.admin, 'doc-shared-c');
-    const selfUpload1 = await ingestFile(o.staffA, 'self-doc-1', 'upload');
-    const selfUpload2 = await ingestFile(o.staffA, 'self-doc-2', 'upload');
 
     const emp1 = await o.exec<HrWritten>(
       o.owner,
@@ -1118,6 +1118,10 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
     const emp2Id = emp2.employeeId as string;
     await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: emp1Id, userId: o.staffA }, asMfa(o.owner));
     await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: emp2Id, userId: o.staffB }, asMfa(o.owner));
+
+    // Self-uploads now use hr_self_document (stored as source = 'hr_evidence') after emp1 is linked (#14515 Option B).
+    const selfUpload1 = await ingestFile(o.staffA, 'self-doc-1', 'hr_evidence', 'hr_self_document');
+    const selfUpload2 = await ingestFile(o.staffA, 'self-doc-2', 'hr_evidence', 'hr_self_document');
 
     // Attach fileA, then replace fileA -> fileB -> fileB2 as admin (not owner) to ensure admin replacement stays valid
     // without relaxing the owner-only file_erased_guard rule.
@@ -1162,10 +1166,9 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       fileId: null,
     });
 
-    // Member self-submit replacement (selfUpload1 -> selfUpload2) must record previous_file_ids
-    // and clear it on erasure. Under #14515 Option B (owner approved 2027-01-02), PR 2 moves
-    // self-submit uploads to hr_self_document (stored as source = 'hr_evidence') and re-adds the
-    // erased_at IS NOT NULL check; PR 3 enforces hr_evidence-only in assertFileExistsInOrg.
+    // Member self-submit replacement (selfUpload1 -> selfUpload2) records previous_file_ids,
+    // stores both as source = 'hr_evidence' via hr_self_document (#14515 Option B), and
+    // tombstones both on PDPL erasure (PR 3 enforces hr_evidence-only in assertFileExistsInOrg).
     const selfDoc = await o.exec<{ documentId: string }>(o.staffA, 'hr.self.employee_document.submit', {
       documentKind: 'cccd_id',
       title: 'Self Submitted ID',
@@ -1337,28 +1340,22 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       });
     }
 
-    // #14515 Option B PR 1 transition (owner approved 2027-01-02): source-aware erasure check so
-    // non-hr_evidence uploads stay untombstoned while hr_evidence self-uploads must be tombstoned.
-    // PR 2 moves selfUpload1/selfUpload2 to hr_self_document (stored as source = 'hr_evidence') and
-    // tightens this to unconditional erased_at IS NOT NULL.
+    // #14515 Option B PR 2: selfUpload1/selfUpload2 entered via hr_self_document (stored as
+    // source = 'hr_evidence'), so PDPL erasure MUST tombstone both current and replaced files.
     for (const uploadId of [selfUpload1.fileId, selfUpload2.fileId]) {
       const { rows: [row] } = await adminPool.query<{ source: string; erased_at: Date | null }>(
         `SELECT source, erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
         [o.orgId, uploadId],
       );
-      if (row?.source === 'hr_evidence') {
-        expect(row.erased_at).toBeInstanceOf(Date);
-      } else {
-        expect(row?.source).toBe('upload');
-        expect(row?.erased_at).toBeNull();
-      }
+      expect(row?.source).toBe('hr_evidence');
+      expect(row?.erased_at).toBeInstanceOf(Date);
     }
 
     // Shared fileSharedA (held by emp2's certificate), fileSharedDoc (held by emp2's document),
-    // and unrelated fileSharedC (held by emp2's document) stay untouched and readable by owner.
-    // Former-employee denial after emp1 erasure (staffA is now unlinked with no HR role); active
-    // cross-employee peer denial is verified above before emp1 erasure. PR 2 widens
-    // canReadHrEvidenceFile() and asserts the owning employee (staffB) reads employee_document files.
+    // and unrelated fileSharedC (held by emp2's document) stay untouched and readable by owner
+    // and owning employee staffB (#14515 Option B PR 2 widened canReadHrEvidenceFile() to cover
+    // employee_document). Former-employee denial (post-erasure staffA) and active peer denial
+    // (pre-erasure staffA + viewer above) both return 404.
     for (const keptFileId of [fileSharedA.fileId, fileSharedDoc.fileId, fileSharedC.fileId]) {
       const { rows: [row] } = await adminPool.query<{ erased_at: Date | null }>(
         `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
@@ -1369,9 +1366,11 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
         id: keptFileId,
       });
     }
-    await expect(o.query(o.staffB, 'kernel.file.get', { id: fileSharedA.fileId })).resolves.toMatchObject({
-      id: fileSharedA.fileId,
-    });
+    for (const ownFileId of [fileSharedA.fileId, fileSharedDoc.fileId, fileSharedC.fileId]) {
+      await expect(o.query(o.staffB, 'kernel.file.get', { id: ownFileId })).resolves.toMatchObject({
+        id: ownFileId,
+      });
+    }
     for (const docOnlyFileId of [fileSharedDoc.fileId, fileSharedC.fileId]) {
       await expect(o.query(o.staffA, 'kernel.file.get', { id: docOnlyFileId })).rejects.toMatchObject({
         code: 'NOT_FOUND',

@@ -1405,6 +1405,84 @@ describe('ZIP uploads (bulk intake, #314)', () => {
     });
     expect(mismatchUp.status).toBe(400);
     expect(await mismatchUp.json()).toMatchObject({ code: 'INVALID_PURPOSE' });
+
+    const mismatchSelfVsHr = await stagedCompleteApp('hr_evidence').request(`/api/files/uploads/${randomUUID()}/complete`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ filename: 'id.pdf', purpose: 'hr_self_document' }),
+    });
+    expect(mismatchSelfVsHr.status).toBe(400);
+    expect(await mismatchSelfVsHr.json()).toMatchObject({ code: 'INVALID_PURPOSE' });
+
+    const mismatchHrVsSelf = await stagedCompleteApp('hr_self_document').request(`/api/files/uploads/${randomUUID()}/complete`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ filename: 'id.pdf', purpose: 'hr_evidence' }),
+    });
+    expect(mismatchHrVsSelf.status).toBe(400);
+    expect(await mismatchHrVsSelf.json()).toMatchObject({ code: 'INVALID_PURPOSE' });
+  });
+
+  it('routes hr_self_document uploads for eligible members to source hr_evidence with uploadPurpose tag and rejects unlinked before storing (#14515)', async () => {
+    const pdf = new Uint8Array([...new TextEncoder().encode('%PDF-1.4\n'), 1, 2, 3]);
+    const entityId = randomUUID();
+    const selfExecuted: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const selfStored: string[] = [];
+    let allowSelf = true;
+    const selfApp = createHttpApp({
+      config: loadConfig({ DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: 'crove-auth', WEB_DIST: '/nonexistent' }),
+      runtime: {
+        installed: () => true,
+        appOn: async () => true,
+        modules: () => ['kernel', 'finance', 'hr'],
+        forUser: async () => [{ orgId, slug: 'acme', name: 'Acme', role: 'member' }],
+        query: async (name: string) => {
+          if (name === 'kernel.hr_self_document.can_upload') {
+            if (!allowSelf) throw new DomainError('FORBIDDEN', 403, 'Chỉ nhân viên đang làm việc đã liên kết hồ sơ mới tải lên tài liệu tự nộp');
+            return { role: 'member', legalEntityId: entityId };
+          }
+          throw new Error(`Unexpected query ${name}`);
+        },
+        execute: async (name: string, input: Record<string, unknown>) => {
+          selfExecuted.push({ name, input });
+          return { fileId: randomUUID(), duplicate: false };
+        },
+      } as unknown as Runtime,
+      store: {
+        ...store,
+        put: async (key: string) => {
+          selfStored.push(key);
+          return `content:${key}`;
+        },
+      },
+      authenticate: async () => user,
+      pool: {} as pg.Pool,
+      aiEnabled: false,
+    });
+    const postSelf = (bytes: Uint8Array<ArrayBuffer>, name: string) => {
+      const form = new FormData();
+      form.append('purpose', 'hr_self_document');
+      form.append('file', new File([bytes], name, { type: 'application/octet-stream' }));
+      return selfApp.request('/api/files', { method: 'POST', body: form, headers });
+    };
+
+    const ok = await postSelf(pdf, 'cccd.pdf');
+    expect(ok.status).toBe(200);
+    expect(selfStored).toHaveLength(1);
+    expect(selfExecuted.at(-1)).toMatchObject({
+      name: 'kernel.file.ingest',
+      input: {
+        source: 'hr_evidence',
+        uploadPurpose: 'hr_self_document',
+        legalEntityId: entityId,
+        contentType: 'application/pdf',
+      },
+    });
+
+    allowSelf = false;
+    const denied = await postSelf(pdf, 'cccd-unlinked.pdf');
+    expect(denied.status).toBe(403);
+    expect(selfStored).toHaveLength(1);
   });
 });
 

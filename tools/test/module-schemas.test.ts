@@ -135,6 +135,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['finance'],
     why: 'shared separation-of-duties helper (#13776) used by kernel.inbox.get, notifications, proposal reminders, and finance.voucher.record reads ludy_finance.recurring_expense_generation and ludy_finance.recurring_expense_template under caller RLS; migrations always create the tables and zero rows apply no extra co-author restriction when finance is off',
   },
+  'packages/kernel/src/files.ts': {
+    modules: ['hr'],
+    why: "assertCanUploadHrSelfDocument checks ludy_kernel.org_app_on(org_id, 'hr') before reading ludy_hr.payroll_employee to verify an active linked employee for hr_self_document uploads (#14515 Option B), and ingestFileRow calls ludy_hr.is_file_attached_to_other_employee(uuid) on duplicate member hr_self_document uploads to fail closed against other-employee hr_evidence files",
+  },
   'packages/kernel/src/mail.ts': {
     modules: ['email'],
     why: 'kernel.mail.queue.begin checks ludy_email.subscription when ctx.installed(\'email\') is true and the queued marketing mail carries contactPointId and topicId, suppressing pre-queued Batch 2 messages immediately after one-click or preference topic opt-out (#543), and provides kernel-owned subscribed-marketing-email and sequence contact_point helpers so CRM lifecycle reminders (#12846) never name ludy_email.* directly',
