@@ -32,7 +32,12 @@ import {
   type ExplorerReport,
   type InteractiveElement,
 } from '../qa-agent/explorer.ts';
-import type { PlaywrightBrowserLike, PlaywrightPageLike, PlaywrightPopupPageLike } from '../qa-agent/dom-helpers.ts';
+import type {
+  PlaywrightBrowserLike,
+  PlaywrightPageLike,
+  PlaywrightPopupPageLike,
+  PlaywrightRouteLike,
+} from '../qa-agent/dom-helpers.ts';
 import { TaintedModelOutputError } from '../qa-agent/vertex-gemini.ts';
 import {
   buildExplorerGitHubIssuePayloads,
@@ -449,6 +454,21 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
         opts,
       ),
     ).toContain('Blocked');
+
+    // Exact read-only content opener (deal-card-open) allows dynamic deal titles containing words like "New" or "Ký hợp đồng"
+    expect(
+      checkLiveElementSafety(
+        {
+          tag: 'button',
+          testId: 'deal-card-open',
+          label: 'New website - Ký hợp đồng Q1',
+          disabled: false,
+          bbox: { x: 240, y: 160, width: 320, height: 84 },
+        },
+        'click',
+        opts,
+      ),
+    ).toBeNull();
 
     // Switches and options mutate state (e.g. Wiki sharing toggle) and must NOT be treated as read-only
     expect(
@@ -904,14 +924,20 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     expect(mutatedRes.steps[0]?.outcome).toBe('blocked');
     expect(mutatedRes.steps[0]?.detail).toContain('mutated');
 
-    // 10. Playwright driver keeps main page open when context emits 'page' on newPage(), closes subsequent popups, and moves pointer before scrolling
+    // 10. Playwright driver keeps main page open when context emits 'page' on newPage(), closes subsequent popups, handles throwing req.frame() on popups safely, and moves pointer before scrolling
     let pageHandler: ((p: PlaywrightPopupPageLike) => void) | undefined;
+    let routeHandler: ((r: PlaywrightRouteLike) => Promise<void> | void) | undefined;
+    let requestFailedHandler: ((req: { url(): string; failure(): { errorText?: string } | null }) => void) | undefined;
     let mainClosed = false;
     let popupClosed = false;
     const mouseMoves: [number, number][] = [];
     const mouseWheels: [number, number][] = [];
     const fakeMainPage: PlaywrightPageLike & { close(): Promise<void> } = {
-      on() {},
+      on(event, handler) {
+        if (event === 'requestfailed') {
+          requestFailedHandler = handler as typeof requestFailedHandler;
+        }
+      },
       url: () => `${BASE_URL}/${ORG_SLUG}/overview`,
       async title() {
         return 'Overview';
@@ -959,7 +985,9 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
       async newContext() {
         return {
           async addInitScript() {},
-          async route() {},
+          async route(_pattern, handler) {
+            routeHandler = handler;
+          },
           on(_event, handler) {
             pageHandler = handler;
           },
@@ -981,6 +1009,28 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
       screenshotsDir: join(tmpdir(), 'ludy-qa-fake-shots'),
     });
     expect(mainClosed).toBe(false);
+    // Route handler must catch throwing req.frame() (new-tab popup navigation) and abort cleanly without crashing
+    let routeAborted = false;
+    await routeHandler?.({
+      request: () => ({
+        url: () => `${BASE_URL}/${ORG_SLUG}/tasks/123`,
+        isNavigationRequest: () => true,
+        resourceType: () => 'document',
+        frame() {
+          throw new Error('Frame for this navigation request is not available');
+        },
+      }),
+      async abort() {
+        routeAborted = true;
+      },
+      async continue() {},
+    });
+    expect(routeAborted).toBe(true);
+    // Guard-aborted requestfailed must not pollute failedRequests telemetry
+    requestFailedHandler?.({
+      url: () => `${BASE_URL}/${ORG_SLUG}/tasks/123`,
+      failure: () => ({ errorText: 'net::ERR_BLOCKED_BY_CLIENT' }),
+    });
     // Emit a later popup page and verify it is closed and recorded
     pageHandler?.({
       url: () => 'https://evil.example/popup',
@@ -989,11 +1039,42 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
       },
     });
     expect(popupClosed).toBe(true);
-    expect(pwDriver.drainPopupErrors?.()[0]).toContain('popup');
+    const notices = pwDriver.drainPopupErrors?.() ?? [];
+    expect(notices.some((n) => n.includes('popup navigation'))).toBe(true);
+    expect(notices.some((n) => n.includes('popup tab'))).toBe(true);
     await pwDriver.scroll('down', 300);
     expect(mouseMoves).toEqual([[720, 450]]);
     expect(mouseWheels).toEqual([[0, 300]]);
     await pwDriver.close();
+
+    // 10b. Asserting a checkpoint while on the wrong route is blocked and does not count as passed
+    const wrongRouteSteps = [
+      {
+        reasoning: 'Assert calendar checkpoint while still on overview',
+        action: {
+          type: 'assert',
+          checkpointId: 'navigate-calendar',
+          statement: 'Calendar visible',
+          passed: true,
+          evidence: 'Hallucinated',
+        },
+      },
+      { reasoning: 'Done', action: { type: 'done', status: 'pass', summary: 'Tried skipping calendar.' } },
+    ];
+    let wrongRouteIdx = 0;
+    const wrongRouteRes = await runExplorerScenario({
+      scenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 5,
+      driver: createDryRunExplorerDriver(scenario, BASE_URL, ORG_SLUG),
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 5, callsUsed: 0 },
+      decisionProvider: async () => wrongRouteSteps[wrongRouteIdx++],
+    });
+    expect(wrongRouteRes.steps[0]?.outcome).toBe('blocked');
+    expect(wrongRouteRes.steps[0]?.detail).toContain('does not match expected route');
+    expect(wrongRouteRes.status).toBe('fail');
 
     // 9. TaintedModelOutputError (malformed JSON) routes to invalid_model_output and allows recovery
     const singleCheckpointScenario: ExplorerScenario = {

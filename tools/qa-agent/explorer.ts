@@ -553,6 +553,10 @@ const DESTRUCTIVE_MUTATION_ENGLISH_PATTERN =
 const DESTRUCTIVE_MUTATION_VIETNAMESE_PATTERN =
   /(?:^|[^\p{L}])(xóa|xoá|hủy|huỷ|ngừng\s+hoạt\s+động|thu\s+hồi|đóng\s+tài\s+khoản|duyệt|phê\s+duyệt|từ\s+chối|thanh\s+toán|chuyển\s+khoản|chi\s+tiền|chi\s+trả|hạch\s+toán|ghi\s+sổ|phát\s+hành|nâng\s+cấp|mua\s+gói|ký|gửi|xác\s+nhận|tạo\s+lệnh\s+chi|ngắt\s+kết\s+nối|đăng\s+bài|lưu|tạo\s+mới|thêm|cập\s+nhật|chia\s+sẻ|thôi\s+chia\s+sẻ|đổi\s+tên|di\s+chuyển|chuyển\s+giai\s+đoạn|gán|xóa\s+vĩnh\s+viễn|xoá\s+vĩnh\s+viễn)(?:$|[^\p{L}])/iu;
 
+// Exact allowlist of read-only content openers whose visible text contains dynamic entity titles
+// (e.g., deal title "New website" or "Ký hợp đồng"), so label keyword scans must not false-positive on data.
+const DATA_CONTENT_OPEN_TESTIDS = new Set(['deal-card-open']);
+
 // Exact allowlist of verified read-only data-testid values (no prefix wildcards that could match mutation actions).
 const SAFE_READ_ONLY_TESTIDS = new Set([
   'sidebar-toggle-btn',
@@ -751,10 +755,13 @@ export function checkLiveElementSafety(
       }
     }
 
-    for (const candidate of [extraLabel ?? '', el.label, el.testId ?? '']) {
-      const dangerous = matchDangerousTriggerText(candidate);
-      if (dangerous) {
-        return `Blocked ${dangerous} (pass --allow-destructive only on disposable synthetic tenants)`;
+    const isDataContentOpener = el.testId !== undefined && DATA_CONTENT_OPEN_TESTIDS.has(el.testId);
+    if (!isDataContentOpener) {
+      for (const candidate of [extraLabel ?? '', el.label, el.testId ?? '']) {
+        const dangerous = matchDangerousTriggerText(candidate);
+        if (dangerous) {
+          return `Blocked ${dangerous} (pass --allow-destructive only on disposable synthetic tenants)`;
+        }
       }
     }
 
@@ -1204,6 +1211,7 @@ export async function createPlaywrightExplorerDriver(options: {
   const pageErrors: string[] = [];
   const failedRequests: string[] = [];
   const popupErrors: string[] = [];
+  const guardAbortedUrls = new Set<string>();
 
   let page: PlaywrightPageLike;
   try {
@@ -1215,41 +1223,69 @@ export async function createPlaywrightExplorerDriver(options: {
 
     if (context.route) {
       await context.route('**/*', async (route) => {
-        const req = route.request();
-        if (req.isNavigationRequest() && req.resourceType() === 'document') {
-          const isMainFrame = req.frame ? req.frame()?.parentFrame() === null : true;
-          if (isMainFrame) {
-            const check = validateSafeNavigationTarget(req.url(), options.baseUrl, options.orgSlug);
-            if (!check.allowed) {
-              if (popupErrors.length < 50) {
-                popupErrors.push(`Aborted out-of-scope document navigation: ${check.reason}`);
+        try {
+          const req = route.request();
+          if (req.isNavigationRequest() && req.resourceType() === 'document') {
+            const rawReqUrl = req.url();
+            let isMainFrame = true;
+            let frameUnavailable = false;
+            if (req.frame) {
+              try {
+                isMainFrame = req.frame()?.parentFrame() === null;
+              } catch {
+                // Playwright throws when a navigation request belongs to a popup whose frame does not yet exist.
+                frameUnavailable = true;
               }
-              await route.abort('blockedbyclient');
+            }
+
+            if (frameUnavailable) {
+              const stripped = stripUrlQuery(rawReqUrl);
+              guardAbortedUrls.add(stripped);
+              if (popupErrors.length < 50) {
+                popupErrors.push(`Aborted popup navigation before frame creation (${stripped})`);
+              }
+              await route.abort('blockedbyclient').catch(() => {});
               return;
             }
-          } else {
-            // Subframe policy: allow same-origin preview iframes, block cross-origin and disallowed schemes.
-            const rawSubUrl = req.url().trim();
-            const baseOrigin = new URL(options.baseUrl).origin;
-            let allowedSubframe = false;
-            try {
-              const subParsed = new URL(rawSubUrl);
-              allowedSubframe =
-                (subParsed.protocol === 'http:' || subParsed.protocol === 'https:') &&
-                subParsed.origin === baseOrigin;
-            } catch {
-              allowedSubframe = false;
-            }
-            if (!allowedSubframe) {
-              if (popupErrors.length < 50) {
-                popupErrors.push(`Aborted out-of-origin subframe navigation (${stripUrlQuery(rawSubUrl)})`);
+
+            if (isMainFrame) {
+              const check = validateSafeNavigationTarget(rawReqUrl, options.baseUrl, options.orgSlug);
+              if (!check.allowed) {
+                guardAbortedUrls.add(stripUrlQuery(rawReqUrl));
+                if (popupErrors.length < 50) {
+                  popupErrors.push(`Aborted out-of-scope document navigation: ${check.reason}`);
+                }
+                await route.abort('blockedbyclient').catch(() => {});
+                return;
               }
-              await route.abort('blockedbyclient');
-              return;
+            } else {
+              // Subframe policy: allow same-origin preview iframes, block cross-origin and disallowed schemes.
+              const rawSubUrl = rawReqUrl.trim();
+              const baseOrigin = new URL(options.baseUrl).origin;
+              let allowedSubframe = false;
+              try {
+                const subParsed = new URL(rawSubUrl);
+                allowedSubframe =
+                  (subParsed.protocol === 'http:' || subParsed.protocol === 'https:') &&
+                  subParsed.origin === baseOrigin;
+              } catch {
+                allowedSubframe = false;
+              }
+              if (!allowedSubframe) {
+                const stripped = stripUrlQuery(rawSubUrl);
+                guardAbortedUrls.add(stripped);
+                if (popupErrors.length < 50) {
+                  popupErrors.push(`Aborted out-of-origin subframe navigation (${stripped})`);
+                }
+                await route.abort('blockedbyclient').catch(() => {});
+                return;
+              }
             }
           }
+          await route.continue().catch(() => {});
+        } catch {
+          await route.abort('blockedbyclient').catch(() => {});
         }
-        await route.continue();
       });
     }
 
@@ -1272,6 +1308,9 @@ export async function createPlaywrightExplorerDriver(options: {
     page.on('console', (msg) => {
       if (msg.type() === 'error' && consoleErrors.length < 100) {
         const cleaned = redactUrlsInText(msg.text()).trim() || '(empty console error)';
+        if (cleaned.includes('ERR_BLOCKED_BY_CLIENT') && guardAbortedUrls.size > 0) {
+          return;
+        }
         consoleErrors.push(cleaned.slice(0, 500));
       }
     });
@@ -1289,8 +1328,10 @@ export async function createPlaywrightExplorerDriver(options: {
     page.on('requestfailed', (req) => {
       const reason = req.failure()?.errorText ?? 'request failed';
       if (reason.includes('ERR_ABORTED') || reason.includes('NS_BINDING_ABORTED')) return;
+      const strippedUrl = stripUrlQuery(req.url());
+      if (reason.includes('ERR_BLOCKED_BY_CLIENT') && guardAbortedUrls.has(strippedUrl)) return;
       if (failedRequests.length < 100) {
-        failedRequests.push(`FAILED(${reason}) ${stripUrlQuery(req.url())}`.slice(0, 500));
+        failedRequests.push(`FAILED(${reason}) ${strippedUrl}`.slice(0, 500));
       }
     });
 
@@ -1842,8 +1883,39 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
       }
 
       if (action.type === 'assert') {
-        if (action.passed && action.checkpointId) {
-          passedCheckpointIds.add(action.checkpointId);
+        if (action.checkpointId) {
+          const matchedCheckpoint = scenario.checkpoints.find((cp) => cp.id === action.checkpointId);
+          if (matchedCheckpoint?.targetRouteTemplate) {
+            const expectedPath = resolveScenarioRoute(matchedCheckpoint.targetRouteTemplate, orgSlug, baseUrl);
+            const currentPath = new URL(observation.url).pathname.replace(/\/+$/, '') || '/';
+            if (currentPath !== expectedPath) {
+              blockedActionsCount += 1;
+              consecutiveBlocked += 1;
+              const wrongRouteReason = `Blocked assertion for checkpoint "${action.checkpointId}": current route ${currentPath} does not match expected route ${expectedPath}`;
+              steps.push({
+                stepIndex: stepIndex + 1,
+                url: stripUrlQuery(observation.url),
+                pageTitle: observation.pageTitle,
+                reasoning: decision.reasoning,
+                action,
+                outcome: 'blocked',
+                detail: wrongRouteReason,
+                telemetry: observation.telemetry,
+                ...(observation.screenshotPath !== undefined ? { screenshotPath: observation.screenshotPath } : {}),
+                ...(observation.screenshotBase64 !== undefined ? { screenshotBase64: observation.screenshotBase64 } : {}),
+                timestamp: new Date().toISOString(),
+              });
+              if (consecutiveBlocked >= MAX_CONSECUTIVE_BLOCKED) {
+                status = 'blocked_limit';
+                summary = `Stopped after ${MAX_CONSECUTIVE_BLOCKED} consecutive blocked actions (${wrongRouteReason}).`;
+                break;
+              }
+              continue;
+            }
+          }
+          if (action.passed && matchedCheckpoint) {
+            passedCheckpointIds.add(action.checkpointId);
+          }
         }
         if (!action.passed) {
           hasFailedAssertion = true;
