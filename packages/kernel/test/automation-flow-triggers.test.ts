@@ -3124,4 +3124,134 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
       validateFlowTriggerConfig('finance.balance_confirmation.disputed_unhandled', { unknownKey: 1 }),
     ).not.toBeNull();
   });
+
+  it('normalizes finance.einvoice_notice.pending_followup strictly without PII and registers einvoice_notice_pending_review (#14436)', () => {
+    const ENTITY_ID = '00000000-0000-4000-8000-000000000101';
+    const DRAFT_ID = '00000000-0000-4000-8000-000000000202';
+    const NOTICE_ID = '00000000-0000-4000-8000-000000000303';
+    const MAIL_ID = '00000000-0000-4000-8000-000000000404';
+    const res = normalizeTriggerEvent('finance.einvoice_notice.pending_followup', {
+      legalEntityId: ENTITY_ID,
+      draftId: DRAFT_ID,
+      noticeId: NOTICE_ID,
+      buyerNoticeMailId: MAIL_ID,
+      asOfDate: '2027-01-15',
+      period: '2027-Q1',
+      bucket: 'bogus_bucket',
+      pendingTotalCount: 99,
+      formTodoCount: 55,
+      correctText: 'Cong ty TNHH Bi Mat 123',
+      correct_text: '123 Duong Bi Mat',
+      partyName: 'Secret Buyer JSC',
+      buyerTaxCode: '0123456789',
+      invoiceNumber: '00000999',
+      entityName: 'Secret Seller Co',
+    });
+    expect(res).toEqual({
+      eventType: 'finance.einvoice_notice.pending_followup',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: { asOfDate: '2027-01-15', period: null, bucket: null },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '99',
+      '55',
+      DRAFT_ID,
+      NOTICE_ID,
+      MAIL_ID,
+      'Cong ty TNHH Bi Mat 123',
+      '123 Duong Bi Mat',
+      'Secret Buyer JSC',
+      '0123456789',
+      '00000999',
+      'Secret Seller Co',
+      'pendingTotalCount',
+      'formTodoCount',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalidDate = normalizeTriggerEvent('finance.einvoice_notice.pending_followup', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-02-31',
+      period: '2027-Q1',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
+
+    for (const validBucket of [
+      'pending_d8_plus',
+      'pending_d4_7',
+      'pending_d1_3',
+    ] as const) {
+      const valid = normalizeTriggerEvent('finance.einvoice_notice.pending_followup', {
+        legalEntityId: ENTITY_ID,
+        asOfDate: '2027-01-15',
+        period: '2027-01',
+        bucket: validBucket,
+      });
+      expect(valid.scalars).toEqual({
+        asOfDate: '2027-01-15',
+        period: '2027-01',
+        bucket: validBucket,
+      });
+    }
+
+    const spec = FLOW_TRIGGER_SPECS['finance.einvoice_notice.pending_followup'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('einvoiceNotice.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields)
+        .map((k) => k.slice('einvoiceNotice.'.length))
+        .some((k) =>
+          /(?:correctText|correct_text|partyName|buyerTax|taxCode|invoiceNumber|draftId|noticeId|mailId|createdBy|Email|^email|token|entityName)/i.test(k) &&
+          k !== 'buyerNoticeMailLinkedCount',
+        ),
+    ).toBe(false);
+
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('einvoice_notice_pending_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.einvoice_notice.pending_followup');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    for (const s of steps) {
+      expect(s.id.length).toBeLessThanOrEqual(40);
+    }
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(steps[0]?.config.sourceText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('einvoiceNotice.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động gửi email');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^finance\.(einvoice|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('finance.einvoice_notice.pending_followup')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.einvoice_notice.pending_followup', {})).toBeNull();
+    expect(
+      validateFlowTriggerConfig('finance.einvoice_notice.pending_followup', { unknownKey: 1 }),
+    ).not.toBeNull();
+  });
 });

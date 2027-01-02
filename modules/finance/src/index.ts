@@ -276,6 +276,18 @@ export {
   compactBalanceConfirmationDisputedRunKey,
   BALANCE_CONFIRMATION_DISPUTED_BUCKET_KEYS,
 } from './balance-confirmation-flow.ts';
+import {
+  einvoiceNoticePendingFlowQueries,
+} from './einvoice-notice-flow.ts';
+export type {
+  FlowEinvoiceNoticePendingCandidate,
+  FlowEinvoiceNoticePendingEntry,
+  EinvoiceNoticePendingBucketKey,
+} from './einvoice-notice-flow.ts';
+export {
+  compactEinvoiceNoticePendingRunKey,
+  EINVOICE_NOTICE_PENDING_BUCKET_KEYS,
+} from './einvoice-notice-flow.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
@@ -1107,6 +1119,7 @@ export const financeQueries: FinanceQueryList = [
   ...missingInvoicesFlowQueries,
   ...documentRequestOverdueFlowQueries,
   ...balanceConfirmationDisputedFlowQueries,
+  ...einvoiceNoticePendingFlowQueries,
   ...recurringSalesInvoiceQueries,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,
