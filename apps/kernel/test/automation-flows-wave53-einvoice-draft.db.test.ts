@@ -617,7 +617,7 @@ suite('Ludy Flows Wave 53-1 finance.einvoice_draft.stuck_or_failed (#14457)', ()
       { orgId: orgA, actor: asUser(ownerA) },
     );
     await app.execute(
-      'kernel.flow.update_draft',
+      'kernel.flow.update',
       { flowId: installed.id, legalEntityId: entityA1 },
       { orgId: orgA, actor: asUser(ownerA) },
     );
@@ -1013,7 +1013,7 @@ suite('Ludy Flows Wave 53-1 finance.einvoice_draft.stuck_or_failed (#14457)', ()
       { orgId: orgCond, actor: asUser(ownerCond) },
     );
     await app.execute(
-      'kernel.flow.update_draft',
+      'kernel.flow.update',
       {
         flowId: condInstalled.id,
         conditions: {
