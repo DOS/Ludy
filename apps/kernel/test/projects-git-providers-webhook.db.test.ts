@@ -26,6 +26,7 @@ import {
   zGithubApplyInboundEventInput,
   type GithubBindingGetResult,
   type GithubBindingSaveResult,
+  type GithubOutboundContextResult,
   type GithubTaskLinksQueryResult,
 } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
@@ -1125,22 +1126,87 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
 
     const first = await newProject('Shared Git One');
     const second = await newProject('Shared Git Two');
-    for (const projectId of [first, second]) {
-      const saved = await rpc(
-        app,
-        'projects/github/bindingSave',
-        ownerA,
-        {
-          projectId,
-          channelConnectionId: connectionId,
-          githubEnabled: true,
-          repo: { externalRepoId: '9001', repoFullName: 'acme/platform/api', defaultBranch: 'main' },
-          idempotencyKey: randomUUID(),
-        },
-        orgASlug,
+    const useShared = (projectId: string, taskKeyPrefix: string, externalRepoId = '9001') => ({
+      projectId,
+      channelConnectionId: connectionId,
+      githubEnabled: true,
+      taskKeyPrefix,
+      // The name and branch come from the account, never from the browser.
+      repo: { externalRepoId, repoFullName: 'acme/renamed-in-the-browser', defaultBranch: 'main' },
+      idempotencyKey: randomUUID(),
+    });
+    const unreachable = await rpc(app, 'projects/github/bindingSave', ownerA, useShared(first, 'SGA', '9999'), orgASlug);
+    expect(unreachable.status).toBe(404);
+    const taskIn = async (projectId: string): Promise<string> => {
+      const created = await runtime.execute<{ taskId: string }>(
+        'projects.task.create',
+        { projectId, title: 'Shared account task', assigneePositionId: null },
+        { actor: asUser(ownerA.userId), orgId: orgAId, idempotencyKey: randomUUID() },
       );
+      return created.taskId;
+    };
+    const firstSave = useShared(first, 'SGA');
+    for (const input of [firstSave, useShared(second, 'SGB')]) {
+      const saved = await rpc(app, 'projects/github/bindingSave', ownerA, input, orgASlug);
       expect(saved.status).toBe(200);
-      expect((saved.body as unknown as GithubBindingSaveResult).binding.repos).toMatchObject([{ provider: 'gitlab', externalRepoId: '9001' }]);
+      expect((saved.body as unknown as GithubBindingSaveResult).binding.repos).toMatchObject([
+        { provider: 'gitlab', externalRepoId: '9001', repoFullName: 'acme/platform/api' },
+      ]);
+    }
+
+    // One delivery to the shared address reaches every project that bound the repository, even when one of them fails.
+    const tasks = { [first]: await taskIn(first), [second]: await taskIn(second) };
+    const linksOf = async (projectId: string) => {
+      const res = await rpc(app, 'projects/github/taskLinks', ownerA, { projectId, taskId: tasks[projectId] }, orgASlug);
+      expect(res.status).toBe(200);
+      return (res.body as unknown as GithubTaskLinksQueryResult).links;
+    };
+    const deliver = async (iid: number) => {
+      const intake = await app.request(new URL(webhookUrl ?? '').pathname, {
+        method: 'POST',
+        headers: {
+          'x-gitlab-event': 'Merge Request Hook',
+          'x-gitlab-token': GITLAB_SECRET,
+          'x-gitlab-event-uuid': `gl-shared-${iid}`,
+        },
+        body: JSON.stringify({
+          project: { id: 9001, path_with_namespace: 'acme/platform/api' },
+          user: { username: 'linh.dev' },
+          object_attributes: {
+            iid,
+            title: 'SGA-1 SGB-1 shared change',
+            description: '',
+            state: 'opened',
+            action: 'open',
+            draft: false,
+            source_branch: `feat/shared-${iid}`,
+            url: `https://gitlab.com/acme/platform/api/-/merge_requests/${iid}`,
+            updated_at: '2027-05-09T10:00:00Z',
+            last_commit: { id: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', message: 'feat: shared' },
+          },
+        }),
+      });
+      expect(intake.status).toBe(202);
+    };
+    await deliver(31);
+    await processGithubWebhookBatch({ workerDb, runtime: workerRuntime, broker: vault });
+    expect((await linksOf(first)).map((l) => l.externalNumber)).toEqual([31]);
+    expect((await linksOf(second)).map((l) => l.externalNumber)).toEqual([31]);
+    for (const failing of [first, second]) {
+      const other = failing === first ? second : first;
+      const iid = failing === first ? 32 : 33;
+      const failingRuntime = {
+        appOn: workerRuntime.appOn.bind(workerRuntime),
+        query: workerRuntime.query.bind(workerRuntime),
+        execute: (...args: Parameters<Runtime['execute']>) =>
+          (args[1] as { projectId?: string }).projectId === failing
+            ? Promise.reject(new Error('project failed'))
+            : workerRuntime.execute(...args),
+      } as unknown as Runtime;
+      await deliver(iid);
+      await expect(processGithubWebhookBatch({ workerDb, runtime: failingRuntime, broker: vault })).rejects.toThrow('project failed');
+      expect((await linksOf(other)).map((l) => l.externalNumber)).toContain(iid);
+      expect((await linksOf(failing)).map((l) => l.externalNumber)).not.toContain(iid);
     }
 
     const sharedAccount = async () => {
@@ -1159,6 +1225,14 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
     const own = await rpc(app, 'projects/github/connectGitlab', ownerA, { ...connect, provider: undefined, projectId: first, idempotencyKey: randomUUID() }, orgASlug);
     expect(own.status).toBe(200);
     expect(await sharedAccount()).toMatchObject({ status: 'active', projectCount: 1 });
+
+    // A late retry of the earlier save answers as it did then and leaves the connection in use alone.
+    expect((await rpc(app, 'projects/github/bindingSave', ownerA, firstSave, orgASlug)).status).toBe(200);
+    const stillOwn = await rpc(app, 'projects/github/bindingGet', ownerA, { projectId: first }, orgASlug);
+    expect((stillOwn.body as unknown as GithubBindingGetResult).binding).toMatchObject({
+      connectionStatus: 'active',
+      externalAccountId: `701:${first}`,
+    });
 
     // The first project's own connection cannot be used by the second one, and the refusal changes nothing.
     const ownId = (own.body as { binding: { channelConnectionId: string } }).binding.channelConnectionId;
@@ -1206,5 +1280,16 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
     expect(moved.status).toBe(200);
     const movedRepos = (moved.body as unknown as GithubBindingSaveResult).binding.repos;
     expect(movedRepos.map((r) => [r.provider, r.externalRepoId])).toEqual([['bitbucket', '{bb-uuid-1111}']]);
+
+    // A link kept from GitLab never counts as bound through a Bitbucket repository of the same name.
+    await adminExec(`UPDATE ludy_projects.github_project_repo SET repo_full_name = 'acme/platform/api' WHERE project_id = $1`, [second]);
+    const kept = (await linksOf(second))[0];
+    if (!kept) throw new Error('Expected the GitLab link to be kept');
+    const outbound = await workerRuntime.query<GithubOutboundContextResult>(
+      'projects.github.outbound_context',
+      { projectId: second, taskId: tasks[second], linkId: kept.id },
+      { actor: { type: 'system', component: 'projects.github' }, orgId: orgAId },
+    );
+    expect(outbound).toMatchObject({ repoBound: false, link: { provider: 'gitlab' } });
   });
 });

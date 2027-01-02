@@ -45,6 +45,7 @@ import {
   connectGitAccount,
   listGitAccountRepos,
   pickAuthorizedInstallation,
+  pickedGitAccountRepo,
   rotateGitAccountHook,
   type GitAccountDeps,
 } from './projects-git-accounts.ts';
@@ -21028,19 +21029,29 @@ export function createRpcHandler(
         bindingGet: os.projects.github.bindingGet.handler(projectsQuery('projects.github.binding.get')),
         bindingSave: os.projects.github.bindingSave.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
-            const { idempotencyKey, ...rest } = input;
-            const previous = await runtime.query<GithubBindingGetResult>(
-              'projects.github.binding.get',
-              { projectId: input.projectId },
-              { actor, orgId },
-            );
+            const { idempotencyKey, repo: picked, ...settings } = input;
+            const readBinding = async () =>
+              (await runtime.query<GithubBindingGetResult>('projects.github.binding.get', { projectId: input.projectId }, { actor, orgId })).binding;
+            const rest = picked
+              ? {
+                  ...settings,
+                  repo: await pickedGitAccountRepo(
+                    { runtime, github: channels?.github, failure: githubFailure },
+                    { orgId, actor },
+                    input.channelConnectionId,
+                    picked.externalRepoId,
+                  ),
+                }
+              : settings;
+            const old = await readBinding();
             const saved = await runtime.execute<GithubBindingSaveResult>('projects.github.binding.save', rest, { actor, orgId, idempotencyKey });
             // The project's own connection serves nothing once the project moved to another account, so its token is dropped (#14106).
-            const old = previous.binding;
+            // Read again first: a replayed save returns its old answer, while the project may use `old` right now.
             if (
               old &&
               isProjectOwnedGitAccount(old.externalAccountId, input.projectId) &&
-              old.channelConnectionId !== saved.binding.channelConnectionId
+              old.channelConnectionId !== saved.binding.channelConnectionId &&
+              (await readBinding())?.channelConnectionId === saved.binding.channelConnectionId
             ) {
               await runtime.execute('kernel.channel.disconnect', { connectionId: old.channelConnectionId }, { actor, orgId }).catch(() => {});
             }
@@ -21523,7 +21534,7 @@ export function createRpcHandler(
               if (!channels.github.hasAppCredentials) {
                 throw new DomainError('GITHUB_APP_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình GitHub App');
               }
-              if (!current.binding.externalAccountId) {
+              if (!current.binding.externalAccountId || current.binding.connectionStatus !== 'active') {
                 throw new DomainError('GITHUB_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối GitHub đang hoạt động');
               }
               const repos = await channels.github.listInstallationRepos(current.binding.externalAccountId).catch((error: unknown) => {

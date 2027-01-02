@@ -543,6 +543,25 @@ async function applyParsedEventToBinding(
   }
 }
 
+// An account may serve several projects (#14106): one project that fails never keeps the event from the others. Returns the first error.
+async function applyEventToBindings(
+  deps: GithubWebhookWorkerDeps,
+  bindings: readonly BindingRow[],
+  deliveryId: string,
+  eventType: string,
+  parsed: Parameters<typeof applyParsedEventToBinding>[4],
+): Promise<{ readonly error: unknown } | null> {
+  let failed: { readonly error: unknown } | null = null;
+  for (const binding of bindings) {
+    try {
+      await applyParsedEventToBinding(deps, binding, deliveryId, eventType, parsed, deps.sendHydrate);
+    } catch (error) {
+      failed ??= { error };
+    }
+  }
+  return failed;
+}
+
 export interface GithubWebhookWorkerDeps {
   readonly workerDb: Db;
   readonly runtime: Runtime;
@@ -658,9 +677,8 @@ export async function processGithubWebhookBatch(
                    auto_link_mentions, auto_link_branch, inbound_in_progress_on_pr, inbound_done_on_merge,
                    inbound_col_in_progress, inbound_col_in_review, inbound_col_done
             FROM ludy_projects.github_app_org_bindings(${installId}::bigint, ${parsed.githubRepoId}::bigint)`.execute(deps.workerDb);
-          for (const binding of bindings) {
-            await applyParsedEventToBinding(deps, binding, row.delivery_id, row.event_type, parsed, deps.sendHydrate);
-          }
+          const failed = await applyEventToBindings(deps, bindings, row.delivery_id, row.event_type, parsed);
+          if (failed) throw failed.error;
         }
         await sql`SELECT ludy_projects.github_webhook_pending_done(${row.seq}::bigint)`.execute(deps.workerDb);
         appProcessed += 1;
@@ -679,6 +697,8 @@ export async function processGithubWebhookBatch(
         FROM ludy_projects.github_webhook_hook_claim(${WEBHOOK_CLAIM_BATCH}::int)`.execute(deps.workerDb);
       if (claimResult.length === 0) break;
 
+      // The claim already removed these notices, so the whole batch is applied before a failure is reported.
+      let batchFailure: { readonly error: unknown } | null = null;
       const secretCache = new Map<string, { provider: string; webhookSecret: string } | null>();
       const appOnByOrg = new Map<string, boolean>();
       const patSecretOf = async (
@@ -768,8 +788,10 @@ export async function processGithubWebhookBatch(
                 ${parsed.externalRepoId},
                 ${parsed.repoFullName}
               )`.execute(deps.workerDb);
-            for (const binding of bindings) {
-              await applyParsedEventToBinding(deps, binding, row.delivery_id, gitlabEvent, parsed, deps.sendHydrate);
+            const failed = await applyEventToBindings(deps, bindings, row.delivery_id, gitlabEvent, parsed);
+            if (failed) {
+              batchFailure ??= failed;
+              continue;
             }
             patOk += 1;
             continue;
@@ -803,8 +825,10 @@ export async function processGithubWebhookBatch(
                 ${parsed.externalRepoId},
                 ${parsed.repoFullName}
               )`.execute(deps.workerDb);
-            for (const binding of bindings) {
-              await applyParsedEventToBinding(deps, binding, row.delivery_id, bitbucketEvent, parsed, deps.sendHydrate);
+            const failed = await applyEventToBindings(deps, bindings, row.delivery_id, bitbucketEvent, parsed);
+            if (failed) {
+              batchFailure ??= failed;
+              continue;
             }
             patOk += 1;
             continue;
@@ -837,8 +861,10 @@ export async function processGithubWebhookBatch(
                    auto_link_mentions, auto_link_branch, inbound_in_progress_on_pr, inbound_done_on_merge,
                    inbound_col_in_progress, inbound_col_in_review, inbound_col_done
             FROM ludy_projects.github_pat_org_bindings(${row.org_id}::uuid, ${row.connection_id}::uuid, ${parsed.githubRepoId}::bigint)`.execute(deps.workerDb);
-          for (const binding of bindings) {
-            await applyParsedEventToBinding(deps, binding, row.delivery_id, row.event_type, parsed, deps.sendHydrate);
+          const failed = await applyEventToBindings(deps, bindings, row.delivery_id, row.event_type, parsed);
+          if (failed) {
+            batchFailure ??= failed;
+            continue;
           }
           patOk += 1;
         }
@@ -849,6 +875,7 @@ export async function processGithubWebhookBatch(
         }
       }
 
+      if (batchFailure) throw batchFailure.error;
       if (claimResult.length < WEBHOOK_CLAIM_BATCH) break;
     }
   }
@@ -899,7 +926,7 @@ export async function runGithubHydrateJob(
         { actor: SYSTEM, orgId: job.orgId },
       );
       const targetLink = linksView.links.find((l) => l.id === job.linkId);
-      if (!targetLink) {
+      if (!targetLink || targetLink.provider !== auth.provider) {
         return 'skipped';
       }
       let item;

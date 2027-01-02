@@ -364,7 +364,9 @@ export const projectGithubAccounts = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('provider', 'in', [...GITHUB_PROVIDERS])
       .where('status', '<>', 'revoked')
-      .orderBy('connected_at', 'asc')
+      // Shared accounts first, newest first: the limit can only cut old connections that belong to a single project.
+      .orderBy(sql`(pg_catalog.strpos(external_account_id, ':') > 0)`, 'asc')
+      .orderBy('connected_at', 'desc')
       .orderBy('id', 'asc')
       .limit(200)
       .execute();
@@ -972,12 +974,16 @@ async function resolveTaskLinkTarget(
     .innerJoin('ludy_kernel.channel_connection as c', (join) =>
       join.onRef('c.org_id', '=', 'b.org_id').onRef('c.id', '=', 'b.channel_connection_id'),
     )
-    .select(['b.id', 'b.github_enabled', 'b.provider as git_provider', 'c.provider', 'c.external_account_id'])
+    .select(['b.id', 'b.github_enabled', 'b.provider as git_provider', 'c.provider', 'c.external_account_id', 'c.status as connection_status'])
     .where('b.org_id', '=', orgId)
     .where('b.project_id', '=', project.id)
     .executeTakeFirst();
   if (!binding || !binding.github_enabled) {
     throw new DomainError('GITHUB_DISABLED', 409, 'Dự án này chưa bật tích hợp Git');
+  }
+  // A disconnected GitHub App installation must not be read through the server's own App key (#14106).
+  if (binding.connection_status !== 'active') {
+    throw new DomainError('GITHUB_NOT_CONNECTED', 409, 'Dự án chưa kết nối Git đang hoạt động');
   }
 
   const boundRepo = await trx
@@ -1986,9 +1992,11 @@ export const projectGithubOutboundContext = defineQuery({
         .select('id')
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
+        // A link kept from the previous provider must never act on a repository of the same name at the new one (#14106).
+        .where('provider', '=', linkRow.provider)
         .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${linkRow.repo_full_name})`)
         .executeTakeFirst();
-      repoBound = Boolean(boundRow);
+      repoBound = Boolean(boundRow) && binding?.gitProvider === linkRow.provider;
     }
     return {
       projectArchived: project.status === 'archived' || project.is_template,
@@ -2309,7 +2317,8 @@ export const projectGithubAiIssueMatchSource = defineQuery({
       githubEnabled: true,
       provider: binding.provider,
       gitProvider: binding.gitProvider,
-      externalAccountId: binding.externalAccountId,
+      // Null once disconnected, so the API never reads live issues through a revoked installation (#14106).
+      externalAccountId: binding.connectionStatus === 'active' ? binding.externalAccountId : null,
       repos: binding.repos.map((r) => ({ provider: r.provider, repoFullName: r.repoFullName })),
       existingLinkKeys: existingKeys,
       cachedIssues,
@@ -2375,6 +2384,7 @@ export const projectGithubCreateIssue = defineCommand({
       .where('project_id', '=', project.id)
       .where('task_id', '=', taskRow.task_id)
       .where('kind', '=', 'issue')
+      .where('provider', '=', targetRepo.provider)
       .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${targetRepo.repoFullName})`)
       .executeTakeFirst();
 
@@ -2458,6 +2468,7 @@ export const projectGithubCreateIssueContext = defineQuery({
           .where('project_id', '=', project.id)
           .where('task_id', '=', input.taskId)
           .where('kind', '=', 'issue')
+          .where('provider', '=', repo.provider)
           .where(sql<boolean>`pg_catalog.lower(repo_full_name) = pg_catalog.lower(${repo.repoFullName})`)
           .executeTakeFirst()
       : undefined;

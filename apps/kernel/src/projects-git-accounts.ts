@@ -171,6 +171,19 @@ export async function listGitAccountRepos(
   };
 }
 
+// The repository a project picked, as the account lists it now: a name, branch or id the browser sent is never stored as it came.
+export async function pickedGitAccountRepo(
+  deps: Pick<GitAccountDeps, 'runtime' | 'github' | 'failure'>,
+  scope: Scope,
+  connectionId: string,
+  externalRepoId: string,
+): Promise<{ externalRepoId: string; repoFullName: string; defaultBranch: string }> {
+  const { repos } = await listGitAccountRepos(deps, scope, connectionId);
+  const repo = repos.find((r) => (r.externalRepoId ?? r.githubRepoId) === externalRepoId);
+  if (!repo) throw new DomainError('GITHUB_NOT_FOUND', 404, 'Tài khoản Git này không còn truy cập được kho mã nguồn đã chọn');
+  return { externalRepoId, repoFullName: repo.repoFullName, defaultBranch: repo.defaultBranch };
+}
+
 // The installation a GitHub sign-in may connect: the one GitHub named, only if this person can reach it, else their only one.
 export function pickAuthorizedInstallation(userInstallations: readonly GithubUserInstallation[], requested: string | undefined): string {
   if (requested) {

@@ -474,6 +474,15 @@ describe('Wave 15B Slice 2: Unified Git Providers UI, Badges & Vy Support (#7032
     testState.bindingData = { ...testState.bindingData, binding: { ...own, externalAccountId: '42' } };
     const htmlShared = renderSettings('vi');
     expect(htmlShared).not.toContain('data-testid="rotate-pat-hook-button"');
+    expect(htmlShared).toContain('data-testid="git-switch-account"');
+    expect(htmlShared).not.toContain('data-testid="git-account-picker"');
+    // Disconnected in Integrations: the project can pick another account or connect its own again.
+    testState.bindingData = { ...testState.bindingData, binding: { ...own, connectionStatus: 'revoked' } };
+    const htmlRevoked = renderSettings('vi');
+    expect(htmlRevoked).toContain('data-testid="git-account-picker"');
+    expect(htmlRevoked).toContain('data-testid="git-provider-tab-github"');
+    expect(htmlRevoked.split('data-testid="github-task-prefix-input"')).toHaveLength(2);
+
     expect(htmlShared).toContain('data-testid="git-load-account-repos-btn"');
     expect(htmlShared).toContain('href="/acme/settings/integrations"');
 

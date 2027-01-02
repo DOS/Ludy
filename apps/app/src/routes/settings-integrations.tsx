@@ -423,7 +423,7 @@ export function SettingsIntegrationsHubPage() {
 
     const gitAccounts = gitAccountsQuery.data?.accounts;
     const gitCount = (provider: GitProvider) =>
-      (gitAccounts ?? []).filter((a) => a.gitProvider === provider && isActiveStatus(a.status)).length;
+      (gitAccounts ?? []).filter((a) => a.orgWide && a.gitProvider === provider && isActiveStatus(a.status)).length;
 
     const now = Date.now();
     return buildNativeIntegrationsCatalog({

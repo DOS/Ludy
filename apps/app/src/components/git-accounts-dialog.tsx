@@ -3,7 +3,7 @@
 // connected once here and every project picks its repositories from it. A token lives in this form until it is sent, never after.
 import type { GitAccountView, GitProvider } from '@ludy/kernel-contract';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -41,7 +41,10 @@ function AccountRow({ account, onWebhookUrl }: { account: GitAccountView; onWebh
   const disconnect = useMutation(orpc.channels.disconnect.mutationOptions({ onSuccess: refresh }));
   const rotate = useMutation(
     orpc.projects.github.accountRotateHook.mutationOptions({
-      onSuccess: (res) => onWebhookUrl(res.webhookUrl),
+      onSuccess: (res) => {
+        onWebhookUrl(res.webhookUrl);
+        refresh();
+      },
     }),
   );
   const error = disconnect.error ?? rotate.error;
@@ -92,10 +95,22 @@ function AccountRow({ account, onWebhookUrl }: { account: GitAccountView; onWebh
 function WebhookUrlOnce({ provider, url }: { provider: GitProvider; url: string }) {
   const tg = useTranslations('projects.github');
   const inputId = useId();
+  const t = useTranslations('integrationsHub.gitAccounts');
   const [copied, setCopied] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  // Shown once and far from the button that made it, so it takes focus: on a phone it would otherwise be off screen.
+  useEffect(() => panel.current?.focus(), []);
   return (
-    <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3" data-testid="git-account-webhook-url">
+    <div
+      ref={panel}
+      role="group"
+      tabIndex={-1}
+      aria-label={tg('webhookUrlLabel')}
+      className="space-y-2 rounded-lg border border-border bg-muted/30 p-3 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      data-testid="git-account-webhook-url"
+    >
       <p className="text-xs font-medium text-foreground">{tg(webhookOnceAlertKey(provider))}</p>
+      <p className="text-xs text-muted-foreground">{t('webhookKeepNote')}</p>
       <Label htmlFor={inputId} className="text-xs text-muted-foreground">
         {tg('webhookUrlLabel')}
       </Label>
