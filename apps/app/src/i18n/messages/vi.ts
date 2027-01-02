@@ -27414,6 +27414,7 @@ export const vi = {
         draftReminder: 'Soạn tin nhắc thanh toán',
         insertedIntoReply: 'Đã chèn tin nhắc thanh toán kèm liên kết vào ô trả lời. Hãy xem lại rồi bấm Gửi.',
         reminderDraftReady: 'Đã soạn tin nhắc thanh toán kèm liên kết.',
+        reminderPaymentChanged: 'Thông tin thanh toán đơn hàng vừa thay đổi. Đã tải lại dữ liệu mới nhất, hãy bấm soạn lại tin nhắc.',
         reminderAiUsed: 'Bản nháp do {sales} soạn (hãy kiểm tra trước khi gửi)',
         reminderAiFallback: 'Mẫu nhắc thanh toán chuẩn (không dùng AI)',
         copyReminder: 'Chép tin nhắc',
