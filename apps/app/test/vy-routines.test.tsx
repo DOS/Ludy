@@ -606,6 +606,31 @@ describe('Vy Routines helpers (#13543)', () => {
     expect(isRoutineStarterActive(digestStarter!, [hrCustomActive, signCustomActive], 'user-owner-1')).toBe(false);
     expect(isRoutineStarterActive(digestStarter!, [digestCustomActive], 'user-other-2')).toBe(false);
     expect(isRoutineStarterActive(digestStarter!, [digestCustomActive], 'user-owner-1')).toBe(true);
+
+    // Wave 55-4 (#14503): cross-module read-only monthly_ops_close_pulse persists as 'custom' (0 migrations).
+    const closePulseStarter = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'monthly_ops_close_pulse');
+    expect(closePulseStarter).toBeDefined();
+    expect(isPrivateHrPulseStarter(closePulseStarter!)).toBe(true);
+    expect(resolveStarterPersistedKind(closePulseStarter!)).toBe('custom');
+    expect(closePulseStarter!.scheduleKind).toBe('monthly');
+    expect(closePulseStarter!.scheduleCron).toBe('0 8 1 * *');
+    expect(closePulseStarter!.coworkerPlan).toEqual([
+      { stepKey: 'vy_month_close', coworkerKey: 'gm', domainRead: 'finance_month_close_status', actionKind: 'none' },
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ]);
+    const closePulseCustomActive = makeRoutine({
+      id: 'r-custom-monthly-ops-close',
+      ownerUserId: 'user-owner-1',
+      starterKind: 'custom',
+      status: 'active',
+      scheduleKind: 'monthly',
+      scheduleCron: '0 8 1 * *',
+      coworkerPlan: [...closePulseStarter!.coworkerPlan],
+    });
+    expect(isRoutineStarterActive(closePulseStarter!, [digestCustomActive, closeCustomActive], 'user-owner-1')).toBe(false);
+    expect(isRoutineStarterActive(closePulseStarter!, [closePulseCustomActive], 'user-other-2')).toBe(false);
+    expect(isRoutineStarterActive(closePulseStarter!, [closePulseCustomActive], 'user-owner-1')).toBe(true);
   });
 });
 
@@ -767,7 +792,7 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
 
     const startersHeading = ownerContainer.querySelector('#vy-routines-starters-heading')?.textContent ?? '';
     expect(startersHeading).toBe(`${String(VY_ROUTINE_STARTERS.length)} mẫu lịch chạy gợi ý (bật nhanh trong 30 giây)`);
-    expect(startersHeading).toContain('11');
+    expect(startersHeading).toContain('12');
     expect(startersHeading).not.toMatch(/^6\b/);
 
     for (const starter of VY_ROUTINE_STARTERS) {
@@ -906,6 +931,34 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     );
     expect(ownerContainer.querySelector('[data-testid="vy-starter-admin-only-morning_ops_executive_digest"]')).toBeNull();
 
+    // Wave 55-4 (#14503): cross-module monthly_ops_close_pulse persists as 'custom' under Vy ('gm') only.
+    const closePulseCard = ownerContainer.querySelector('[data-testid="vy-starter-card-monthly_ops_close_pulse"]');
+    expect(closePulseCard).not.toBeNull();
+    expect(closePulseCard?.textContent).not.toContain('Hỏi Ly');
+    expect(closePulseCard?.textContent).not.toContain('Hỏi Uy');
+    expect(closePulseCard?.textContent).not.toContain('Hỏi Dy');
+    expect(closePulseCard?.textContent).not.toContain('Hỏi My');
+    expect(closePulseCard?.textContent).not.toContain('Hỏi Ty');
+    mockState.createHandler.mockClear();
+    await act(async () => {
+      clickNode(ownerContainer.querySelector('[data-testid="vy-starter-activate-monthly_ops_close_pulse"]')!);
+    });
+    await flush();
+    expect(mockState.createHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        starterKind: 'custom',
+        scheduleKind: 'monthly',
+        scheduleCron: '0 8 1 * *',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [
+          { stepKey: 'vy_month_close', coworkerKey: 'gm', domainRead: 'finance_month_close_status', actionKind: 'none' },
+          { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+          { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+        ],
+      }),
+    );
+    expect(ownerContainer.querySelector('[data-testid="vy-starter-admin-only-monthly_ops_close_pulse"]')).toBeNull();
+
     await domHarness.teardownScopedDom();
 
     // 2. Non-admin member sees unhired fallback note, ZERO /$slug/agents links, and cannot activate HR pulse starter.
@@ -928,6 +981,8 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     expect(memberContainer.querySelector('[data-testid="vy-starter-activate-weekly_hr_operations_pulse"]')?.disabled).toBe(true);
     expect(memberContainer.querySelector('[data-testid="vy-starter-admin-only-morning_ops_executive_digest"]')).not.toBeNull();
     expect(memberContainer.querySelector('[data-testid="vy-starter-activate-morning_ops_executive_digest"]')?.disabled).toBe(true);
+    expect(memberContainer.querySelector('[data-testid="vy-starter-admin-only-monthly_ops_close_pulse"]')).not.toBeNull();
+    expect(memberContainer.querySelector('[data-testid="vy-starter-activate-monthly_ops_close_pulse"]')?.disabled).toBe(true);
   });
 
   it('expands recent routine run detail with summary, cost, and proposal deep links, and opens editor dialog', async () => {
