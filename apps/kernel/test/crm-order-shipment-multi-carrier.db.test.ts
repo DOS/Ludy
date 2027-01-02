@@ -682,12 +682,13 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
     const a = await setupOrg('multi-rotate');
     await a.connectCarrier('ghtk', 'pick-1');
     const orderId = await a.makeOrder();
+    const orderId2 = await a.makeOrder();
 
-    const quote = async () =>
+    const quote = async (targetOrderId: string) =>
       app.execute<{ shipmentId: string }>(
         'crm.order.shipment_quote_request',
         {
-          orderId,
+          orderId: targetOrderId,
           carrier: 'ghtk',
           recipientName: 'Khach Rotate',
           recipientPhone: '0901234567',
@@ -700,11 +701,12 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
         { actor: asUser(a.owner), orgId: a.orgId },
       );
 
-    const queued = await quote();
+    const queued = await quote(orderId);
     await worker.execute('crm.order.shipment_quote_settle', { shipmentId: queued.shipmentId, status: 'quoted', quotedFeeVnd: '26000.00' }, { actor: SYSTEM, orgId: a.orgId });
     await app.execute('crm.order.shipment_create', { orderId, shipmentId: queued.shipmentId }, { actor: asUser(a.owner), orgId: a.orgId });
 
-    const quotedAfter = await quote();
+    // Use a separate order so the live 'queued' shipment on orderId does not trigger SHIPMENT_ALREADY_LIVE.
+    const quotedAfter = await quote(orderId2);
     await worker.execute('crm.order.shipment_quote_settle', { shipmentId: quotedAfter.shipmentId, status: 'quoted', quotedFeeVnd: '26000.00' }, { actor: SYSTEM, orgId: a.orgId });
 
     // Simulate connectCarrier committing kernel.channel.connect while the following carrier_config_set fails:
@@ -727,7 +729,7 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
 
     // Direct shipment_create on the pre-rotation quote must fail with SHIPMENT_QUOTE_MISMATCH.
     await expect(
-      app.execute('crm.order.shipment_create', { orderId, shipmentId: quotedAfter.shipmentId }, { actor: asUser(a.owner), orgId: a.orgId }),
+      app.execute('crm.order.shipment_create', { orderId: orderId2, shipmentId: quotedAfter.shipmentId }, { actor: asUser(a.owner), orgId: a.orgId }),
     ).rejects.toMatchObject({ code: 'SHIPMENT_QUOTE_MISMATCH' });
 
     // Real worker handler must never call adapter.createShipment and must settle the queued row as CARRIER_CONFIG_CHANGED.
