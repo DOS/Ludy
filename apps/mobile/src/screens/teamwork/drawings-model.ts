@@ -1357,6 +1357,7 @@ export interface QueuedDrawingCreate {
 
 export interface QueuedDrawingRevisionUpload {
   localId: string;
+  clientUploadToken?: string;
   projectId: string;
   drawingId: string;
   drawingNumber: string;
@@ -1506,6 +1507,65 @@ export function computeNextDrawingsQueueRetryAt(
   return { eligibleNow: false, earliestRetryAt };
 }
 
+export function syncDrawingInSnapshot(
+  prev: CachedProjectDrawingsSnapshot | null,
+  updated: DrawingView,
+): CachedProjectDrawingsSnapshot | null {
+  if (!prev || prev.projectId.toLowerCase() !== updated.projectId.toLowerCase()) {
+    return prev;
+  }
+  const idx = prev.items.findIndex((it) => it.id === updated.id);
+  if (idx < 0) return prev;
+  const existing = prev.items[idx]!;
+  const incomingMs = Date.parse(updated.updatedAt);
+  const existingMs = Date.parse(existing.updatedAt);
+  if (Number.isFinite(incomingMs) && Number.isFinite(existingMs) && incomingMs < existingMs) {
+    return prev;
+  }
+
+  const nextItems = prev.items.map((it, i) => (i === idx ? updated : it));
+
+  const wasActive = existing.status === 'active';
+  const isActive = updated.status === 'active';
+  const activeDelta = (isActive ? 1 : 0) - (wasActive ? 1 : 0);
+  const archivedDelta =
+    (updated.status === 'archived' ? 1 : 0) - (existing.status === 'archived' ? 1 : 0);
+  const hadIfc = wasActive && existing.currentRevision !== null;
+  const hasIfc = isActive && updated.currentRevision !== null;
+  const ifcDelta = (hasIfc ? 1 : 0) - (hadIfc ? 1 : 0);
+  const hadPortal = wasActive && existing.portalVisible;
+  const hasPortal = isActive && updated.portalVisible;
+  const portalDelta = (hasPortal ? 1 : 0) - (hadPortal ? 1 : 0);
+  const revCountDelta = updated.revisionCount - existing.revisionCount;
+
+  const activeDrawings = Math.max(0, prev.summary.activeDrawings + activeDelta);
+  const archivedDrawings = Math.max(0, prev.summary.archivedDrawings + archivedDelta);
+  const withCurrentIfc = Math.max(
+    0,
+    Math.min(activeDrawings, prev.summary.withCurrentIfc + ifcDelta),
+  );
+  const missingIfc = Math.max(0, activeDrawings - withCurrentIfc);
+  const portalVisibleCount = Math.max(
+    0,
+    Math.min(activeDrawings, prev.summary.portalVisibleCount + portalDelta),
+  );
+  const totalRevisions = Math.max(0, prev.summary.totalRevisions + revCountDelta);
+
+  return {
+    ...prev,
+    items: nextItems,
+    summary: {
+      ...prev.summary,
+      activeDrawings,
+      archivedDrawings,
+      withCurrentIfc,
+      missingIfc,
+      portalVisibleCount,
+      totalRevisions,
+    },
+  };
+}
+
 export function shouldApplyCachedDrawingDetail(
   current: { drawingId: string | null; source: 'none' | 'cache' | 'live' },
   targetDrawingId: string,
@@ -1645,6 +1705,7 @@ export interface TeamworkDrawingsQueue {
     input: Omit<
       QueuedDrawingRevisionUpload,
       | 'localId'
+      | 'clientUploadToken'
       | 'status'
       | 'attempts'
       | 'nextRetryAt'
@@ -1653,7 +1714,7 @@ export interface TeamworkDrawingsQueue {
       | 'retryable'
       | 'outcomeUnknown'
       | 'createdAt'
-    > & { outcomeUnknown?: boolean },
+    > & { clientUploadToken?: string; outcomeUnknown?: boolean },
     crypto: RandomBytesPort,
     nowMs?: number,
     options?: { expectedEpoch?: number },
@@ -1879,6 +1940,11 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
         if (cur.revisions.length >= MAX_QUEUED_DRAWING_REVISIONS) {
           return { ok: false as const, reason: 'full' as const };
         }
+        const localId = createIdempotencyKey(crypto);
+        const clientUploadToken =
+          input.clientUploadToken && isValidUuid(input.clientUploadToken)
+            ? input.clientUploadToken.toLowerCase()
+            : localId;
         const item: QueuedDrawingRevisionUpload = {
           projectId: input.projectId,
           drawingId: input.drawingId,
@@ -1892,7 +1958,8 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
           mimeType: input.mimeType,
           sizeBytes: input.sizeBytes,
           sha256: input.sha256,
-          localId: createIdempotencyKey(crypto),
+          localId,
+          clientUploadToken,
           status: 'pending',
           attempts: 0,
           nextRetryAt: null,
@@ -3112,6 +3179,7 @@ export async function uploadSingleDrawingRevisionOnServer(
     status: DrawingRevisionCreateStatus;
     changeSummary?: string;
     reviewNote?: string;
+    clientUploadToken?: string;
     asset: CapturedReceiptAsset;
   },
   deps: DrawingRevisionHttpDeps,
@@ -3185,7 +3253,19 @@ export async function uploadSingleDrawingRevisionOnServer(
   }
 
   const url = `${origin}/api/projects/${encodeURIComponent(input.projectId)}/drawings/${encodeURIComponent(input.drawingId)}/revisions`;
-  const headers = requestHeaders(accessToken, input.orgSlug);
+  const normalizedUploadToken =
+    input.clientUploadToken && isValidUuid(input.clientUploadToken)
+      ? input.clientUploadToken.toLowerCase()
+      : null;
+  const headers = {
+    ...requestHeaders(accessToken, input.orgSlug),
+    ...(normalizedUploadToken
+      ? {
+          'x-drawing-upload-token': normalizedUploadToken,
+          'x-drawing-revision-code': formCheck.value.revisionCode,
+        }
+      : {}),
+  };
   const fetchFn = deps.fetchFn ?? fetch;
 
   try {
@@ -3226,6 +3306,9 @@ export async function uploadSingleDrawingRevisionOnServer(
     }
     if (formCheck.value.reviewNote) {
       form.append('reviewNote', formCheck.value.reviewNote);
+    }
+    if (normalizedUploadToken) {
+      form.append('clientUploadToken', normalizedUploadToken);
     }
 
     const response = await fetchFn(url, {
@@ -3617,6 +3700,7 @@ export async function flushDrawingsQueue(deps: {
             status: item.revisionStatus,
             changeSummary: item.changeSummary,
             reviewNote: item.reviewNote,
+            clientUploadToken: item.clientUploadToken ?? item.localId,
             asset: {
               uri: item.localUri,
               filename: item.filename,

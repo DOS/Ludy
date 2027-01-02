@@ -162,10 +162,12 @@ import {
   projectDrawingRevisionCreate,
   projectDrawingRevisionDelete,
   projectDrawingRevisionDownloadMeta,
+  projectDrawingRevisionFindByUploadToken,
   projectDrawingRevisionList,
   projectDrawingRevisionSupersede,
   projectDrawingUpdate,
   type ProjectDrawingRevisionDownloadMeta,
+  type ProjectDrawingRevisionUploadTokenLookupResult,
 } from './drawings.ts';
 export {
   loadProjectDrawingSummary,
@@ -180,10 +182,12 @@ export {
   projectDrawingRevisionCreate,
   projectDrawingRevisionDelete,
   projectDrawingRevisionDownloadMeta,
+  projectDrawingRevisionFindByUploadToken,
   projectDrawingRevisionList,
   projectDrawingRevisionSupersede,
   projectDrawingUpdate,
   type ProjectDrawingRevisionDownloadMeta,
+  type ProjectDrawingRevisionUploadTokenLookupResult,
 };
 import {
   loadProjectRfiSubmittalSummary,

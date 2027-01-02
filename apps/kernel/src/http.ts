@@ -13311,7 +13311,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
         throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
       }
-      const created = await handleProjectDrawingRevisionUpload({
+      const { result: created, replayed } = await handleProjectDrawingRevisionUpload({
         runtime,
         store,
         user,
@@ -13321,7 +13321,7 @@ export function createHttpApp(deps: HttpDeps) {
         req: c.req.raw,
       });
       c.header('cache-control', 'private, no-store');
-      return c.json(created, 201);
+      return c.json(created, replayed ? 200 : 201);
     } catch (error) {
       return problem(c, error);
     }

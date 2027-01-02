@@ -98,6 +98,7 @@ import {
   shouldApplyCachedProjectList,
   sortDrawingRevisionsNewestFirst,
   suggestNextDrawingRevisionCode,
+  syncDrawingInSnapshot,
   supersedeDrawingRevisionOnServer,
   updateDrawingOnServer,
   uploadSingleDrawingRevisionOnServer,
@@ -662,6 +663,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         detailStateRef.current = { drawingId, source: 'live' };
         setDetail(nextDetail);
         setDetailSource('live');
+        setSnapshot((prev) => syncDrawingInSnapshot(prev, nextDetail.drawing));
         setNeedsMfa(false);
         const preferredRevId =
           nextDetail.drawing.currentRevision?.id ?? nextDetail.revisions[0]?.id ?? null;
@@ -1480,6 +1482,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
 
     setUploadingRevision(true);
     setUploadError(null);
+    const clientUploadToken = createIdempotencyKey(crypto);
     try {
       const enqueueOffline = async (outcomeUnknown: boolean) => {
         if (!queueScope || !assetCheck.value.uri) {
@@ -1513,6 +1516,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
             mimeType: assetCheck.value.mimeType,
             sizeBytes: assetCheck.value.sizeBytes,
             sha256,
+            clientUploadToken,
             outcomeUnknown,
           },
           crypto,
@@ -1557,6 +1561,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           status: formCheck.value.status,
           changeSummary: formCheck.value.changeSummary,
           reviewNote: formCheck.value.reviewNote,
+          clientUploadToken,
           asset: uploadAsset,
         },
         {

@@ -732,6 +732,7 @@ export const projectsManifest = defineModule({
           'created_by',
           'created_at',
           'updated_at',
+          'client_upload_token',
         ],
         {
           filename: 'pii',

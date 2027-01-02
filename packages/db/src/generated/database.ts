@@ -11685,6 +11685,7 @@ export interface ProjectsProjectDrawingRevisionsTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  client_upload_token: string | null;
 }
 
 /** ludy_projects.project_drawings */
