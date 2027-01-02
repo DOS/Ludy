@@ -28,6 +28,7 @@ import {
 import { CredentialVault, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { sweepShipmentTracking, sweepStaleOrderShipments } from '../src/crm-worker.ts';
+import { processOrderShipmentCreateJob } from '../src/worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -640,7 +641,7 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
       return shipmentId;
     };
     const claim = (shipmentId: string) =>
-      worker.execute<{ claimed: boolean; configChanged?: true }>(
+      worker.execute<{ claimed: boolean; configChanged?: true; settled?: true }>(
         'crm.order.shipment_claim',
         { shipmentId, expectedStatus: 'queued' },
         { actor: SYSTEM, orgId: a.orgId },
@@ -664,21 +665,90 @@ suite('Multi-carrier shipping (GHN, GHTK, Viettel Post) (#12305)', () => {
       { carrier: 'ghtk', channelConnectionId: ghtkConnId, shopId: 'pick-1', enabled: true, fromAddress: '99 Hai Ba Trung', fromProvince: 'Hà Nội' },
       { actor: asUser(a.owner, true), orgId: a.orgId },
     );
-    expect(await claim(staleId)).toEqual({ claimed: false, configChanged: true });
+    // Refuses and settles atomically in one transaction without a separate shipment_settle call (#12622).
+    expect(await claim(staleId)).toEqual({ claimed: false, configChanged: true, settled: true });
 
-    // What the worker does next: settle as failed, which frees the order for a new quote.
-    await worker.execute(
-      'crm.order.shipment_settle',
-      { shipmentId: staleId, status: 'failed', errorCode: 'CARRIER_CONFIG_CHANGED', onlyUnclaimed: true },
-      { actor: SYSTEM, orgId: a.orgId },
-    );
     const rows = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId }, { actor: asUser(a.owner), orgId: a.orgId });
-    expect(rows.find((r) => r.id === staleId)).toMatchObject({ status: 'failed', errorCode: 'CARRIER_CONFIG_CHANGED' });
+    expect(rows.find((r) => r.id === staleId)).toMatchObject({ status: 'failed', errorCode: 'CARRIER_CONFIG_CHANGED', piiRedactedAt: expect.any(String) });
     expect(await claim(staleId)).toEqual({ claimed: false });
 
     await new Promise((r) => setTimeout(r, 5));
     const freshId = await queueShipment();
     expect(await claim(freshId)).toEqual({ claimed: true });
     expect(await claim(freshId)).toEqual({ claimed: false });
+  });
+
+  it('worker refuses dispatch when carrier token rotated without carrier_config_set and settles atomically (#12622)', async () => {
+    const a = await setupOrg('multi-rotate');
+    await a.connectCarrier('ghtk', 'pick-1');
+    const orderId = await a.makeOrder();
+
+    const quote = async () =>
+      app.execute<{ shipmentId: string }>(
+        'crm.order.shipment_quote_request',
+        {
+          orderId,
+          carrier: 'ghtk',
+          recipientName: 'Khach Rotate',
+          recipientPhone: '0901234567',
+          recipientAddress: '10 Le Loi',
+          toProvince: 'Hà Nội',
+          toDistrict: 'Quận Cầu Giấy',
+          weightGrams: 800,
+          codAmountVnd: '0.00',
+        },
+        { actor: asUser(a.owner), orgId: a.orgId },
+      );
+
+    const queued = await quote();
+    await worker.execute('crm.order.shipment_quote_settle', { shipmentId: queued.shipmentId, status: 'quoted', quotedFeeVnd: '26000.00' }, { actor: SYSTEM, orgId: a.orgId });
+    await app.execute('crm.order.shipment_create', { orderId, shipmentId: queued.shipmentId }, { actor: asUser(a.owner), orgId: a.orgId });
+
+    const quotedAfter = await quote();
+    await worker.execute('crm.order.shipment_quote_settle', { shipmentId: quotedAfter.shipmentId, status: 'quoted', quotedFeeVnd: '26000.00' }, { actor: SYSTEM, orgId: a.orgId });
+
+    // Simulate connectCarrier committing kernel.channel.connect while the following carrier_config_set fails:
+    // channel_connection.updated_at moves forward while shipping_carrier_config.updated_at stays unchanged.
+    await new Promise((r) => setTimeout(r, 5));
+    const provider = shippingCarrierProvider('ghtk');
+    const rotatedSeal = vault.seal('ghtk-new-account-token', { orgId: a.orgId, provider, externalAccountId: 'pick-1' });
+    await app.execute(
+      'kernel.channel.connect',
+      {
+        provider,
+        externalAccountId: 'pick-1',
+        displayName: 'GHTK pick-1',
+        scopes: ['shipping'],
+        expiresAt: null,
+        credential: { keyId: rotatedSeal.keyId, envelope: rotatedSeal.envelope.toString('base64') },
+      },
+      { actor: asUser(a.owner, true), orgId: a.orgId },
+    );
+
+    // Direct shipment_create on the pre-rotation quote must fail with SHIPMENT_QUOTE_MISMATCH.
+    await expect(
+      app.execute('crm.order.shipment_create', { orderId, shipmentId: quotedAfter.shipmentId }, { actor: asUser(a.owner), orgId: a.orgId }),
+    ).rejects.toMatchObject({ code: 'SHIPMENT_QUOTE_MISMATCH' });
+
+    // Real worker handler must never call adapter.createShipment and must settle the queued row as CARRIER_CONFIG_CHANGED.
+    let createCalls = 0;
+    const adapter = {
+      createShipment: async () => {
+        createCalls += 1;
+        return { kind: 'created' as const, trackingCode: 'SHOULD-NOT-RUN', carrierOrderId: null, actualFeeVnd: '26000.00', expectedDeliveryAt: null };
+      },
+    } as unknown as ShippingCarrierAdapter;
+    await processOrderShipmentCreateJob(
+      { runtime: worker, broker: vault, shippingCarriers: { ghtk: adapter } },
+      { orgId: a.orgId, shipmentId: queued.shipmentId },
+    );
+    expect(createCalls).toBe(0);
+
+    const rows = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId }, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(rows.find((r) => r.id === queued.shipmentId)).toMatchObject({
+      status: 'failed',
+      errorCode: 'CARRIER_CONFIG_CHANGED',
+      piiRedactedAt: expect.any(String),
+    });
   });
 });

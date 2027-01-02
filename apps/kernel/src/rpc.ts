@@ -36,7 +36,7 @@ import { RPCHandler } from '@orpc/server/fetch';
 import { ResponseHeadersPlugin } from '@orpc/server/plugins';
 import type { Db } from '@ludy/db';
 import { EXTRACT_LIMITS, encodePdfTransformInput, type ClosingDossierPdfInput, type ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, VY_LY_DISPATCH_LOOKUP_QUERY, VY_LY_READINESS_QUERY, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zIntakeExtractedPreview, zVyLyDispatchRpcOutcome, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView, type VyLyDispatchResult, type VyLyReadinessResult } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, VY_LY_DISPATCH_LOOKUP_QUERY, VY_LY_READINESS_QUERY, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, resolveViettelPostProvinceId, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zIntakeExtractedPreview, zVyLyDispatchRpcOutcome, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView, type VyLyDispatchResult, type VyLyReadinessResult } from '@ludy/kernel-contract';
 import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFeed, sandboxBankFeed, stripeBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
@@ -8403,6 +8403,13 @@ export function createRpcHandler(
               throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
             }
             const provider = shippingCarrierProvider(input.carrier);
+            // Validate pickup province match before rotating the credential so a validation error never leaves a rotated token behind (#12622).
+            if (input.fromProvince && input.fromProvinceId !== undefined && input.fromProvinceId !== null) {
+              const resolvedFromId = resolveViettelPostProvinceId(null, input.fromProvince);
+              if (resolvedFromId !== input.fromProvinceId) {
+                throw new DomainError('VALIDATION', 422, 'Tên tỉnh/thành kho lấy hàng không khớp với mã tỉnh/thành Viettel Post');
+              }
+            }
             // GHTK and Viettel Post treat shopId as an optional pickup/warehouse ID; bind the channel_connection
             // to a stable carrier account identity so changing warehouse ID never orphans in-flight shipments.
             const externalAccountId = input.carrier === 'ghn' ? input.shopId : input.carrier;

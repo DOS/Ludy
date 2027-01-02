@@ -180,12 +180,19 @@ export function recommendShippingCarrier(
     if (cmp !== 0) return cmp;
     return carrierOrderRank(a.carrier) - carrierOrderRank(b.carrier);
   });
-  const fastest = byEta[0] ?? null;
+  const earliest = byEta[0] ?? null;
+  // Name a fastest carrier only when every quote has a delivery day and one is strictly earlier in Vietnam (#12424, #12622).
+  const fastest =
+    earliest !== null &&
+    withEta.length === quoted.length &&
+    byEta.slice(1).every((c) => isEarlierVietnamDay(earliest.etaMs, c.etaMs))
+      ? earliest
+      : null;
 
   // Default SME recommendation: pick the lowest total fee (tie-break by earliest ETA).
   const recommended = cheapest;
   // Only a strictly earlier delivery day than a known one is "faster" (#12424): a carrier without an ETA proves nothing.
-  const fasterThanRecommended = fastest !== null && isEarlierVietnamDay(fastest.etaMs, recommended.etaMs) ? fastest : null;
+  const fasterThanRecommended = earliest !== null && isEarlierVietnamDay(earliest.etaMs, recommended.etaMs) ? earliest : null;
   const recLabel = SHIPPING_CARRIER_LABELS[recommended.carrier];
   const recFeePlain = formatVndPlain(recommended.feeDecimal.toFixed(2));
   const savingsPlain = formatVndPlain(savingsVnd);
