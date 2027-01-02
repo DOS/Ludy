@@ -3,7 +3,7 @@
 // Prev / Next, speed, "Open meeting" and an internal-only link. Works with AI off.
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Clipboard, Modal, ScrollView, Share, View } from 'react-native';
+import { Clipboard, Modal, Platform, SafeAreaView, ScrollView, Share, StatusBar, View } from 'react-native';
 import type { MeetingAudioPlayerPort } from '../../platform/audio-player.ts';
 import { createSharePort, type SharePort } from '../../platform/share.ts';
 import { clientFor, deviceAudioPlayer, meetingsCache, SERVER_POLICY, session } from '../../runtime.ts';
@@ -11,7 +11,16 @@ import { Banner, Body, ChoiceChip, LinkButton, PrimaryButton, SecondaryButton, S
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import { buildMobileClipDeepLinkUrl, evaluateMobileClipBound, formatMobileClipRangeLabel } from './clips.ts';
-import { captionAt, nextPlayableIndex, reelTargetsOf, type ReelClip, type ReelScope, type ReelTarget } from './highlight-reel.ts';
+import {
+  captionAt,
+  isExternalClipPause,
+  nextPlayableIndex,
+  reelTargetsOf,
+  stepReelSelection,
+  type ReelClip,
+  type ReelScope,
+  type ReelTarget,
+} from './highlight-reel.ts';
 import { loadHighlightReel, type LoadedReel } from './highlight-reel-loader.ts';
 import { reelText, type ReelExportKey } from './i18n-reel-export.ts';
 
@@ -31,6 +40,7 @@ interface HighlightReelModalProps {
 export function HighlightReelModal(props: HighlightReelModalProps) {
   const { serverUrl, orgSlug, userId, locale } = props;
   const palette = usePalette();
+  const androidTopInset = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 0) : 0;
   const say = (key: ReelExportKey, values?: Record<string, string>) => reelText(locale, key, values);
   const audio = props.audioPlayerPort ?? deviceAudioPlayer;
   const snapshot = useSyncExternalStore(audio.subscribe, audio.snapshot);
@@ -52,7 +62,7 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
   const [index, setIndex] = useState(0);
   const [wantsPlay, setWantsPlay] = useState(false);
   const [feedback, setFeedback] = useState<ReelExportKey | null>(null);
-  const armedRef = useRef(false);
+  const armedKeyRef = useRef<string | null>(null);
   const waitingRef = useRef(false);
   const pausedRef = useRef<{ key: string; seconds: number } | null>(null);
 
@@ -98,7 +108,7 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
   // Start (or restart) the current clip whenever playback is wanted and the clip changes.
   const playKey = wantsPlay && clip?.hasAudio ? `${clip.meetingId}:${clip.highlightId}` : null;
   useEffect(() => {
-    armedRef.current = false;
+    armedKeyRef.current = null;
     waitingRef.current = false;
     if (playKey === null || !clip) return;
     // Resume where this same clip was paused; any other clip starts from its beginning.
@@ -117,16 +127,21 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
     if (!wantsPlay || !clip || snapshot.meetingId !== clip.meetingId) return;
     if (snapshot.status === 'error') {
       // The button goes back to Play, so one tap retries.
+      armedKeyRef.current = null;
       setWantsPlay(false);
       setFeedback('audioError');
       return;
     }
     // Arm only once the player is inside this clip, so the previous clip's position never ends it.
-    if (!armedRef.current) {
-      armedRef.current =
+    if (armedKeyRef.current !== playKey) {
+      if (
+        playKey !== null &&
         snapshot.status === 'playing' &&
         snapshot.currentSeconds >= clip.startSeconds - 1 &&
-        snapshot.currentSeconds < clip.clipEndSeconds;
+        snapshot.currentSeconds < clip.clipEndSeconds
+      ) {
+        armedKeyRef.current = playKey;
+      }
       return;
     }
     const decision = evaluateMobileClipBound({
@@ -139,8 +154,27 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
       snapshot,
       meetingId: clip.meetingId,
     });
+    if (
+      isExternalClipPause({
+        wantsPlay,
+        armedForKey: armedKeyRef.current,
+        playKey,
+        snapshot,
+        clip,
+        decisionAction: decision.action,
+      })
+    ) {
+      const atSeconds = snapshot.currentSeconds;
+      if (playKey && atSeconds > clip.startSeconds && atSeconds < clip.clipEndSeconds) {
+        pausedRef.current = { key: playKey, seconds: atSeconds };
+      }
+      armedKeyRef.current = null;
+      waitingRef.current = false;
+      setWantsPlay(false);
+      return;
+    }
     if (decision.action !== 'stop') return;
-    armedRef.current = false;
+    armedKeyRef.current = null;
     audio.pause();
     const next = nextPlayableIndex(clips, index, 1);
     if (next !== null) setIndex(next);
@@ -162,11 +196,15 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
   }, [reel, loading]);
 
   const move = (direction: 1 | -1) => {
-    const next = index + direction;
-    if (next < 0 || next >= clips.length) return;
+    const stepped = stepReelSelection({ clips, index, direction, wantsPlay });
+    if (!stepped) return;
+    armedKeyRef.current = null;
+    waitingRef.current = false;
+    pausedRef.current = null;
     audio.pause();
     setFeedback(null);
-    setIndex(next);
+    setWantsPlay(stepped.wantsPlay);
+    setIndex(stepped.index);
   };
   const togglePlay = () => {
     if (wantsPlay) {
@@ -174,6 +212,7 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
       if (clip && snapshot.meetingId === clip.meetingId && at > clip.startSeconds && at < clip.clipEndSeconds) {
         pausedRef.current = { key: `${clip.meetingId}:${clip.highlightId}`, seconds: at };
       }
+      armedKeyRef.current = null;
       waitingRef.current = false;
       audio.pause();
       setWantsPlay(false);
@@ -210,63 +249,81 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
 
   return (
     <Modal visible animationType="slide" onRequestClose={props.onClose}>
-      <ScrollView style={{ backgroundColor: palette.background }} contentContainerStyle={{ padding: 16, gap: 12 }}>
-        <Title>{say('reelTitle')}</Title>
-        <View style={styles.actionsRow}>
-          <ChoiceChip label={say('scopeAll')} selected={scope.type === 'all'} onPress={() => scope.type !== 'all' && setScope({ type: 'all' })} />
-          <ChoiceChip label={say('scopeMine')} selected={scope.type === 'mine'} onPress={() => scope.type !== 'mine' && setScope({ type: 'mine' })} />
-          {targets.map((target) => (
-            <ChoiceChip
-              key={`${target.kind}:${target.id}`}
-              label={target.name}
-              selected={scope.type === 'linked' && scope.target.id === target.id}
-              onPress={() => {
-                if (scope.type !== 'linked' || scope.target.id !== target.id) setScope({ type: 'linked', target });
-              }}
-            />
-          ))}
-        </View>
-        {loading ? <Body tone="muted">{say('loading')}</Body> : null}
-        {failed ? (
-          <Banner tone="danger">
-            <Body tone="danger">{say('loadError')}</Body>
-            <LinkButton label={say('retry')} onPress={() => setAttempt((n) => n + 1)} />
-          </Banner>
-        ) : null}
-        {reel?.partial ? <Body tone="muted">{say('partial')}</Body> : null}
-        {!loading && !failed && clips.length === 0 ? <Body tone="muted">{say('empty')}</Body> : null}
-        {clip ? (
-          <View style={{ gap: 10 }}>
-            <Body tone="muted">{say('counter', { current: String(index + 1), total: String(clips.length) })}</Body>
-            <SectionHeading>{clip.meetingTitle || say('untitled')}</SectionHeading>
-            <Body tone="muted">
-              {formatMobileClipRangeLabel({ startSeconds: clip.startSeconds, endSeconds: Math.ceil(clip.clipEndSeconds) })}
-            </Body>
-            {caption ? (
-              <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
-                <Body>{caption.speakerLabel ? `${caption.speakerLabel}: ${caption.text}` : caption.text}</Body>
-              </View>
-            ) : null}
-            {clip.captions.length === 0 ? <Body tone="muted">{say('noCaptions')}</Body> : null}
-            {!clip.hasAudio ? <Body tone="muted">{say('noAudio')}</Body> : null}
-            <PrimaryButton label={say(wantsPlay ? 'pause' : 'play')} disabled={!clip.hasAudio} onPress={togglePlay} />
-            <SecondaryButton label={say('previous')} disabled={index === 0} onPress={() => move(-1)} />
-            <SecondaryButton label={say('next')} disabled={index >= clips.length - 1} onPress={() => move(1)} />
-            <SecondaryButton label={say('speed', { rate: String(snapshot.rate) })} onPress={() => void audio.cycleRate()} />
-            <SecondaryButton
-              label={say('openMeeting')}
-              onPress={() => {
-                props.onClose();
-                props.onOpenMeeting(clip.meetingId);
-              }}
-            />
-            <SecondaryButton label={say('copyClipLink')} disabled={!link} onPress={() => void copyLink()} />
-            <SecondaryButton label={say('shareClipLink')} disabled={!link} onPress={() => void shareLink()} />
-            {feedback ? <Body tone="muted">{say(feedback)}</Body> : null}
+      <SafeAreaView style={{ flex: 1, backgroundColor: palette.background, paddingTop: androidTopInset }}>
+        <ScrollView
+          style={{ flex: 1, backgroundColor: palette.background }}
+          contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 12 }}
+        >
+          <Title>{say('reelTitle')}</Title>
+          <View style={styles.actionsRow}>
+            <ChoiceChip label={say('scopeAll')} selected={scope.type === 'all'} onPress={() => scope.type !== 'all' && setScope({ type: 'all' })} />
+            <ChoiceChip label={say('scopeMine')} selected={scope.type === 'mine'} onPress={() => scope.type !== 'mine' && setScope({ type: 'mine' })} />
+            {targets.map((target) => (
+              <ChoiceChip
+                key={`${target.kind}:${target.id}`}
+                label={target.name}
+                selected={scope.type === 'linked' && scope.target.id === target.id}
+                onPress={() => {
+                  if (scope.type !== 'linked' || scope.target.id !== target.id) setScope({ type: 'linked', target });
+                }}
+              />
+            ))}
           </View>
-        ) : null}
-        <SecondaryButton label={say('close')} onPress={props.onClose} />
-      </ScrollView>
+          {loading ? <Body tone="muted">{say('loading')}</Body> : null}
+          {failed ? (
+            <Banner tone="danger" accessibilityRole="alert" accessibilityLiveRegion="assertive">
+              <Body tone="danger">{say('loadError')}</Body>
+              <LinkButton label={say('retry')} onPress={() => setAttempt((n) => n + 1)} />
+            </Banner>
+          ) : null}
+          {reel?.partial ? (
+            <View accessibilityLiveRegion="polite">
+              <Body tone="muted">{say('partial')}</Body>
+            </View>
+          ) : null}
+          {!loading && !failed && clips.length === 0 ? <Body tone="muted">{say('empty')}</Body> : null}
+          {clip ? (
+            <View style={{ gap: 10 }}>
+              <Body tone="muted">{say('counter', { current: String(index + 1), total: String(clips.length) })}</Body>
+              <SectionHeading>{clip.meetingTitle || say('untitled')}</SectionHeading>
+              <Body tone="muted">
+                {formatMobileClipRangeLabel({ startSeconds: clip.startSeconds, endSeconds: Math.ceil(clip.clipEndSeconds) })}
+              </Body>
+              {caption ? (
+                <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+                  <Body>{caption.speakerLabel ? `${caption.speakerLabel}: ${caption.text}` : caption.text}</Body>
+                </View>
+              ) : null}
+              {clip.captions.length === 0 ? <Body tone="muted">{say('noCaptions')}</Body> : null}
+              {!clip.hasAudio ? <Body tone="muted">{say('noAudio')}</Body> : null}
+              <PrimaryButton label={say(wantsPlay ? 'pause' : 'play')} disabled={!clip.hasAudio} onPress={togglePlay} />
+              <SecondaryButton label={say('previous')} disabled={index === 0} onPress={() => move(-1)} />
+              <SecondaryButton label={say('next')} disabled={index >= clips.length - 1} onPress={() => move(1)} />
+              <SecondaryButton label={say('speed', { rate: String(snapshot.rate) })} onPress={() => void audio.cycleRate()} />
+              <SecondaryButton
+                label={say('openMeeting')}
+                onPress={() => {
+                  props.onClose();
+                  props.onOpenMeeting(clip.meetingId);
+                }}
+              />
+              <SecondaryButton label={say('copyClipLink')} disabled={!link} onPress={() => void copyLink()} />
+              <SecondaryButton label={say('shareClipLink')} disabled={!link} onPress={() => void shareLink()} />
+              {feedback ? (
+                <View
+                  accessibilityRole={feedback === 'audioError' || feedback === 'copyFailed' || feedback === 'shareFailed' ? 'alert' : undefined}
+                  accessibilityLiveRegion={feedback === 'audioError' || feedback === 'copyFailed' || feedback === 'shareFailed' ? 'assertive' : 'polite'}
+                >
+                  <Body tone={feedback === 'audioError' || feedback === 'copyFailed' || feedback === 'shareFailed' ? 'danger' : 'muted'}>
+                    {say(feedback)}
+                  </Body>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+          <SecondaryButton label={say('close')} onPress={props.onClose} />
+        </ScrollView>
+      </SafeAreaView>
     </Modal>
   );
 }

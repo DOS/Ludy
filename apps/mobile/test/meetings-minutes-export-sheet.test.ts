@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import { REEL_EXPORT_MESSAGES } from '../src/screens/meetings/i18n-reel-export.ts';
-import { buildMinutesExport, formatHighlightsIndex, scrubExportText } from '../src/screens/meetings/minutes-export-sheet.ts';
+import {
+  buildMinutesExport,
+  canOpenMinutesExport,
+  defaultMinutesExportPreset,
+  formatHighlightsIndex,
+  scrubExportText,
+} from '../src/screens/meetings/minutes-export-sheet.ts';
 import type { MeetingResults } from '../src/screens/meetings/model.ts';
 
 function results(over: { tainted?: boolean; summary?: string } = {}): MeetingResults {
@@ -38,6 +44,57 @@ describe('buildMinutesExport', () => {
       ok: false,
       reason: 'tainted',
     });
+    expect(buildMinutesExport({ ...base, preset: 'checklist', results: results({ tainted: true }) })).toEqual({
+      ok: false,
+      reason: 'tainted',
+    });
+  });
+
+  it('allows opening and exporting checklist for action-only published meetings', () => {
+    const actionOnly = {
+      published: null,
+      draft: { summary: 'DRAFT ONLY', decisions: [], tainted: true },
+      items: [
+        { id: 'a', stage: 'published', title: 'Gọi lại khách', who: '', when: '', whenDate: null, tainted: false },
+        { id: 'd', stage: 'published', status: 'dismissed', title: 'DISMISSED', who: '', when: '', whenDate: null, tainted: false },
+        { id: 'b', stage: 'draft', title: 'DRAFT TASK', who: '', when: '', whenDate: null, tainted: true },
+      ],
+    } as unknown as MeetingResults;
+    expect(canOpenMinutesExport(actionOnly, false)).toBe(true);
+    expect(defaultMinutesExportPreset(actionOnly)).toBe('checklist');
+    expect(defaultMinutesExportPreset(results())).toBe('executive');
+    expect(buildMinutesExport({ ...base, preset: 'executive', results: actionOnly })).toEqual({ ok: false, reason: 'unpublished' });
+    expect(buildMinutesExport({ ...base, preset: 'formal', results: actionOnly })).toEqual({ ok: false, reason: 'unpublished' });
+    const checklist = buildMinutesExport({ ...base, preset: 'checklist', results: actionOnly });
+    if (!checklist.ok) throw new Error(checklist.reason);
+    expect(checklist.text).toContain('[ ] Gọi lại khách');
+    expect(checklist.text).not.toContain('DISMISSED');
+    expect(checklist.text).not.toContain('DRAFT');
+
+    const dismissedOrDraftOnly = {
+      published: null,
+      draft: null,
+      items: [
+        { id: 'd', stage: 'published', status: 'dismissed', title: 'DISMISSED', who: '', when: '', whenDate: null, tainted: false },
+        { id: 'b', stage: 'draft', title: 'DRAFT TASK', who: '', when: '', whenDate: null, tainted: false },
+      ],
+    } as unknown as MeetingResults;
+    expect(canOpenMinutesExport(dismissedOrDraftOnly, false)).toBe(false);
+    expect(buildMinutesExport({ ...base, preset: 'checklist', results: dismissedOrDraftOnly })).toEqual({
+      ok: false,
+      reason: 'unpublished',
+    });
+
+    const taintedItemsOnly = {
+      published: null,
+      draft: null,
+      items: [{ id: 't', stage: 'published', title: 'AI TASK', who: '', when: '', whenDate: null, tainted: true }],
+    } as unknown as MeetingResults;
+    expect(canOpenMinutesExport(taintedItemsOnly, false)).toBe(true);
+    expect(buildMinutesExport({ ...base, preset: 'checklist', results: taintedItemsOnly })).toEqual({
+      ok: false,
+      reason: 'tainted',
+    });
   });
 
   it('strips emails, media links and long dashes', () => {
@@ -60,19 +117,32 @@ describe('buildMinutesExport', () => {
       'example.de/x',
       'EXAMPLE.ONLINE/x',
       'forms.gle/AbC123',
+      'Forms.Gle/AbC123',
+      'forms.gle',
+      'Forms.gle',
+      'Zoom.us/j/123456',
+      'Zoom.Us/j/123456',
+      'Zoom.US/j/123456',
+      'ZOOM.US/j/123456',
+      'us02web.Zoom.US/j/123456?pwd=abc',
       'we.tl/t-AbC123',
       'We.tl/t-AbC123',
+      'We.Tl/t-AbC123',
       'ms.example.cloud/report',
       'FILES.COM.SG/x',
       'MS.EXAMPLE.COM/report',
       'an@files.example.com/report?ticket=abc',
       'an@files.example.com?ticket=abc',
+      'an@zoom.us',
       'Zalo.me/g/abc',
+      'Zalo.Me/g/abc',
       'meet.jit.si/PhongHop',
+      'Meet.Jit.Si/PhongHop',
       'files.example.com/api/meetings/x/audio?ticket=2',
       'files.example.museum/x',
       'example.zip?ticket=abc',
       't.me/abc',
+      'T.Me/abc',
     ]) {
       expect(scrubExportText(`Xem ${link} nhé`), link).toBe('Xem  nhé');
     }
@@ -80,9 +150,12 @@ describe('buildMinutesExport', () => {
 
   it('removes a link glued to kept text and a whole email before a slash', () => {
     expect(scrubExportText('Mr.An/zalo.me/g/abc')).toBe('Mr.An/');
+    expect(scrubExportText('Mr.An/Zoom.Us/j/123')).toBe('Mr.An/');
     expect(scrubExportText('TP.HCM/files.example.com/report')).toBe('TP.HCM/');
     expect(scrubExportText('an.nguyen@example.com/Ms.Lan')).toBe('/Ms.Lan');
     expect(scrubExportText('đã gửi.files.example.cloud/report')).toBe('đã gửi.');
+    expect(scrubExportText('Xem forms.gle.')).toBe('Xem .');
+    expect(scrubExportText('Xem forms.gle')).toBe('Xem');
   });
 
   it('keeps dotted abbreviations, names and dates followed by a slash', () => {
@@ -111,6 +184,11 @@ describe('buildMinutesExport', () => {
       'plan.Dev/QA',
       'ASP.NET/C#',
       'Socket.IO/WebRTC',
+      'forms.gleam',
+      'Mr.T.Me',
+      'Mr.T.Me/room',
+      'my-zoom.us',
+      'zoom.us.example.com',
     ])
       expect(scrubExportText(text)).toBe(text);
   });

@@ -2,7 +2,16 @@
 import type { LudyClient } from '@ludy/client';
 import { describe, expect, it } from 'vitest';
 import { loadHighlightReel } from '../src/screens/meetings/highlight-reel-loader.ts';
-import { captionAt, composeMeetingClips, nextPlayableIndex, REEL_CAPTIONS_MAX, reelTargetsOf, type ReelClip } from '../src/screens/meetings/highlight-reel.ts';
+import {
+  captionAt,
+  composeMeetingClips,
+  isExternalClipPause,
+  nextPlayableIndex,
+  REEL_CAPTIONS_MAX,
+  reelTargetsOf,
+  stepReelSelection,
+  type ReelClip,
+} from '../src/screens/meetings/highlight-reel.ts';
 
 const meeting = { id: 'm1', title: 'Họp', hasAudio: true, lengthSeconds: 100 };
 const segments = [
@@ -71,6 +80,64 @@ describe('loadHighlightReel', () => {
     };
     await expect(loadHighlightReel({ client: fakeClient(denied), scope: { type: 'all' }, isStale: () => false })).rejects.toThrow('no');
   });
+
+  it('preserves already-loaded clips on transient later-meeting errors', async () => {
+    const client = {
+      meetings: {
+        list: async () => [meeting, { ...meeting, id: 'm2' }, { ...meeting, id: 'm3' }],
+        highlight: {
+          list: async ({ meetingId }: { meetingId: string }) => {
+            if (meetingId === 'm2') throw Object.assign(new Error('temp'), { status: 503 });
+            return {
+              meetingId,
+              highlights: [{ id: `h-${meetingId}`, startSeconds: 5, endSeconds: 7, mine: false, markedBy: null }],
+            };
+          },
+        },
+        transcript: {
+          get: async () => ({ segments }),
+        },
+      },
+    } as unknown as LudyClient;
+    const loaded = await loadHighlightReel({ client, scope: { type: 'all' }, isStale: () => false });
+    expect(loaded?.partial).toBe(true);
+    expect(loaded?.clips.map((c) => c.meetingId)).toEqual(['m1', 'm3']);
+  });
+
+  it('fails when no clips are loaded yet or when a later meeting throws an auth, step-up or module-off error', async () => {
+    const firstFailed = {
+      meetings: {
+        list: async () => [meeting],
+        highlight: {
+          list: async () => {
+            throw Object.assign(new Error('boom'), { status: 500 });
+          },
+        },
+        transcript: { get: async () => ({ segments }) },
+      },
+    } as unknown as LudyClient;
+    await expect(loadHighlightReel({ client: firstFailed, scope: { type: 'all' }, isStale: () => false })).rejects.toThrow('boom');
+
+    for (const err of [
+      Object.assign(new Error('auth'), { code: 'UNAUTHENTICATED', status: 401 }),
+      Object.assign(new Error('step'), { code: 'STEP_UP_REQUIRED', status: 403 }),
+      Object.assign(new Error('off'), { code: 'MODULE_DISABLED', status: 404 }),
+    ]) {
+      const client = {
+        meetings: {
+          list: async () => [meeting, { ...meeting, id: 'm2' }],
+          highlight: {
+            list: async ({ meetingId }: { meetingId: string }) => {
+              if (meetingId === 'm2') throw err;
+              return { meetingId, highlights: [{ id: 'h1', startSeconds: 5, endSeconds: 7, mine: false, markedBy: null }] };
+            },
+          },
+          transcript: { get: async () => ({ segments }) },
+        },
+      } as unknown as LudyClient;
+      await expect(loadHighlightReel({ client, scope: { type: 'all' }, isStale: () => false })).rejects.toThrow(err.message);
+    }
+  });
 });
 
 describe('reel model', () => {
@@ -91,6 +158,38 @@ describe('reel model', () => {
     expect(nextPlayableIndex([clip(true), clip(false), clip(true)], 0, 1)).toBe(2);
     expect(nextPlayableIndex([clip(true)], 0, 1)).toBeNull();
     expect(captionAt(clip(true), 4)?.text).toBe('b');
+  });
+
+  it('resets wantsPlay when manually stepping onto a clip without audio', () => {
+    const list = [clip(true), clip(false), clip(true)];
+    expect(stepReelSelection({ clips: list, index: 0, direction: 1, wantsPlay: true })).toEqual({ index: 1, wantsPlay: false });
+    expect(stepReelSelection({ clips: list, index: 2, direction: -1, wantsPlay: true })).toEqual({ index: 1, wantsPlay: false });
+    expect(stepReelSelection({ clips: list, index: 1, direction: 1, wantsPlay: false })).toEqual({ index: 2, wantsPlay: false });
+    expect(stepReelSelection({ clips: [clip(true), clip(true)], index: 0, direction: 1, wantsPlay: true })).toEqual({
+      index: 1,
+      wantsPlay: true,
+    });
+    expect(stepReelSelection({ clips: list, index: 0, direction: -1, wantsPlay: true })).toBeNull();
+    expect(stepReelSelection({ clips: list, index: 2, direction: 1, wantsPlay: true })).toBeNull();
+  });
+
+  it('detects mid-clip external OS pause for single-tap resume', () => {
+    const base = {
+      wantsPlay: true,
+      armedForKey: 'm:h',
+      playKey: 'm:h',
+      snapshot: { status: 'paused', meetingId: 'm', didJustFinish: false },
+      clip: clip(true),
+      decisionAction: 'none',
+    };
+    expect(isExternalClipPause(base)).toBe(true);
+    expect(isExternalClipPause({ ...base, decisionAction: 'stop' })).toBe(false);
+    expect(isExternalClipPause({ ...base, snapshot: { ...base.snapshot, didJustFinish: true } })).toBe(false);
+    expect(isExternalClipPause({ ...base, snapshot: { ...base.snapshot, status: 'playing' } })).toBe(false);
+    expect(isExternalClipPause({ ...base, snapshot: { ...base.snapshot, meetingId: 'other' } })).toBe(false);
+    expect(isExternalClipPause({ ...base, armedForKey: null })).toBe(false);
+    expect(isExternalClipPause({ ...base, armedForKey: 'm:other' })).toBe(false);
+    expect(isExternalClipPause({ ...base, wantsPlay: false })).toBe(false);
   });
 
   it('clears the last caption after it ends only when the lines were cut at the cap', () => {

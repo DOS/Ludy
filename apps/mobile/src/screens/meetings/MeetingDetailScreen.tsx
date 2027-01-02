@@ -122,6 +122,7 @@ import { MeetingSettingsCard } from './MeetingSettingsCard.tsx';
 import { MeetingTrackerHitsCard } from './MeetingTrackerHitsCard.tsx';
 import { MeetingTranscriptEditModal } from './MeetingTranscriptEditModal.tsx';
 import { MinutesExportShareModal } from './MinutesExportShareModal.tsx';
+import { canOpenMinutesExport } from './minutes-export-sheet.ts';
 import { reelText } from './i18n-reel-export.ts';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import { MinutesTranslationCard } from './MinutesTranslationCard.tsx';
@@ -5819,7 +5820,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   </Banner>
                 )}
 
-                {minutesView.hasPublished && !accessRevoked ? (
+                {canOpenMinutesExport(results, minutesView.hasPublished) && !accessRevoked && !resultsRestricted ? (
                   <SecondaryButton label={reelText(locale, 'exportOpen')} onPress={() => setExportModalOpen(true)} />
                 ) : null}
 
@@ -7731,6 +7732,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         serverUrl={serverUrl}
         orgSlug={orgSlug}
         userId={userId}
+        role={role}
         locale={locale}
         isReadOnly={effectiveReadOnly}
         sharePort={activeSharePort}
