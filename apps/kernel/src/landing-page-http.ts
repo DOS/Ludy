@@ -1069,7 +1069,7 @@ export function renderLandingPage(
 
   const offerHtml =
     view.offerTitle || view.offerHighlight || view.offerNote
-      ? `<section class="card offer" aria-labelledby="offer-heading">
+      ? `<section class="card offer"${view.offerTitle ? ' aria-labelledby="offer-heading"' : ''}>
 ${view.offerTitle ? `<h2 id="offer-heading">${escapeHtml(view.offerTitle)}</h2>` : ''}
 ${view.offerHighlight ? `<p class="offer-highlight">${escapeHtml(view.offerHighlight)}</p>` : ''}
 ${view.offerNote ? `<p class="offer-note">${escapeHtml(view.offerNote)}</p>` : ''}

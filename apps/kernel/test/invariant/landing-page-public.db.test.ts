@@ -3,7 +3,7 @@
 //   - pg_proc SECURITY DEFINER, search_path = pg_catalog, pg_temp, and ludy_app-only EXECUTE on landing_page_{view,file,submit};
 //   - cross-org RLS isolation on ludy_social.landing_page and ludy_social.landing_page_submission;
 //   - draft, archived, unknown, social-app-off, and unentitled org -> uniform opaque 404;
-//   - pre-body guard order: slug validation -> per-IP/per-slug rate limit -> 8 KB body cap -> Cache-Control: no-store;
+//   - pre-body guard order: slug validation -> per-IP/per-slug rate limit -> 24 KB body cap -> Cache-Control: no-store;
 //   - pageId/pageUpdatedAt binding prevents stale/cross-org slug hijacking (409 LANDING_PAGE_STALE);
 //   - strict CSP, XSS escaping, honeypot silent drop, optional Turnstile refusal, required PDPL consent;
 //   - server-side AI taint gate: published pages refuse tainted=true updates without explicit Publish approval;

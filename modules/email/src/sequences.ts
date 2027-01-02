@@ -3004,6 +3004,7 @@ export const emailSequenceEnrollFromLandingPage = defineCommand({
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', '=', addressHash)
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .limit(1)
       .executeTakeFirst();
@@ -3085,118 +3086,43 @@ export const emailSequenceEnrollFromLandingPage = defineCommand({
       .forUpdate()
       .executeTakeFirst();
 
-    // Case 1: Contact already has verified subscribed consent for this topic -> enroll immediately (idempotently per submission).
+    // Case 1: Contact already has verified subscribed consent for this topic.
+    // Only skip without DOI when an active enrollment already exists in this sequence;
+    // any non-active enrollment state (completed, stopped, or never enrolled in this sequence)
+    // falls through to Case 2 for address-possession proof (DOI) without downgrading subscription.status.
     if (currentSub?.status === 'subscribed') {
-      const priorForSubmission = await ctx.trx
-        .selectFrom('ludy_email.consent_event')
+      const activeEnr = await ctx.trx
+        .selectFrom('ludy_email.sequence_enrollment')
         .select('id')
         .where('org_id', '=', ctx.orgId)
+        .where('sequence_id', '=', sequence.id)
         .where('contact_point_id', '=', cp.id)
-        .where('topic_id', '=', sequence.topic_id)
-        .where('basis', '=', 'form')
-        .where(sql<boolean>`evidence->>'messageId' = ${input.submissionId}`)
+        .where('status', '=', 'active')
         .limit(1)
         .executeTakeFirst();
-      if (priorForSubmission) {
-        const existingEnr = await ctx.trx
-          .selectFrom('ludy_email.sequence_enrollment')
-          .select('id')
-          .where('org_id', '=', ctx.orgId)
-          .where('sequence_id', '=', sequence.id)
-          .where('contact_point_id', '=', cp.id)
-          .orderBy('enrolled_at', 'desc')
-          .orderBy('id', 'desc')
-          .limit(1)
-          .executeTakeFirst();
+      if (activeEnr) {
+        ctx.audit({
+          sequenceId: sequence.id,
+          partyId: party.id,
+          contactPointId: cp.id,
+          enrolled: true,
+          alreadyEnrolled: true,
+          enrollmentId: activeEnr.id,
+        });
         return {
-          enrolled: existingEnr !== undefined,
+          enrolled: true,
           pendingConfirmation: false,
           contactPointId: cp.id,
-          enrollmentId: existingEnr?.id ?? null,
+          enrollmentId: activeEnr.id,
           skippedReason: 'already_enrolled',
         };
       }
-
-      const rawConsentVersion = input.emailConsentTextVersion?.trim() || input.consentVersion;
-      const { rows: normVerRows } = await sql<{ ver: string }>`
-        SELECT ludy_email.normalize_consent_text_version(${ctx.orgId}::uuid, ${rawConsentVersion}) AS ver
-      `.execute(ctx.trx);
-      const consentTextVersion = normVerRows[0]?.ver ?? 'v1';
-      const consentedAt = new Date(input.consentedAt);
-      await ctx.trx
-        .insertInto('ludy_email.consent_event')
-        .values({
-          org_id: ctx.orgId,
-          contact_point_id: cp.id,
-          topic_id: sequence.topic_id,
-          action: 'opt_in',
-          basis: 'form',
-          source: 'origin:web_form',
-          evidence: JSON.stringify({
-            channel: 'web_form',
-            origin: 'web_form',
-            consentTextVersion,
-            messageId: input.submissionId,
-          }),
-          occurred_at: Number.isFinite(consentedAt.getTime()) ? consentedAt : ctx.now,
-        })
-        .execute();
-
-      const firstDelayHours = steps[0]?.delayHours ?? 0;
-      const nextSendAt = new Date(ctx.now.getTime() + firstDelayHours * 3_600_000);
-      const { rows: inserted } = await sql<{ id: string }>`
-        INSERT INTO ludy_email.sequence_enrollment (
-          org_id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, completed_at, stopped_at, updated_at
-        )
-        VALUES (
-          ${ctx.orgId}::uuid,
-          ${sequence.id}::uuid,
-          ${cp.id}::uuid,
-          'active',
-          0,
-          ${nextSendAt}::timestamptz,
-          ${ctx.now}::timestamptz,
-          NULL,
-          NULL,
-          ${ctx.now}::timestamptz
-        )
-        ON CONFLICT (org_id, sequence_id, contact_point_id) WHERE status = 'active' DO NOTHING
-        RETURNING id
-      `.execute(ctx.trx);
-
-      let enrollmentId = inserted[0]?.id ?? null;
-      const alreadyEnrolled = enrollmentId === null;
-      if (!enrollmentId) {
-        const existingEnr = await ctx.trx
-          .selectFrom('ludy_email.sequence_enrollment')
-          .select('id')
-          .where('org_id', '=', ctx.orgId)
-          .where('sequence_id', '=', sequence.id)
-          .where('contact_point_id', '=', cp.id)
-          .where('status', '=', 'active')
-          .executeTakeFirst();
-        enrollmentId = existingEnr?.id ?? null;
-      }
-
-      ctx.audit({
-        sequenceId: sequence.id,
-        partyId: party.id,
-        contactPointId: cp.id,
-        enrolled: enrollmentId !== null,
-        alreadyEnrolled,
-        enrollmentId,
-      });
-      return {
-        enrolled: enrollmentId !== null,
-        pendingConfirmation: false,
-        contactPointId: cp.id,
-        enrollmentId,
-        skippedReason: alreadyEnrolled ? 'already_enrolled' : null,
-      };
     }
 
-    // Case 2: Unconfirmed or previously unsubscribed address -> genuine double opt-in (pending + confirm email).
-    // Never mark an anonymous form submission as subscribed or override an opt-out without inbox confirmation.
+    // Case 2: Unconfirmed, previously unsubscribed, or already-subscribed without an active enrollment
+    // -> genuine double opt-in (confirm email before enrolling or recording a new form consent event).
+    // Never mark an anonymous form submission as subscribed, override an opt-out, or downgrade an
+    // existing 'subscribed' topic subscription to 'pending' without inbox confirmation.
     if (input.reconcileOnly === true) {
       return {
         enrolled: false,
@@ -3262,20 +3188,44 @@ export const emailSequenceEnrollFromLandingPage = defineCommand({
     `.execute(ctx.trx);
     const consentTextVersion = normVerRows[0]?.ver ?? 'v1';
     const consentedAt = new Date(input.consentedAt);
-    const { eventId } = await appendConsentAndSyncSubscription(ctx, {
-      contactPointId: cp.id,
-      topicId: sequence.topic_id,
-      action: 'opt_in',
-      basis: 'double_opt_in',
-      source: 'origin:web_form',
-      evidence: {
-        channel: 'web_form',
-        origin: 'web_form',
-        consentTextVersion,
-        messageId: input.submissionId,
-      },
-      occurredAt: Number.isFinite(consentedAt.getTime()) ? consentedAt : ctx.now,
-    });
+    const occurredAt = Number.isFinite(consentedAt.getTime()) ? consentedAt : ctx.now;
+    const evidence = {
+      channel: 'web_form',
+      origin: 'web_form',
+      consentTextVersion,
+      messageId: input.submissionId,
+    };
+    // Preserve an existing verified 'subscribed' status so anonymous submissions cannot downgrade a subscriber to 'pending';
+    // ludy_social.landing_page_subscription_sync() enrolls on the confirm/double_opt_in latest_event_id transition.
+    const eventId =
+      currentSub?.status === 'subscribed'
+        ? (
+            await ctx.trx
+              .insertInto('ludy_email.consent_event')
+              .values({
+                org_id: ctx.orgId,
+                contact_point_id: cp.id,
+                topic_id: sequence.topic_id,
+                action: 'opt_in',
+                basis: 'double_opt_in',
+                source: 'origin:web_form',
+                evidence: JSON.stringify(evidence),
+                occurred_at: occurredAt,
+              })
+              .returning('id')
+              .executeTakeFirstOrThrow()
+          ).id
+        : (
+            await appendConsentAndSyncSubscription(ctx, {
+              contactPointId: cp.id,
+              topicId: sequence.topic_id,
+              action: 'opt_in',
+              basis: 'double_opt_in',
+              source: 'origin:web_form',
+              evidence,
+              occurredAt,
+            })
+          ).eventId;
 
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')

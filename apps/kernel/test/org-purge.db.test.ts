@@ -651,6 +651,7 @@ suite('org purge on PostgreSQL (#1024)', () => {
       'ludy_kernel.audit_event',
       'ludy_kernel.outbox_event',
       'ludy_kernel.inbound_address',
+      'ludy_social.landing_page_slug_tombstone',
       'ludy_kernel.org_usage',
       'ludy_kernel.outbox_archive',
       'ludy_kernel.external_call',

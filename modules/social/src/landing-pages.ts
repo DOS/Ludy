@@ -449,7 +449,8 @@ export const landingPageCreate = defineCommand({
       .returning('id')
       .executeTakeFirstOrThrow()
       .catch((error: unknown) => {
-        if ((error as { constraint?: string }).constraint === 'landing_page_slug_uq') {
+        const constraint = (error as { constraint?: string }).constraint;
+        if (constraint === 'landing_page_slug_uq' || constraint === 'landing_page_slug_tombstone_slug_uq') {
           throw new DomainError('LANDING_PAGE_SLUG_TAKEN', 409, 'Địa chỉ này đã có trang khác dùng', { slug: input.slug });
         }
         throw error;
@@ -534,7 +535,8 @@ export const landingPageUpdate = defineCommand({
       .where('id', '=', input.id)
       .execute()
       .catch((error: unknown) => {
-        if ((error as { constraint?: string }).constraint === 'landing_page_slug_uq') {
+        const constraint = (error as { constraint?: string }).constraint;
+        if (constraint === 'landing_page_slug_uq' || constraint === 'landing_page_slug_tombstone_slug_uq') {
           throw new DomainError('LANDING_PAGE_SLUG_TAKEN', 409, 'Địa chỉ này đã có trang khác dùng', { slug: input.slug ?? existing.slug });
         }
         throw error;
