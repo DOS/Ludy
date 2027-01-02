@@ -2401,6 +2401,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
     ],
   },
+  {
+    templateKey: 'misa_amis_push_attention_review',
+    titleVi: 'Đồng bộ MISA AMIS cần rà soát -> Tóm tắt & tạo việc kiểm tra',
+    titleEn: 'MISA AMIS push attention needed -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện các lượt đẩy chứng từ MISA AMIS không rõ kết quả quá 3 ngày, lỗi/bị từ chối hoặc kẹt hàng đợi/đang gửi. AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm và loại chứng từ (không nêu lý do lỗi, số hiệu/ID, tên đối tác hay số tiền), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động đẩy lại.',
+    descriptionEn:
+      'Automatically detects MISA AMIS voucher pushes ambiguous >3 days, failed/refused, or stuck queued/sending. AI and deterministic fallback use aggregate counts by bucket and source type only (zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs), create an R1 review task, and send a link-only notice. Zero auto-retry or auto-push.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.misa_amis_push.attention_needed',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_misa_push_attn',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng đồng bộ chứng từ MISA AMIS cần rà soát chỉ dựa trên kỳ, nhóm mức độ ưu tiên và số lượng tổng hợp theo loại chứng từ. Tuyệt đối không nêu lý do lỗi từ MISA, org_refid, org_refno, tên đối tác, số tiền, mã UUID hay đề xuất tự động đẩy lại.',
+        },
+      },
+      {
+        id: 'create_misa_push_attn_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát đồng bộ MISA AMIS ({{trigger.misaAmisPush.bucketLabel}})',
+          description:
+            '{{steps.summarize_misa_push_attn.summary}}\nMở Ludy Tài chính (Đồng bộ MISA AMIS) để kiểm tra trên AMIS trước khi xác nhận xử lý. Hệ thống không tự động thử lại hay đẩy lại chứng từ.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
 ];
 
 export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(

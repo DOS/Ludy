@@ -2813,6 +2813,168 @@ async function fetchEinvoiceNoticePendingCandidateForDispatch(
   return row;
 }
 
+interface FlowMisaAmisPushAttentionEntryShape {
+  readonly period: string;
+  readonly bucket:
+    | 'ambiguous_over_3d'
+    | 'failed_or_refused'
+    | 'stuck_queued_or_sending';
+  readonly bucketPushCount: number;
+  readonly attentionTotalCount: number;
+  readonly ambiguousOver3dCount: number;
+  readonly failedOrRefusedCount: number;
+  readonly failedCount: number;
+  readonly refusedCount: number;
+  readonly stuckQueuedOrSendingCount: number;
+  readonly stuckQueuedCount: number;
+  readonly stuckSendingCount: number;
+  readonly cashVoucherCount: number;
+  readonly purchaseDocumentCount: number;
+  readonly salesDocumentCount: number;
+  readonly maxDaysPending: number;
+  readonly oldestPendingDate: string;
+  readonly runKey: string;
+}
+
+interface FlowMisaAmisPushAttentionCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly bucket:
+    | 'ambiguous_over_3d'
+    | 'failed_or_refused'
+    | 'stuck_queued_or_sending';
+  readonly matchingBuckets?: readonly (
+    | 'ambiguous_over_3d'
+    | 'failed_or_refused'
+    | 'stuck_queued_or_sending'
+  )[];
+  readonly matchingEntries?: readonly FlowMisaAmisPushAttentionEntryShape[];
+  readonly bucketPushCount: number;
+  readonly attentionTotalCount: number;
+  readonly ambiguousOver3dCount: number;
+  readonly failedOrRefusedCount: number;
+  readonly failedCount: number;
+  readonly refusedCount: number;
+  readonly stuckQueuedOrSendingCount: number;
+  readonly stuckQueuedCount: number;
+  readonly stuckSendingCount: number;
+  readonly cashVoucherCount: number;
+  readonly purchaseDocumentCount: number;
+  readonly salesDocumentCount: number;
+  readonly maxDaysPending: number;
+  readonly oldestPendingDate: string;
+  readonly needsReview: boolean;
+  readonly runKey: string;
+}
+
+function flowMisaAmisPushAttentionBucketLabel(
+  bucket: string,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    if (bucket === 'ambiguous_over_3d') return 'Ambiguous >3 days';
+    if (bucket === 'failed_or_refused') return 'Failed or refused';
+    return 'Stuck queued or sending';
+  }
+  if (bucket === 'ambiguous_over_3d') return 'Không rõ kết quả quá 3 ngày';
+  if (bucket === 'failed_or_refused') return 'Lỗi hoặc bị từ chối';
+  return 'Kẹt hàng đợi hoặc đang gửi';
+}
+
+function flowMisaAmisPushAttentionFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const period = String(triggerMap.get('misaAmisPush.period') ?? '');
+  const asOfDate = String(triggerMap.get('misaAmisPush.asOfDate') ?? '');
+  const bucket = String(triggerMap.get('misaAmisPush.bucket') ?? 'stuck_queued_or_sending');
+  const bucketLabel = flowMisaAmisPushAttentionBucketLabel(bucket, language);
+  const bucketPushCount = Number(triggerMap.get('misaAmisPush.bucketPushCount') ?? 0);
+  const attentionTotalCount = Number(triggerMap.get('misaAmisPush.attentionTotalCount') ?? 0);
+  const ambiguousOver3dCount = Number(triggerMap.get('misaAmisPush.ambiguousOver3dCount') ?? 0);
+  const failedCount = Number(triggerMap.get('misaAmisPush.failedCount') ?? 0);
+  const refusedCount = Number(triggerMap.get('misaAmisPush.refusedCount') ?? 0);
+  const stuckQueuedCount = Number(triggerMap.get('misaAmisPush.stuckQueuedCount') ?? 0);
+  const stuckSendingCount = Number(triggerMap.get('misaAmisPush.stuckSendingCount') ?? 0);
+  const cashVoucherCount = Number(triggerMap.get('misaAmisPush.cashVoucherCount') ?? 0);
+  const purchaseDocumentCount = Number(triggerMap.get('misaAmisPush.purchaseDocumentCount') ?? 0);
+  const salesDocumentCount = Number(triggerMap.get('misaAmisPush.salesDocumentCount') ?? 0);
+  const maxDaysPending = Number(triggerMap.get('misaAmisPush.maxDaysPending') ?? 0);
+  if (language === 'en') {
+    return `MISA AMIS push attention ${period} (${bucketLabel}, as of ${asOfDate}): ${bucketPushCount} in bucket (${attentionTotalCount} total needing attention), ambiguous >3d: ${ambiguousOver3dCount}, failed: ${failedCount}, refused: ${refusedCount}, stuck queued: ${stuckQueuedCount}, stuck sending: ${stuckSendingCount}, cash vouchers: ${cashVoucherCount}, purchase docs: ${purchaseDocumentCount}, sales docs: ${salesDocumentCount}, max ${maxDaysPending} days pending. Zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs; check AMIS manually before re-pushing.`;
+  }
+  return `Đồng bộ MISA AMIS cần rà soát ${period} (${bucketLabel}, chốt ${asOfDate}): ${bucketPushCount} lượt trong nhóm (${attentionTotalCount} tổng cần rà soát), không rõ >3 ngày: ${ambiguousOver3dCount}, lỗi: ${failedCount}, bị từ chối: ${refusedCount}, kẹt hàng đợi: ${stuckQueuedCount}, kẹt đang gửi: ${stuckSendingCount}, phiếu thu/chi: ${cashVoucherCount}, chứng từ mua: ${purchaseDocumentCount}, chứng từ bán: ${salesDocumentCount}, tồn tối đa ${maxDaysPending} ngày. Không nêu lý do lỗi, org_refid/org_refno, tên đối tác, số tiền hay mã UUID; kiểm tra trên AMIS trước khi đẩy lại.`;
+}
+
+async function fetchMisaAmisPushAttentionCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowMisaAmisPushAttentionCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('finance')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+      ? rawPeriod
+      : null;
+  const rawAsOfDate = typeof ref.scalars.asOfDate === 'string' ? ref.scalars.asOfDate : null;
+  let asOfDate: string | null = null;
+  if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+    const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+    const parsed = new Date(Date.UTC(y, m - 1, d));
+    if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+      asOfDate = rawAsOfDate;
+    }
+  }
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const preferredBucket =
+    rawBucket === 'ambiguous_over_3d' ||
+    rawBucket === 'failed_or_refused' ||
+    rawBucket === 'stuck_queued_or_sending'
+      ? rawBucket
+      : null;
+  const lookup = await ctx.query<FlowMisaAmisPushAttentionCandidateShape[]>(
+    'finance.flow.misa_amis_push_attention_eval',
+    {
+      legalEntityId,
+      ...(period ? { period } : {}),
+      ...(asOfDate ? { asOfDate } : {}),
+      ...(preferredBucket ? { preferredBucket } : {}),
+      limit: 1,
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const row = lookup.value[0];
+  if (!row || !row.hasData) return null;
+  return row;
+}
+
 interface FlowSealCertExpiringCandidateShape {
   readonly hasData: boolean;
   readonly status: 'active';
@@ -5312,6 +5474,7 @@ async function hydrateTriggerSnapshot(
     readonly documentRequestOverdueCandidate?: FlowDocumentRequestOverdueCandidateShape | null | 'module_disabled';
     readonly balanceConfirmationDisputedCandidate?: FlowBalanceConfirmationDisputedCandidateShape | null | 'module_disabled';
     readonly einvoiceNoticePendingCandidate?: FlowEinvoiceNoticePendingCandidateShape | null | 'module_disabled';
+    readonly misaAmisPushAttentionCandidate?: FlowMisaAmisPushAttentionCandidateShape | null | 'module_disabled';
     readonly sealCertExpiringCandidate?: FlowSealCertExpiringCandidateShape | null | 'module_disabled';
     readonly scheduledSendMissedCandidate?: FlowScheduledSendMissedCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
@@ -7200,6 +7363,60 @@ async function hydrateTriggerSnapshot(
       values['einvoiceNotice.oldestCreatedDate'] = candidate.oldestCreatedDate;
       values['einvoiceNotice.needsReview'] = candidate.needsReview;
       values['einvoiceNotice.hasData'] = candidate.hasData;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.misa_amis_push.attention_needed': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.misaAmisPushAttentionCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly aggregate counts by escalation bucket and source_type (zero reason text,
+      // org_refid, org_refno, party names, amounts, payload digests, params, or row/source/connection UUIDs).
+      values['misaAmisPush.legalEntityId'] = candidate.legalEntityId;
+      values['misaAmisPush.asOfDate'] = candidate.asOfDate;
+      values['misaAmisPush.period'] = candidate.period;
+      values['misaAmisPush.bucket'] = candidate.bucket;
+      values['misaAmisPush.bucketLabel'] = flowMisaAmisPushAttentionBucketLabel(
+        candidate.bucket,
+        'vi',
+      );
+      values['misaAmisPush.bucketPushCount'] = candidate.bucketPushCount;
+      values['misaAmisPush.attentionTotalCount'] = candidate.attentionTotalCount;
+      values['misaAmisPush.ambiguousOver3dCount'] = candidate.ambiguousOver3dCount;
+      values['misaAmisPush.failedOrRefusedCount'] = candidate.failedOrRefusedCount;
+      values['misaAmisPush.failedCount'] = candidate.failedCount;
+      values['misaAmisPush.refusedCount'] = candidate.refusedCount;
+      values['misaAmisPush.stuckQueuedOrSendingCount'] = candidate.stuckQueuedOrSendingCount;
+      values['misaAmisPush.stuckQueuedCount'] = candidate.stuckQueuedCount;
+      values['misaAmisPush.stuckSendingCount'] = candidate.stuckSendingCount;
+      values['misaAmisPush.cashVoucherCount'] = candidate.cashVoucherCount;
+      values['misaAmisPush.purchaseDocumentCount'] = candidate.purchaseDocumentCount;
+      values['misaAmisPush.salesDocumentCount'] = candidate.salesDocumentCount;
+      values['misaAmisPush.maxDaysPending'] = candidate.maxDaysPending;
+      values['misaAmisPush.oldestPendingDate'] = candidate.oldestPendingDate;
+      values['misaAmisPush.needsReview'] = candidate.needsReview;
+      values['misaAmisPush.hasData'] = candidate.hasData;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -9491,6 +9708,15 @@ export const flowDispatch = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const misaAmisPushAttentionCandidate =
+      input.triggerEventType === 'finance.misa_amis_push.attention_needed'
+        ? await fetchMisaAmisPushAttentionCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const sealCertExpiringCandidate =
       input.triggerEventType === 'sign.seal_cert.expiring_soon'
         ? await fetchSealCertExpiringCandidateForDispatch(
@@ -9535,6 +9761,7 @@ export const flowDispatch = defineCommand({
         ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
         ...(balanceConfirmationDisputedCandidate !== undefined ? { balanceConfirmationDisputedCandidate } : {}),
         ...(einvoiceNoticePendingCandidate !== undefined ? { einvoiceNoticePendingCandidate } : {}),
+        ...(misaAmisPushAttentionCandidate !== undefined ? { misaAmisPushAttentionCandidate } : {}),
         ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
         ...(scheduledSendMissedCandidate !== undefined ? { scheduledSendMissedCandidate } : {}),
       },
@@ -9953,6 +10180,9 @@ export const flowDispatch = defineCommand({
           const isEinvoiceNoticePendingReview =
             input.triggerEventType === 'finance.einvoice_notice.pending_followup' &&
             step.actionType === 'ai.summarize';
+          const isMisaAmisPushAttentionReview =
+            input.triggerEventType === 'finance.misa_amis_push.attention_needed' &&
+            step.actionType === 'ai.summarize';
           const isSealCertExpiringReview =
             input.triggerEventType === 'sign.seal_cert.expiring_soon' &&
             step.actionType === 'ai.summarize';
@@ -10017,7 +10247,9 @@ export const flowDispatch = defineCommand({
                                           ? flowBalanceConfirmationDisputedFallbackSummary(triggerMap, fallbackLang)
                                           : isEinvoiceNoticePendingReview
                                             ? flowEinvoiceNoticePendingFallbackSummary(triggerMap, fallbackLang)
-                                            : isSealCertExpiringReview
+                                            : isMisaAmisPushAttentionReview
+                                              ? flowMisaAmisPushAttentionFallbackSummary(triggerMap, fallbackLang)
+                                              : isSealCertExpiringReview
                                           ? flowSealCertExpiringFallbackSummary(triggerMap, fallbackLang)
                                           : isScheduledSendMissedReview
                                             ? flowScheduledSendMissedFallbackSummary(triggerMap, fallbackLang)
@@ -10048,6 +10280,7 @@ export const flowDispatch = defineCommand({
             isDocumentRequestOverdueReview ||
             isBalanceConfirmationDisputedReview ||
             isEinvoiceNoticePendingReview ||
+            isMisaAmisPushAttentionReview ||
             isSealCertExpiringReview ||
             isScheduledSendMissedReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
@@ -14218,6 +14451,38 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `Pending VN e-invoice 04/SS-HDDT error notices review (period=${String(hydratedValues['einvoiceNotice.period'] ?? '')}, asOfDate=${String(hydratedValues['einvoiceNotice.asOfDate'] ?? '')}, bucket=${String(hydratedValues['einvoiceNotice.bucket'] ?? '')}): bucketNoticeCount=${String(hydratedValues['einvoiceNotice.bucketNoticeCount'] ?? 0)}, pendingTotalCount=${String(hydratedValues['einvoiceNotice.pendingTotalCount'] ?? 0)}, buyerNoticeTodoCount=${String(hydratedValues['einvoiceNotice.buyerNoticeTodoCount'] ?? 0)}, buyerNoticeMailLinkedCount=${String(hydratedValues['einvoiceNotice.buyerNoticeMailLinkedCount'] ?? 0)}, formTodoCount=${String(hydratedValues['einvoiceNotice.formTodoCount'] ?? 0)}, bothTodoCount=${String(hydratedValues['einvoiceNotice.bothTodoCount'] ?? 0)}, fieldBuyerNameCount=${String(hydratedValues['einvoiceNotice.fieldBuyerNameCount'] ?? 0)}, fieldBuyerAddressCount=${String(hydratedValues['einvoiceNotice.fieldBuyerAddressCount'] ?? 0)}, fieldAmountInWordsCount=${String(hydratedValues['einvoiceNotice.fieldAmountInWordsCount'] ?? 0)}, bucketD1to3Count=${String(hydratedValues['einvoiceNotice.bucketD1to3Count'] ?? 0)}, bucketD4to7Count=${String(hydratedValues['einvoiceNotice.bucketD4to7Count'] ?? 0)}, bucketD8PlusCount=${String(hydratedValues['einvoiceNotice.bucketD8PlusCount'] ?? 0)}, maxDaysPending=${String(hydratedValues['einvoiceNotice.maxDaysPending'] ?? 0)}. Zero correct_text, party names, invoice numbers, mail IDs, or UUIDs provided. Human reviews and completes manually in Ludy Finance; zero auto-send or auto-filing.`;
+  } else if (triggerEvent === 'finance.misa_amis_push.attention_needed') {
+    // Strict allowlist: keep only non-PII aggregate counts by escalation bucket and source_type
+    // (excludes legalEntityId UUID, runKey, reason text, org_refid, org_refno, party names,
+    // amounts, payload digests, params, and row/source/connection UUIDs).
+    const allowedMisaAmisPushKeys = new Set([
+      'misaAmisPush.asOfDate',
+      'misaAmisPush.period',
+      'misaAmisPush.bucket',
+      'misaAmisPush.bucketLabel',
+      'misaAmisPush.bucketPushCount',
+      'misaAmisPush.attentionTotalCount',
+      'misaAmisPush.ambiguousOver3dCount',
+      'misaAmisPush.failedOrRefusedCount',
+      'misaAmisPush.failedCount',
+      'misaAmisPush.refusedCount',
+      'misaAmisPush.stuckQueuedOrSendingCount',
+      'misaAmisPush.stuckQueuedCount',
+      'misaAmisPush.stuckSendingCount',
+      'misaAmisPush.cashVoucherCount',
+      'misaAmisPush.purchaseDocumentCount',
+      'misaAmisPush.salesDocumentCount',
+      'misaAmisPush.maxDaysPending',
+      'misaAmisPush.oldestPendingDate',
+      'misaAmisPush.needsReview',
+      'misaAmisPush.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedMisaAmisPushKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `MISA AMIS push attention review (period=${String(hydratedValues['misaAmisPush.period'] ?? '')}, asOfDate=${String(hydratedValues['misaAmisPush.asOfDate'] ?? '')}, bucket=${String(hydratedValues['misaAmisPush.bucket'] ?? '')}): bucketPushCount=${String(hydratedValues['misaAmisPush.bucketPushCount'] ?? 0)}, attentionTotalCount=${String(hydratedValues['misaAmisPush.attentionTotalCount'] ?? 0)}, ambiguousOver3dCount=${String(hydratedValues['misaAmisPush.ambiguousOver3dCount'] ?? 0)}, failedCount=${String(hydratedValues['misaAmisPush.failedCount'] ?? 0)}, refusedCount=${String(hydratedValues['misaAmisPush.refusedCount'] ?? 0)}, stuckQueuedCount=${String(hydratedValues['misaAmisPush.stuckQueuedCount'] ?? 0)}, stuckSendingCount=${String(hydratedValues['misaAmisPush.stuckSendingCount'] ?? 0)}, cashVoucherCount=${String(hydratedValues['misaAmisPush.cashVoucherCount'] ?? 0)}, purchaseDocumentCount=${String(hydratedValues['misaAmisPush.purchaseDocumentCount'] ?? 0)}, salesDocumentCount=${String(hydratedValues['misaAmisPush.salesDocumentCount'] ?? 0)}, maxDaysPending=${String(hydratedValues['misaAmisPush.maxDaysPending'] ?? 0)}. Zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs provided. Human checks AMIS manually before confirming any re-push; zero auto-retry or auto-push.`;
   } else if (triggerEvent === 'sign.seal_cert.expiring_soon') {
     // Strict allowlist: keep only non-secret status, days remaining, and bucket counts
     // (excludes runKey, serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, and ciphertext).
@@ -14737,6 +15002,15 @@ export const flowAiPreflight = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const misaAmisPushAttentionCandidate =
+      triggerEvent === 'finance.misa_amis_push.attention_needed'
+        ? await fetchMisaAmisPushAttentionCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const sealCertExpiringCandidate =
       triggerEvent === 'sign.seal_cert.expiring_soon'
         ? await fetchSealCertExpiringCandidateForDispatch(
@@ -14781,6 +15055,7 @@ export const flowAiPreflight = defineCommand({
         ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
         ...(balanceConfirmationDisputedCandidate !== undefined ? { balanceConfirmationDisputedCandidate } : {}),
         ...(einvoiceNoticePendingCandidate !== undefined ? { einvoiceNoticePendingCandidate } : {}),
+        ...(misaAmisPushAttentionCandidate !== undefined ? { misaAmisPushAttentionCandidate } : {}),
         ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
         ...(scheduledSendMissedCandidate !== undefined ? { scheduledSendMissedCandidate } : {}),
       },
@@ -14846,6 +15121,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.document_request.overdue' &&
       triggerEvent !== 'finance.balance_confirmation.disputed_unhandled' &&
       triggerEvent !== 'finance.einvoice_notice.pending_followup' &&
+      triggerEvent !== 'finance.misa_amis_push.attention_needed' &&
       triggerEvent !== 'sign.seal_cert.expiring_soon' &&
       triggerEvent !== 'sign.scheduled_send.missed' &&
       typeof step.config.sourceText === 'string' &&
@@ -14931,7 +15207,9 @@ export const flowAiPreflight = defineCommand({
                                       ? flowBalanceConfirmationDisputedFallbackSummary(snapshot.trigger, language)
                                       : triggerEvent === 'finance.einvoice_notice.pending_followup'
                                         ? flowEinvoiceNoticePendingFallbackSummary(snapshot.trigger, language)
-                                        : triggerEvent === 'sign.seal_cert.expiring_soon'
+                                        : triggerEvent === 'finance.misa_amis_push.attention_needed'
+                                          ? flowMisaAmisPushAttentionFallbackSummary(snapshot.trigger, language)
+                                          : triggerEvent === 'sign.seal_cert.expiring_soon'
                                       ? flowSealCertExpiringFallbackSummary(snapshot.trigger, language)
                                       : triggerEvent === 'sign.scheduled_send.missed'
                                         ? flowScheduledSendMissedFallbackSummary(snapshot.trigger, language)
@@ -14951,6 +15229,7 @@ export const flowAiPreflight = defineCommand({
           triggerEvent === 'finance.document_request.overdue' ||
           triggerEvent === 'finance.balance_confirmation.disputed_unhandled' ||
           triggerEvent === 'finance.einvoice_notice.pending_followup' ||
+          triggerEvent === 'finance.misa_amis_push.attention_needed' ||
           triggerEvent === 'sign.seal_cert.expiring_soon' ||
           triggerEvent === 'sign.scheduled_send.missed'
             ? Boolean(resolvedFallback?.tainted)
@@ -17838,6 +18117,175 @@ async function evaluateFlowScheduleCandidates(
           if (noticeRows.length < pageSize) break;
           const last: FlowEinvoiceNoticePendingCandidateShape =
             noticeRows[noticeRows.length - 1]!;
+          afterLegalEntityId = last.legalEntityId;
+        }
+        break;
+      }
+
+      case 'finance.misa_amis_push.attention_needed': {
+        if (!ctx.installed('finance')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const keyPrefix = `sched:${flow.id}:misapush:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let afterLegalEntityId: string | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const curEntityId: string | null = afterLegalEntityId;
+          const lookup: Lookup<FlowMisaAmisPushAttentionCandidateShape[]> =
+            await ctx.query<FlowMisaAmisPushAttentionCandidateShape[]>(
+              'finance.flow.misa_amis_push_attention_eval',
+              {
+                ...(flow.legal_entity_id !== null
+                  ? { legalEntityId: flow.legal_entity_id }
+                  : targetEntityIds
+                    ? { legalEntityIds: targetEntityIds }
+                    : {}),
+                limit: pageSize,
+                excludeRunKeys,
+                ...(curEntityId ? { afterLegalEntityId: curEntityId } : {}),
+              },
+            );
+          if (lookup.status !== 'ok') {
+            break;
+          }
+          const pushRows: FlowMisaAmisPushAttentionCandidateShape[] = lookup.value;
+          if (pushRows.length === 0) break;
+
+          for (const row of pushRows) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            // Evaluate flow conditions per active, non-excluded bucket in priority order
+            // so a rejected higher-priority bucket never masks a lower-priority match
+            // and CONDITIONS_NOT_MET never burns dedup keys (#14219, #14433).
+            const candidateEntries: readonly FlowMisaAmisPushAttentionEntryShape[] =
+              row.matchingEntries && row.matchingEntries.length > 0
+                ? row.matchingEntries
+                : [
+                    {
+                      period: row.period,
+                      bucket: row.bucket,
+                      bucketPushCount: row.bucketPushCount,
+                      attentionTotalCount: row.attentionTotalCount,
+                      ambiguousOver3dCount: row.ambiguousOver3dCount,
+                      failedOrRefusedCount: row.failedOrRefusedCount,
+                      failedCount: row.failedCount,
+                      refusedCount: row.refusedCount,
+                      stuckQueuedOrSendingCount: row.stuckQueuedOrSendingCount,
+                      stuckQueuedCount: row.stuckQueuedCount,
+                      stuckSendingCount: row.stuckSendingCount,
+                      cashVoucherCount: row.cashVoucherCount,
+                      purchaseDocumentCount: row.purchaseDocumentCount,
+                      salesDocumentCount: row.salesDocumentCount,
+                      maxDaysPending: row.maxDaysPending,
+                      oldestPendingDate: row.oldestPendingDate,
+                      runKey: row.runKey,
+                    },
+                  ];
+            for (const entry of candidateEntries) {
+              const triggerMap = new Map<string, unknown>([
+                ['misaAmisPush.legalEntityId', row.legalEntityId],
+                ['misaAmisPush.asOfDate', row.asOfDate],
+                ['misaAmisPush.period', entry.period],
+                ['misaAmisPush.bucket', entry.bucket],
+                [
+                  'misaAmisPush.bucketLabel',
+                  flowMisaAmisPushAttentionBucketLabel(entry.bucket, 'vi'),
+                ],
+                ['misaAmisPush.bucketPushCount', entry.bucketPushCount],
+                ['misaAmisPush.attentionTotalCount', entry.attentionTotalCount],
+                ['misaAmisPush.ambiguousOver3dCount', entry.ambiguousOver3dCount],
+                ['misaAmisPush.failedOrRefusedCount', entry.failedOrRefusedCount],
+                ['misaAmisPush.failedCount', entry.failedCount],
+                ['misaAmisPush.refusedCount', entry.refusedCount],
+                ['misaAmisPush.stuckQueuedOrSendingCount', entry.stuckQueuedOrSendingCount],
+                ['misaAmisPush.stuckQueuedCount', entry.stuckQueuedCount],
+                ['misaAmisPush.stuckSendingCount', entry.stuckSendingCount],
+                ['misaAmisPush.cashVoucherCount', entry.cashVoucherCount],
+                ['misaAmisPush.purchaseDocumentCount', entry.purchaseDocumentCount],
+                ['misaAmisPush.salesDocumentCount', entry.salesDocumentCount],
+                ['misaAmisPush.maxDaysPending', entry.maxDaysPending],
+                ['misaAmisPush.oldestPendingDate', entry.oldestPendingDate],
+                ['misaAmisPush.needsReview', row.needsReview],
+                ['misaAmisPush.hasData', row.hasData],
+              ]);
+              if (
+                !evaluateFlowConditions(
+                  flowConditions,
+                  triggerMap,
+                  FLOW_TRIGGER_SPECS['finance.misa_amis_push.attention_needed'].fields,
+                )
+              ) {
+                continue;
+              }
+              const bucketRunKey = entry.runKey;
+              const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
+              if (await alreadyHasRun(idempotencyKey)) continue;
+              candidates.push({
+                triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+                triggerEventType: 'finance.misa_amis_push.attention_needed',
+                idempotencyKey,
+                rawPayload: {
+                  legalEntityId: row.legalEntityId,
+                  asOfDate: row.asOfDate,
+                  period: entry.period,
+                  bucket: entry.bucket,
+                },
+              });
+              break;
+            }
+          }
+
+          if (pushRows.length < pageSize) break;
+          const last: FlowMisaAmisPushAttentionCandidateShape =
+            pushRows[pushRows.length - 1]!;
           afterLegalEntityId = last.legalEntityId;
         }
         break;

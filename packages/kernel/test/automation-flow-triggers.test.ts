@@ -3254,4 +3254,127 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
       validateFlowTriggerConfig('finance.einvoice_notice.pending_followup', { unknownKey: 1 }),
     ).not.toBeNull();
   });
+
+  it('normalizes finance.misa_amis_push.attention_needed strictly without PII and registers misa_amis_push_attention_review (#14433)', () => {
+    const ENTITY_ID = '00000000-0000-4000-8000-000000000101';
+    const CONNECTION_ID = '00000000-0000-4000-8000-000000000202';
+    const SOURCE_ID = '00000000-0000-4000-8000-000000000303';
+    const ORG_REFID = '00000000-0000-4000-8000-000000000404';
+    const res = normalizeTriggerEvent('finance.misa_amis_push.attention_needed', {
+      legalEntityId: ENTITY_ID,
+      connectionId: CONNECTION_ID,
+      sourceId: SOURCE_ID,
+      org_refid: ORG_REFID,
+      org_refno: 'PC2027-000999',
+      reason: 'MISA refused: party Alpha tax 0311112222 amount 888999',
+      partyName: 'Secret Partner JSC',
+      amount: '999999999',
+      asOfDate: '2027-01-15',
+      period: '2027-Q1',
+      bucket: 'bogus_bucket',
+      attentionTotalCount: 99,
+      ambiguousOver3dCount: 55,
+    });
+    expect(res).toEqual({
+      eventType: 'finance.misa_amis_push.attention_needed',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: { asOfDate: '2027-01-15', period: null, bucket: null },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '99',
+      '55',
+      CONNECTION_ID,
+      SOURCE_ID,
+      ORG_REFID,
+      'PC2027-000999',
+      'MISA refused',
+      '0311112222',
+      'Secret Partner JSC',
+      '888999',
+      '999999999',
+      'attentionTotalCount',
+      'ambiguousOver3dCount',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalidDate = normalizeTriggerEvent('finance.misa_amis_push.attention_needed', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-02-31',
+      period: '2027-Q1',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
+
+    for (const validBucket of [
+      'ambiguous_over_3d',
+      'failed_or_refused',
+      'stuck_queued_or_sending',
+    ] as const) {
+      const valid = normalizeTriggerEvent('finance.misa_amis_push.attention_needed', {
+        legalEntityId: ENTITY_ID,
+        asOfDate: '2027-01-15',
+        period: '2027-01',
+        bucket: validBucket,
+      });
+      expect(valid.scalars).toEqual({
+        asOfDate: '2027-01-15',
+        period: '2027-01',
+        bucket: validBucket,
+      });
+    }
+
+    const spec = FLOW_TRIGGER_SPECS['finance.misa_amis_push.attention_needed'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('misaAmisPush.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields)
+        .map((k) => k.slice('misaAmisPush.'.length))
+        .some((k) => /reason|refid|refno|party|tax|name|note|token|email|amount|digest|params|sourceId|connectionId|requestedBy/i.test(k)),
+    ).toBe(false);
+
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('misa_amis_push_attention_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.misa_amis_push.attention_needed');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.every((s) => s.id.length <= 40)).toBe(true);
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(steps[0]?.config.sourceText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('misaAmisPush.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động thử lại hay đẩy lại');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^finance\.(misa_amis|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('finance.misa_amis_push.attention_needed')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.misa_amis_push.attention_needed', {})).toBeNull();
+    expect(
+      validateFlowTriggerConfig('finance.misa_amis_push.attention_needed', { unknownKey: 1 }),
+    ).not.toBeNull();
+  });
 });
