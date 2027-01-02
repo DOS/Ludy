@@ -1045,6 +1045,134 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     expect(JSON.stringify(res)).not.toContain('22000000');
   });
 
+  it('uses explicit non-adjacent baselineMonth even when an intervening payroll run exists (#14179)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-var-nonadj',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy Variance Non-Adjacent Org');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+
+    const deptId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES ($1, $2, $3, 'Ops NonAdj Dept', 'OPS', 'admin', $4)`,
+      [orgId, deptId, entityId, owner],
+    );
+
+    const emp1 = randomUUID();
+    const emp2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, department_id, display_name, status, ended_on, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'NonAdj Emp 1', 'active', NULL, $5),
+         ($1, $6, $3, $4, 'NonAdj Emp 2', 'active', NULL, $5)`,
+      [orgId, emp1, entityId, deptId, owner, emp2],
+    );
+
+    const term1 = randomUUID();
+    const term2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 20000000, $5),
+         ($1, $6, $3, $7, '2026-01-01'::date, 'indefinite', 'I', 20000000, $5)`,
+      [orgId, term1, entityId, emp1, owner, term2, emp2],
+    );
+
+    const janRunId = randomUUID();
+    const febRunId = randomUUID();
+    const marRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days)
+       VALUES
+         ($1, $2, $3, '2026-01', 'draft', 22),
+         ($1, $4, $3, '2026-02', 'draft', 20),
+         ($1, $5, $3, '2026-03', 'draft', 22)`,
+      [orgId, janRunId, entityId, febRunId, marRunId],
+    );
+
+    // Jan net total = 30M (15M + 15M); Feb net total = 36M (18M + 18M); Mar net total = 44M (22M + 22M).
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, id, legal_entity_id, run_id, employee_id, employment_id, kind, status,
+          gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost)
+       VALUES
+         ($1, $2, $3, $4, $5, $6, 'pay', 'calculated', 18000000, 1890000, 3870000, 360000, 16110000, 1110000, 15000000, 22230000),
+         ($1, $7, $3, $4, $8, $9, 'pay', 'calculated', 18000000, 1890000, 3870000, 360000, 16110000, 1110000, 15000000, 22230000),
+         ($1, $10, $3, $11, $5, $6, 'pay', 'calculated', 21000000, 2100000, 4300000, 400000, 18900000, 900000, 18000000, 25700000),
+         ($1, $12, $3, $11, $8, $9, 'pay', 'calculated', 21000000, 2100000, 4300000, 400000, 18900000, 900000, 18000000, 25700000),
+         ($1, $13, $3, $14, $5, $6, 'pay', 'calculated', 26000000, 2100000, 4300000, 400000, 23900000, 1900000, 22000000, 30700000),
+         ($1, $15, $3, $14, $8, $9, 'pay', 'calculated', 26000000, 2100000, 4300000, 400000, 23900000, 1900000, 22000000, 30700000)`,
+      [
+        orgId,
+        randomUUID(), entityId, janRunId, emp1, term1,
+        randomUUID(), emp2, term2,
+        randomUUID(), febRunId,
+        randomUUID(),
+        randomUUID(), marRunId,
+        randomUUID(),
+      ],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run
+       SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+       WHERE org_id = $1 AND id IN ($2, $4)`,
+      [orgId, janRunId, owner, febRunId],
+    );
+
+    // Explicit baselineMonth=2026-01 bypasses 2026-02 and yields deltaNet = 44M - 30M = 14M (not 8M).
+    const res = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_variance_review_pack', month: '2026-03', baselineMonth: '2026-01' },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-var-na-${randomUUID().slice(0, 10)}` },
+    );
+    expect(res.pack.kind).toBe('payroll_variance_review_pack');
+    if (res.pack.kind === 'payroll_variance_review_pack') {
+      expect(res.pack.hasRun).toBe(true);
+      expect(res.pack.hasBaseline).toBe(true);
+      expect(res.pack.baselineMonth).toBe('2026-01');
+      expect(res.pack.totals.net.deltaAmount).toBe('14000000');
+    }
+
+    // Missing explicit baselineMonth (2025-12) returns 404 instead of silently substituting 2026-02.
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'payroll_variance_review_pack', month: '2026-03', baselineMonth: '2025-12' },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'HR_RUN_NOT_FOUND', status: 404 });
+
+    // baselineMonth >= month fails fast with 400 INVALID_INPUT.
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'payroll_variance_review_pack', month: '2026-03', baselineMonth: '2026-03' },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+
+    // baselineMonth on non-variance pack fails fast with 400 INVALID_INPUT.
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'payroll_close_readiness_pack', month: '2026-03', baselineMonth: '2026-01' },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+  });
+
   it('returns PDPL-safe timesheet_signoff_and_exceptions_pack with single-person suppression and erased exclusion (#14166)', async () => {
     const db = createDb(appPool);
     const owner = await upsertIdentity(db, {
