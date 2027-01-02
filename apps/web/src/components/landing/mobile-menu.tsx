@@ -6,7 +6,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { appCardHref } from '../../content/site';
 import type { Dictionary } from '../../content/vi';
 
-type Link = { label: string; href: string };
+type Link = { label: string; href: string; mobileOnly?: boolean };
 
 export function MobileMenu({
   productsLabel,
@@ -53,7 +53,7 @@ export function MobileMenu({
   }, [open]);
 
   return (
-    <div ref={root} className="md:hidden">
+    <div ref={root} className="lg:hidden">
       <button
         ref={button}
         type="button"
@@ -96,7 +96,7 @@ export function MobileMenu({
           </ul>
           <ul className="mt-1 flex flex-col border-t border-line pt-1">
             {links.map((link) => (
-              <li key={link.href}>
+              <li key={link.href} className={link.mobileOnly ? 'sm:hidden' : undefined}>
                 <a href={link.href} onClick={() => setOpen(false)} className="flex min-h-11 items-center rounded-md px-2 text-base text-fg hover:bg-surface-2">
                   {link.label}
                 </a>
