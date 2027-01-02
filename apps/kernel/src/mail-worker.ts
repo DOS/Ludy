@@ -1048,6 +1048,9 @@ async function flushPendingWritebacks(args: {
 
   // Claim one thread at a time so each thread gets a fresh 300 s lease right before its provider calls
   // and large threads advance cleanly across 500-message cursor pages (#13642).
+  // Track pendingMoveGen per thread across pagination pages when an earlier page had unlocated moved
+  // messages so a clean later page cannot falsely ack appliedMoveGen before folder sync reconciles (#14447).
+  const unlocatedMoveGenByThread = new Map<string, number>();
   const MAX_WRITEBACK_CLAIMS_PER_PASS = 50;
   for (let claimIter = 0; claimIter < MAX_WRITEBACK_CLAIMS_PER_PASS; claimIter += 1) {
     let pending: MailSyncWritebackPendingView;
@@ -1088,17 +1091,42 @@ async function flushPendingWritebacks(args: {
       const claimedLeaseField =
         item.claimedLeaseUntil !== undefined ? { claimedLeaseUntil: item.claimedLeaseUntil } : {};
       const incompleteMove = item.hasMoreMessages === true && item.nextMessageCursor !== null;
+      const recordedUnlocatedMoveGen = unlocatedMoveGenByThread.get(item.threadId);
+      const priorUnlocatedMoved =
+        moveTo !== null &&
+        item.pendingMoveGen !== null &&
+        (item.hasPriorUnlocatedMove === true || recordedUnlocatedMoveGen === item.pendingMoveGen);
+      if (
+        recordedUnlocatedMoveGen !== undefined &&
+        (moveTo === null || item.pendingMoveGen === null || recordedUnlocatedMoveGen !== item.pendingMoveGen)
+      ) {
+        unlocatedMoveGenByThread.delete(item.threadId);
+      }
       if (!hasAction || (item.messages.length === 0 && !incompleteMove)) {
+        const failForPriorUnlocated = hasAction && priorUnlocatedMoved;
         await executeWithCredential('mail.sync.writeback_ack', {
           mailboxId,
           threadId: item.threadId,
           expectedWritebackGen: item.writebackGen,
           ...claimedLeaseField,
-          appliedMoveGen: item.pendingMoveGen,
+          appliedMoveGen: failForPriorUnlocated ? null : item.pendingMoveGen,
           appliedReadGen: item.pendingReadGen,
           appliedFlagGen: item.pendingFlagGen,
           nextMessageCursor: null,
         });
+        if (failForPriorUnlocated) {
+          unlocatedMoveGenByThread.delete(item.threadId);
+          await executeWithCredential('mail.sync.writeback_fail', {
+            mailboxId,
+            threadId: item.threadId,
+            ...claimedLeaseField,
+            errorCode: 'MAILBOX_WRITEBACK_UNLOCATED_MOVE',
+            permanent: false,
+            appliedMoveGen: item.pendingMoveGen,
+            appliedReadGen: null,
+            appliedFlagGen: null,
+          }).catch(() => undefined);
+        }
         continue;
       }
       if (item.messages.length === 0 && incompleteMove) {
@@ -1111,6 +1139,9 @@ async function flushPendingWritebacks(args: {
           appliedReadGen: null,
           appliedFlagGen: null,
           nextMessageCursor: item.nextMessageCursor,
+          ...(priorUnlocatedMoved && item.pendingMoveGen !== null
+            ? { unlocatedMoveGen: item.pendingMoveGen }
+            : {}),
         });
         continue;
       }
@@ -1219,16 +1250,30 @@ async function flushPendingWritebacks(args: {
 
         const movedMessages = mapMoved(result.movedMessages);
         const deferred = result.hasDeferredMessages === true;
-        const unlocatedMoved = result.hasUnlocatedMovedMessages === true;
+        const pageUnlocatedMoved = result.hasUnlocatedMovedMessages === true;
+        const unlocatedMoved = pageUnlocatedMoved || priorUnlocatedMoved;
         const shouldFailForUnlocated = unlocatedMoved && !incompleteMove;
         const deferMoveAck = incompleteMove || deferred || unlocatedMoved;
         const deferFlagAck = incompleteMove || deferred;
         const shouldRecordFail = deferred || shouldFailForUnlocated;
-        if (unlocatedMoved && incompleteMove && !deferred) {
+        // When an earlier page had unlocated moved messages and this page ends the pass (final page or deferred
+        // backoff), rewind nextMessageCursor to null so the next retry re-verifies earlier pages instead of
+        // resuming on a clean trailing page and falsely acking appliedMoveGen (#14447).
+        const nextMessageCursorField =
+          priorUnlocatedMoved && (deferred || !incompleteMove)
+            ? { nextMessageCursor: null }
+            : deferred || shouldFailForUnlocated
+              ? {}
+              : { nextMessageCursor: incompleteMove ? item.nextMessageCursor : null };
+        if (pageUnlocatedMoved && incompleteMove && !deferred) {
           console.warn(
             `[mail-writeback] advancing past unlocated moved UID(s) for thread ${item.threadId.slice(0, 8)}; next folder sync will reconcile`,
           );
         }
+        const persistedUnlocatedMoveGen =
+          unlocatedMoved && incompleteMove && !deferred && moveTo !== null && item.pendingMoveGen !== null
+            ? item.pendingMoveGen
+            : null;
         await executeWithCredential('mail.sync.writeback_ack', {
           mailboxId,
           threadId: item.threadId,
@@ -1239,8 +1284,14 @@ async function flushPendingWritebacks(args: {
           movedMessages,
           appliedReadGen: deferFlagAck ? null : item.pendingReadGen,
           appliedFlagGen: deferFlagAck ? null : item.pendingFlagGen,
-          ...(deferred || shouldFailForUnlocated ? {} : { nextMessageCursor: incompleteMove ? item.nextMessageCursor : null }),
+          ...nextMessageCursorField,
+          ...(persistedUnlocatedMoveGen !== null ? { unlocatedMoveGen: persistedUnlocatedMoveGen } : {}),
         });
+        if (persistedUnlocatedMoveGen !== null) {
+          unlocatedMoveGenByThread.set(item.threadId, persistedUnlocatedMoveGen);
+        } else {
+          unlocatedMoveGenByThread.delete(item.threadId);
+        }
         if (shouldRecordFail) {
           await executeWithCredential('mail.sync.writeback_fail', {
             mailboxId,
@@ -1261,7 +1312,7 @@ async function flushPendingWritebacks(args: {
           error instanceof DomainError && Array.isArray(error.details?.movedMessages)
             ? (error.details.movedMessages as WebmailWritebackResult['movedMessages'])
             : [];
-        if (partialMoved.length > 0 || (failedMoveOnly && flagsApplied && !incompleteMove)) {
+        if (partialMoved.length > 0 || (failedMoveOnly && flagsApplied && !incompleteMove) || priorUnlocatedMoved) {
           await executeWithCredential('mail.sync.writeback_ack', {
             mailboxId,
             threadId: item.threadId,
@@ -1272,7 +1323,11 @@ async function flushPendingWritebacks(args: {
             movedMessages: partialMoved.length > 0 ? mapMoved(partialMoved) : [],
             appliedReadGen: failedMoveOnly && flagsApplied && !incompleteMove ? item.pendingReadGen : null,
             appliedFlagGen: failedMoveOnly && flagsApplied && !incompleteMove ? item.pendingFlagGen : null,
+            ...(priorUnlocatedMoved ? { nextMessageCursor: null } : {}),
           }).catch(() => undefined);
+        }
+        if (priorUnlocatedMoved) {
+          unlocatedMoveGenByThread.delete(item.threadId);
         }
 
         if (isPermanentAuthError(error)) {

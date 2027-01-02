@@ -5262,6 +5262,617 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     });
   });
 
+  it('tracks hasUnlocatedMovedMessages per thread across IMAP move pages without falsely acking appliedMoveGen (#14447)', async () => {
+    const executed: Array<{ cmd: string; input: Record<string, unknown> }> = [];
+    const warnings: string[] = [];
+    const page1Cursor = { createdAt: '2027-01-01T00:00:00.000Z', id: '00000000-0000-4000-8000-000000000401' };
+    const page2Cursor = { createdAt: '2027-01-01T00:05:00.000Z', id: '00000000-0000-4000-8000-000000000402' };
+    const thread1 = '00000000-0000-4000-8000-000000000131';
+    const thread2 = '00000000-0000-4000-8000-000000000132';
+    const thread3 = '00000000-0000-4000-8000-000000000133';
+    const thread4 = '00000000-0000-4000-8000-000000000134';
+    const thread5 = '00000000-0000-4000-8000-000000000135';
+    const makeMsg = (id: string, uid: number) => ({
+      messageId: id,
+      folderId: '00000000-0000-4000-8000-000000000200',
+      folderKind: 'inbox' as const,
+      providerFolderId: 'INBOX',
+      providerMessageId: `imap:INBOX:77:${uid}`,
+      providerUid: uid,
+      expectedUidvalidity: 77,
+      rfcMessageId: `<m${uid}@example.com>`,
+      eligibleForMove: true,
+      eligibleForRead: true,
+      duplicateUids: [],
+    });
+    const makeItem = (
+      overrides: Partial<MailSyncWritebackPendingView['items'][number]> & {
+        threadId: string;
+        pendingMoveGen: number | null;
+      },
+    ): MailSyncWritebackPendingView['items'][number] => ({
+      writebackGen: 10,
+      providerThreadId: `imap:INBOX:77:${overrides.threadId.slice(-3)}`,
+      pendingMoveFolderId: '00000000-0000-4000-8000-000000000201',
+      targetFolderKind: 'archive',
+      targetProviderFolderId: 'Archive',
+      targetFolderMissing: false,
+      removeProviderFolderIds: [],
+      pendingRead: true,
+      pendingReadGen: 2,
+      pendingFlag: true,
+      pendingFlagGen: 3,
+      attempts: 0,
+      hasMoreMessages: false,
+      nextMessageCursor: null,
+      messages: [makeMsg('00000000-0000-4000-8000-000000000401', 41)],
+      ...overrides,
+    });
+
+    const claimedItems: MailSyncWritebackPendingView['items'] = [
+      // 1. thread1 page 1 (hasMore): unlocated moved UID -> record per-thread pendingMoveGen=1, advance cursor, warn once.
+      makeItem({
+        threadId: thread1,
+        pendingMoveGen: 1,
+        hasMoreMessages: true,
+        nextMessageCursor: page1Cursor,
+        messages: [makeMsg('00000000-0000-4000-8000-000000000401', 41)],
+      }),
+      // 2. Interleaved thread2 (clean single-page move): must ack appliedMoveGen=5 cleanly (per-thread isolation).
+      makeItem({
+        threadId: thread2,
+        pendingMoveGen: 5,
+        pendingReadGen: 6,
+        pendingFlagGen: 7,
+        messages: [makeMsg('00000000-0000-4000-8000-000000000402', 42)],
+      }),
+      // 3. thread1 page 2 (intermediate clean page): preserves prior unlocated state without duplicate warning, advances cursor.
+      makeItem({
+        threadId: thread1,
+        pendingMoveGen: 1,
+        hasMoreMessages: true,
+        nextMessageCursor: page2Cursor,
+        messages: [makeMsg('00000000-0000-4000-8000-000000000403', 43)],
+      }),
+      // 4. thread1 page 3 (final clean page): must NOT ack appliedMoveGen, MUST ack flags, persist movedMessages,
+      //    rewind nextMessageCursor to null, and record MAILBOX_WRITEBACK_UNLOCATED_MOVE.
+      makeItem({
+        threadId: thread1,
+        pendingMoveGen: 1,
+        hasMoreMessages: false,
+        nextMessageCursor: null,
+        messages: [makeMsg('00000000-0000-4000-8000-000000000404', 44)],
+      }),
+      // 5. thread3 page 1 (unlocated, gen 10) followed by newer move gen 11 (clean final page): stale gen 10 must not block gen 11.
+      makeItem({
+        threadId: thread3,
+        pendingMoveGen: 10,
+        hasMoreMessages: true,
+        nextMessageCursor: page1Cursor,
+        messages: [makeMsg('00000000-0000-4000-8000-000000000405', 45)],
+      }),
+      makeItem({
+        threadId: thread3,
+        writebackGen: 11,
+        pendingMoveGen: 11,
+        pendingReadGen: 12,
+        pendingFlagGen: 13,
+        hasMoreMessages: false,
+        nextMessageCursor: null,
+        messages: [makeMsg('00000000-0000-4000-8000-000000000406', 46)],
+      }),
+      // 6. thread4 page 1 (unlocated, gen 20) followed by empty final page (messages: []): must defer move ack & fail UNLOCATED_MOVE.
+      makeItem({
+        threadId: thread4,
+        pendingMoveGen: 20,
+        pendingReadGen: 21,
+        pendingFlagGen: 22,
+        hasMoreMessages: true,
+        nextMessageCursor: page1Cursor,
+        messages: [makeMsg('00000000-0000-4000-8000-000000000407', 47)],
+      }),
+      makeItem({
+        threadId: thread4,
+        pendingMoveGen: 20,
+        pendingReadGen: 21,
+        pendingFlagGen: 22,
+        hasMoreMessages: false,
+        nextMessageCursor: null,
+        messages: [],
+      }),
+      // 7. thread5 page 1 (unlocated, gen 30) followed by throwing page 2: catch path rewinds nextMessageCursor to null.
+      makeItem({
+        threadId: thread5,
+        pendingMoveGen: 30,
+        pendingReadGen: 31,
+        pendingFlagGen: 32,
+        hasMoreMessages: true,
+        nextMessageCursor: page1Cursor,
+        messages: [makeMsg('00000000-0000-4000-8000-000000000408', 48)],
+      }),
+      makeItem({
+        threadId: thread5,
+        pendingMoveGen: 30,
+        pendingReadGen: 31,
+        pendingFlagGen: 32,
+        hasMoreMessages: false,
+        nextMessageCursor: null,
+        messages: [makeMsg('00000000-0000-4000-8000-000000000409', 49)],
+      }),
+    ];
+
+    let claimIdx = 0;
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const secret = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'pw' };
+    const sealed = broker.seal(JSON.stringify(secret), mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'));
+    const runtime = {
+      appOn: async () => true,
+      query: async (name: string) => {
+        if (name === 'mail.mailbox.worker_context') {
+          return {
+            mailboxId: MAILBOX_ID,
+            scope: 'private',
+            ownerUserId: null,
+            provider: 'imap_smtp',
+            emailAddress: 'u@example.com',
+            status: 'active',
+            syncCursor: null,
+            lastSyncedAt: null,
+            imapHost: 'imap.example.com',
+            imapPort: 993,
+            smtpHost: 'smtp.example.com',
+            smtpPort: 465,
+            credential: {
+              keyId: sealed.keyId,
+              envelope: sealed.envelope.toString('base64'),
+              tokenExpiresAt: null,
+            },
+          } satisfies MailMailboxWorkerContextView;
+        }
+        return null;
+      },
+      execute: async (cmd: string, input: Record<string, unknown>) => {
+        if (cmd === 'mail.sync.writeback_claim') {
+          const next = claimIdx < claimedItems.length ? [claimedItems[claimIdx++]!] : [];
+          return { items: next };
+        }
+        executed.push({ cmd, input });
+        return {};
+      },
+    } as unknown as Runtime;
+
+    let wbCalls = 0;
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      openSyncSession() {
+        return {
+          async listFoldersDetailed() {
+            return { folders: [], foldersComplete: true };
+          },
+          async syncFolder() {
+            throw new Error('should not sync');
+          },
+          async applyThreadChanges() {
+            wbCalls += 1;
+            if (wbCalls === 1) {
+              // thread1 page 1: unlocated
+              return { movedMessages: [], hasUnlocatedMovedMessages: true };
+            }
+            if (wbCalls === 2) {
+              // thread2: clean
+              return {
+                movedMessages: [
+                  { messageId: '00000000-0000-4000-8000-000000000402', providerUid: 142, destinationUidvalidity: '77' },
+                ],
+              };
+            }
+            if (wbCalls === 3) {
+              // thread1 page 2: clean intermediate page
+              return {
+                movedMessages: [
+                  { messageId: '00000000-0000-4000-8000-000000000403', providerUid: 143, destinationUidvalidity: '77' },
+                ],
+              };
+            }
+            if (wbCalls === 4) {
+              // thread1 page 3: clean final page
+              return {
+                movedMessages: [
+                  { messageId: '00000000-0000-4000-8000-000000000404', providerUid: 144, destinationUidvalidity: '77' },
+                ],
+              };
+            }
+            if (wbCalls === 5) {
+              // thread3 gen 10 page 1: unlocated
+              return { movedMessages: [], hasUnlocatedMovedMessages: true };
+            }
+            if (wbCalls === 6) {
+              // thread3 gen 11 final page: clean
+              return {
+                movedMessages: [
+                  { messageId: '00000000-0000-4000-8000-000000000406', providerUid: 146, destinationUidvalidity: '77' },
+                ],
+              };
+            }
+            if (wbCalls === 7) {
+              // thread4 gen 20 page 1: unlocated (page 2 has messages: [] so applyThreadChanges is skipped)
+              return { movedMessages: [], hasUnlocatedMovedMessages: true };
+            }
+            if (wbCalls === 8) {
+              // thread5 gen 30 page 1: unlocated
+              return { movedMessages: [], hasUnlocatedMovedMessages: true };
+            }
+            // thread5 gen 30 page 2: transient IMAP error
+            throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'transient IMAP error', {
+              permanent: false,
+              failedMoveOnly: true,
+              flagsApplied: false,
+              movedMessages: [],
+            });
+          },
+          async close() {},
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    const origWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map((a) => String(a)).join(' '));
+    };
+    try {
+      await runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: makeExtractStub(),
+          broker,
+          mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID, writebackOnly: true },
+      );
+    } finally {
+      console.warn = origWarn;
+    }
+
+    expect(wbCalls).toBe(9);
+    // Warnings emitted only on the 4 intermediate pages that actually saw unlocated moved UIDs (not thread1 page 2).
+    expect(warnings.filter((w) => w.includes('advancing past unlocated moved UID(s)'))).toHaveLength(4);
+
+    // thread1 page 1: advance cursor, persist unlocatedMoveGen, no fail.
+    expect(executed[0]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: thread1,
+        appliedMoveGen: null,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+        nextMessageCursor: page1Cursor,
+        unlocatedMoveGen: 1,
+      },
+    });
+    // thread2: interleaved clean thread acks appliedMoveGen normally.
+    expect(executed[1]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: thread2,
+        appliedMoveGen: 5,
+        appliedReadGen: 6,
+        appliedFlagGen: 7,
+        nextMessageCursor: null,
+      },
+    });
+    // thread1 page 2 (intermediate clean page): advances cursor, preserves unlocatedMoveGen, still does not fail.
+    expect(executed[2]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: thread1,
+        appliedMoveGen: null,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+        nextMessageCursor: page2Cursor,
+        unlocatedMoveGen: 1,
+      },
+    });
+    // thread1 page 3 (final clean page): defers appliedMoveGen, acks flags, persists page 3 movedMessages,
+    // rewinds nextMessageCursor to null, and records MAILBOX_WRITEBACK_UNLOCATED_MOVE.
+    expect(executed[3]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: thread1,
+        appliedMoveGen: null,
+        appliedReadGen: 2,
+        appliedFlagGen: 3,
+        nextMessageCursor: null,
+        movedFolderId: '00000000-0000-4000-8000-000000000201',
+        movedMessages: [
+          {
+            messageId: '00000000-0000-4000-8000-000000000404',
+            providerUid: 144,
+            providerMessageId: 'imap:Archive:77:144',
+          },
+        ],
+      },
+    });
+    expect(executed[4]).toMatchObject({
+      cmd: 'mail.sync.writeback_fail',
+      input: {
+        threadId: thread1,
+        errorCode: 'MAILBOX_WRITEBACK_UNLOCATED_MOVE',
+        permanent: false,
+        appliedMoveGen: 1,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+      },
+    });
+    // thread3: gen 10 unlocated page 1 advances; newer gen 11 clean final page acks appliedMoveGen=11 cleanly.
+    expect(executed[5]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: { threadId: thread3, appliedMoveGen: null, nextMessageCursor: page1Cursor, unlocatedMoveGen: 10 },
+    });
+    expect(executed[6]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: thread3,
+        appliedMoveGen: 11,
+        appliedReadGen: 12,
+        appliedFlagGen: 13,
+        nextMessageCursor: null,
+      },
+    });
+    // thread4: page 1 unlocated + empty final page defers appliedMoveGen, acks flags, rewinds cursor, fails UNLOCATED_MOVE.
+    expect(executed[7]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: { threadId: thread4, appliedMoveGen: null, nextMessageCursor: page1Cursor, unlocatedMoveGen: 20 },
+    });
+    expect(executed[8]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: thread4,
+        appliedMoveGen: null,
+        appliedReadGen: 21,
+        appliedFlagGen: 22,
+        nextMessageCursor: null,
+      },
+    });
+    expect(executed[9]).toMatchObject({
+      cmd: 'mail.sync.writeback_fail',
+      input: {
+        threadId: thread4,
+        errorCode: 'MAILBOX_WRITEBACK_UNLOCATED_MOVE',
+        permanent: false,
+        appliedMoveGen: 20,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+      },
+    });
+    // thread5: page 1 unlocated + page 2 error rewinds cursor via writeback_ack before recording writeback_fail.
+    expect(executed[10]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: { threadId: thread5, appliedMoveGen: null, nextMessageCursor: page1Cursor, unlocatedMoveGen: 30 },
+    });
+    expect(executed[11]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: thread5,
+        appliedMoveGen: null,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+        nextMessageCursor: null,
+      },
+    });
+    expect(executed[12]).toMatchObject({
+      cmd: 'mail.sync.writeback_fail',
+      input: {
+        threadId: thread5,
+        errorCode: 'MAILBOX_WRITEBACK_FAILED',
+        permanent: false,
+        appliedMoveGen: 30,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+      },
+    });
+    expect(executed).toHaveLength(13);
+
+    // Cross-pass / separate runMailSyncJob calls + empty intermediate page + priorUnlocatedMoved && deferred:
+    // Job A runs unlocated page 1; Job B (fresh invocation with empty in-memory map) claims page 2 with
+    // DB-persisted hasPriorUnlocatedMove: true (empty intermediate page -> clean final page) and a second
+    // thread whose page 2 returns hasDeferredMessages: true.
+    const crossJobExecuted: Array<{ cmd: string; input: Record<string, unknown> }> = [];
+    const thread6 = '00000000-0000-4000-8000-000000000136';
+    const thread7 = '00000000-0000-4000-8000-000000000137';
+    let jobBClaims: MailSyncWritebackPendingView['items'] = [
+      makeItem({
+        threadId: thread6,
+        pendingMoveGen: 40,
+        pendingReadGen: 41,
+        pendingFlagGen: 42,
+        hasMoreMessages: true,
+        nextMessageCursor: page1Cursor,
+        messages: [makeMsg('00000000-0000-4000-8000-000000000410', 50)],
+      }),
+    ];
+    let crossClaimIdx = 0;
+    const crossRuntime = {
+      appOn: async () => true,
+      query: async (name: string) =>
+        name === 'mail.mailbox.worker_context'
+          ? ({
+              mailboxId: MAILBOX_ID,
+              scope: 'private',
+              ownerUserId: null,
+              provider: 'imap_smtp',
+              emailAddress: 'u@example.com',
+              status: 'active',
+              syncCursor: null,
+              lastSyncedAt: null,
+              imapHost: 'imap.example.com',
+              imapPort: 993,
+              smtpHost: 'smtp.example.com',
+              smtpPort: 465,
+              credential: {
+                keyId: sealed.keyId,
+                envelope: sealed.envelope.toString('base64'),
+                tokenExpiresAt: null,
+              },
+            } satisfies MailMailboxWorkerContextView)
+          : null,
+      execute: async (cmd: string, input: Record<string, unknown>) => {
+        if (cmd === 'mail.sync.writeback_claim') {
+          const next = crossClaimIdx < jobBClaims.length ? [jobBClaims[crossClaimIdx++]!] : [];
+          return { items: next };
+        }
+        crossJobExecuted.push({ cmd, input });
+        return {};
+      },
+    } as unknown as Runtime;
+    let crossWbCalls = 0;
+    const crossImapStub = {
+      provider: 'imap_smtp' as const,
+      openSyncSession() {
+        return {
+          async listFoldersDetailed() {
+            return { folders: [], foldersComplete: true };
+          },
+          async syncFolder() {
+            throw new Error('should not sync');
+          },
+          async applyThreadChanges() {
+            crossWbCalls += 1;
+            if (crossWbCalls === 1) {
+              return { movedMessages: [], hasUnlocatedMovedMessages: true };
+            }
+            if (crossWbCalls === 2) {
+              return {
+                movedMessages: [
+                  { messageId: '00000000-0000-4000-8000-000000000411', providerUid: 151, destinationUidvalidity: '77' },
+                ],
+              };
+            }
+            return { movedMessages: [], hasDeferredMessages: true };
+          },
+          async close() {},
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    // Job A: page 1 unlocated persists unlocatedMoveGen: 40 alongside cursor.
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime: crossRuntime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: { imapSmtp: crossImapStub, sandbox: new LudyMailSandboxConnector() },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID, writebackOnly: true },
+    );
+
+    // Job B (separate invocation): resumes thread6 via DB-persisted hasPriorUnlocatedMove: true across an empty
+    // intermediate page into a clean final page, and also verifies priorUnlocatedMoved && deferred rewinds cursor.
+    jobBClaims = [
+      makeItem({
+        threadId: thread6,
+        pendingMoveGen: 40,
+        pendingReadGen: 41,
+        pendingFlagGen: 42,
+        hasMoreMessages: true,
+        nextMessageCursor: page2Cursor,
+        hasPriorUnlocatedMove: true,
+        messages: [],
+      }),
+      makeItem({
+        threadId: thread6,
+        pendingMoveGen: 40,
+        pendingReadGen: 41,
+        pendingFlagGen: 42,
+        hasMoreMessages: false,
+        nextMessageCursor: null,
+        hasPriorUnlocatedMove: true,
+        messages: [makeMsg('00000000-0000-4000-8000-000000000411', 51)],
+      }),
+      makeItem({
+        threadId: thread7,
+        pendingMoveGen: 50,
+        pendingReadGen: 51,
+        pendingFlagGen: 52,
+        hasMoreMessages: true,
+        nextMessageCursor: page2Cursor,
+        hasPriorUnlocatedMove: true,
+        messages: [makeMsg('00000000-0000-4000-8000-000000000412', 52)],
+      }),
+    ];
+    crossClaimIdx = 0;
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime: crossRuntime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: { imapSmtp: crossImapStub, sandbox: new LudyMailSandboxConnector() },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID, writebackOnly: true },
+    );
+
+    expect(crossWbCalls).toBe(3);
+    expect(crossJobExecuted[0]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: { threadId: thread6, appliedMoveGen: null, nextMessageCursor: page1Cursor, unlocatedMoveGen: 40 },
+    });
+    // Empty intermediate page preserves unlocatedMoveGen across DB persistence.
+    expect(crossJobExecuted[1]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: { threadId: thread6, appliedMoveGen: null, nextMessageCursor: page2Cursor, unlocatedMoveGen: 40 },
+    });
+    // Clean final page in separate job still defers appliedMoveGen and fails UNLOCATED_MOVE.
+    expect(crossJobExecuted[2]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: thread6,
+        appliedMoveGen: null,
+        appliedReadGen: 41,
+        appliedFlagGen: 42,
+        nextMessageCursor: null,
+      },
+    });
+    expect(crossJobExecuted[3]).toMatchObject({
+      cmd: 'mail.sync.writeback_fail',
+      input: {
+        threadId: thread6,
+        errorCode: 'MAILBOX_WRITEBACK_UNLOCATED_MOVE',
+        permanent: false,
+        appliedMoveGen: 40,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+      },
+    });
+    // priorUnlocatedMoved && deferred rewinds nextMessageCursor to null (never skips deferred page) and fails DEFERRED_ID.
+    expect(crossJobExecuted[4]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: thread7,
+        appliedMoveGen: null,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+        nextMessageCursor: null,
+      },
+    });
+    expect(crossJobExecuted[5]).toMatchObject({
+      cmd: 'mail.sync.writeback_fail',
+      input: {
+        threadId: thread7,
+        errorCode: 'MAILBOX_WRITEBACK_DEFERRED_ID',
+        permanent: false,
+        appliedMoveGen: 50,
+        appliedReadGen: 51,
+        appliedFlagGen: 52,
+      },
+    });
+    expect(crossJobExecuted).toHaveLength(6);
+  });
+
   it('persists and clears per-folder condstoreSynced marker across idle and transition IMAP sync passes (#14317)', async () => {
     const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
     const sealed = broker.seal(
