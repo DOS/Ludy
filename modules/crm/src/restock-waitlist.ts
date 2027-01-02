@@ -252,7 +252,8 @@ export const restockWaitlistList = defineQuery({
           CASE WHEN rw.status = 'waiting' THEN 0 ELSE 1 END,
           rw.created_at ASC,
           rw.id ASC
-        LIMIT ${input.limit}
+        LIMIT ${input.limit + 1}
+        OFFSET ${input.offset}
       `.execute(ctx.trx),
       sql<{ total: string }>`
         SELECT pg_catalog.count(*)::text AS total
@@ -264,12 +265,15 @@ export const restockWaitlistList = defineQuery({
       `.execute(ctx.trx),
     ]);
 
+    const hasMore = rowsRes.rows.length > input.limit;
+    const pageRows = hasMore ? rowsRes.rows.slice(0, input.limit) : rowsRes.rows;
+
     const metaMap = await fetchCatalogMetaMap(
       ctx,
-      rowsRes.rows.map((r) => r.catalog_item_id),
+      pageRows.map((r) => r.catalog_item_id),
     );
 
-    const items = rowsRes.rows.map((r) => {
+    const items = pageRows.map((r) => {
       const meta = metaMap.get(r.catalog_item_id);
       const erased = r.party_erased_at !== null;
       return {
@@ -301,6 +305,7 @@ export const restockWaitlistList = defineQuery({
     return zRestockWaitlistListResult.parse({
       items,
       waitingCount: Number.parseInt(waitingCountRes.rows[0]?.total ?? '0', 10),
+      hasMore,
     });
   },
 });

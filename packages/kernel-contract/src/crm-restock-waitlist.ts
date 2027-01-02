@@ -48,17 +48,21 @@ export const zRestockWaitlistItem = z.strictObject({
 });
 export type RestockWaitlistItem = z.infer<typeof zRestockWaitlistItem>;
 
+export const RESTOCK_WAITLIST_LIST_OFFSET_MAX = 10_000;
+
 export const zRestockWaitlistListInput = z.strictObject({
   pageId: zId.optional(),
   catalogItemId: zId.optional(),
   status: zRestockWaitlistStatus.optional(),
   limit: z.number().int().min(1).max(100).default(50),
+  offset: z.number().int().min(0).max(RESTOCK_WAITLIST_LIST_OFFSET_MAX).default(0),
 });
 export type RestockWaitlistListInput = z.infer<typeof zRestockWaitlistListInput>;
 
 export const zRestockWaitlistListResult = z.strictObject({
   items: z.array(zRestockWaitlistItem),
   waitingCount: z.number().int().min(0),
+  hasMore: z.boolean(),
 });
 export type RestockWaitlistListResult = z.infer<typeof zRestockWaitlistListResult>;
 
