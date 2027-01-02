@@ -157,6 +157,10 @@ export function OrderPaymentPanel({
       if (seq !== reminderSeqRef.current || !canDraftReminderRef.current || snapshot.orderId !== activeOrderIdRef.current) {
         return { stale: true as const };
       }
+      // Legacy confirmed VND orders may have payment_code = null until createLink allocates one.
+      if (snapshot.loaded && snapshot.paymentCode === null && created.paymentCode !== null) {
+        snapshot.paymentCode = created.paymentCode;
+      }
       const publicUrl = fullOrderUrl(created.path);
       const draft = await client.crm.salesOrders.draftPaymentReminder({
         orderId: snapshot.orderId,

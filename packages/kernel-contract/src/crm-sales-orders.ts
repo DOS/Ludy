@@ -789,10 +789,14 @@ const ORDER_PAYMENT_PROPOSAL_BIDI_RE = /[\u061c\u200b-\u200f\u2028-\u202e\u2060-
 // with common TLDs. Requiring an alphabetic/punycode TLD before `/` avoids false positives on ordinary
 // numbers, dates, decimals, and version strings such as "1.5/2", "1.000.000/tháng", "05.12/2027", or "v1.2/v1.3".
 export const ORDER_PAYMENT_PROPOSAL_URL_RE =
-  /(?:https?:\/\/|www\.|\/-\/order\b|(?<![a-z0-9.-])(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)(?::\d{1,5})?\/|\b[a-z0-9-]+\.(?:com|vn|net|org|io|co|me|so|app|xyz|info|biz|example)\b)/i;
+  /(?:https?:\/\/|www\.|\/-\/order\b|(?<![a-z0-9-])(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)(?::\d{1,5})?\/|\b[a-z0-9-]+\.(?:com|vn|net|org|io|co|me|so|app|xyz|info|biz|example)\b)/i;
 
 export function hasOrderPaymentProposalExternalLink(value: string): boolean {
-  return ORDER_PAYMENT_PROPOSAL_URL_RE.test(value.normalize('NFKC'));
+  const normalized = value.normalize('NFKC');
+  // Exempt unambiguous Vietnamese city abbreviation "TP.HCM/" (".hcm" is not a public TLD),
+  // while keeping scheme, www, subdomain, and chained-URL checks intact.
+  const sanitized = normalized.replace(/(?<![a-z0-9-/:.])TP\.HCM(?=\/(?!\/))/gi, ' ');
+  return ORDER_PAYMENT_PROPOSAL_URL_RE.test(sanitized);
 }
 
 function hasOrderPaymentProposalControlChar(value: string): boolean {

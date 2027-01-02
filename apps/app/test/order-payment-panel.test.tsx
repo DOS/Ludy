@@ -145,6 +145,7 @@ const testState = vi.hoisted(() => ({
   draftImpl: null as null | (() => Promise<OrderPaymentReminderDraft>),
   draftCalls: 0,
   syncProposed: 0,
+  allocatePaymentCodeOnCreateLink: null as string | null,
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -181,13 +182,21 @@ vi.mock('../src/lib/api.ts', async () => {
       apply: async () => {
         const route = path.join('.');
         if (route === 'crm.salesOrders.createLink') {
+          const allocatedCode = testState.allocatePaymentCodeOnCreateLink ?? testState.paymentInfo.paymentCode ?? 'LDYDHABCD2345';
+          if (testState.allocatePaymentCodeOnCreateLink) {
+            testState.paymentInfo = basePaymentInfo({
+              ...testState.paymentInfo,
+              version: testState.paymentInfo.version + 1,
+              paymentCode: allocatedCode,
+            });
+          }
           const created: OrderLinkCreated = {
             linkId: LINK_ID,
             orderId: ORDER_ID,
             token: VALID_TOKEN,
             expiresAt: '2027-06-01T00:00:00.000Z',
             path: `/-/order#${VALID_TOKEN}`,
-            paymentCode: 'LDYDHABCD2345',
+            paymentCode: allocatedCode,
           };
           return created;
         }
@@ -263,6 +272,7 @@ describe('OrderPaymentPanel stale reminderDraft guards (#12425)', () => {
     testState.draftImpl = null;
     testState.draftCalls = 0;
     testState.syncProposed = 0;
+    testState.allocatePaymentCodeOnCreateLink = null;
     testState.queryClient.clear();
     replyInsertEvents = [];
     setActiveLocale('vi');
@@ -497,5 +507,21 @@ describe('OrderPaymentPanel stale reminderDraft guards (#12425)', () => {
     // Milestone draft button must hide when order becomes partially collected.
     await invalidatePaymentInfo(milestonePaymentInfo({}, { hasPartialCollection: true }));
     expect(findByTestId(container, 'order-milestone-draft-reminder-1')).toBeNull();
+  });
+
+  it('keeps the first reminder draft on a legacy VND order when createLink allocates paymentCode from null', async () => {
+    testState.paymentInfo = basePaymentInfo({ paymentCode: null, links: [] });
+    testState.allocatePaymentCodeOnCreateLink = 'LDYDHNEW12345';
+    testState.draftImpl = async () => sampleDraft({ paymentCode: 'LDYDHNEW12345' });
+
+    await renderPanel();
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-draft-reminder')!);
+      await flushAsync();
+    });
+
+    expect(testState.draftCalls).toBe(1);
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+    expect(replyInsertEvents).toHaveLength(1);
   });
 });

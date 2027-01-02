@@ -263,6 +263,12 @@ describe('payment-reminder external link filter (#12425)', () => {
       'EVIL.SHOP/PAY',
       'Thanh toán qua evil.shop:8080/pay',
       'Mở bit.ly/',
+      'Thanh toán nhé...bit.ly/abc',
+      'Nhé…bit.ly/abc',
+      '.evil.shop/pay',
+      'Giao tại TP.HCM/bit.ly/abc',
+      'Xem https://tp.hcm/pay',
+      'Xem www.tp.hcm/pay',
       'Truy cập evil.xn--p1ai/pay',
       'Mở t.co/xyz',
       'Xem ｂｉｔ．ｌｙ／ａｂｃ',
@@ -288,6 +294,8 @@ describe('payment-reminder external link filter (#12425)', () => {
       'Ghi chú v1.2/v1.3 và v2.0/beta.',
       'Quy cách 1.5kg/túi, liều dùng 1.5ml/lần.',
       'Phiên bản 2.1.0, điểm đánh giá 2.5/3.',
+      'Giao tại TP.HCM/Hà Nội.',
+      'Khu vực TP.HCM/Q1.',
       'Anh/chị phản hồi giúp em trong ngày hôm nay ạ.',
     ];
     for (const message of allowed) {
