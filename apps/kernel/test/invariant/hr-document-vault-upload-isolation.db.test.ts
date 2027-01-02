@@ -271,6 +271,8 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
       prober_exec: boolean;
       reporter_exec: boolean;
       tenant_exec: boolean;
+      app_exec: boolean;
+      worker_exec: boolean;
     }>(
       `SELECT p.prosecdef,
               p.provolatile,
@@ -280,7 +282,9 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
               pg_catalog.has_function_privilege($2, p.oid, 'EXECUTE') AS auth_reader_exec,
               pg_catalog.has_function_privilege($3, p.oid, 'EXECUTE') AS prober_exec,
               pg_catalog.has_function_privilege($4, p.oid, 'EXECUTE') AS reporter_exec,
-              pg_catalog.has_function_privilege($5, p.oid, 'EXECUTE') AS tenant_exec
+              pg_catalog.has_function_privilege($5, p.oid, 'EXECUTE') AS tenant_exec,
+              pg_catalog.has_function_privilege($6, p.oid, 'EXECUTE') AS app_exec,
+              pg_catalog.has_function_privilege($7, p.oid, 'EXECUTE') AS worker_exec
          FROM pg_catalog.pg_proc p
         WHERE p.oid = pg_catalog.to_regprocedure($1::text)::oid`,
       [
@@ -289,6 +293,8 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
         ids.role('prober'),
         ids.role('reporter'),
         ids.role('tenant'),
+        ids.role('app'),
+        ids.role('worker'),
       ],
     );
 
@@ -302,6 +308,8 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
       prober_exec: false,
       reporter_exec: false,
       tenant_exec: true,
+      app_exec: true, // inherited via ludy_tenant
+      worker_exec: true, // inherited via ludy_tenant
     });
 
     const directAcl = await adminPool.query<{ grantee: string; grantable: boolean }>(
@@ -636,7 +644,7 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
       id: ownDoc.fileId,
     });
 
-    // Direct SQL checks on helper: NULL fails closed (true), unsealed & other-user probes fail 42501.
+    // Direct SQL checks on helper: NULL fails closed (true), unsealed, mcp_*, member_vy & other-user probes fail 42501.
     const nullRes = await asSealedUser(o.orgId, o.admin, (c) =>
       c.query<{ attached: boolean }>('SELECT ludy_hr.is_file_attached_to_other_employee(NULL::uuid) AS attached'),
     );
@@ -649,6 +657,26 @@ suite('HR document vault real upload isolation and ex-admin helper invariants (#
         c.query('SELECT ludy_hr.is_file_attached_to_other_employee($1::uuid)', [ownDoc.fileId]),
       ),
     ).rejects.toMatchObject({ code: '42501' });
+    for (const kind of ['mcp_company', 'mcp_member', 'member_vy'] as const) {
+      const c = await adminPool.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(
+          `SELECT ludy_kernel.ctx_write(pg_catalog.jsonb_build_object(
+            'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid,
+            'role', 'member', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb, 'kind', $3::text
+          ))`,
+          [o.orgId, o.admin, kind],
+        );
+        await c.query(`SET LOCAL ROLE "${ids.role('tenant')}"`);
+        await expect(
+          c.query('SELECT ludy_hr.is_file_attached_to_other_employee($1::uuid)', [ownDoc.fileId]),
+        ).rejects.toMatchObject({ code: '42501' });
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+        c.release();
+      }
+    }
 
     // Turning off the 'hr' app makes hr_self_document return 404 and denies member read on employee_document.
     await adminPool.query(
