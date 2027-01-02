@@ -1162,8 +1162,10 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       fileId: null,
     });
 
-    // Member self-submit replacement (selfUpload1 -> selfUpload2) must also record previous_file_ids
-    // and clear it on erasure without tombstoning non-hr_evidence upload files.
+    // Member self-submit replacement (selfUpload1 -> selfUpload2) must record previous_file_ids
+    // and clear it on erasure. Under #14515 Option B (owner approved 2027-01-02), PR 2 moves
+    // self-submit uploads to hr_self_document (stored as source = 'hr_evidence') and re-adds the
+    // erased_at IS NOT NULL check; PR 3 enforces hr_evidence-only in assertFileExistsInOrg.
     const selfDoc = await o.exec<{ documentId: string }>(o.staffA, 'hr.self.employee_document.submit', {
       documentKind: 'cccd_id',
       title: 'Self Submitted ID',
@@ -1248,6 +1250,17 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       fileId: fileSharedC.fileId,
     });
 
+    // Cross-employee denial while staffA is STILL actively linked to emp1 (before emp1 erasure):
+    // neither an active peer employee (staffA) nor a viewer may read emp2's document-only hr_evidence files.
+    for (const docOnlyFileId of [fileSharedDoc.fileId, fileSharedC.fileId]) {
+      for (const deniedUser of [o.staffA, o.viewer]) {
+        await expect(o.query(deniedUser, 'kernel.file.get', { id: docOnlyFileId })).rejects.toMatchObject({
+          code: 'NOT_FOUND',
+          status: 404,
+        });
+      }
+    }
+
     // Direct tampering with previous_file_ids is refused for DB owner and normalized to '{}' on INSERT.
     const { rows: [defaultLe] } = await adminPool.query<{ id: string }>(
       `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true`,
@@ -1324,19 +1337,28 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       });
     }
 
-    // Non-hr_evidence upload files from self-submit are not tombstoned by employee.erase.
+    // #14515 Option B PR 1 transition (owner approved 2027-01-02): source-aware erasure check so
+    // non-hr_evidence uploads stay untombstoned while hr_evidence self-uploads must be tombstoned.
+    // PR 2 moves selfUpload1/selfUpload2 to hr_self_document (stored as source = 'hr_evidence') and
+    // tightens this to unconditional erased_at IS NOT NULL.
     for (const uploadId of [selfUpload1.fileId, selfUpload2.fileId]) {
-      const { rows: [row] } = await adminPool.query<{ erased_at: Date | null }>(
-        `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
+      const { rows: [row] } = await adminPool.query<{ source: string; erased_at: Date | null }>(
+        `SELECT source, erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
         [o.orgId, uploadId],
       );
-      expect(row?.erased_at).toBeNull();
+      if (row?.source === 'hr_evidence') {
+        expect(row.erased_at).toBeInstanceOf(Date);
+      } else {
+        expect(row?.source).toBe('upload');
+        expect(row?.erased_at).toBeNull();
+      }
     }
 
     // Shared fileSharedA (held by emp2's certificate), fileSharedDoc (held by emp2's document),
     // and unrelated fileSharedC (held by emp2's document) stay untouched and readable by owner.
-    // Note: canReadHrEvidenceFile() currently grants linked member read access only via employee_certificate,
-    // so staffB can read fileSharedA (200) while document-only hr_evidence files return 404 for staffB.
+    // Former-employee denial after emp1 erasure (staffA is now unlinked with no HR role); active
+    // cross-employee peer denial is verified above before emp1 erasure. PR 2 widens
+    // canReadHrEvidenceFile() and asserts the owning employee (staffB) reads employee_document files.
     for (const keptFileId of [fileSharedA.fileId, fileSharedDoc.fileId, fileSharedC.fileId]) {
       const { rows: [row] } = await adminPool.query<{ erased_at: Date | null }>(
         `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
@@ -1351,7 +1373,7 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       id: fileSharedA.fileId,
     });
     for (const docOnlyFileId of [fileSharedDoc.fileId, fileSharedC.fileId]) {
-      await expect(o.query(o.staffB, 'kernel.file.get', { id: docOnlyFileId })).rejects.toMatchObject({
+      await expect(o.query(o.staffA, 'kernel.file.get', { id: docOnlyFileId })).rejects.toMatchObject({
         code: 'NOT_FOUND',
         status: 404,
       });
