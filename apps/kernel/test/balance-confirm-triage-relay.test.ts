@@ -22,7 +22,7 @@ function makeRow(payload: Record<string, unknown> = { requestId: REQUEST_ID }, e
 }
 
 describe('relayBalanceConfirmationDispute (#14429)', () => {
-  it('runs triage_dispute with system actor and clears tracked attempts on success', async () => {
+  it('runs triage_dispute with system actor and keeps attempt entry until caller confirms commit', async () => {
     const calls: Array<{ name: string; input: unknown; opts: Record<string, unknown> }> = [];
     const attempts = new Map<string, BalanceConfirmTriageAttempt>([
       [EVENT_ID, { count: 2, firstFailedAt: 1_000 }],
@@ -36,7 +36,7 @@ describe('relayBalanceConfirmationDispute (#14429)', () => {
 
     const outcome = await relayBalanceConfirmationDispute(runtime, makeRow({ request_id: REQUEST_ID }), attempts);
     expect(outcome).toBe('triaged');
-    expect(attempts.has(EVENT_ID)).toBe(false);
+    expect(attempts.has(EVENT_ID)).toBe(true);
     expect(calls).toEqual([
       {
         name: 'finance.balance_confirmation.triage_dispute',
@@ -111,7 +111,8 @@ describe('relayBalanceConfirmationDispute (#14429)', () => {
       logError: (l) => errors.push(l),
     });
     expect(outcome).toBe('failed');
-    expect(attempts.has(EVENT_ID)).toBe(false);
+    // Exhausted entry stays in map until relayBatch commits (prevents staggered-batch livelock).
+    expect(attempts.get(EVENT_ID)).toEqual({ count: 4, firstFailedAt: 100_000 });
     expect(calls[calls.length - 1]).toEqual({
       name: 'finance.balance_confirmation.mark_triage_failed',
       input: { requestId: REQUEST_ID, errorCode: 'TRIAGE_FAILED' },
@@ -288,9 +289,61 @@ describe('relayBalanceConfirmationDispute (#14429)', () => {
       } as never;
       const outcome = await relayBalanceConfirmationDispute(runtime, makeRow(), attempts, { logWarn: () => {}, logError: () => {} });
       expect(outcome).toBe('skipped');
-      expect(attempts.has(EVENT_ID)).toBe(false);
+      expect(attempts.has(EVENT_ID)).toBe(true);
       expect(seen).toEqual(['finance.balance_confirmation.triage_dispute']);
     }
+  });
+
+  it('prevents livelock when two staggered failing events share a rolled-back relay batch', async () => {
+    const eventA = '01900000-0000-7000-8000-0000000000ea';
+    const eventB = '01900000-0000-7000-8000-0000000000eb';
+    const marked = new Set<string>();
+    const attempts = new Map<string, BalanceConfirmTriageAttempt>();
+    let clock = 0;
+    const runtime = {
+      execute: async (name: string, input: { requestId: string }) => {
+        if (name === 'finance.balance_confirmation.triage_dispute') {
+          throw new DomainError('INTERNAL', 500, 'transient failure');
+        }
+        if (marked.has(input.requestId)) return { marked: false };
+        marked.add(input.requestId);
+        return { marked: true };
+      },
+    } as never;
+
+    const runStep = (eventId: string, requestId: string) =>
+      relayBalanceConfirmationDispute(runtime, makeRow({ requestId }, eventId), attempts, {
+        now: () => clock,
+        logWarn: () => {},
+        logError: () => {},
+      });
+
+    // t=0: A starts failing; t=15s: B starts failing.
+    await expect(runStep(eventA, '01900000-0000-7000-8000-0000000000aa')).rejects.toMatchObject({ status: 500 });
+    clock = 15_000;
+    await expect(runStep(eventA, '01900000-0000-7000-8000-0000000000aa')).rejects.toMatchObject({ status: 500 });
+    await expect(runStep(eventB, '01900000-0000-7000-8000-0000000000bb')).rejects.toMatchObject({ status: 500 });
+
+    // t=30s: A exhausts and is marked failed; B still throws -> batch rolls back (caller does NOT delete A).
+    clock = 30_000;
+    expect(await runStep(eventA, '01900000-0000-7000-8000-0000000000aa')).toBe('failed');
+    await expect(runStep(eventB, '01900000-0000-7000-8000-0000000000bb')).rejects.toMatchObject({ status: 500 });
+
+    // t=31s: A is redelivered and MUST NOT throw or reset its window.
+    clock = 31_000;
+    expect(await runStep(eventA, '01900000-0000-7000-8000-0000000000aa')).toBe('skipped');
+    await expect(runStep(eventB, '01900000-0000-7000-8000-0000000000bb')).rejects.toMatchObject({ status: 500 });
+
+    // t=45s: both A and B complete without throwing so the relay batch commits.
+    clock = 45_000;
+    const results = await Promise.allSettled([
+      runStep(eventA, '01900000-0000-7000-8000-0000000000aa'),
+      runStep(eventB, '01900000-0000-7000-8000-0000000000bb'),
+    ]);
+    expect(results).toEqual([
+      { status: 'fulfilled', value: 'skipped' },
+      { status: 'fulfilled', value: 'failed' },
+    ]);
   });
 
   it('keeps attempt count/window and rethrows when mark_triage_failed fails transiently on exhaustion, and caps map size', async () => {

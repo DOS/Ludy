@@ -737,6 +737,9 @@ function isPermanentTriage4xx(error: unknown): error is DomainError {
 // triage_status='failed' via the system-only command without an idempotencyKey (the
 // handler's atomic WHERE triage_status IN ('none', 'pending') guard is already idempotent,
 // avoiding IDEMPOTENCY_MISMATCH if a redelivered event fails with a different errorCode).
+// Exhausted entries stay in `attempts` until the caller confirms `relayBatch` committed
+// (preventing a staggered-failure livelock where another rejecting step rolls back the batch
+// and resets an already-marked event's retry window).
 export async function relayBalanceConfirmationDispute(
   runtime: Pick<Runtime, 'execute'>,
   row: { org_id: string; event_id: string; payload: Record<string, unknown> },
@@ -779,7 +782,6 @@ export async function relayBalanceConfirmationDispute(
         idempotencyKey: `balance_confirm_triage:${row.event_id}`,
       },
     );
-    attempts.delete(row.event_id);
     return 'triaged';
   } catch (error) {
     if (moduleOffOf(error) !== null) {
@@ -787,7 +789,6 @@ export async function relayBalanceConfirmationDispute(
       throw error;
     }
     if (error instanceof DomainError && BALANCE_CONFIRM_SKIP_CODES.has(error.code)) {
-      attempts.delete(row.event_id);
       logWarn(
         `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} skipped (${error.code})`,
       );
@@ -825,7 +826,6 @@ export async function relayBalanceConfirmationDispute(
           orgId: row.org_id,
         },
       );
-      attempts.delete(row.event_id);
       if (markResult?.marked === false) {
         logWarn(
           `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} mark_triage_failed no-op (${errorCode})`,
@@ -845,14 +845,12 @@ export async function relayBalanceConfirmationDispute(
         markError instanceof DomainError &&
         (markError.code === 'FORBIDDEN' || markError.code === 'NOT_FOUND')
       ) {
-        attempts.delete(row.event_id);
         logWarn(
           `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} mark_triage_failed skipped (${markError.code})`,
         );
         return 'skipped';
       }
       if (isPermanentTriage4xx(markError)) {
-        attempts.delete(row.event_id);
         logError(
           `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} mark_triage_failed skipped (${sanitizeTriageErrorCode(markError)}, permanent)`,
         );
@@ -7297,6 +7295,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       for (;;) {
         // How many events the claim took, parked ones included: a full claim means more may wait, whatever the batch parked.
         let claimedCount = 0;
+        const settledBalanceConfirmEvents = new Set<string>();
         const sent = await relayBatch(deps.workerDb, boss, async (trx) => {
           const { rows: claimed } = await sql<OutboxRow>`SELECT * FROM ludy_kernel.outbox_claim(100)`.execute(trx);
           claimedCount = claimed.length;
@@ -8182,6 +8181,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               // after retry exhaustion (or on permanent non-retryable 4xx).
               if (finance && row.type === 'finance.balance_confirmation.disputed') {
                 await relayBalanceConfirmationDispute(deps.runtime, row, balanceConfirmTriageAttempts);
+                settledBalanceConfirmEvents.add(row.event_id);
               }
               // An ad account linked, or a refresh asked for (ADR-0040, #2217): its sync reads the platform.
               if (ads && deps.channels?.adPlatforms && Object.keys(deps.channels.adPlatforms).length > 0 && (row.type === 'ads.account.linked' || row.type === 'ads.sync.requested')) {
@@ -9352,6 +9352,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             }),
           );
         });
+        for (const eventId of settledBalanceConfirmEvents) {
+          balanceConfirmTriageAttempts.delete(eventId);
+        }
         if (Math.max(sent, claimedCount) < 100) break;
       }
       for (;;) {
