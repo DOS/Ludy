@@ -880,6 +880,8 @@ export async function lineMatchesFor(
   lines: readonly StoredBankLine[],
   parties: readonly PartyRow[],
   bookCurrency?: string,
+  // false leaves the learned rules out: a settled line read again (#14426) would hit the rule its own voucher taught.
+  useLearned = true,
 ): Promise<Map<string, LineMatchResult>> {
   const results = new Map<string, LineMatchResult>();
   if (lines.length === 0) return results;
@@ -1023,7 +1025,7 @@ export async function lineMatchesFor(
       }
     }
 
-    const learnedByLine = await learnedPartiesBatch(ctx, legalEntityId, entityLines);
+    const learnedByLine: Awaited<ReturnType<typeof learnedPartiesBatch>> = useLearned ? await learnedPartiesBatch(ctx, legalEntityId, entityLines) : new Map();
     const remindedByLine = await remindedPartiesBatch(ctx, legalEntityId, inflowLines);
     const maxLineDate = entityLines.reduce((max, l) => (l.date > max ? l.date : max), entityLines[0]!.date);
     const entityRegime = regimeOf(await booksOn(ctx, legalEntityId, maxLineDate));

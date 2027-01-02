@@ -116,9 +116,9 @@ Wave 68c adds a read-only summary query `finance.ai_efficiency.summary` over exi
 
 - **Matched with certainty:** open lines in the clean group (the rule of `finance.bank.match_groups`) plus reconciled lines that took the matcher's suggestion for a tax code or invoice, over open and reconciled lines.
 - **Why lines need a look:** open lines by their first reason (`several`, `weak`, `no_invoice`, `duplicate`), and those with no party found.
-- **Suggestions changed:** suggestions a person rejected, reversed after posting, or settled with another party or invoice, over all suggestions decided. The suggestion on a hand-matched line was never stored, so the matcher is run on it again, without the rules the person's own choice may have taught.
-- **Time to clear an exception:** the median from import to voucher, for reconciled lines that were not matched with certainty.
-- **Matched without AI, and AI cost per line:** the deterministic matcher finds the party; no model picks a match. The meter counts per org, so the cost shows only to an owner or admin who sees the whole org, when it has one legal entity.
+- **Suggestions changed:** suggestions read from the memo (reminder, tax code, invoice, name) that a person rejected, reversed after posting, or settled with another party or invoice, over all suggestions decided. The suggestion on a hand-matched line was never stored, so the matcher is run on it again, without the learned rules, which the person's own choice may have taught; suggestions from those rules are left out of the rate.
+- **Time to clear an exception:** the median from import to voucher, for lines a person made a voucher for that were not matched with certainty. Payroll, transfer pairs, linked vouchers and payouts are left out.
+- **Matched by rules, and AI cost per line:** the deterministic matcher finds the party; no model picks a match. The meter counts per org, so the cost shows only to an owner or admin who sees the whole org, when it has one legal entity.
 - **Memo quality:** lines whose memo names neither an invoice number nor a tax code with a valid check digit, and the one thing to fix first.
 
 The Bank screen shows it as a card. Vy reports it in the `bank_unmatched_triage_pack` it hands over: counts and rates only, with no memo, party or account number.

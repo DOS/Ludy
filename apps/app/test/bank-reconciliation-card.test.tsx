@@ -79,6 +79,7 @@ describe('the reconciliation card (#14426)', () => {
     // The number format follows the app's own locale, not this test's provider.
     expect(html).toMatch(/66[.,]7%/);
     expect(html).toContain('2 hours');
+    expect(html).toContain('3 of 4 lines');
     expect(html).toMatch(/AI cost per line: 0[.,]005/);
     expect(html).toContain('Not certain enough: 2');
     expect(html).toContain('Party not known: 1');

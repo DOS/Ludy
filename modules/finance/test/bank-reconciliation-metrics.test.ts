@@ -11,6 +11,7 @@ import {
 
 const line = (over: Partial<ReconciliationLine>): ReconciliationLine => ({
   state: 'open',
+  inflow: true,
   memoHasReference: true,
   group: null,
   match: null,
@@ -97,6 +98,19 @@ describe('computeReconciliationMetrics', () => {
     expect(m).toMatchObject({ suggestionDecidedCount: 4, overriddenCount: 1, reversedCount: 1, rejectedCount: 1, falseMatchRatePct: 75 });
   });
 
+  it('counts a suggestion taken after a rejection as taken, and leaves out one a refusal of which cannot be seen', () => {
+    const m = computeReconciliationMetrics([
+      settled({ match: { kind: 'suggested', reason: 'name' }, rejected: true, reversed: true }),
+      settled({ match: { kind: 'suggested', reason: 'learned' } }),
+      settled({ match: { kind: 'suggested', reason: 'account' } }),
+    ]);
+    expect(m).toMatchObject({ suggestionDecidedCount: 1, rejectedCount: 0, reversedCount: 0, falseMatchRatePct: 0, zeroAiMatchedCount: 3 });
+  });
+
+  it('leaves a line another flow settled out of the exception time', () => {
+    expect(computeReconciliationMetrics([settled({ secondsToSettle: null })])).toMatchObject({ reconciledCount: 1, exceptionsHandledCount: 0, medianExceptionSeconds: null });
+  });
+
   it('points at the memo when half of the exceptions have no reference, else at the largest group', () => {
     const guidance = (...lines: ReconciliationLine[]) => computeReconciliationMetrics(lines).memo.guidance;
     expect(guidance(line({ group: 'several', memoHasReference: false }), line({ group: 'several' }))).toBe('add_reference');
@@ -104,6 +118,9 @@ describe('computeReconciliationMetrics', () => {
     expect(guidance(line({ group: 'no_invoice' }))).toBe('record_invoice');
     expect(guidance(line({ group: 'duplicate' }))).toBe('check_duplicate');
     expect(guidance(line({ group: 'none' }))).toBe('add_party');
+    // Nobody can be asked to write a better memo for a bank fee or the org's own payment.
+    expect(guidance(line({ group: 'none', inflow: false, memoHasReference: false }))).toBe('book_outgoing');
+    expect(guidance(line({ group: 'weak', inflow: false, memoHasReference: false }))).toBe('record_invoice');
     // A clean line with no reference is no exception.
     expect(guidance(line({ group: 'clean', memoHasReference: false }))).toBeNull();
   });

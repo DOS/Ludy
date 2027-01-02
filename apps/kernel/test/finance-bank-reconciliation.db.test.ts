@@ -218,6 +218,12 @@ suite('finance.bank.reconciliation_summary (#14426)', () => {
     expect(await read()).toMatchObject({ openCount: 5, reconciledCount: 1, reversedCount: 1, overriddenCount: 1, rejectedCount: 1, suggestionDecidedCount: 3, falseMatchRatePct: 100 });
   });
 
+  // Approving a hand match teaches a rule for that very text, which must not hide the name the memo gave.
+  it('counts a name suggestion settled with another party, though the choice taught a rule', async () => {
+    await approve((await voucher('WEAK', '700000', parties.B!, { kind: 'manual' })).proposalId);
+    expect(await read()).toMatchObject({ openCount: 4, reconciledCount: 2, overriddenCount: 2, rejectedCount: 0, reversedCount: 1, suggestionDecidedCount: 3 });
+  });
+
   it('keeps to the legal entity, the window and the line bound', async () => {
     const branch = (
       await admin((c) => c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id::text AS id`, [o.orgId, o.owner]))

@@ -9,7 +9,7 @@ const zRatePct = z.number().min(0).max(100).nullable();
 const zWindowDays = z.union([z.literal(30), z.literal(60), z.literal(90)]);
 
 // What to fix first, by the largest group of lines that fell out of the clean group; null when none did.
-export const BANK_MEMO_GUIDANCE = ['add_reference', 'name_one_party', 'record_invoice', 'check_duplicate', 'add_party'] as const;
+export const BANK_MEMO_GUIDANCE = ['add_reference', 'name_one_party', 'record_invoice', 'check_duplicate', 'add_party', 'book_outgoing'] as const;
 export const zBankMemoGuidance = z.enum(BANK_MEMO_GUIDANCE);
 export type BankMemoGuidance = z.infer<typeof zBankMemoGuidance>;
 
@@ -37,13 +37,13 @@ export const zBankReconciliationSummary = z.strictObject({
   lookCount: zCount,
   look: zBankLookBreakdown,
   noCandidateCount: zCount,
-  // Lines on which a person took or refused the matcher's suggestion, and how the refused ones went.
+  // Lines on which a person took or refused a suggestion read from the memo (reminder, tax code, invoice, name), and how the refused ones went.
   suggestionDecidedCount: zCount,
   overriddenCount: zCount,
   rejectedCount: zCount,
   reversedCount: zCount,
   falseMatchRatePct: zRatePct,
-  // Reconciled lines that were not clean, and the median time from import to the voucher.
+  // Reconciled lines that were not clean and that a person made a voucher for, and the median time from import to the voucher.
   exceptionsHandledCount: zCount,
   medianExceptionSeconds: zCount.nullable(),
   // Reconciled lines whose party the deterministic matcher found: no model picks a match.

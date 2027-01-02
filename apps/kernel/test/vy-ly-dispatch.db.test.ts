@@ -1689,7 +1689,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       expect(bankDetail.vyLyDraft.items[0]?.amount).toBe('55000');
       expect(bankDetail.vyLyDraft.items[0]?.direction).toBe('out');
       // What Vy reports of the last 30 days of reconciliation (#14426).
-      expect(bankDetail.vyLyDraft.reconciliation).toMatchObject({ windowDays: 30, totalLines: 1, reconciledCount: 0, autoMatchRatePct: 0, noCandidateCount: 1, truncated: false });
+      expect(bankDetail.vyLyDraft.reconciliation).toMatchObject({ windowDays: 30, totalLines: 1, reconciledCount: 0, autoMatchRatePct: 0, noCandidateCount: 1, guidance: 'book_outgoing', truncated: false });
     }
 
     // Seed two additional non-zero open lines to verify exact overflow skippedCount and totalOpenCount when maxLines caps the pack.

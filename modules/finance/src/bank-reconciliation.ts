@@ -6,6 +6,7 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  VOUCHER_COMMAND,
   zBankMatchedBy,
   zBankReconciliationSummaryInput,
   type BankReconciliationBrief,
@@ -29,11 +30,14 @@ import {
   computeReconciliationMetrics,
   costPerLine,
   hasStructuredReference,
+  isTextSuggestion,
   overrodeSuggestion,
+  TEXT_REASONS,
   type MatchRecord,
   type ReconciliationLine,
   type Rematch,
 } from './domain/bank-reconciliation-metrics.ts';
+import { numbersIn } from './domain/bank-match.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -53,6 +57,8 @@ interface SettlementRow {
   party_id: string | null;
   settled_at: Date;
   matched_by: unknown;
+  // A person's voucher for this one line, not a payroll payment, a transfer pair, a link or a payout.
+  by_hand: boolean;
   reversed: boolean;
 }
 
@@ -62,23 +68,24 @@ async function settlementsOf(ctx: QueryContext, ids: readonly string[]): Promise
   const { rows } = await sql<SettlementRow>`
     WITH line AS (SELECT pg_catalog.unnest(${ids}::uuid[]) AS id),
     settled AS (
-      SELECT line.id AS line_id, v.id AS voucher_id, v.created_at AS settled_at
+      SELECT line.id AS line_id, v.id AS voucher_id, v.created_at AS settled_at, v.counter_bank_line_id IS NULL AS own
         FROM line JOIN ludy_finance.cash_voucher v ON v.org_id = ${ctx.orgId}::uuid AND v.bank_line_id = line.id
       UNION ALL
-      SELECT line.id, v.id, v.created_at
+      SELECT line.id, v.id, v.created_at, false
         FROM line JOIN ludy_finance.cash_voucher v ON v.org_id = ${ctx.orgId}::uuid AND v.counter_bank_line_id = line.id
       UNION ALL
-      SELECT line.id, bl.voucher_id, bl.linked_at
+      SELECT line.id, bl.voucher_id, bl.linked_at, false
         FROM line JOIN ludy_finance.bank_line_voucher_link bl ON bl.org_id = ${ctx.orgId}::uuid AND bl.bank_line_id = line.id AND bl.unlinked_at IS NULL
     )
-    SELECT s.line_id::text AS line_id, v.party_id::text AS party_id, s.settled_at, p.payload -> 'matchedBy' AS matched_by, r.id IS NOT NULL AS reversed
+    SELECT s.line_id::text AS line_id, v.party_id::text AS party_id, s.settled_at, p.payload -> 'matchedBy' AS matched_by,
+           s.own AND coalesce(p.command, ${VOUCHER_COMMAND}) = ${VOUCHER_COMMAND} AS by_hand, r.id IS NOT NULL AS reversed
       FROM settled s
       JOIN ludy_finance.cash_voucher v ON v.org_id = ${ctx.orgId}::uuid AND v.id = s.voucher_id
       JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_id = v.id AND e.source_type = ${VOUCHER_SOURCE} AND e.reverses_entry_id IS NULL AND ${latestRevision('e')}
       LEFT JOIN ludy_finance.journal_entry r ON r.org_id = e.org_id AND r.reverses_entry_id = e.id
       LEFT JOIN ludy_kernel.proposal p ON p.org_id = v.org_id AND p.id = v.proposal_id
     UNION ALL
-    SELECT line.id::text, NULL::text, j.created_at, NULL::jsonb, ${reversedSource('j', JOURNAL_VOUCHER_SOURCE)}
+    SELECT line.id::text, NULL::text, j.created_at, NULL::jsonb, false, ${reversedSource('j', JOURNAL_VOUCHER_SOURCE)}
       FROM line JOIN ludy_finance.journal_voucher j ON j.org_id = ${ctx.orgId}::uuid AND j.payout_bank_line_id = line.id`.execute(ctx.trx);
   return rows;
 }
@@ -91,6 +98,7 @@ async function rejectedSuggestions(ctx: QueryContext, ids: readonly string[], si
      WHERE p.org_id = ${ctx.orgId}::uuid AND p.status = 'rejected' AND p.created_at >= ${since}
        AND p.command IN (${sql.join(BANK_LINE_PENDING_COMMANDS)})
        AND p.payload #>> '{matchedBy,kind}' = 'suggested'
+       AND p.payload #>> '{matchedBy,reason}' = ANY (${[...TEXT_REASONS]}::text[])
        AND pg_catalog.lower(p.payload ->> 'bankLineId') = ANY (${ids}::text[])`.execute(ctx.trx);
   return new Set(rows.map((r) => r.line_id));
 }
@@ -148,7 +156,7 @@ export async function loadBankReconciliationSummary(ctx: QueryContext, legalEnti
   for (const row of settlements) {
     const match = matchRecord(row.matched_by);
     if (!row.reversed) standing.set(row.line_id, { ...row, match });
-    else if (match?.kind === 'suggested') reversed.add(row.line_id);
+    else if (isTextSuggestion(match)) reversed.add(row.line_id);
   }
 
   const bookCurrency = await orgBookCurrency(ctx);
@@ -161,15 +169,19 @@ export async function loadBankReconciliationSummary(ctx: QueryContext, legalEnti
   const open = linesWhere((id) => states.get(id)?.status === 'open');
   const classified = new Map((open.length === 0 ? [] : await classifyOpenLines(ctx, legalEntityId, open, bookCurrency)).map((r) => [r.id, r]));
 
-  // The settled lines a person may have settled another way than suggested are matched again: the suggestion itself was never stored.
+  // The settled lines a person may have settled another way than suggested are matched again: the suggestion itself was never
+  // stored. A taken invoice whose number the memo writes was the one suggested, so the common case costs no second match.
   const again = linesWhere((id) => {
     const settled = standing.get(id);
-    return states.get(id)?.status === 'matched' && Boolean(settled?.party_id) && (settled?.match?.kind === 'manual' || settled?.match?.invoice !== undefined);
+    if (states.get(id)?.status !== 'matched' || !settled?.party_id || !settled.match) return false;
+    if (settled.match.kind === 'manual') return true;
+    const number = settled.match.invoice?.number.replace(/^0+(?=[0-9])/, '');
+    return settled.match.reason === 'invoice' && number !== undefined && !numbersIn(byId.get(id)?.description ?? '').has(number);
   });
   const rematched = new Map<string, Rematch>();
   const parties = again.length === 0 ? [] : await readParties(ctx);
   for (let from = 0; from < again.length; from += BANK_SUGGESTIONS_MAX) {
-    for (const [id, { made }] of await lineMatchesFor(ctx, again.slice(from, from + BANK_SUGGESTIONS_MAX), parties, bookCurrency)) {
+    for (const [id, { made }] of await lineMatchesFor(ctx, again.slice(from, from + BANK_SUGGESTIONS_MAX), parties, bookCurrency, false)) {
       if (made.suggested) rematched.set(id, { partyId: made.suggested.party.id, reason: made.suggested.reason, invoice: made.suggested.invoice });
     }
   }
@@ -187,10 +199,11 @@ export async function loadBankReconciliationSummary(ctx: QueryContext, legalEnti
     return [
       {
         state,
+        inflow: !line.amount.startsWith('-'),
         memoHasReference: reasons.some((r) => r !== undefined && CLEAN_REASONS.includes(r)) || hasStructuredReference(line.description),
         group: state === 'open' ? (group ? (group.classified.group === 'clean' ? 'clean' : group.classified.why) : 'none') : null,
         match,
-        secondsToSettle: settled ? (settled.settled_at.getTime() - row.created_at.getTime()) / 1000 : null,
+        secondsToSettle: settled?.by_hand ? (settled.settled_at.getTime() - row.created_at.getTime()) / 1000 : null,
         overridden: settled ? overrodeSuggestion(match, settled.party_id, rematched.get(row.id) ?? null) : false,
         reversed: reversed.has(row.id),
         rejected: rejected.has(row.id),
@@ -198,8 +211,9 @@ export async function loadBankReconciliationSummary(ctx: QueryContext, legalEnti
     ];
   });
 
+  // A cut read counts fewer lines than the cost covers, so it gives no cost per line.
   const metrics = computeReconciliationMetrics(lines);
-  return { legalEntityId, windowDays, ...metrics, aiCost: await bankLineAiCost(ctx, since, metrics.reconciledCount), truncated };
+  return { legalEntityId, windowDays, ...metrics, aiCost: await bankLineAiCost(ctx, since, truncated ? 0 : metrics.reconciledCount), truncated };
 }
 
 // What Vy reports of it, with the pack of unmatched lines (vy-ly-dispatch.ts).

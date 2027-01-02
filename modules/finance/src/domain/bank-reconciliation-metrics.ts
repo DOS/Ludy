@@ -8,9 +8,9 @@ import { taxCodesIn } from './bank-match.ts';
 import { foldVietnamese } from './portal-status.ts';
 import { hasLdyInvoiceTag } from './vietqr-collection.ts';
 
-// The reasons the memo's own text gives. `learned` and `account` are left out when an old line is matched again: the
-// person's own choice may have taught them since.
-const TEXT_REASONS: readonly BankMatchReason[] = ['reminder', 'tax_code', 'invoice', 'name'];
+// The reasons the memo's own text gives: the only suggestions the false-match rate counts, taken or refused. A settled line
+// is matched again without the learned rules (its own voucher may have taught one), so refusing one of those cannot be seen.
+export const TEXT_REASONS: readonly BankMatchReason[] = ['reminder', 'tax_code', 'invoice', 'name'];
 
 // "HD 0000123", "hóa đơn số 123", "INV-123", "HD 1C26TAA 123": a word for invoice, then its number (at most 8 digits
 // after the zeros, so a phone or account number is not one).
@@ -52,13 +52,19 @@ export function overrodeSuggestion(match: MatchRecord | null, partyId: string | 
   return match.invoice.series !== rematch.invoice.series || match.invoice.number !== rematch.invoice.number;
 }
 
+// Whether a stored suggestion is one the false-match rate counts.
+export const isTextSuggestion = (match: MatchRecord | null): boolean => match?.kind === 'suggested' && match.reason !== undefined && TEXT_REASONS.includes(match.reason);
+
 export interface ReconciliationLine {
   state: 'open' | 'proposed' | 'reconciled';
+  // Money in: only then can the payer be asked to write a better memo.
+  inflow: boolean;
   memoHasReference: boolean;
   // An open line's group; `none` when the matcher found no party for it. Null for a line that is not open.
   group: 'clean' | 'none' | BankLookWhy | null;
   // How a reconciled line was settled. Null for a line that is not reconciled, and for a voucher with no record of it.
   match: MatchRecord | null;
+  // From import to the voucher a person made for the line; null when another flow settled it (payroll, a transfer pair, a payout).
   secondsToSettle: number | null;
   // A person settled the line another way than suggested, reversed a voucher that took the suggestion, or rejected one.
   overridden: boolean;
@@ -98,17 +104,27 @@ function median(values: readonly number[]): number | null {
   return sorted.length % 2 === 1 ? right : Math.round(((sorted[mid - 1] as number) + right) / 2);
 }
 
-// The first thing to fix: the memo when at least half of the exceptions name no invoice or tax code, else the largest group.
-function guidanceOf(look: BankLookBreakdown, noCandidate: number, missingReference: number): BankMemoGuidance | null {
-  const exceptions = look.several + look.weak + look.no_invoice + look.duplicate + noCandidate;
+interface GuidanceFacts {
+  look: BankLookBreakdown;
+  noCandidateIn: number;
+  noCandidateOut: number;
+  weakOut: number;
+  // Money-in exceptions whose memo names no invoice or tax code.
+  missingReferenceIn: number;
+}
+
+// The first thing to fix: the payers' memos when at least half of the exceptions are money in with no reference, else the largest group.
+function guidanceOf({ look, noCandidateIn, noCandidateOut, weakOut, missingReferenceIn }: GuidanceFacts): BankMemoGuidance | null {
+  const exceptions = look.several + look.weak + look.no_invoice + look.duplicate + noCandidateIn + noCandidateOut;
   if (exceptions === 0) return null;
-  if (missingReference * 2 >= exceptions) return 'add_reference';
+  if (missingReferenceIn * 2 >= exceptions) return 'add_reference';
   const groups: Array<[BankMemoGuidance, number]> = [
     ['check_duplicate', look.duplicate],
-    ['record_invoice', look.no_invoice],
+    ['record_invoice', look.no_invoice + weakOut],
     ['name_one_party', look.several],
-    ['add_reference', look.weak],
-    ['add_party', noCandidate],
+    ['add_reference', look.weak - weakOut],
+    ['add_party', noCandidateIn],
+    ['book_outgoing', noCandidateOut],
   ];
   return groups.reduce((top, group) => (group[1] > top[1] ? group : top))[0];
 }
@@ -120,6 +136,9 @@ export function computeReconciliationMetrics(lines: readonly ReconciliationLine[
   let reconciledCount = 0;
   let cleanCount = 0;
   let noCandidateCount = 0;
+  let noCandidateOut = 0;
+  let weakOut = 0;
+  let missingReferenceIn = 0;
   let accepted = 0;
   let overriddenCount = 0;
   let rejectedCount = 0;
@@ -135,9 +154,17 @@ export function computeReconciliationMetrics(lines: readonly ReconciliationLine[
       openCount += 1;
       if (line.group === 'clean') cleanCount += 1;
       else {
-        if (line.group === 'none' || line.group === null) noCandidateCount += 1;
-        else look[line.group] += 1;
-        if (!line.memoHasReference) exceptionsMissingReferenceCount += 1;
+        if (line.group === 'none' || line.group === null) {
+          noCandidateCount += 1;
+          if (!line.inflow) noCandidateOut += 1;
+        } else {
+          look[line.group] += 1;
+          if (line.group === 'weak' && !line.inflow) weakOut += 1;
+        }
+        if (!line.memoHasReference) {
+          exceptionsMissingReferenceCount += 1;
+          if (line.inflow) missingReferenceIn += 1;
+        }
       }
     } else if (line.state === 'proposed') {
       proposedCount += 1;
@@ -147,11 +174,11 @@ export function computeReconciliationMetrics(lines: readonly ReconciliationLine[
       if (settledClean(line.match)) cleanCount += 1;
       else if (line.secondsToSettle !== null) exceptionSeconds.push(Math.max(0, Math.round(line.secondsToSettle)));
     }
-    // Each line counts once, under what the person did last.
+    // Each line counts once, under what the person did last: a suggestion taken after a rejection or a reversal is taken.
     if (line.overridden) overriddenCount += 1;
+    else if (line.state === 'reconciled' && isTextSuggestion(line.match)) accepted += 1;
     else if (line.reversed) reversedCount += 1;
     else if (line.rejected) rejectedCount += 1;
-    else if (line.state === 'reconciled' && line.match?.kind === 'suggested') accepted += 1;
   }
 
   const falseMatches = overriddenCount + reversedCount + rejectedCount;
@@ -179,7 +206,7 @@ export function computeReconciliationMetrics(lines: readonly ReconciliationLine[
       missingReferenceCount,
       missingReferencePct: ratePct(missingReferenceCount, lines.length),
       exceptionsMissingReferenceCount,
-      guidance: guidanceOf(look, noCandidateCount, exceptionsMissingReferenceCount),
+      guidance: guidanceOf({ look, noCandidateIn: noCandidateCount - noCandidateOut, noCandidateOut, weakOut, missingReferenceIn }),
     },
   };
 }

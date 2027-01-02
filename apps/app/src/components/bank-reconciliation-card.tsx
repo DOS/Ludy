@@ -76,6 +76,7 @@ function Figures({ data }: { data: BankReconciliationSummary }) {
   const f = useFormat();
   const text = useFigureText();
   const { aiCost, memo } = data;
+  const byRules = t('ofLines', { count: data.zeroAiMatchedCount, total: data.reconciledCount });
   return (
     <div className="space-y-3">
       <dl className="grid grid-cols-2 gap-2 lg:grid-cols-5">
@@ -112,7 +113,7 @@ function Figures({ data }: { data: BankReconciliationSummary }) {
           label={t('zeroAi')}
           info={t('zeroAiInfo')}
           value={text.pct(data.zeroAiMatchRatePct)}
-          sub={aiCost.visible && aiCost.perReconciledLine !== null ? t('aiCost', { amount: f.aiAmount(aiCost.perReconciledLine) }) : t('ofLines', { count: data.zeroAiMatchedCount, total: data.reconciledCount })}
+          sub={aiCost.visible && aiCost.perReconciledLine !== null ? `${byRules} · ${t('aiCost', { amount: f.aiAmount(aiCost.perReconciledLine) })}` : byRules}
         />
       </dl>
       <LookReasons look={data.look} noCandidateCount={data.noCandidateCount} />
