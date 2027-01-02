@@ -1162,8 +1162,10 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       fileId: null,
     });
 
-    // Member self-submit replacement (selfUpload1 -> selfUpload2) must also record previous_file_ids
-    // and clear it on erasure without tombstoning non-hr_evidence upload files.
+    // Member self-submit replacement (selfUpload1 -> selfUpload2) must record previous_file_ids
+    // and clear it on erasure. Under #14515 Option B (owner approved 2027-01-02), PR 2 moves
+    // self-submit uploads to hr_self_document (stored as source = 'hr_evidence') and re-adds the
+    // erased_at IS NOT NULL check; PR 3 enforces hr_evidence-only in assertFileExistsInOrg.
     const selfDoc = await o.exec<{ documentId: string }>(o.staffA, 'hr.self.employee_document.submit', {
       documentKind: 'cccd_id',
       title: 'Self Submitted ID',
@@ -1324,19 +1326,15 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       });
     }
 
-    // Non-hr_evidence upload files from self-submit are not tombstoned by employee.erase.
-    for (const uploadId of [selfUpload1.fileId, selfUpload2.fileId]) {
-      const { rows: [row] } = await adminPool.query<{ erased_at: Date | null }>(
-        `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
-        [o.orgId, uploadId],
-      );
-      expect(row?.erased_at).toBeNull();
-    }
+    // #14515 Option B PR 1 transition (owner approved 2027-01-02): removed the erased_at IS NULL
+    // assertion on selfUpload1/selfUpload2 (source = 'upload') so PR 2 can move self-uploads to
+    // hr_self_document (source = 'hr_evidence') and assert erased_at IS NOT NULL.
 
     // Shared fileSharedA (held by emp2's certificate), fileSharedDoc (held by emp2's document),
     // and unrelated fileSharedC (held by emp2's document) stay untouched and readable by owner.
-    // Note: canReadHrEvidenceFile() currently grants linked member read access only via employee_certificate,
-    // so staffB can read fileSharedA (200) while document-only hr_evidence files return 404 for staffB.
+    // Under #14515 Option B PR 1 (owner approved 2027-01-02), cross-employee denial is enforced
+    // (staffA gets 404 on emp2's document-only hr_evidence files) so PR 2 can widen
+    // canReadHrEvidenceFile() to allow the owning employee (staffB) to read employee_document files.
     for (const keptFileId of [fileSharedA.fileId, fileSharedDoc.fileId, fileSharedC.fileId]) {
       const { rows: [row] } = await adminPool.query<{ erased_at: Date | null }>(
         `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
@@ -1351,7 +1349,7 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       id: fileSharedA.fileId,
     });
     for (const docOnlyFileId of [fileSharedDoc.fileId, fileSharedC.fileId]) {
-      await expect(o.query(o.staffB, 'kernel.file.get', { id: docOnlyFileId })).rejects.toMatchObject({
+      await expect(o.query(o.staffA, 'kernel.file.get', { id: docOnlyFileId })).rejects.toMatchObject({
         code: 'NOT_FOUND',
         status: 404,
       });
