@@ -5489,16 +5489,18 @@ async function buildCertificatesDisciplinePack(
   const visibleCategoryEntries: Array<{
     category: HrCertificateCategory;
     empCount: number;
-    expiredEmpCount: number;
-    soonEmpCount: number;
-    missEmpCount: number;
+    empIds: Set<string>;
+    expiredEmpIds: Set<string>;
+    soonEmpIds: Set<string>;
+    missEmpIds: Set<string>;
     summary: HrVyOpsCertCategorySummary;
   }> = [];
-  const omittedCategories: Array<{
-    expired: number;
-    soon: number;
-    miss: number;
-  }> = [];
+  const omittedCategoryEmployeeIds = new Set<string>();
+  const omittedCatSubEmployeeIds = {
+    expired: new Set<string>(),
+    soon: new Set<string>(),
+    miss: new Set<string>(),
+  };
   let suppressedCategoryCount = 0;
 
   for (const category of HR_CERTIFICATE_CATEGORIES) {
@@ -5506,11 +5508,10 @@ async function buildCertificatesDisciplinePack(
     if (bucket.valid.employeeIds.size === 0) continue;
     if (validSuppressed || bucket.valid.employeeIds.size === 1) {
       suppressedCategoryCount += 1;
-      omittedCategories.push({
-        expired: bucket.expired.recordCount,
-        soon: bucket.expiringHorizon.recordCount,
-        miss: bucket.missingEvidence.recordCount,
-      });
+      for (const id of bucket.valid.employeeIds) omittedCategoryEmployeeIds.add(id);
+      for (const id of bucket.expired.employeeIds) omittedCatSubEmployeeIds.expired.add(id);
+      for (const id of bucket.expiringHorizon.employeeIds) omittedCatSubEmployeeIds.soon.add(id);
+      for (const id of bucket.missingEvidence.employeeIds) omittedCatSubEmployeeIds.miss.add(id);
       continue;
     }
     let expSup =
@@ -5532,9 +5533,10 @@ async function buildCertificatesDisciplinePack(
     visibleCategoryEntries.push({
       category,
       empCount: bucket.valid.employeeIds.size,
-      expiredEmpCount: bucket.expired.employeeIds.size,
-      soonEmpCount: bucket.expiringHorizon.employeeIds.size,
-      missEmpCount: bucket.missingEvidence.employeeIds.size,
+      empIds: bucket.valid.employeeIds,
+      expiredEmpIds: bucket.expired.employeeIds,
+      soonEmpIds: bucket.expiringHorizon.employeeIds,
+      missEmpIds: bucket.missingEvidence.employeeIds,
       summary: {
         category,
         suppressed: expSup || soonSup || missSup,
@@ -5546,21 +5548,25 @@ async function buildCertificatesDisciplinePack(
     });
   }
 
-  // Complementary suppression: if exactly 1 non-empty category was omitted while validCount is visible,
-  // omit the smallest visible category too so subtraction cannot recover the solo category.
-  if (suppressedCategoryCount === 1 && !validSuppressed && visibleCategoryEntries.length > 0) {
+  // Row-level union complementary suppression: while the union of distinct employees across all
+  // omitted categories has size 1 (even if 1 employee spans multiple categories), drop the smallest
+  // visible partner category so validCount - sum(visible) never recovers that single employee.
+  while (
+    !validSuppressed &&
+    omittedCategoryEmployeeIds.size === 1 &&
+    visibleCategoryEntries.length > 0
+  ) {
     visibleCategoryEntries.sort((a, b) => a.empCount - b.empCount || a.category.localeCompare(b.category));
     const dropped = visibleCategoryEntries.shift()!;
     suppressedCategoryCount += 1;
-    omittedCategories.push({
-      expired: dropped.summary.expiredCount ?? 1,
-      soon: dropped.summary.expiringWithinHorizonCount ?? 1,
-      miss: dropped.summary.missingEvidenceCount ?? 1,
-    });
+    for (const id of dropped.empIds) omittedCategoryEmployeeIds.add(id);
+    for (const id of dropped.expiredEmpIds) omittedCatSubEmployeeIds.expired.add(id);
+    for (const id of dropped.soonEmpIds) omittedCatSubEmployeeIds.soon.add(id);
+    for (const id of dropped.missEmpIds) omittedCatSubEmployeeIds.miss.add(id);
   }
 
-  // Sub-column complementary suppression against visible top-level totals so subtracting visible
-  // category cells from a global total never recovers a single hidden cell.
+  // Sub-column complementary suppression against visible top-level totals using the union of
+  // distinct employees across all hidden cells for each metric (omitted rows + nulled visible cells).
   let expiredCell = expiredCellInit;
   let expiringWithinHorizonFinal = expiringHorizonCell;
   let missingEvidenceCell = missingEvidenceCellBase;
@@ -5568,7 +5574,7 @@ async function buildCertificatesDisciplinePack(
   const suppressCategorySubColumn = (
     metricKey: 'expiredCount' | 'expiringWithinHorizonCount' | 'missingEvidenceCount',
     omittedKey: 'expired' | 'soon' | 'miss',
-    empKey: 'expiredEmpCount' | 'soonEmpCount' | 'missEmpCount',
+    empIdsKey: 'expiredEmpIds' | 'soonEmpIds' | 'missEmpIds',
     topCell: HrVyOpsCertCountCell,
   ): HrVyOpsCertCountCell => {
     if (topCell.suppressed) {
@@ -5581,15 +5587,23 @@ async function buildCertificatesDisciplinePack(
       }
       return topCell;
     }
-    const omittedHiddenCount = omittedCategories.filter((c) => c[omittedKey] > 0).length;
-    const visibleHiddenCount = visibleCategoryEntries.filter((e) => e.summary[metricKey] === null).length;
-    if (omittedHiddenCount + visibleHiddenCount === 1) {
+    const hiddenEmployees = new Set<string>(omittedCatSubEmployeeIds[omittedKey]);
+    for (const entry of visibleCategoryEntries) {
+      if (entry.summary[metricKey] === null) {
+        for (const id of entry[empIdsKey]) hiddenEmployees.add(id);
+      }
+    }
+    if (hiddenEmployees.size === 1) {
       const candidates = visibleCategoryEntries
         .filter((e) => e.summary[metricKey] !== null && (e.summary[metricKey] ?? 0) > 0)
-        .sort((a, b) => a[empKey] - b[empKey] || a.category.localeCompare(b.category));
+        .sort((a, b) => a[empIdsKey].size - b[empIdsKey].size || a.category.localeCompare(b.category));
       if (candidates.length > 0) {
         candidates[0]!.summary[metricKey] = null;
         candidates[0]!.summary.suppressed = true;
+        for (const id of candidates[0]![empIdsKey]) hiddenEmployees.add(id);
+        if (hiddenEmployees.size === 1) {
+          return suppressedCertCountCell();
+        }
       } else {
         return suppressedCertCountCell();
       }
@@ -5597,11 +5611,11 @@ async function buildCertificatesDisciplinePack(
     return topCell;
   };
 
-  expiredCell = suppressCategorySubColumn('expiredCount', 'expired', 'expiredEmpCount', expiredCell);
+  expiredCell = suppressCategorySubColumn('expiredCount', 'expired', 'expiredEmpIds', expiredCell);
   expiringWithinHorizonFinal = suppressCategorySubColumn(
     'expiringWithinHorizonCount',
     'soon',
-    'soonEmpCount',
+    'soonEmpIds',
     expiringWithinHorizonFinal,
   );
   // Keep equal-window cells synchronized if expiringWithinHorizon was suppressed above.
@@ -5612,7 +5626,7 @@ async function buildCertificatesDisciplinePack(
   missingEvidenceCell = suppressCategorySubColumn(
     'missingEvidenceCount',
     'miss',
-    'missEmpCount',
+    'missEmpIds',
     missingEvidenceCell,
   );
   visibleCategoryEntries.sort((a, b) => a.category.localeCompare(b.category));
@@ -5705,11 +5719,16 @@ async function buildCertificatesDisciplinePack(
   const visibleFormEntries: Array<{
     form: HrDisciplineForm;
     empCount: number;
-    dueNowEmpCount: number;
-    upcomingEmpCount: number;
+    empIds: Set<string>;
+    dueNowEmpIds: Set<string>;
+    upcomingEmpIds: Set<string>;
     summary: HrVyOpsDisciplineFormSummary;
   }> = [];
-  const omittedForms: Array<{ dueNow: number; upcoming: number }> = [];
+  const omittedFormEmployeeIds = new Set<string>();
+  const omittedFormSubEmployeeIds = {
+    dueNow: new Set<string>(),
+    upcoming: new Set<string>(),
+  };
   let suppressedFormCount = 0;
 
   for (const form of HR_DISCIPLINE_FORMS) {
@@ -5717,10 +5736,9 @@ async function buildCertificatesDisciplinePack(
     if (fb.active.employeeIds.size === 0) continue;
     if (disciplineSuppressed || fb.active.employeeIds.size === 1) {
       suppressedFormCount += 1;
-      omittedForms.push({
-        dueNow: fb.dueNow.recordCount,
-        upcoming: fb.upcoming.recordCount,
-      });
+      for (const id of fb.active.employeeIds) omittedFormEmployeeIds.add(id);
+      for (const id of fb.dueNow.employeeIds) omittedFormSubEmployeeIds.dueNow.add(id);
+      for (const id of fb.upcoming.employeeIds) omittedFormSubEmployeeIds.upcoming.add(id);
       continue;
     }
     let dueNowSup =
@@ -5737,8 +5755,9 @@ async function buildCertificatesDisciplinePack(
     visibleFormEntries.push({
       form,
       empCount: fb.active.employeeIds.size,
-      dueNowEmpCount: fb.dueNow.employeeIds.size,
-      upcomingEmpCount: fb.upcoming.employeeIds.size,
+      empIds: fb.active.employeeIds,
+      dueNowEmpIds: fb.dueNow.employeeIds,
+      upcomingEmpIds: fb.upcoming.employeeIds,
       summary: {
         form,
         suppressed: dueNowSup || upcomingSup,
@@ -5749,15 +5768,20 @@ async function buildCertificatesDisciplinePack(
     });
   }
 
-  // Complementary suppression on discipline forms when exactly 1 form was hidden while active total is visible.
-  if (suppressedFormCount === 1 && !disciplineSuppressed && visibleFormEntries.length > 0) {
+  // Row-level union complementary suppression on discipline forms: while the union of distinct
+  // employees across all omitted forms has size 1 (even if 1 employee spans multiple forms), drop
+  // the smallest visible partner form so active.recordCount - sum(visible) never isolates 1 person.
+  while (
+    !disciplineSuppressed &&
+    omittedFormEmployeeIds.size === 1 &&
+    visibleFormEntries.length > 0
+  ) {
     visibleFormEntries.sort((a, b) => a.empCount - b.empCount || a.form.localeCompare(b.form));
     const dropped = visibleFormEntries.shift()!;
     suppressedFormCount += 1;
-    omittedForms.push({
-      dueNow: dropped.summary.expungementDueNowCount ?? 1,
-      upcoming: dropped.summary.expungementUpcomingCount ?? 1,
-    });
+    for (const id of dropped.empIds) omittedFormEmployeeIds.add(id);
+    for (const id of dropped.dueNowEmpIds) omittedFormSubEmployeeIds.dueNow.add(id);
+    for (const id of dropped.upcomingEmpIds) omittedFormSubEmployeeIds.upcoming.add(id);
   }
 
   const toDisciplineSubsetCell = (
@@ -5796,7 +5820,7 @@ async function buildCertificatesDisciplinePack(
   const suppressFormSubColumn = (
     metricKey: 'expungementDueNowCount' | 'expungementUpcomingCount',
     omittedKey: 'dueNow' | 'upcoming',
-    empKey: 'dueNowEmpCount' | 'upcomingEmpCount',
+    empIdsKey: 'dueNowEmpIds' | 'upcomingEmpIds',
     topCell: HrVyOpsCertCountCell,
   ): HrVyOpsCertCountCell => {
     if (disciplineSuppressed) return topCell;
@@ -5810,15 +5834,23 @@ async function buildCertificatesDisciplinePack(
       }
       return topCell;
     }
-    const omittedHiddenCount = omittedForms.filter((f) => f[omittedKey] > 0).length;
-    const visibleHiddenCount = visibleFormEntries.filter((e) => e.summary[metricKey] === null).length;
-    if (omittedHiddenCount + visibleHiddenCount === 1) {
+    const hiddenEmployees = new Set<string>(omittedFormSubEmployeeIds[omittedKey]);
+    for (const entry of visibleFormEntries) {
+      if (entry.summary[metricKey] === null) {
+        for (const id of entry[empIdsKey]) hiddenEmployees.add(id);
+      }
+    }
+    if (hiddenEmployees.size === 1) {
       const candidates = visibleFormEntries
         .filter((e) => e.summary[metricKey] !== null && (e.summary[metricKey] ?? 0) > 0)
-        .sort((a, b) => a[empKey] - b[empKey] || a.form.localeCompare(b.form));
+        .sort((a, b) => a[empIdsKey].size - b[empIdsKey].size || a.form.localeCompare(b.form));
       if (candidates.length > 0) {
         candidates[0]!.summary[metricKey] = null;
         candidates[0]!.summary.suppressed = true;
+        for (const id of candidates[0]![empIdsKey]) hiddenEmployees.add(id);
+        if (hiddenEmployees.size === 1) {
+          return suppressedCertCountCell();
+        }
       } else {
         return suppressedCertCountCell();
       }
@@ -5829,13 +5861,13 @@ async function buildCertificatesDisciplinePack(
   expungementDueNowCell = suppressFormSubColumn(
     'expungementDueNowCount',
     'dueNow',
-    'dueNowEmpCount',
+    'dueNowEmpIds',
     expungementDueNowCell,
   );
   expungementUpcomingCell = suppressFormSubColumn(
     'expungementUpcomingCount',
     'upcoming',
-    'upcomingEmpCount',
+    'upcomingEmpIds',
     expungementUpcomingCell,
   );
   visibleFormEntries.sort((a, b) => a.form.localeCompare(b.form));

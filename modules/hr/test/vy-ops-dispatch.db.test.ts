@@ -5479,6 +5479,84 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       ).toBe(true);
     }
 
+    // Hidden-employee union check across multiple suppressed categories/forms (Codex P1):
+    // u1 is the sole owner of 2 solo categories (safety_atld, food_hygiene) and 2 solo forms
+    // (khien_trach, cach_chuc) alongside visible 2-employee partners (fire_pccc, keo_dai_nang_luong).
+    // Both partner rows must be suppressed so validCount/active minus sum(visible) cannot isolate u1.
+    const { orgId: org7Id } = await createOrg(rt, asUser(otherOwner), 'Vy Pack12 Union Hide Org');
+    const entity7Id = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [org7Id],
+      )
+    ).rows[0]!.id;
+    const u1 = randomUUID();
+    const u2 = randomUUID();
+    const u3 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $5, 'Union Emp 1', 'active', $6),
+         ($1, $3, $5, 'Union Emp 2', 'active', $6),
+         ($1, $4, $5, 'Union Emp 3', 'active', $6)`,
+      [org7Id, u1, u2, u3, entity7Id, otherOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate
+         (org_id, id, legal_entity_id, employee_id, category, record_kind, completion_status, is_mandatory, title, issued_on, expires_on, status, created_by)
+       VALUES
+         ($1, $2, $6, $7, 'safety_atld', 'certificate', 'completed', true, 'Solo ATLD u1', $10::date, NULL, 'valid', $11),
+         ($1, $3, $6, $7, 'food_hygiene', 'certificate', 'completed', true, 'Solo Food u1', $10::date, NULL, 'valid', $11),
+         ($1, $4, $6, $8, 'fire_pccc', 'certificate', 'completed', true, 'Partner PCCC u2', $10::date, NULL, 'valid', $11),
+         ($1, $5, $6, $9, 'fire_pccc', 'certificate', 'completed', true, 'Partner PCCC u3', $10::date, NULL, 'valid', $11)`,
+      [
+        org7Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity7Id,
+        u1,
+        u2,
+        u3,
+        addDaysIso(todayVn, -100),
+        otherOwner,
+      ],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_recognition_discipline
+         (org_id, id, legal_entity_id, employee_id, entry_kind, discipline_form, title, issued_on, hearing_held_on, hearing_reference, expunged_after_on, status, recorded_by)
+       VALUES
+         ($1, $2, $6, $7, 'discipline', 'khien_trach', 'Solo KT u1', $10::date, $10::date, 'U1', NULL, 'active', $11),
+         ($1, $3, $6, $7, 'discipline', 'cach_chuc', 'Solo CC u1', $10::date, $10::date, 'U2', NULL, 'active', $11),
+         ($1, $4, $6, $8, 'discipline', 'keo_dai_nang_luong', 'Partner KDNL u2', $10::date, $10::date, 'U3', NULL, 'active', $11),
+         ($1, $5, $6, $9, 'discipline', 'keo_dai_nang_luong', 'Partner KDNL u3', $10::date, $10::date, 'U4', NULL, 'active', $11)`,
+      [
+        org7Id,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        entity7Id,
+        u1,
+        u2,
+        u3,
+        addDaysIso(todayVn, -120),
+        otherOwner,
+      ],
+    );
+    const res7Union = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 30, language: 'en' },
+      { actor: asUser(otherOwner), orgId: org7Id, idempotencyKey: `hr-vy-cd-union-${randomUUID().slice(0, 8)}` },
+    );
+    if (res7Union.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res7Union.pack.certificates.categories).toEqual([]);
+      expect(res7Union.pack.certificates.suppressedCategoryCount).toBe(3);
+      expect(res7Union.pack.discipline.byForm).toEqual([]);
+      expect(res7Union.pack.discipline.suppressedFormCount).toBe(3);
+    }
+
     // Multi-cert delta contributor check (Codex P1): both a1 and a2 already expire in 30d;
     // adding one extra cert for a1 only at +45d must suppress expiring60d and expiringWithinHorizon(60).
     await adminPool.query(
