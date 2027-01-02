@@ -337,6 +337,8 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
       reviewNote?: string;
       declaredType?: string;
       slug?: string;
+      clientUploadToken?: string;
+      extraHeaders?: Record<string, string>;
     },
   ) {
     const form = new FormData();
@@ -349,10 +351,14 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
     if (opts.status !== undefined) form.append('status', opts.status);
     if (opts.changeSummary !== undefined) form.append('changeSummary', opts.changeSummary);
     if (opts.reviewNote !== undefined) form.append('reviewNote', opts.reviewNote);
+    if (opts.clientUploadToken !== undefined) form.append('clientUploadToken', opts.clientUploadToken);
     const res = await app.request(`/api/projects/${targetProjectId}/drawings/${drawingId}/revisions`, {
       method: 'POST',
       body: form,
-      headers: await authHeaders(who, opts.slug ?? orgSlug),
+      headers: {
+        ...(await authHeaders(who, opts.slug ?? orgSlug)),
+        ...opts.extraHeaders,
+      },
     });
     const body = (await res.json().catch(() => null)) as
       | { revision?: ProjectDrawingRevisionItem; code?: string; message?: string }
@@ -1407,6 +1413,281 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
     );
     expect(unfiltered.items).toHaveLength(200);
     expect(unfiltered.items.some((d) => d.drawingNumber === 'Z-206')).toBe(false);
+  });
+
+  it('matches current approved_ifc and latest revision codes in projectDrawingList search (#13152)', async () => {
+    const d = zProjectDrawingMutateResult.parse(
+      await exec<ProjectDrawingMutateResult>(owner, 'projects.drawing.create', {
+        projectId,
+        drawingNumber: 'SRCH-13152',
+        title: 'Search Parity Plan',
+        discipline: 'architectural',
+      }),
+    ).drawing;
+
+    const rOld = (
+      await uploadRevision(owner, projectId, d.id, PDF_BYTES_R1, 'srch-old.pdf', {
+        revisionCode: 'REV-OLDSUP-13152',
+        status: 'in_review',
+        declaredType: 'application/pdf',
+      })
+    ).body!.revision!;
+    await exec(owner, 'projects.drawing_revision.approve_ifc', {
+      projectId,
+      drawingId: d.id,
+      revisionId: rOld.id,
+    });
+
+    const rIfc = (
+      await uploadRevision(owner, projectId, d.id, PDF_BYTES_R2, 'srch-ifc.pdf', {
+        revisionCode: 'REV-IFCCUR-13152',
+        status: 'in_review',
+        declaredType: 'application/pdf',
+      })
+    ).body!.revision!;
+    await exec(owner, 'projects.drawing_revision.approve_ifc', {
+      projectId,
+      drawingId: d.id,
+      revisionId: rIfc.id,
+    });
+
+    await uploadRevision(owner, projectId, d.id, PNG_BYTES, 'srch-latest.png', {
+      revisionCode: 'REV-LATEST-13152',
+      status: 'draft',
+      declaredType: 'image/png',
+    });
+
+    const byIfc = await query<ProjectDrawingListResult>(owner, 'projects.drawing.list', {
+      projectId,
+      search: 'ifccur-13152',
+    });
+    expect(byIfc.items.map((x) => x.id)).toContain(d.id);
+
+    const byLatest = await query<ProjectDrawingListResult>(owner, 'projects.drawing.list', {
+      projectId,
+      search: 'LATEST-13152',
+    });
+    expect(byLatest.items.map((x) => x.id)).toContain(d.id);
+
+    // Superseded non-current, non-latest revision code stays excluded to match mobile filterDrawings()
+    const byOldSup = await query<ProjectDrawingListResult>(owner, 'projects.drawing.list', {
+      projectId,
+      search: 'OLDSUP-13152',
+    });
+    expect(byOldSup.items.map((x) => x.id)).not.toContain(d.id);
+  });
+
+  it('reconciles EXIF-stripped photo upload via clientUploadToken even after mid-flight approval, reviewNote edit, or drawing archive (#13152)', async () => {
+    const d = zProjectDrawingMutateResult.parse(
+      await exec<ProjectDrawingMutateResult>(owner, 'projects.drawing.create', {
+        projectId,
+        drawingNumber: 'IDEM-13152',
+        title: 'Upload Token Reconcile Sheet',
+        discipline: 'structural',
+      }),
+    ).drawing;
+
+    const uploadToken = randomUUID();
+    const first = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        status: 'draft',
+        changeSummary: 'Initial field photo',
+        reviewNote: '',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(first.status).toBe(201);
+    expect(first.headers.get('x-drawing-upload-token-supported')).toBe('1');
+    const createdRev = first.body!.revision!;
+    expect(createdRev.revisionCode).toBe('REV-T1');
+    const storedBlobCountBefore = store.blobs.size;
+
+    // Another manager approves the revision and edits reviewNote before the client retries
+    await exec(adminUser, 'projects.drawing_revision.approve_ifc', {
+      projectId,
+      drawingId: d.id,
+      revisionId: createdRev.id,
+      reviewNote: 'Approved by PM before retry',
+    });
+
+    // Retry with same clientUploadToken returns 200 OK with the approved revision and no extra blob
+    const replay = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        status: 'draft',
+        changeSummary: 'Initial field photo',
+        reviewNote: '',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(replay.status).toBe(200);
+    expect(replay.headers.get('x-drawing-upload-token-supported')).toBe('1');
+    expect(replay.body!.revision!.id).toBe(createdRev.id);
+    expect(replay.body!.revision!.status).toBe('approved_ifc');
+    expect(replay.body!.revision!.reviewNote).toBe('Approved by PM before retry');
+    expect(store.blobs.size).toBe(storedBlobCountBefore);
+
+    // Mismatched header vs form revisionCode or clientUploadToken is rejected (even when header matches DB)
+    const headerFormCodeMismatch = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T2',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(headerFormCodeMismatch.status).toBe(422);
+
+    const headerFormTokenMismatch = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        declaredType: 'image/jpeg',
+        clientUploadToken: randomUUID(),
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(headerFormTokenMismatch.status).toBe(422);
+
+    // Different manager cannot replay owner's upload token
+    const foreignReplay = await uploadRevision(
+      adminUser,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(foreignReplay.status).toBe(409);
+
+    // Reusing the same token for a different revisionCode is rejected
+    const mismatchReplay = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T2',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T2',
+        },
+      },
+    );
+    expect(mismatchReplay.status).toBe(422);
+
+    // Malformed token is rejected
+    const badToken = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T3',
+        declaredType: 'image/jpeg',
+        extraHeaders: { 'x-drawing-upload-token': 'not-a-uuid' },
+      },
+    );
+    expect(badToken.status).toBe(422);
+
+    // Even if the drawing is archived after upload commit, both header and form-only replays reconcile cleanly
+    await exec(owner, 'projects.drawing.archive', {
+      projectId,
+      drawingId: d.id,
+      status: 'archived',
+    });
+    const archivedReplay = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        declaredType: 'image/jpeg',
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(archivedReplay.status).toBe(200);
+    expect(archivedReplay.body!.revision!.id).toBe(createdRev.id);
+
+    const archivedFormOnlyReplay = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+      },
+    );
+    expect(archivedFormOnlyReplay.status).toBe(200);
+    expect(archivedFormOnlyReplay.body!.revision!.id).toBe(createdRev.id);
+
+    // Immutability trigger rejects changing client_upload_token on approved_ifc revision
+    await admin(async (c) => {
+      await expect(
+        c.query(
+          `UPDATE ludy_projects.project_drawing_revisions
+              SET status = 'superseded', is_current = false, superseded_at = now(), client_upload_token = $3
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, createdRev.id, randomUUID()],
+        ),
+      ).rejects.toThrow(/PROJECT_DRAWING_REVISION_IMMUTABLE/);
+    });
   });
 
   it('redacts mutable PII in PDPL erasure without failing on immutable IFC/superseded revisions and cleans up all rows and blobs on org_purge', async () => {

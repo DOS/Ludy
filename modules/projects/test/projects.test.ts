@@ -801,6 +801,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.drawing.list',
       'projects.drawing_advisor.source',
       'projects.drawing_revision.download_meta',
+      'projects.drawing_revision.find_by_upload_token',
       'projects.drawing_revision.list',
       'projects.embeds.resolve',
       'projects.equipment_advisor.source',

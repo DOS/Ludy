@@ -160,6 +160,7 @@ export type DrawingsActionOutcome<T> =
       code: string | null;
       message: string | null;
       status?: number | null;
+      uploadTokenChecked?: boolean;
     };
 
 export type DrawingBadgeTone = 'info' | 'warn' | 'danger' | 'success';
@@ -1357,6 +1358,7 @@ export interface QueuedDrawingCreate {
 
 export interface QueuedDrawingRevisionUpload {
   localId: string;
+  clientUploadToken?: string;
   projectId: string;
   drawingId: string;
   drawingNumber: string;
@@ -1506,6 +1508,88 @@ export function computeNextDrawingsQueueRetryAt(
   return { eligibleNow: false, earliestRetryAt };
 }
 
+export function syncDrawingInSnapshot(
+  prev: CachedProjectDrawingsSnapshot | null,
+  updated: DrawingView,
+): CachedProjectDrawingsSnapshot | null {
+  if (!prev || prev.projectId.toLowerCase() !== updated.projectId.toLowerCase()) {
+    return prev;
+  }
+  const idx = prev.items.findIndex((it) => it.id === updated.id);
+  if (idx < 0) return prev;
+  const existing = prev.items[idx]!;
+  const incomingMs = Date.parse(updated.updatedAt);
+  const existingMs = Date.parse(existing.updatedAt);
+  if (Number.isFinite(incomingMs) && Number.isFinite(existingMs) && incomingMs < existingMs) {
+    return prev;
+  }
+
+  const nextItems = prev.items.map((it, i) => (i === idx ? updated : it));
+
+  const wasActive = existing.status === 'active';
+  const isActive = updated.status === 'active';
+  const activeDelta = (isActive ? 1 : 0) - (wasActive ? 1 : 0);
+  const archivedDelta =
+    (updated.status === 'archived' ? 1 : 0) - (existing.status === 'archived' ? 1 : 0);
+  const hadIfc = wasActive && existing.currentRevision !== null;
+  const hasIfc = isActive && updated.currentRevision !== null;
+  const ifcDelta = (hasIfc ? 1 : 0) - (hadIfc ? 1 : 0);
+  const hadPortal = wasActive && existing.portalVisible;
+  const hasPortal = isActive && updated.portalVisible;
+  const portalDelta = (hasPortal ? 1 : 0) - (hadPortal ? 1 : 0);
+  const revCountDelta = updated.revisionCount - existing.revisionCount;
+
+  const activeDrawings = Math.max(0, prev.summary.activeDrawings + activeDelta);
+  const archivedDrawings = Math.max(0, prev.summary.archivedDrawings + archivedDelta);
+  const withCurrentIfc = Math.max(
+    0,
+    Math.min(activeDrawings, prev.summary.withCurrentIfc + ifcDelta),
+  );
+  const missingIfc = Math.max(0, activeDrawings - withCurrentIfc);
+  const portalVisibleCount = Math.max(
+    0,
+    Math.min(activeDrawings, prev.summary.portalVisibleCount + portalDelta),
+  );
+  const totalRevisions = Math.max(0, prev.summary.totalRevisions + revCountDelta);
+
+  return {
+    ...prev,
+    items: nextItems,
+    summary: {
+      ...prev.summary,
+      activeDrawings,
+      archivedDrawings,
+      withCurrentIfc,
+      missingIfc,
+      portalVisibleCount,
+      totalRevisions,
+    },
+  };
+}
+
+/**
+ * Prevents an older concurrent list response from rolling back drawings that were already
+ * refreshed from a newer live detail response.
+ */
+export function mergeNewerDrawingsIntoSnapshot(
+  incoming: CachedProjectDrawingsSnapshot,
+  fresherByDrawingId: ReadonlyMap<string, DrawingView>,
+): CachedProjectDrawingsSnapshot {
+  let merged = incoming;
+  for (const fresher of fresherByDrawingId.values()) {
+    if (fresher.projectId.toLowerCase() !== incoming.projectId.toLowerCase()) continue;
+    const idx = merged.items.findIndex((it) => it.id === fresher.id);
+    if (idx < 0) continue;
+    const candidate = merged.items[idx]!;
+    const fresherMs = Date.parse(fresher.updatedAt);
+    const candidateMs = Date.parse(candidate.updatedAt);
+    if (Number.isFinite(fresherMs) && Number.isFinite(candidateMs) && fresherMs > candidateMs) {
+      merged = syncDrawingInSnapshot(merged, fresher) ?? merged;
+    }
+  }
+  return merged;
+}
+
 export function shouldApplyCachedDrawingDetail(
   current: { drawingId: string | null; source: 'none' | 'cache' | 'live' },
   targetDrawingId: string,
@@ -1645,6 +1729,7 @@ export interface TeamworkDrawingsQueue {
     input: Omit<
       QueuedDrawingRevisionUpload,
       | 'localId'
+      | 'clientUploadToken'
       | 'status'
       | 'attempts'
       | 'nextRetryAt'
@@ -1653,7 +1738,7 @@ export interface TeamworkDrawingsQueue {
       | 'retryable'
       | 'outcomeUnknown'
       | 'createdAt'
-    > & { outcomeUnknown?: boolean },
+    > & { clientUploadToken?: string; outcomeUnknown?: boolean },
     crypto: RandomBytesPort,
     nowMs?: number,
     options?: { expectedEpoch?: number },
@@ -1879,6 +1964,11 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
         if (cur.revisions.length >= MAX_QUEUED_DRAWING_REVISIONS) {
           return { ok: false as const, reason: 'full' as const };
         }
+        const localId = createIdempotencyKey(crypto);
+        const clientUploadToken =
+          input.clientUploadToken && isValidUuid(input.clientUploadToken)
+            ? input.clientUploadToken.toLowerCase()
+            : localId;
         const item: QueuedDrawingRevisionUpload = {
           projectId: input.projectId,
           drawingId: input.drawingId,
@@ -1892,7 +1982,8 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
           mimeType: input.mimeType,
           sizeBytes: input.sizeBytes,
           sha256: input.sha256,
-          localId: createIdempotencyKey(crypto),
+          localId,
+          clientUploadToken,
           status: 'pending',
           attempts: 0,
           nextRetryAt: null,
@@ -3112,6 +3203,7 @@ export async function uploadSingleDrawingRevisionOnServer(
     status: DrawingRevisionCreateStatus;
     changeSummary?: string;
     reviewNote?: string;
+    clientUploadToken?: string;
     asset: CapturedReceiptAsset;
   },
   deps: DrawingRevisionHttpDeps,
@@ -3185,7 +3277,19 @@ export async function uploadSingleDrawingRevisionOnServer(
   }
 
   const url = `${origin}/api/projects/${encodeURIComponent(input.projectId)}/drawings/${encodeURIComponent(input.drawingId)}/revisions`;
-  const headers = requestHeaders(accessToken, input.orgSlug);
+  const normalizedUploadToken =
+    input.clientUploadToken && isValidUuid(input.clientUploadToken)
+      ? input.clientUploadToken.toLowerCase()
+      : null;
+  const headers = {
+    ...requestHeaders(accessToken, input.orgSlug),
+    ...(normalizedUploadToken
+      ? {
+          'x-drawing-upload-token': normalizedUploadToken,
+          'x-drawing-revision-code': formCheck.value.revisionCode,
+        }
+      : {}),
+  };
   const fetchFn = deps.fetchFn ?? fetch;
 
   try {
@@ -3227,6 +3331,9 @@ export async function uploadSingleDrawingRevisionOnServer(
     if (formCheck.value.reviewNote) {
       form.append('reviewNote', formCheck.value.reviewNote);
     }
+    if (normalizedUploadToken) {
+      form.append('clientUploadToken', normalizedUploadToken);
+    }
 
     const response = await fetchFn(url, {
       method: 'POST',
@@ -3238,7 +3345,11 @@ export async function uploadSingleDrawingRevisionOnServer(
     });
     if (!response.ok) {
       const problem = await parseHttpProblem(response);
-      return classifyHttpStatus(response.status, problem, deps.onKernelError);
+      const classified = classifyHttpStatus(response.status, problem, deps.onKernelError);
+      if (response.headers.get('x-drawing-upload-token-checked') === '1') {
+        return { ...classified, uploadTokenChecked: true };
+      }
+      return classified;
     }
     const raw: unknown = await response.json();
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -3315,7 +3426,11 @@ export async function fetchDrawingRevisionFileOnServer(
     });
     if (!response.ok) {
       const problem = await parseHttpProblem(response);
-      return classifyHttpStatus(response.status, problem, deps.onKernelError);
+      const classified = classifyHttpStatus(response.status, problem, deps.onKernelError);
+      if (response.headers.get('x-drawing-upload-token-checked') === '1') {
+        return { ...classified, uploadTokenChecked: true };
+      }
+      return classified;
     }
 
     const declaredMime = normalizeReceiptMimeType(response.headers.get('content-type'));
@@ -3617,6 +3732,7 @@ export async function flushDrawingsQueue(deps: {
             status: item.revisionStatus,
             changeSummary: item.changeSummary,
             reviewNote: item.reviewNote,
+            clientUploadToken: item.clientUploadToken ?? item.localId,
             asset: {
               uri: item.localUri,
               filename: item.filename,
@@ -3655,17 +3771,18 @@ export async function flushDrawingsQueue(deps: {
           break;
         }
 
-        // Lost-response replay reconciliation: if the server reports REVISION_CODE_TAKEN or
-        // REVISION_LIMIT (e.g., 100th revision committed before response drop and kernel checks
-        // limit before code uniqueness), verify whether this exact revision already landed on the
-        // server (by exact SHA-256 for PDFs/unstripped images, or by uploader + metadata +
-        // size/time window after server EXIF stripping for lost-response camera photos).
-        // Note: `item` is the pre-POST snapshot, so `item.outcomeUnknown` equals `priorOutcomeUnknown`:
-        // a first-attempt definitive 409 will only reconcile on exact SHA-256, never a teammate's photo.
+        // When the server actually queried `clientUploadToken` and confirmed no match
+        // (`x-drawing-upload-token-checked: 1`), never fall back to fuzzy metadata matching
+        // (which could drop a different photo with the same revisionCode/filename). Still
+        // allow an exact `sha256` + `revisionCode` match so uploads originally committed
+        // pre-deploy with `client_upload_token = NULL` can reconcile safely.
+        const serverCheckedToken = Boolean(
+          (item.clientUploadToken ?? item.localId) && outcome.uploadTokenChecked === true,
+        );
         if (
           (outcome.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' ||
             outcome.code === 'PROJECT_DRAWING_REVISION_LIMIT') &&
-          (item.sha256 || item.outcomeUnknown)
+          (item.sha256 || (!serverCheckedToken && item.outcomeUnknown))
         ) {
           const checkOutcome = await getDrawingOnServer(
             deps.client,
@@ -3675,7 +3792,13 @@ export async function flushDrawingsQueue(deps: {
           if (
             checkOutcome.ok &&
             checkOutcome.value.revisions.some((r) =>
-              matchesReconciledServerRevision(item, r, { userId: scope.userId, nowMs: now() }),
+              serverCheckedToken
+                ? Boolean(
+                    item.sha256 &&
+                      r.revisionCode.toLowerCase() === item.revisionCode.toLowerCase() &&
+                      r.sha256.toLowerCase() === item.sha256.toLowerCase(),
+                  )
+                : matchesReconciledServerRevision(item, r, { userId: scope.userId, nowMs: now() }),
             )
           ) {
             syncedCount += 1;

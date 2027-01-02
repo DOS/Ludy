@@ -58,6 +58,7 @@ import {
 import type {
   ProjectCommsAttachmentDownloadMeta,
   ProjectDrawingRevisionDownloadMeta,
+  ProjectDrawingRevisionUploadTokenLookupResult,
   ProjectEquipmentPhotoDownloadMeta,
   ProjectEquipmentPhotoMutateResult,
   ProjectProofRevisionDownloadMeta,
@@ -1325,7 +1326,8 @@ export async function handleProjectDrawingRevisionUpload(deps: {
   projectId: string;
   drawingId: string;
   req: Request;
-}): Promise<ProjectDrawingRevisionMutateResult> {
+  onTokenChecked?: () => void;
+}): Promise<{ result: ProjectDrawingRevisionMutateResult; replayed: boolean }> {
   if (deps.user.extension) {
     throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', {
       rule: 'extension_scope',
@@ -1341,7 +1343,21 @@ export async function handleProjectDrawingRevisionUpload(deps: {
   const projectId = deps.projectId.toLowerCase();
   const drawingId = deps.drawingId.toLowerCase();
 
-  // Verify project/drawing visibility, manager permission, active status, and revision cap BEFORE reading upload bytes.
+  const rawHeaderUploadToken = deps.req.headers.get('x-drawing-upload-token')?.trim() ?? '';
+  if (rawHeaderUploadToken.length > 0 && !UUID_RE.test(rawHeaderUploadToken)) {
+    throw new DomainError('VALIDATION', 422, 'Khóa tải lên phiên bản bản vẽ không hợp lệ');
+  }
+  const headerUploadToken =
+    rawHeaderUploadToken.length > 0 ? rawHeaderUploadToken.toLowerCase() : null;
+
+  const rawHeaderRevisionCode = deps.req.headers.get('x-drawing-revision-code')?.trim() ?? '';
+  const contentTypeHeader = deps.req.headers.get('content-type')?.toLowerCase() ?? '';
+  const mayCarryFormToken = headerUploadToken !== null || contentTypeHeader.includes('multipart/form-data');
+
+  // Verify project/drawing visibility and manager permission BEFORE reading upload bytes.
+  // Note: projects.drawing.get returns canManage=false on archived projects; when a header
+  // upload token is present on an archived project, defer to find_by_upload_token (which checks
+  // manager RBAC + uploader ownership without the archived gate) so post-commit replays succeed.
   const precheck = await deps.runtime.query<{
     canManage: boolean;
     drawing: { status: string };
@@ -1351,48 +1367,99 @@ export async function handleProjectDrawingRevisionUpload(deps: {
     { projectId, drawingId },
     { actor: actorOf(deps.user), orgId: deps.orgId },
   );
+
+  const lookupExistingUpload = async (
+    token: string,
+    expectedRevisionCode: string | null,
+  ): Promise<ProjectDrawingRevisionMutateResult | null> => {
+    const found = await deps.runtime.query<ProjectDrawingRevisionUploadTokenLookupResult>(
+      'projects.drawing_revision.find_by_upload_token',
+      { projectId, drawingId, clientUploadToken: token },
+      { actor: actorOf(deps.user), orgId: deps.orgId },
+    );
+    deps.onTokenChecked?.();
+    if (found.status === 'not_found') return null;
+    if (found.status === 'foreign_owner') {
+      throw new DomainError(
+        'PROJECT_DRAWING_REVISION_UPLOAD_TOKEN_TAKEN',
+        409,
+        'Khóa tải lên phiên bản bản vẽ này đã được sử dụng bởi người dùng khác',
+      );
+    }
+    if (
+      expectedRevisionCode !== null &&
+      found.result.revision.revisionCode.toLowerCase() !== expectedRevisionCode.toLowerCase()
+    ) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'Khóa tải lên phiên bản bản vẽ đã được dùng cho mã phiên bản khác',
+      );
+    }
+    return found.result;
+  };
+
   if (!precheck.canManage) {
+    if (headerUploadToken) {
+      const archivedProjectMatch = await lookupExistingUpload(
+        headerUploadToken,
+        rawHeaderRevisionCode || null,
+      );
+      if (archivedProjectMatch) {
+        return { result: archivedProjectMatch, replayed: true };
+      }
+    }
     throw new DomainError(
       'FORBIDDEN',
       403,
       'Chỉ quản lý dự án, quản trị viên hoặc chủ sở hữu mới có thể tải phiên bản bản vẽ',
     );
   }
-  if (precheck.drawing.status !== 'active') {
-    throw new DomainError(
-      'PROJECT_DRAWING_ARCHIVED',
-      409,
-      'Bản vẽ đã được lưu trữ nên không thể tải thêm phiên bản mới',
-    );
-  }
-  if (precheck.revisions.length >= PROJECT_DRAWING_REVISIONS_MAX_PER_DRAWING) {
-    throw new DomainError(
-      'PROJECT_DRAWING_REVISION_LIMIT',
-      409,
-      `Mỗi bản vẽ chỉ hỗ trợ tối đa ${PROJECT_DRAWING_REVISIONS_MAX_PER_DRAWING} phiên bản`,
-    );
+
+  // Non-multipart requests without an upload-token header cannot carry a replay token,
+  // so reject archived/full drawings before buffering any bytes.
+  if (!mayCarryFormToken) {
+    if (precheck.drawing.status !== 'active') {
+      throw new DomainError(
+        'PROJECT_DRAWING_ARCHIVED',
+        409,
+        'Bản vẽ đã được lưu trữ nên không thể tải thêm phiên bản mới',
+      );
+    }
+    if (precheck.revisions.length >= PROJECT_DRAWING_REVISIONS_MAX_PER_DRAWING) {
+      throw new DomainError(
+        'PROJECT_DRAWING_REVISION_LIMIT',
+        409,
+        `Mỗi bản vẽ chỉ hỗ trợ tối đa ${PROJECT_DRAWING_REVISIONS_MAX_PER_DRAWING} phiên bản`,
+      );
+    }
   }
 
   const { bytes, rawName, declaredType, formFields } = await readAttachmentUploadRequest(
     deps.req,
     PROJECT_DRAWING_REVISION_MAX_BYTES,
   );
-  const classified = classifyAttachmentBytes(bytes, rawName, declaredType);
-  if (!DRAWING_REVISION_ALLOWED_MIME_SET.has(classified.contentType)) {
-    throw new DomainError(
-      'UNSUPPORTED_FILE_TYPE',
-      415,
-      'Chỉ chấp nhận tệp PDF, PNG, JPEG hoặc WebP cho phiên bản bản vẽ',
-    );
-  }
-  const mimeType = classified.contentType as ProjectDrawingRevisionAllowedMime;
-  const filename = safeDrawingRevisionFilename(rawName, mimeType);
 
-  const rawRevisionCode = (
-    formFields?.revisionCode ??
-    deps.req.headers.get('x-drawing-revision-code') ??
-    ''
-  ).trim();
+  const rawFormUploadToken = formFields?.clientUploadToken?.trim() ?? '';
+  if (rawFormUploadToken.length > 0 && !UUID_RE.test(rawFormUploadToken)) {
+    throw new DomainError('VALIDATION', 422, 'Khóa tải lên phiên bản bản vẽ không hợp lệ');
+  }
+  const formUploadToken =
+    rawFormUploadToken.length > 0 ? rawFormUploadToken.toLowerCase() : null;
+  if (headerUploadToken && formUploadToken && headerUploadToken !== formUploadToken) {
+    throw new DomainError('VALIDATION', 422, 'Khóa tải lên phiên bản bản vẽ không khớp');
+  }
+  const clientUploadToken = headerUploadToken ?? formUploadToken;
+
+  const rawFormRevisionCode = formFields?.revisionCode?.trim() ?? '';
+  if (
+    rawHeaderRevisionCode.length > 0 &&
+    rawFormRevisionCode.length > 0 &&
+    rawHeaderRevisionCode !== rawFormRevisionCode
+  ) {
+    throw new DomainError('VALIDATION', 422, 'Mã phiên bản bản vẽ không khớp');
+  }
+  const rawRevisionCode = rawFormRevisionCode || rawHeaderRevisionCode;
   if (
     rawRevisionCode.length === 0 ||
     rawRevisionCode.length > PROJECT_DRAWING_REVISION_CODE_MAX ||
@@ -1404,6 +1471,42 @@ export async function handleProjectDrawingRevisionUpload(deps: {
     throw new DomainError('VALIDATION', 422, 'Mã phiên bản bản vẽ không hợp lệ');
   }
   const revisionCode = rawRevisionCode;
+
+  // Reconcile both header and form-field upload tokens BEFORE create-only active/limit guards.
+  if (clientUploadToken) {
+    const existing = await lookupExistingUpload(clientUploadToken, revisionCode);
+    if (existing) {
+      return { result: existing, replayed: true };
+    }
+  }
+
+  if (mayCarryFormToken) {
+    if (precheck.drawing.status !== 'active') {
+      throw new DomainError(
+        'PROJECT_DRAWING_ARCHIVED',
+        409,
+        'Bản vẽ đã được lưu trữ nên không thể tải thêm phiên bản mới',
+      );
+    }
+    if (precheck.revisions.length >= PROJECT_DRAWING_REVISIONS_MAX_PER_DRAWING) {
+      throw new DomainError(
+        'PROJECT_DRAWING_REVISION_LIMIT',
+        409,
+        `Mỗi bản vẽ chỉ hỗ trợ tối đa ${PROJECT_DRAWING_REVISIONS_MAX_PER_DRAWING} phiên bản`,
+      );
+    }
+  }
+
+  const classified = classifyAttachmentBytes(bytes, rawName, declaredType);
+  if (!DRAWING_REVISION_ALLOWED_MIME_SET.has(classified.contentType)) {
+    throw new DomainError(
+      'UNSUPPORTED_FILE_TYPE',
+      415,
+      'Chỉ chấp nhận tệp PDF, PNG, JPEG hoặc WebP cho phiên bản bản vẽ',
+    );
+  }
+  const mimeType = classified.contentType as ProjectDrawingRevisionAllowedMime;
+  const filename = safeDrawingRevisionFilename(rawName, mimeType);
 
   const rawStatus = (
     formFields?.status ??
@@ -1495,6 +1598,7 @@ export async function handleProjectDrawingRevisionUpload(deps: {
         changeSummary,
         reviewNote,
         ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
+        ...(clientUploadToken ? { clientUploadToken } : {}),
       },
       { actor: actorOf(deps.user), orgId: deps.orgId },
     );
@@ -1505,10 +1609,25 @@ export async function handleProjectDrawingRevisionUpload(deps: {
         cleanupErr instanceof Error ? cleanupErr.name : 'error',
       );
     });
+    if (
+      clientUploadToken &&
+      error instanceof DomainError &&
+      (error.code === 'PROJECT_DRAWING_REVISION_UPLOAD_TOKEN_TAKEN' ||
+        error.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' ||
+        error.code === 'PROJECT_DRAWING_REVISION_LIMIT' ||
+        error.code === 'PROJECT_DRAWING_ARCHIVED' ||
+        error.code === 'PROJECT_ARCHIVED' ||
+        error.code === 'CONFLICT')
+    ) {
+      const raced = await lookupExistingUpload(clientUploadToken, revisionCode);
+      if (raced) {
+        return { result: raced, replayed: true };
+      }
+    }
     throw error;
   }
 
-  return created;
+  return { result: created, replayed: false };
 }
 
 export async function handleProjectDrawingRevisionDownload(deps: {

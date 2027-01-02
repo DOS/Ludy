@@ -524,9 +524,19 @@ export const zProjectDrawingRevisionCreateInput = z.strictObject({
     .refine(noNul, 'NUL is not allowed')
     .default(''),
   storageReservationId: zId.optional(),
+  clientUploadToken: zId.optional(),
 });
 export type ProjectDrawingRevisionCreateInput = z.infer<
   typeof zProjectDrawingRevisionCreateInput
+>;
+
+export const zProjectDrawingRevisionFindByUploadTokenInput = z.strictObject({
+  projectId: zId,
+  drawingId: zId,
+  clientUploadToken: zId,
+});
+export type ProjectDrawingRevisionFindByUploadTokenInput = z.infer<
+  typeof zProjectDrawingRevisionFindByUploadTokenInput
 >;
 
 export const zProjectDrawingRevisionApproveIfcInput = z.strictObject({
