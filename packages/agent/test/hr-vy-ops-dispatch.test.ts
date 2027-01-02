@@ -1890,7 +1890,7 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
-        taskText: 'Check expiring contracts in 45 days',
+        taskText: 'Check contract renewal in 45 days',
         language: 'en',
       }),
     ).toMatchObject({
