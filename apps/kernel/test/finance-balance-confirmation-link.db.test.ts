@@ -1086,9 +1086,11 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
     expect(states.get(disputedCompleted.id)?.has_result).toBe(true);
     expect(states.get(sentRow.id)?.triage_status).toBe('none');
 
-    // Audit rows written only for actual transitions and carry zero PII.
+    // Runtime.runInTx writes one outcome='ok' audit row per command call (5 total),
+    // while only the 2 actual state transitions include detail.triageStatus='failed'.
+    // All 5 rows must carry zero PII.
     const audits = await admin(async (c) => {
-      const r = await c.query<{ target_id: string | null; detail: unknown; actor_type: string }>(
+      const r = await c.query<{ target_id: string | null; detail: Record<string, unknown> | null; actor_type: string }>(
         `SELECT target_id, detail, actor_type
          FROM ludy_kernel.audit_event
          WHERE org_id = $1 AND command = 'finance.balance_confirmation.mark_triage_failed' AND outcome = 'ok'`,
@@ -1096,7 +1098,12 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
       );
       return r.rows;
     });
-    expect(audits).toHaveLength(2);
+    expect(audits).toHaveLength(5);
+    const transitionAudits = audits.filter((a) => a.detail?.triageStatus === 'failed');
+    expect(transitionAudits).toHaveLength(2);
+    expect(new Set(transitionAudits.map((a) => a.detail?.requestId))).toEqual(
+      new Set([disputedPending.id, disputedNone.id]),
+    );
     for (const audit of audits) {
       expect(audit.actor_type).toBe('system');
       const serialized = JSON.stringify(audit.detail ?? {});
@@ -1109,7 +1116,6 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
       ]) {
         expect(serialized).not.toContain(secret);
       }
-      expect(serialized).toContain('"triageStatus":"failed"');
     }
 
     // Flow eval immediately classifies the marked-failed rows as triage_failed.

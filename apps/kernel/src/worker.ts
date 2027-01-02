@@ -696,13 +696,18 @@ export function relayStep(
 }
 
 export const BALANCE_CONFIRM_TRIAGE_RETRY_LIMIT = 3;
+export const BALANCE_CONFIRM_TRIAGE_MIN_RETRY_WINDOW_MS = 30_000;
 const BALANCE_CONFIRM_TRIAGE_MAX_TRACKED = 1000;
 const BALANCE_CONFIRM_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BALANCE_CONFIRM_SKIP_CODES: ReadonlySet<string> = new Set([
   'NOT_FOUND',
   'BALANCE_CONFIRMATION_NOT_DISPUTED',
-  'FORBIDDEN',
 ]);
+
+export interface BalanceConfirmTriageAttempt {
+  readonly count: number;
+  readonly firstFailedAt: number;
+}
 
 function sanitizeTriageErrorCode(error: unknown): string {
   if (error instanceof DomainError && error.code) {
@@ -725,23 +730,30 @@ function isPermanentTriage4xx(error: unknown): error is DomainError {
 
 // Relay handler for finance.balance_confirmation.disputed (#9888, #14429).
 // Because triage runs directly from the outbox relay (zero new pg-boss queue/migration),
-// retryable failures rethrow until BALANCE_CONFIRM_TRIAGE_RETRY_LIMIT is reached so
-// relayBatch retries without swallowing transient errors; once retries are exhausted
-// (or on a permanent non-retryable 4xx), it persists triage_status='failed' via the
-// system-only command so disputed_unhandled immediately classifies triage_failed.
+// retryable failures rethrow until both BALANCE_CONFIRM_TRIAGE_RETRY_LIMIT attempts and
+// BALANCE_CONFIRM_TRIAGE_MIN_RETRY_WINDOW_MS elapsed time are reached so brief locks/blips
+// never prematurely fail triage; once exhausted (or on a permanent non-retryable 4xx,
+// including FORBIDDEN/42501 from missing grants inside triage), it persists
+// triage_status='failed' via the system-only command without an idempotencyKey (the
+// handler's atomic WHERE triage_status IN ('none', 'pending') guard is already idempotent,
+// avoiding IDEMPOTENCY_MISMATCH if a redelivered event fails with a different errorCode).
 export async function relayBalanceConfirmationDispute(
   runtime: Pick<Runtime, 'execute'>,
   row: { org_id: string; event_id: string; payload: Record<string, unknown> },
-  attempts: Map<string, number>,
+  attempts: Map<string, BalanceConfirmTriageAttempt>,
   options: {
     maxAttempts?: number;
+    minRetryWindowMs?: number;
     maxTracked?: number;
+    now?: () => number;
     logWarn?: (line: string) => void;
     logError?: (line: string) => void;
   } = {},
 ): Promise<'triaged' | 'failed' | 'skipped'> {
   const maxAttempts = options.maxAttempts ?? BALANCE_CONFIRM_TRIAGE_RETRY_LIMIT;
+  const minRetryWindowMs = options.minRetryWindowMs ?? BALANCE_CONFIRM_TRIAGE_MIN_RETRY_WINDOW_MS;
   const maxTracked = options.maxTracked ?? BALANCE_CONFIRM_TRIAGE_MAX_TRACKED;
+  const now = options.now ?? (() => Date.now());
   const logWarn = options.logWarn ?? ((line: string) => console.warn(line));
   const logError = options.logError ?? ((line: string) => console.error(line));
   const rawRequestId =
@@ -783,34 +795,45 @@ export async function relayBalanceConfirmationDispute(
     }
     const errorCode = sanitizeTriageErrorCode(error);
     const permanent4xx = isPermanentTriage4xx(error);
-    let nextAttempt = 0;
+    let attemptCount = 0;
     if (!permanent4xx) {
-      nextAttempt = (attempts.get(row.event_id) ?? 0) + 1;
-      if (!attempts.has(row.event_id) && attempts.size >= maxTracked) {
+      const prev = attempts.get(row.event_id);
+      const nowMs = now();
+      const nextAttempt: BalanceConfirmTriageAttempt = prev
+        ? { count: prev.count + 1, firstFailedAt: prev.firstFailedAt }
+        : { count: 1, firstFailedAt: nowMs };
+      attemptCount = nextAttempt.count;
+      if (!prev && attempts.size >= maxTracked) {
         const oldestKey = attempts.keys().next().value;
         if (oldestKey !== undefined) attempts.delete(oldestKey);
       }
       attempts.set(row.event_id, nextAttempt);
-      if (nextAttempt < maxAttempts) {
+      const elapsedMs = Math.max(0, nowMs - nextAttempt.firstFailedAt);
+      if (nextAttempt.count < maxAttempts || elapsedMs < minRetryWindowMs) {
         logWarn(
-          `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} attempt ${nextAttempt}/${maxAttempts} failed (${errorCode}); retrying`,
+          `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} attempt ${nextAttempt.count}/${maxAttempts} elapsed ${Math.floor(elapsedMs / 1000)}s failed (${errorCode}); retrying`,
         );
         throw error;
       }
     }
     try {
-      await runtime.execute(
+      const markResult = await runtime.execute<{ marked?: boolean }>(
         'finance.balance_confirmation.mark_triage_failed',
         { requestId: rawRequestId, errorCode },
         {
           actor,
           orgId: row.org_id,
-          idempotencyKey: `balance_confirm_triage_failed:${row.event_id}`,
         },
       );
       attempts.delete(row.event_id);
+      if (markResult?.marked === false) {
+        logWarn(
+          `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} mark_triage_failed no-op (${errorCode})`,
+        );
+        return 'skipped';
+      }
       logError(
-        `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} marked triage_status=failed (${errorCode}${permanent4xx ? ', permanent' : `, after ${nextAttempt} attempts`})`,
+        `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} marked triage_status=failed (${errorCode}${permanent4xx ? ', permanent' : `, after ${attemptCount} attempts`})`,
       );
       return 'failed';
     } catch (markError) {
@@ -825,6 +848,13 @@ export async function relayBalanceConfirmationDispute(
         attempts.delete(row.event_id);
         logWarn(
           `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} mark_triage_failed skipped (${markError.code})`,
+        );
+        return 'skipped';
+      }
+      if (isPermanentTriage4xx(markError)) {
+        attempts.delete(row.event_id);
+        logError(
+          `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} mark_triage_failed skipped (${sanitizeTriageErrorCode(markError)}, permanent)`,
         );
         return 'skipped';
       }
@@ -7257,7 +7287,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       .catch((error: unknown) => console.error(`[social-chat-alert] event ${row.event_id.slice(0, 8)}: not queued (${error instanceof Error ? error.name : typeof error})`));
 
   const CONVERSATION_SYNC_SWEEP_INTERVAL_MS = 15_000;
-  const balanceConfirmTriageAttempts = new Map<string, number>();
+  const balanceConfirmTriageAttempts = new Map<string, BalanceConfirmTriageAttempt>();
   let lastConversationSyncAt = 0;
   let running = false;
   const relay = async () => {
