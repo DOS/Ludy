@@ -114,19 +114,30 @@ export function mergeOlderMessengerPage(
 export function hasMessengerHistoryGap(
   retainedItems: readonly MessengerMessageView[],
   latestPage: Pick<MessengerMessageListResult, 'items' | 'hasMore'> | undefined,
+  excludeOverlapIds?: ReadonlySet<string>,
 ): boolean {
   if (!latestPage || !latestPage.hasMore) return false;
   if (retainedItems.length === 0 || latestPage.items.length === 0) return false;
 
-  const retainedIds = new Set(retainedItems.map((item) => item.id));
-  for (const item of latestPage.items) {
+  const confirmedRetained = excludeOverlapIds?.size
+    ? retainedItems.filter((item) => !excludeOverlapIds.has(item.id))
+    : retainedItems;
+  if (confirmedRetained.length === 0) return false;
+
+  const confirmedLatest = excludeOverlapIds?.size
+    ? latestPage.items.filter((item) => !excludeOverlapIds.has(item.id))
+    : latestPage.items;
+  if (confirmedLatest.length === 0) return false;
+
+  const retainedIds = new Set(confirmedRetained.map((item) => item.id));
+  for (const item of confirmedLatest) {
     if (retainedIds.has(item.id)) {
       return false;
     }
   }
 
-  const orderedRetained = orderMessengerMessages(retainedItems);
-  const orderedLatest = orderMessengerMessages(latestPage.items);
+  const orderedRetained = orderMessengerMessages(confirmedRetained);
+  const orderedLatest = orderMessengerMessages(confirmedLatest);
   const newestRetained = orderedRetained[orderedRetained.length - 1];
   const oldestLatest = orderedLatest[0];
   if (!newestRetained || !oldestLatest) return false;

@@ -664,6 +664,77 @@ describe('mobile Messenger older-message pagination (#11124)', () => {
     expect(afterJump.hasLoadedOlder).toBe(false);
   });
 
+  it('does not let a locally sent message mask a >50-message history gap', async () => {
+    const scopeKey = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-1',
+    });
+
+    const mk = (n: number) =>
+      makeMessage({
+        id: `m-${String(n).padStart(3, '0')}`,
+        channelId: 'ch-1',
+        createdAt: `2026-12-21T09:${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}Z`,
+        body: `Message ${n}`,
+      });
+
+    const initialLatest: MessengerMessageListResult = {
+      items: [mk(6), mk(5), mk(4)],
+      nextCursor: 'm-004',
+      hasMore: true,
+    };
+
+    const controller = createMessengerPaginationController({
+      initialScopeKey: scopeKey,
+      fetchPage: async () => ({
+        items: [mk(3), mk(2), mk(1)],
+        nextCursor: null,
+        hasMore: false,
+      }),
+    });
+
+    expect(await controller.loadOlder({ scopeKey, channelId: 'ch-1', latestPage: initialLatest })).toBe('loaded');
+
+    // User sends m-090 locally while stale before the next poll arrives.
+    const locallySent = mk(90);
+    const excludeOverlapIds = new Set<string>([locallySent.id]);
+    const cacheWithLocalSend: MessengerMessageListResult = {
+      items: [locallySent, mk(6), mk(5), mk(4)],
+      nextCursor: 'm-004',
+      hasMore: true,
+    };
+    expect(
+      controller.syncLatestPage({
+        scopeKey,
+        channelId: 'ch-1',
+        latestPage: cacheWithLocalSend,
+        excludeOverlapIds,
+      }),
+    ).toBe('folded');
+
+    // Next server poll jumps past >1 full page and shares ONLY the locally sent m-090.
+    const jumpedWithLocalSend: MessengerMessageListResult = {
+      items: [locallySent, mk(89), mk(88)],
+      nextCursor: 'm-088',
+      hasMore: true,
+    };
+    expect(
+      controller.syncLatestPage({
+        scopeKey,
+        channelId: 'ch-1',
+        latestPage: jumpedWithLocalSend,
+        excludeOverlapIds,
+      }),
+    ).toBe('reset');
+
+    const afterReset = resolveMessengerThreadTimeline(jumpedWithLocalSend, controller.getState(), scopeKey, 'ch-1');
+    expect(afterReset.messages.map((m) => m.id)).toEqual(['m-088', 'm-089', 'm-090']);
+    expect(afterReset.hasMoreOlder).toBe(true);
+    expect(afterReset.nextCursor).toBe('m-088');
+  });
+
   it('reports active-scope errors, suppresses aborted errors, and fails closed on access refusal', async () => {
     const scopeA = buildMessengerThreadScopeKey({
       serverUrl: 'https://app.ludy.vn',
@@ -750,8 +821,8 @@ describe('mobile Messenger older-message pagination (#11124)', () => {
     for (const key of paginationKeys) {
       expect(MESSENGER_MESSAGES_VI[key].trim().length).toBeGreaterThan(0);
       expect(MESSENGER_MESSAGES_EN[key].trim().length).toBeGreaterThan(0);
-      expect(MESSENGER_MESSAGES_VI[key]).not.toMatch(/[—–]/);
-      expect(MESSENGER_MESSAGES_EN[key]).not.toMatch(/[—–]/);
+      expect(MESSENGER_MESSAGES_VI[key]).not.toMatch(/[\u2014\u2013]/);
+      expect(MESSENGER_MESSAGES_EN[key]).not.toMatch(/[\u2014\u2013]/);
     }
   });
 });

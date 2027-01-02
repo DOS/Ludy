@@ -32,6 +32,7 @@ export interface SyncLatestMessengerPageParams {
   readonly scopeKey: string;
   readonly channelId: string;
   readonly latestPage: MessengerMessageListResult | undefined;
+  readonly excludeOverlapIds?: ReadonlySet<string>;
 }
 
 export type LoadOlderMessengerOutcome = 'loaded' | 'skipped' | 'aborted' | 'error' | 'refused';
@@ -127,7 +128,11 @@ export function createMessengerPaginationController(
     };
 
     if (!state.initialized) {
-      if (inFlight && inFlightSeedItems && hasMessengerHistoryGap(inFlightSeedItems, scopedLatestPage)) {
+      if (
+        inFlight &&
+        inFlightSeedItems &&
+        hasMessengerHistoryGap(inFlightSeedItems, scopedLatestPage, params.excludeOverlapIds)
+      ) {
         reset(params.scopeKey);
         lastSyncedLatestPage = params.latestPage;
         return 'reset';
@@ -136,7 +141,7 @@ export function createMessengerPaginationController(
       return 'noop';
     }
 
-    if (hasMessengerHistoryGap(state.items, scopedLatestPage)) {
+    if (hasMessengerHistoryGap(state.items, scopedLatestPage, params.excludeOverlapIds)) {
       reset(params.scopeKey);
       lastSyncedLatestPage = params.latestPage;
       return 'reset';

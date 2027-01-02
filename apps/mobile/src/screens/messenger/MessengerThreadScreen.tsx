@@ -75,6 +75,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
   const [refusedScopeKey, setRefusedScopeKey] = useState<string | null>(null);
   const lastMarkedRef = useRef<string | null>(null);
   const draftIdempotencyKeyRef = useRef<string | null>(null);
+  const locallySentIdsRef = useRef<Set<string>>(new Set());
   const scrollViewRef = useRef<ScrollView | null>(null);
   const mountedRef = useRef(true);
 
@@ -123,6 +124,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
     setRefusedScopeKey(null);
     lastMarkedRef.current = null;
     draftIdempotencyKeyRef.current = null;
+    locallySentIdsRef.current.clear();
     paginationController.setScope(scopeKey);
     scrollViewRef.current?.scrollTo({ y: 0, animated: false });
   }, [scopeKey, paginationController]);
@@ -166,6 +168,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
       scopeKey,
       channelId: channel.id,
       latestPage: messagesQuery.data,
+      excludeOverlapIds: locallySentIdsRef.current,
     });
   }, [isAccessRefusal, messagesQuery.data, scopeKey, channel.id, paginationController]);
 
@@ -233,6 +236,9 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
         setSendError(null);
       }
       if (result.message.channelId === vars.channelId) {
+        if (activeScopeKeyRef.current === vars.scopeKey) {
+          locallySentIdsRef.current.add(result.message.id);
+        }
         qc.setQueryData<MessengerMessageListResult>(vars.queryKey, (prev) => {
           const currentItems = prev?.items ?? [];
           return {
@@ -287,6 +293,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
 
   function handleManualRefresh() {
     if (isReadOnly) return;
+    locallySentIdsRef.current.clear();
     paginationController.reset(scopeKey);
     if (hasOlderAccessRefusal) {
       setRefusedScopeKey(null);
@@ -344,7 +351,9 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
         <View style={{ gap: 4 }}>
           <Title>{channelLabel}</Title>
           {channel.description.trim().length > 0 ? (
-            <Body tone="muted">{channel.description}</Body>
+            <Text numberOfLines={2} style={[styles.body, { color: palette.muted }]}>
+              {channel.description}
+            </Text>
           ) : null}
         </View>
       </View>
