@@ -892,6 +892,8 @@ describe('VyLyDraftProposalCard reconciliation requests & sync health (#14413)',
     expect(viHtml).toContain('vy-ly-reconcile-sync-section');
     expect(viHtml).toContain('vy-ly-reconcile-sync-einvoice-section');
     expect(viHtml).toContain('/$slug/customers');
+    expect(viHtml).toContain('/$slug/vendors');
+    expect(viHtml).toContain('Mở Nhà cung cấp');
     expect(viHtml).toContain('/$slug/bank');
     expect(viHtml).toContain('/$slug/sales-invoices');
     expect(viHtml).toContain('/$slug/settings/connections');
@@ -903,6 +905,8 @@ describe('VyLyDraftProposalCard reconciliation requests & sync health (#14413)',
     expect(enHtml).toContain('Bank-line document requests');
     expect(enHtml).toContain('Form 04/SS-HDDT notices (VN)');
     expect(enHtml).toContain('MISA AMIS sync health');
+    expect(enHtml).toContain('/$slug/vendors');
+    expect(enHtml).toContain('Open Vendors');
     expect(enHtml).not.toContain('\u2014');
     expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
 
@@ -923,6 +927,7 @@ describe('VyLyDraftProposalCard reconciliation requests & sync health (#14413)',
       }),
     );
     expect(globalHtml).toContain('vy-ly-reconcile-sync-section');
+    expect(globalHtml).toContain('/$slug/vendors');
     expect(globalHtml).not.toContain('vy-ly-reconcile-sync-einvoice-section');
     expect(globalHtml).not.toContain('/$slug/sales-invoices');
     expect(globalHtml).not.toContain('\u2014');

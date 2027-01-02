@@ -41768,6 +41768,7 @@ export const vi = {
     vyLyDraftReconcileSyncMisaRefusedFailedLabel: 'Từ chối / lỗi',
     vyLyDraftReconcileSyncMisaAmbiguousLabel: 'Treo chưa rõ (>3 ngày)',
     vyLyDraftOpenCustomersScreen: 'Mở Khách hàng',
+    vyLyDraftOpenVendorsScreen: 'Mở Nhà cung cấp',
     vyLyDraftOpenSalesInvoicesScreen: 'Mở Hóa đơn bán ra',
     vyLyDraftOpenIntegrationsScreen: 'Mở Tích hợp',
     expenseClaimSubtitle: 'Bảng quyết toán / hoàn chi cho {name} ngày {date}: duyệt để hạch toán và lập chứng từ chênh lệch.',

@@ -41741,6 +41741,7 @@ export const en = {
     vyLyDraftReconcileSyncMisaRefusedFailedLabel: 'Refused / failed',
     vyLyDraftReconcileSyncMisaAmbiguousLabel: 'Ambiguous (>3d)',
     vyLyDraftOpenCustomersScreen: 'Open Customers',
+    vyLyDraftOpenVendorsScreen: 'Open Vendors',
     vyLyDraftOpenSalesInvoicesScreen: 'Open Sales invoices',
     vyLyDraftOpenIntegrationsScreen: 'Open Integrations',
     expenseClaimSubtitle: 'Expense claim / settlement for {name} on {date}: approve to post expenses and any delta voucher.',
