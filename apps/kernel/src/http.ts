@@ -13320,6 +13320,9 @@ export function createHttpApp(deps: HttpDeps) {
         projectId: c.req.param('projectId'),
         drawingId: c.req.param('drawingId'),
         req: c.req.raw,
+        onTokenChecked: () => {
+          c.header('x-drawing-upload-token-checked', '1');
+        },
       });
       c.header('cache-control', 'private, no-store');
       return c.json(created, replayed ? 200 : 201);

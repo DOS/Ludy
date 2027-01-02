@@ -3346,7 +3346,7 @@ describe('Round 10 reliability & security regressions (atomic chunk writes, revo
     expect(res.remainingCount).toBe(0);
   });
 
-  it('does not fuzzy-reconcile a different photo when a token-aware server returns 409 (#13152)', async () => {
+  it('does not fuzzy-reconcile a different photo when a server reports x-drawing-upload-token-checked: 1, while still matching exact sha256 (#13152)', async () => {
     const kv = createMemoryKv();
     const queue = createTeamworkDrawingsQueue(kv);
     const crypto = createFakeCrypto();
@@ -3384,7 +3384,7 @@ describe('Round 10 reliability & security regressions (atomic chunk writes, revo
             status: 409,
             headers: {
               'content-type': 'application/json',
-              'x-drawing-upload-token-supported': '1',
+              'x-drawing-upload-token-checked': '1',
             },
           },
         ),
@@ -3421,11 +3421,60 @@ describe('Round 10 reliability & security regressions (atomic chunk writes, revo
       forceRetry: true,
       nowMs: () => enqTime + 5_000,
     });
-    // Server explicitly checked clientUploadToken and found no match -> must NOT drop queued photo.
-    expect(getSpy).not.toHaveBeenCalled();
+    // Server checked clientUploadToken and found no match; sha256 differs -> must NOT drop queued photo.
     expect(res.syncedCount).toBe(0);
     expect(res.remainingCount).toBe(1);
     expect(res.state.revisions[0]?.status).toBe('failed');
+
+    // When exact sha256 + revisionCode matches (e.g. uploaded pre-deploy with NULL token), still reconcile safely.
+    const exactShaKv = createMemoryKv();
+    const exactShaQueue = createTeamworkDrawingsQueue(exactShaKv);
+    await exactShaQueue.enqueueRevision(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionCode: 'REV-PREDEPLOY',
+        revisionStatus: 'draft',
+        changeSummary: '',
+        reviewNote: '',
+        localUri: 'file:///cache/predeploy.jpg',
+        filename: 'predeploy.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: rawBytes.byteLength,
+        sha256: 'a'.repeat(64),
+        clientUploadToken: token,
+        outcomeUnknown: true,
+      },
+      crypto,
+      enqTime,
+    );
+    const exactRes = await flushDrawingsQueue({
+      queue: exactShaQueue,
+      scope: SCOPE_A,
+      client: makeClient({
+        get: vi.fn(async () => ({
+          drawing: makeDrawing({ id: DRAWING_ID_1 }),
+          revisions: [
+            makeRevision({
+              id: REV_ID_2,
+              drawingId: DRAWING_ID_1,
+              revisionCode: 'REV-PREDEPLOY',
+              sha256: 'a'.repeat(64),
+            }),
+          ],
+          canManage: true,
+        })),
+      }),
+      getAccessToken: async () => 'tok',
+      blobPort: { readBytes: async () => rawBytes },
+      fetchFn: conflictFetch,
+      forceRetry: true,
+      nowMs: () => enqTime + 5_000,
+    });
+    expect(exactRes.syncedCount).toBe(1);
+    expect(exactRes.remainingCount).toBe(0);
   });
 
   it('prevents older concurrent list responses from rolling back fresher live detail (#13152)', () => {

@@ -160,7 +160,7 @@ export type DrawingsActionOutcome<T> =
       code: string | null;
       message: string | null;
       status?: number | null;
-      uploadTokenSupported?: boolean;
+      uploadTokenChecked?: boolean;
     };
 
 export type DrawingBadgeTone = 'info' | 'warn' | 'danger' | 'success';
@@ -3346,8 +3346,8 @@ export async function uploadSingleDrawingRevisionOnServer(
     if (!response.ok) {
       const problem = await parseHttpProblem(response);
       const classified = classifyHttpStatus(response.status, problem, deps.onKernelError);
-      if (response.headers.get('x-drawing-upload-token-supported') === '1') {
-        return { ...classified, uploadTokenSupported: true };
+      if (response.headers.get('x-drawing-upload-token-checked') === '1') {
+        return { ...classified, uploadTokenChecked: true };
       }
       return classified;
     }
@@ -3427,8 +3427,8 @@ export async function fetchDrawingRevisionFileOnServer(
     if (!response.ok) {
       const problem = await parseHttpProblem(response);
       const classified = classifyHttpStatus(response.status, problem, deps.onKernelError);
-      if (response.headers.get('x-drawing-upload-token-supported') === '1') {
-        return { ...classified, uploadTokenSupported: true };
+      if (response.headers.get('x-drawing-upload-token-checked') === '1') {
+        return { ...classified, uploadTokenChecked: true };
       }
       return classified;
     }
@@ -3771,19 +3771,18 @@ export async function flushDrawingsQueue(deps: {
           break;
         }
 
-        // Legacy-server fallback only: when a token-aware server (signaling
-        // `x-drawing-upload-token-supported: 1`) returns 409 for a request that sent a
-        // `clientUploadToken`, that token was checked and did NOT match any committed row.
-        // Never fall back to heuristic metadata matching in that case, or a different photo
-        // with the same revisionCode/filename could be silently dropped as "synced".
+        // When the server actually queried `clientUploadToken` and confirmed no match
+        // (`x-drawing-upload-token-checked: 1`), never fall back to fuzzy metadata matching
+        // (which could drop a different photo with the same revisionCode/filename). Still
+        // allow an exact `sha256` + `revisionCode` match so uploads originally committed
+        // pre-deploy with `client_upload_token = NULL` can reconcile safely.
         const serverCheckedToken = Boolean(
-          (item.clientUploadToken ?? item.localId) && outcome.uploadTokenSupported === true,
+          (item.clientUploadToken ?? item.localId) && outcome.uploadTokenChecked === true,
         );
         if (
-          !serverCheckedToken &&
           (outcome.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' ||
             outcome.code === 'PROJECT_DRAWING_REVISION_LIMIT') &&
-          (item.sha256 || item.outcomeUnknown)
+          (item.sha256 || (!serverCheckedToken && item.outcomeUnknown))
         ) {
           const checkOutcome = await getDrawingOnServer(
             deps.client,
@@ -3793,7 +3792,13 @@ export async function flushDrawingsQueue(deps: {
           if (
             checkOutcome.ok &&
             checkOutcome.value.revisions.some((r) =>
-              matchesReconciledServerRevision(item, r, { userId: scope.userId, nowMs: now() }),
+              serverCheckedToken
+                ? Boolean(
+                    item.sha256 &&
+                      r.revisionCode.toLowerCase() === item.revisionCode.toLowerCase() &&
+                      r.sha256.toLowerCase() === item.sha256.toLowerCase(),
+                  )
+                : matchesReconciledServerRevision(item, r, { userId: scope.userId, nowMs: now() }),
             )
           ) {
             syncedCount += 1;

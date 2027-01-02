@@ -1326,6 +1326,7 @@ export async function handleProjectDrawingRevisionUpload(deps: {
   projectId: string;
   drawingId: string;
   req: Request;
+  onTokenChecked?: () => void;
 }): Promise<{ result: ProjectDrawingRevisionMutateResult; replayed: boolean }> {
   if (deps.user.extension) {
     throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', {
@@ -1353,7 +1354,10 @@ export async function handleProjectDrawingRevisionUpload(deps: {
   const contentTypeHeader = deps.req.headers.get('content-type')?.toLowerCase() ?? '';
   const mayCarryFormToken = headerUploadToken !== null || contentTypeHeader.includes('multipart/form-data');
 
-  // Verify project/drawing visibility, manager permission, active status, and revision cap BEFORE reading upload bytes.
+  // Verify project/drawing visibility and manager permission BEFORE reading upload bytes.
+  // Note: projects.drawing.get returns canManage=false on archived projects; when a header
+  // upload token is present on an archived project, defer to find_by_upload_token (which checks
+  // manager RBAC + uploader ownership without the archived gate) so post-commit replays succeed.
   const precheck = await deps.runtime.query<{
     canManage: boolean;
     drawing: { status: string };
@@ -1363,13 +1367,6 @@ export async function handleProjectDrawingRevisionUpload(deps: {
     { projectId, drawingId },
     { actor: actorOf(deps.user), orgId: deps.orgId },
   );
-  if (!precheck.canManage) {
-    throw new DomainError(
-      'FORBIDDEN',
-      403,
-      'Chỉ quản lý dự án, quản trị viên hoặc chủ sở hữu mới có thể tải phiên bản bản vẽ',
-    );
-  }
 
   const lookupExistingUpload = async (
     token: string,
@@ -1380,6 +1377,7 @@ export async function handleProjectDrawingRevisionUpload(deps: {
       { projectId, drawingId, clientUploadToken: token },
       { actor: actorOf(deps.user), orgId: deps.orgId },
     );
+    deps.onTokenChecked?.();
     if (found.status === 'not_found') return null;
     if (found.status === 'foreign_owner') {
       throw new DomainError(
@@ -1400,6 +1398,23 @@ export async function handleProjectDrawingRevisionUpload(deps: {
     }
     return found.result;
   };
+
+  if (!precheck.canManage) {
+    if (headerUploadToken) {
+      const archivedProjectMatch = await lookupExistingUpload(
+        headerUploadToken,
+        rawHeaderRevisionCode || null,
+      );
+      if (archivedProjectMatch) {
+        return { result: archivedProjectMatch, replayed: true };
+      }
+    }
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ quản lý dự án, quản trị viên hoặc chủ sở hữu mới có thể tải phiên bản bản vẽ',
+    );
+  }
 
   // Non-multipart requests without an upload-token header cannot carry a replay token,
   // so reject archived/full drawings before buffering any bytes.
