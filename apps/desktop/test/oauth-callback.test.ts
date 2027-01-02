@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DESKTOP_OAUTH_REDIRECT_URI,
@@ -77,7 +79,7 @@ const mockState = vi.hoisted(() => {
     return win;
   });
 
-  return { createdWindows, mockBrowserWindow };
+  return { createdWindows, createMockWindow, mockBrowserWindow };
 });
 
 type MockWindow = (typeof mockState.createdWindows)[number];
@@ -234,5 +236,75 @@ describe('Desktop RFC 8252 native OAuth callback (#14141)', () => {
     expect(await loadWorkspaceOauthCallback(config, `${APP_ORIGIN}/login`)).toBe(false);
     expect(await loadWorkspaceOauthCallback(config, `https://user:pass@app.ludy.vn/oauth-login/callback`)).toBe(false);
     expect(win.loadURL).not.toHaveBeenCalled();
+  });
+
+  it('reopens workspace cleanly without forwarding unredeemable code/state when no live same-origin window exists (#14179)', async () => {
+    const config: DesktopConfig = {
+      ludyUrl: APP_ORIGIN,
+      ludyApiUrl: 'https://api.ludy.vn',
+      updateUrl: null,
+      problems: [],
+    };
+    const callbackUrl = `${APP_ORIGIN}/oauth-login/callback?code=valid_code_1234567890&state=${'D'.repeat(43)}`;
+
+    // Cold launch / closed window (tray alive): no BrowserWindow means no sessionStorage verifier.
+    expect(getWorkspaceWindow()).toBeNull();
+    expect(await loadWorkspaceOauthCallback(config, callbackUrl)).toBe(false);
+    const reopened = getWorkspaceWindow() as unknown as MockWindow;
+    expect(reopened).not.toBeNull();
+    expect(reopened.loadURL).toHaveBeenCalledTimes(1);
+    expect(reopened.loadURL).toHaveBeenCalledWith(`${APP_ORIGIN}/`);
+    expect(reopened.loadURL).not.toHaveBeenCalledWith(callbackUrl);
+
+    // Offline fallback active: retry workspace root cleanly instead of forwarding callback.
+    closeWorkspaceWindow();
+    mockState.mockBrowserWindow.mockImplementationOnce(function () {
+      const win = mockState.createMockWindow();
+      win.webContents.mainFrame!.url = '';
+      win.loadURL
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockImplementation((url: string): Promise<void> => {
+          if (win.webContents.mainFrame) win.webContents.mainFrame.url = url;
+          return Promise.resolve();
+        });
+      mockState.createdWindows.push(win);
+      return win;
+    });
+    await ensureWorkspaceWindow(config);
+    const offlineWin = getWorkspaceWindow() as unknown as MockWindow;
+    offlineWin.loadURL.mockClear();
+    expect(await loadWorkspaceOauthCallback(config, callbackUrl)).toBe(false);
+    expect(offlineWin.loadURL).toHaveBeenCalledTimes(1);
+    expect(offlineWin.loadURL).toHaveBeenCalledWith(`${APP_ORIGIN}/`);
+    expect(offlineWin.loadURL).not.toHaveBeenCalledWith(callbackUrl);
+
+    // Window open on a different origin: replace it cleanly instead of forwarding callback.
+    closeWorkspaceWindow();
+    await ensureWorkspaceWindow({ ...config, ludyUrl: 'https://staging.ludy.vn' });
+    const staleWin = getWorkspaceWindow() as unknown as MockWindow;
+    expect(await loadWorkspaceOauthCallback(config, callbackUrl)).toBe(false);
+    const freshWin = getWorkspaceWindow() as unknown as MockWindow;
+    expect(freshWin).not.toBe(staleWin);
+    expect(staleWin.close).toHaveBeenCalled();
+    expect(freshWin.loadURL).toHaveBeenCalledTimes(1);
+    expect(freshWin.loadURL).toHaveBeenCalledWith(`${APP_ORIGIN}/`);
+    expect(freshWin.loadURL).not.toHaveBeenCalledWith(callbackUrl);
+
+    // Window still loading (about:blank): cannot hold an initiated OAuth state/PKCE verifier.
+    freshWin.webContents.mainFrame!.url = 'about:blank';
+    freshWin.loadURL.mockClear();
+    expect(await loadWorkspaceOauthCallback(config, callbackUrl)).toBe(false);
+    expect(freshWin.loadURL).not.toHaveBeenCalled();
+  });
+
+  it('discards cold-launch OAuth callbacks in main.ts and restarts workspace cleanly without calling loadWorkspaceOauthCallback (#14179)', () => {
+    const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+    const startupIdx = mainSrc.indexOf('const queuedDeepLink = pendingOauthDeepLink ?? extractDesktopOauthUrlFromArgv(process.argv);');
+    expect(startupIdx).toBeGreaterThan(-1);
+    const startupBlock = mainSrc.slice(startupIdx, mainSrc.indexOf('\n}', startupIdx));
+    expect(startupBlock).toContain('parseDesktopOauthCallbackUrl(queuedDeepLink, config.ludyUrl)');
+    expect(startupBlock).toContain("log('oauth cold-launch callback discarded; opening workspace')");
+    expect(startupBlock).toContain('void ensureWorkspaceWindow(config);');
+    expect(startupBlock).not.toContain('loadWorkspaceOauthCallback(');
   });
 });

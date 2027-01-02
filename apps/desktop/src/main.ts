@@ -1929,10 +1929,14 @@ async function main(): Promise<void> {
   const handleOauthDeepLink = (rawUrl: string): void => {
     const callbackUrl = parseDesktopOauthCallbackUrl(rawUrl, config.ludyUrl);
     if (!callbackUrl) return;
-    void loadWorkspaceOauthCallback(config, callbackUrl).catch(() => {
-      // Log a fixed message so a future loadURL error can never print a callback URL or code.
-      log('oauth deep link callback failed');
-    });
+    void loadWorkspaceOauthCallback(config, callbackUrl)
+      .then((delivered) => {
+        if (!delivered) log('oauth deep link callback not delivered');
+      })
+      .catch(() => {
+        // Log a fixed message so a future loadURL error can never print a callback URL or code.
+        log('oauth deep link callback failed');
+      });
   };
 
   if (interactiveLaunch) {
@@ -2008,23 +2012,16 @@ async function main(): Promise<void> {
   } else {
     void sweeper.run();
   }
-  // Show the Workspace control window on normal interactive startup, then deliver any queued OAuth callback.
+  // Show the Workspace control window on normal interactive startup.
+  // A cold-launch OAuth callback has no prior sessionStorage (state/PKCE verifier), so discard it
+  // instead of forwarding an unredeemable code/state or clobbering a restarted sign-in flow (#14179).
   if (interactiveLaunch) {
     const queuedDeepLink = pendingOauthDeepLink ?? extractDesktopOauthUrlFromArgv(process.argv);
     pendingOauthDeepLink = null;
-    if (queuedDeepLink) {
-      const callbackUrl = parseDesktopOauthCallbackUrl(queuedDeepLink, config.ludyUrl);
-      if (callbackUrl) {
-        void loadWorkspaceOauthCallback(config, callbackUrl).catch(() => {
-          // Log a fixed message so a future loadURL error can never print a callback URL or code.
-          log('oauth cold-launch callback failed');
-        });
-      } else {
-        void ensureWorkspaceWindow(config);
-      }
-    } else {
-      void ensureWorkspaceWindow(config);
+    if (queuedDeepLink && parseDesktopOauthCallbackUrl(queuedDeepLink, config.ludyUrl)) {
+      log('oauth cold-launch callback discarded; opening workspace');
     }
+    void ensureWorkspaceWindow(config);
   }
 }
 
