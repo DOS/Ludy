@@ -37,6 +37,7 @@ import {
   fxRevalKey,
   hasNamePlaceholder,
   localDateInTimeZone,
+  mandatoryOnboardingDocumentKindsForPack,
   pgJsonbByteLength,
   resolveOrgTimezone,
   validateFlowTriggerConfig,
@@ -577,11 +578,11 @@ interface HrComplianceDocExpiringSnapshotRow {
   state_digest?: string;
 }
 
-async function resolveComplianceDocOrgDate(
+async function resolveComplianceDocOrgContext(
   trx: Transaction<Database>,
   orgId: string,
   now: Date,
-): Promise<string> {
+): Promise<{ asOfDate: string; localizationPack: 'vn' | 'global' }> {
   const tenant = await trx
     .selectFrom('ludy_kernel.tenant')
     .select(['localization_pack', 'country_code'])
@@ -593,7 +594,18 @@ async function resolveComplianceDocOrgDate(
     localizationPack,
     countryCode: tenant?.country_code ?? null,
   });
-  return localDateInTimeZone(now, orgTimezone);
+  return {
+    asOfDate: localDateInTimeZone(now, orgTimezone),
+    localizationPack,
+  };
+}
+
+async function resolveComplianceDocOrgDate(
+  trx: Transaction<Database>,
+  orgId: string,
+  now: Date,
+): Promise<string> {
+  return (await resolveComplianceDocOrgContext(trx, orgId, now)).asOfDate;
 }
 
 function resolveComplianceDocHorizonDays(
@@ -2173,19 +2185,19 @@ async function fetchFctUnassessedCandidateForDispatch(
 
 interface FlowMissingInvoicesEntryShape {
   readonly period: string;
-  readonly bucket: 'missing' | 'amount_mismatch';
-  readonly missingCount: number;
-  readonly missingTotalVnd: string;
-  readonly missingForeignCount: number;
-  readonly missingUnvaluedCount: number;
-  readonly amountMismatchCount: number;
-  readonly amountMismatchTotalVnd: string;
-  readonly amountMismatchForeignCount: number;
-  readonly inInboxCount: number;
-  readonly voidInLudyCount: number;
-  readonly portalInvoiceCount: number;
-  readonly matchedCount: number;
-  readonly totalFlaggedCount: number;
+  readonly bucket: 'missing' | 'amount_mismatch' | 'period_too_large';
+  readonly missingCount: number | null;
+  readonly missingTotalVnd: string | null;
+  readonly missingForeignCount: number | null;
+  readonly missingUnvaluedCount: number | null;
+  readonly amountMismatchCount: number | null;
+  readonly amountMismatchTotalVnd: string | null;
+  readonly amountMismatchForeignCount: number | null;
+  readonly inInboxCount: number | null;
+  readonly voidInLudyCount: number | null;
+  readonly portalInvoiceCount: number | null;
+  readonly matchedCount: number | null;
+  readonly totalFlaggedCount: number | null;
   readonly hasSkippedRows: boolean;
   readonly truncated: boolean;
   readonly runKey: string;
@@ -2198,21 +2210,21 @@ interface FlowMissingInvoicesCandidateShape {
   readonly asOfDate: string;
   readonly period: string;
   readonly currency: string;
-  readonly bucket: 'missing' | 'amount_mismatch';
-  readonly matchingBuckets?: readonly ('missing' | 'amount_mismatch')[];
+  readonly bucket: 'missing' | 'amount_mismatch' | 'period_too_large';
+  readonly matchingBuckets?: readonly ('missing' | 'amount_mismatch' | 'period_too_large')[];
   readonly matchingEntries?: readonly FlowMissingInvoicesEntryShape[];
-  readonly missingCount: number;
-  readonly missingTotalVnd: string;
-  readonly missingForeignCount: number;
-  readonly missingUnvaluedCount: number;
-  readonly amountMismatchCount: number;
-  readonly amountMismatchTotalVnd: string;
-  readonly amountMismatchForeignCount: number;
-  readonly inInboxCount: number;
-  readonly voidInLudyCount: number;
-  readonly portalInvoiceCount: number;
-  readonly matchedCount: number;
-  readonly totalFlaggedCount: number;
+  readonly missingCount: number | null;
+  readonly missingTotalVnd: string | null;
+  readonly missingForeignCount: number | null;
+  readonly missingUnvaluedCount: number | null;
+  readonly amountMismatchCount: number | null;
+  readonly amountMismatchTotalVnd: string | null;
+  readonly amountMismatchForeignCount: number | null;
+  readonly inInboxCount: number | null;
+  readonly voidInLudyCount: number | null;
+  readonly portalInvoiceCount: number | null;
+  readonly matchedCount: number | null;
+  readonly totalFlaggedCount: number | null;
   readonly hasSkippedRows: boolean;
   readonly needsReview: boolean;
   readonly truncated: boolean;
@@ -2221,10 +2233,12 @@ interface FlowMissingInvoicesCandidateShape {
 
 function flowMissingInvoicesBucketLabel(bucket: string, language: 'vi' | 'en' = 'vi'): string {
   if (language === 'en') {
+    if (bucket === 'period_too_large') return 'period too large to scan automatically';
     return bucket === 'amount_mismatch'
       ? 'purchase invoices with amount mismatch'
       : 'missing purchase invoices';
   }
+  if (bucket === 'period_too_large') return 'kỳ quá lớn, cần rà soát thủ công';
   return bucket === 'amount_mismatch'
     ? 'hóa đơn mua vào chênh lệch số tiền'
     : 'hóa đơn mua vào còn thiếu';
@@ -2245,6 +2259,12 @@ function flowMissingInvoicesFallbackSummary(
   const portalInvoiceCount = Number(triggerMap.get('missingInvoices.portalInvoiceCount') ?? 0);
   const hasSkippedRows = triggerMap.get('missingInvoices.hasSkippedRows') === true;
   const truncated = triggerMap.get('missingInvoices.truncated') === true;
+  if (bucket === 'period_too_large') {
+    if (language === 'en') {
+      return `Missing/mismatched purchase invoices ${period} (${bucketLabel}, as of ${asOfDate}): period exceeded the automatic reconciliation limit and was skipped. Zero PII or totals; review in Tax Portal Reconciliation before manually approving any email request.`;
+    }
+    return `Hóa đơn mua vào thiếu/chênh lệch ${period} (${bucketLabel}, chốt ${asOfDate}): kỳ vượt giới hạn đối chiếu tự động nên đã tạm bỏ qua. Không PII hay số tiền; mở Đối chiếu cổng thuế để rà soát thủ công và duyệt trước khi gửi email.`;
+  }
   if (language === 'en') {
     const skippedNote = hasSkippedRows ? ' Portal list has skipped rows.' : '';
     const truncNote = truncated ? ' Period scan capped.' : '';
@@ -2294,7 +2314,7 @@ async function fetchMissingInvoicesCandidateForDispatch(
       : null;
   const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
   const preferredBucket =
-    rawBucket === 'missing' || rawBucket === 'amount_mismatch'
+    rawBucket === 'missing' || rawBucket === 'amount_mismatch' || rawBucket === 'period_too_large'
       ? rawBucket
       : null;
   const lookup = await ctx.query<FlowMissingInvoicesCandidateShape[]>(
@@ -2464,6 +2484,116 @@ async function fetchDocumentRequestOverdueCandidateForDispatch(
     return 'module_disabled';
   }
   const row = lookup.value[0];
+  if (!row || !row.hasData) return null;
+  return row;
+}
+
+interface FlowSealCertExpiringCandidateShape {
+  readonly hasData: boolean;
+  readonly status: 'active';
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly mode: 'pkcs12' | 'csc';
+  readonly expiryStatus: 'expiring_soon' | 'expired';
+  readonly daysUntilExpiry: number;
+  readonly bucket: 'expired' | 'd7' | 'd14' | 'd30';
+  readonly expiredCount: number;
+  readonly expiringSoonCount: number;
+  readonly sevenDayCount: number;
+  readonly fourteenDayCount: number;
+  readonly thirtyDayCount: number;
+  readonly needsReview: boolean;
+  readonly runKey: string;
+}
+
+function flowSealCertExpiryBucketLabel(
+  bucket: string,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    if (bucket === 'expired') return 'Expired';
+    if (bucket === 'd7') return 'Expiring in <= 7 days';
+    if (bucket === 'd14') return 'Expiring in <= 14 days';
+    return 'Expiring in <= 30 days';
+  }
+  if (bucket === 'expired') return 'Đã hết hạn';
+  if (bucket === 'd7') return 'Sắp hết hạn (<= 7 ngày)';
+  if (bucket === 'd14') return 'Sắp hết hạn (<= 14 ngày)';
+  return 'Sắp hết hạn (<= 30 ngày)';
+}
+
+function flowSealCertExpiringFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const period = String(triggerMap.get('sealCert.period') ?? '');
+  const asOfDate = String(triggerMap.get('sealCert.asOfDate') ?? '');
+  const mode = String(triggerMap.get('sealCert.mode') ?? 'pkcs12');
+  const expiryStatus = String(triggerMap.get('sealCert.expiryStatus') ?? 'expiring_soon');
+  const daysUntilExpiry = Number(triggerMap.get('sealCert.daysUntilExpiry') ?? 0);
+  const bucket = String(triggerMap.get('sealCert.bucket') ?? 'd30');
+  const bucketLabel = flowSealCertExpiryBucketLabel(bucket, language);
+  const modeLabel = mode === 'csc' ? 'CSC Cloud HSM' : 'PKCS#12';
+  if (language === 'en') {
+    const statusText =
+      expiryStatus === 'expired'
+        ? 'has expired'
+        : `expires in ${daysUntilExpiry} day(s)`;
+    return `BYO PDF seal certificate review ${period} (${bucketLabel}, as of ${asOfDate}): ${modeLabel} certificate ${statusText}. Self-signed $0 default is unaffected. Zero serials, subjects, issuers, labels, CSC URLs, or credentials included; open eSign Settings to renew with owner/admin MFA step-up.`;
+  }
+  const statusText =
+    expiryStatus === 'expired'
+      ? 'đã hết hạn'
+      : `còn ${daysUntilExpiry} ngày nữa hết hạn`;
+  return `Rà soát chứng thư niêm phong PDF (BYO) kỳ ${period} (${bucketLabel}, chốt ${asOfDate}): chứng thư ${modeLabel} ${statusText}. Chế độ tự ký 0đ mặc định không bị ảnh hưởng. Không nêu serial, subject, issuer, nhãn, URL CSC hay thông tin khóa bí mật; mở Cài đặt eSign để gia hạn bằng quyền chủ sở hữu/quản trị viên kèm MFA.`;
+}
+
+async function fetchSealCertExpiringCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowSealCertExpiringCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'sign') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('sign')) {
+    return 'module_disabled';
+  }
+  if (
+    flowLegalEntityId !== null ||
+    !actorCtx.wholeOrg ||
+    !actorCtx.activeMember ||
+    !actorCtx.accountActive ||
+    (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+  ) {
+    return null;
+  }
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+      ? rawPeriod
+      : null;
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const preferredBucket =
+    rawBucket === 'expired' || rawBucket === 'd7' || rawBucket === 'd14' || rawBucket === 'd30'
+      ? rawBucket
+      : null;
+  // Evaluate against live DB clock (pg_catalog.now()) matching evaluateFlowScheduleCandidates;
+  // never truncate live dispatch to 00:00:00Z from caller asOfDate or threshold-day alerts skew across buckets.
+  const lookup = await ctx.query<FlowSealCertExpiringCandidateShape | null>(
+    'sign.flow.seal_cert_expiring_eval',
+    {
+      ...(period ? { period } : {}),
+      ...(preferredBucket ? { preferredBucket } : {}),
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const row = lookup.value;
   if (!row || !row.hasData) return null;
   return row;
 }
@@ -4738,6 +4868,7 @@ async function hydrateTriggerSnapshot(
     readonly fctUnassessedCandidate?: FlowFctUnassessedDueCandidateShape | null | 'module_disabled';
     readonly missingInvoicesCandidate?: FlowMissingInvoicesCandidateShape | null | 'module_disabled';
     readonly documentRequestOverdueCandidate?: FlowDocumentRequestOverdueCandidateShape | null | 'module_disabled';
+    readonly sealCertExpiringCandidate?: FlowSealCertExpiringCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
   },
 ): Promise<HydratedTriggerResult> {
@@ -5129,6 +5260,47 @@ async function hydrateTriggerSnapshot(
         recordEntityId: null,
         confidential: false,
       };
+    }
+
+    case 'sign.seal_cert.expiring_soon': {
+      if (
+        !actorCtx.wholeOrg ||
+        flowLegalEntityId !== null ||
+        (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'sign') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const candidate = flowRunContext?.sealCertExpiringCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly non-secret status, days remaining, and bucket counts (zero serials, subjects,
+      // issuers, labels, CSC URLs, credential IDs, hints, or ciphertext).
+      values['sealCert.asOfDate'] = candidate.asOfDate;
+      values['sealCert.period'] = candidate.period;
+      values['sealCert.mode'] = candidate.mode;
+      values['sealCert.expiryStatus'] = candidate.expiryStatus;
+      values['sealCert.daysUntilExpiry'] = candidate.daysUntilExpiry;
+      values['sealCert.bucket'] = candidate.bucket;
+      values['sealCert.bucketLabel'] = flowSealCertExpiryBucketLabel(candidate.bucket, 'vi');
+      values['sealCert.expiredCount'] = candidate.expiredCount;
+      values['sealCert.expiringSoonCount'] = candidate.expiringSoonCount;
+      values['sealCert.sevenDayCount'] = candidate.sevenDayCount;
+      values['sealCert.fourteenDayCount'] = candidate.fourteenDayCount;
+      values['sealCert.thirtyDayCount'] = candidate.thirtyDayCount;
+      values['sealCert.needsReview'] = candidate.needsReview;
+      values['sealCert.hasData'] = candidate.hasData;
+      // Intentional runtime confidential: false so metered AI and R1 task interpolation run on strictly non-secret fields;
+      // offboarding export omission remains enforced via offboarding.ts and FLOW_TRIGGER_SPECS.
+      return { ok: true, values, recordEntityId: null, confidential: false };
     }
 
     case 'sign.obligation.renewal_due': {
@@ -7121,6 +7293,9 @@ async function hydrateTriggerSnapshot(
         expiringDocCount,
         missingMandatoryDocCount,
       });
+      // Expected transient drift: if a compliance document is renewed or replaced between sweep
+      // and dispatch, bucket or count checks fail closed with RECORD_UNREADABLE so stale counts
+      // are skipped and the next scheduled sweep emits the refreshed snapshot.
       if (!bucket) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       if (typeof ref.scalars.bucket === 'string' && ref.scalars.bucket !== bucket) {
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -8698,6 +8873,15 @@ export const flowDispatch = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const sealCertExpiringCandidate =
+      input.triggerEventType === 'sign.seal_cert.expiring_soon'
+        ? await fetchSealCertExpiringCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -8722,6 +8906,7 @@ export const flowDispatch = defineCommand({
         ...(fctUnassessedCandidate !== undefined ? { fctUnassessedCandidate } : {}),
         ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
         ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
+        ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -9132,6 +9317,9 @@ export const flowDispatch = defineCommand({
           const isDocumentRequestOverdueReview =
             input.triggerEventType === 'finance.document_request.overdue' &&
             step.actionType === 'ai.summarize';
+          const isSealCertExpiringReview =
+            input.triggerEventType === 'sign.seal_cert.expiring_soon' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallbackBodyRaw =
             step.actionType === 'ai.draft' &&
@@ -9186,9 +9374,11 @@ export const flowDispatch = defineCommand({
                                       ? flowMissingInvoicesFallbackSummary(triggerMap, fallbackLang)
                                       : isDocumentRequestOverdueReview
                                         ? flowDocumentRequestOverdueFallbackSummary(triggerMap, fallbackLang)
-                                        : signStuckFallback
-                                          ? truncateUtf8Bytes(signStuckFallback.body, 1500)
-                                          : 'Ludy Flow deterministic fallback';
+                                        : isSealCertExpiringReview
+                                          ? flowSealCertExpiringFallbackSummary(triggerMap, fallbackLang)
+                                          : signStuckFallback
+                                            ? truncateUtf8Bytes(signStuckFallback.body, 1500)
+                                            : 'Ludy Flow deterministic fallback';
           const fallbackSubject = customFallbackSubject
             ? truncateUtf8Bytes(customFallbackSubject.value, 140)
             : signStuckFallback
@@ -9210,7 +9400,8 @@ export const flowDispatch = defineCommand({
             isStockLotExpiringReview ||
             isFctUnassessedReview ||
             isMissingInvoicesReview ||
-            isDocumentRequestOverdueReview
+            isDocumentRequestOverdueReview ||
+            isSealCertExpiringReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
@@ -11046,7 +11237,12 @@ async function loadDryRunSamples(
       const { rows: appRows } = await sql<{ enabled: boolean }>`
         SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
       if (appRows[0]?.enabled !== true) return [];
-      const asOfDate = await resolveComplianceDocOrgDate(ctx.trx, ctx.orgId, new Date());
+      const { asOfDate, localizationPack } = await resolveComplianceDocOrgContext(
+        ctx.trx,
+        ctx.orgId,
+        new Date(),
+      );
+      const mandatoryKinds = mandatoryOnboardingDocumentKindsForPack(localizationPack);
       const horizonDays = resolveComplianceDocHorizonDays(triggerConfig);
       const entityClause =
         effectiveEntityIds === null
@@ -11070,6 +11266,17 @@ async function loadDryRunSamples(
             AND e.erased_at IS NULL
             AND e.status = 'active'
             AND ${entityClause}
+        ),
+        mandatory_kinds AS (
+          SELECT mk.document_kind
+          FROM (
+            VALUES
+              ('cccd_id'::text),
+              ('degree_certificate'::text),
+              ('health_check'::text),
+              ('tax_commitment_08'::text)
+          ) AS mk(document_kind)
+          WHERE mk.document_kind = ANY(${sql.val([...mandatoryKinds])}::text[])
         ),
         cert_counts AS (
           SELECT
@@ -11122,7 +11329,9 @@ async function loadDryRunSamples(
             )
             AND ${docEntityClause}
             AND NOT (
-              d.document_kind IN ('cccd_id', 'degree_certificate', 'health_check', 'tax_commitment_08')
+              EXISTS (
+                SELECT 1 FROM mandatory_kinds mk WHERE mk.document_kind = d.document_kind
+              )
               AND EXISTS (
                 SELECT 1
                   FROM ludy_hr.employee_document repl
@@ -11151,13 +11360,7 @@ async function loadDryRunSamples(
             e.le_id,
             COUNT(*)::integer AS missing_mandatory_doc_cnt
           FROM active_employees e
-          CROSS JOIN (
-            VALUES
-              ('cccd_id'::text),
-              ('degree_certificate'::text),
-              ('health_check'::text),
-              ('tax_commitment_08'::text)
-          ) AS mk(document_kind)
+          CROSS JOIN mandatory_kinds mk
           WHERE NOT EXISTS (
             SELECT 1
               FROM ludy_hr.employee_document d
@@ -13253,7 +13456,26 @@ async function collectTriggerAiContext(
         delete facts[k];
       }
     }
-    sourceText = `Purchase portal invoice reconciliation review (period=${String(hydratedValues['missingInvoices.period'] ?? '')}, asOfDate=${String(hydratedValues['missingInvoices.asOfDate'] ?? '')}, bucket=${String(hydratedValues['missingInvoices.bucket'] ?? '')}): missingCount=${String(hydratedValues['missingInvoices.missingCount'] ?? 0)}, amountMismatchCount=${String(hydratedValues['missingInvoices.amountMismatchCount'] ?? 0)}, inInboxCount=${String(hydratedValues['missingInvoices.inInboxCount'] ?? 0)}, matchedCount=${String(hydratedValues['missingInvoices.matchedCount'] ?? 0)}, portalInvoiceCount=${String(hydratedValues['missingInvoices.portalInvoiceCount'] ?? 0)}, hasSkippedRows=${String(hydratedValues['missingInvoices.hasSkippedRows'] === true)}, truncated=${String(hydratedValues['missingInvoices.truncated'] === true)}. Zero seller names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews and manually approves any email request (missingInvoicesRequest); zero auto-email or auto-posting.`;
+    const isPeriodTooLarge = hydratedValues['missingInvoices.bucket'] === 'period_too_large';
+    if (isPeriodTooLarge) {
+      for (const k of [
+        'missingInvoices.missingCount',
+        'missingInvoices.missingForeignCount',
+        'missingInvoices.missingUnvaluedCount',
+        'missingInvoices.amountMismatchCount',
+        'missingInvoices.amountMismatchForeignCount',
+        'missingInvoices.inInboxCount',
+        'missingInvoices.voidInLudyCount',
+        'missingInvoices.portalInvoiceCount',
+        'missingInvoices.matchedCount',
+        'missingInvoices.totalFlaggedCount',
+      ]) {
+        delete facts[k];
+      }
+      sourceText = `Purchase portal invoice reconciliation review (period=${String(hydratedValues['missingInvoices.period'] ?? '')}, asOfDate=${String(hydratedValues['missingInvoices.asOfDate'] ?? '')}, bucket=period_too_large, truncated=true): period exceeded the automatic reconciliation limit and was skipped; counts are unknown. Zero seller names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews in Tax Portal Reconciliation before manually approving any email request (missingInvoicesRequest); zero auto-email or auto-posting.`;
+    } else {
+      sourceText = `Purchase portal invoice reconciliation review (period=${String(hydratedValues['missingInvoices.period'] ?? '')}, asOfDate=${String(hydratedValues['missingInvoices.asOfDate'] ?? '')}, bucket=${String(hydratedValues['missingInvoices.bucket'] ?? '')}): missingCount=${String(hydratedValues['missingInvoices.missingCount'] ?? 0)}, amountMismatchCount=${String(hydratedValues['missingInvoices.amountMismatchCount'] ?? 0)}, inInboxCount=${String(hydratedValues['missingInvoices.inInboxCount'] ?? 0)}, matchedCount=${String(hydratedValues['missingInvoices.matchedCount'] ?? 0)}, portalInvoiceCount=${String(hydratedValues['missingInvoices.portalInvoiceCount'] ?? 0)}, hasSkippedRows=${String(hydratedValues['missingInvoices.hasSkippedRows'] === true)}, truncated=${String(hydratedValues['missingInvoices.truncated'] === true)}. Zero seller names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews and manually approves any email request (missingInvoicesRequest); zero auto-email or auto-posting.`;
+    }
   } else if (triggerEvent === 'finance.document_request.overdue') {
     // Strict allowlist: keep only non-PII aggregate counts and day-overdue bucket metadata
     // (excludes legalEntityId UUID, runKey, recipient names/emails, bank line notes, and link tokens).
@@ -13287,6 +13509,31 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `Overdue bank-line document requests review (period=${String(hydratedValues['documentRequest.period'] ?? '')}, asOfDate=${String(hydratedValues['documentRequest.asOfDate'] ?? '')}, bucket=${String(hydratedValues['documentRequest.bucket'] ?? '')}): bucketRequestCount=${String(hydratedValues['documentRequest.bucketRequestCount'] ?? 0)}, overdueRequestCount=${String(hydratedValues['documentRequest.overdueRequestCount'] ?? 0)}, openItemCount=${String(hydratedValues['documentRequest.openItemCount'] ?? 0)}, receivedPendingReviewCount=${String(hydratedValues['documentRequest.receivedPendingReviewCount'] ?? 0)}, reminderDueCount=${String(hydratedValues['documentRequest.reminderDueCount'] ?? 0)}, maxDaysOverdue=${String(hydratedValues['documentRequest.maxDaysOverdue'] ?? 0)}. Zero recipient names/emails, bank line notes, link tokens, or UUIDs provided. Human reviews and manually approves reminders (finance.document_request.remind); zero auto-send.`;
+  } else if (triggerEvent === 'sign.seal_cert.expiring_soon') {
+    // Strict allowlist: keep only non-secret status, days remaining, and bucket counts
+    // (excludes runKey, serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, and ciphertext).
+    const allowedSealCertKeys = new Set([
+      'sealCert.asOfDate',
+      'sealCert.period',
+      'sealCert.mode',
+      'sealCert.expiryStatus',
+      'sealCert.daysUntilExpiry',
+      'sealCert.bucket',
+      'sealCert.bucketLabel',
+      'sealCert.expiredCount',
+      'sealCert.expiringSoonCount',
+      'sealCert.sevenDayCount',
+      'sealCert.fourteenDayCount',
+      'sealCert.thirtyDayCount',
+      'sealCert.needsReview',
+      'sealCert.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedSealCertKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `BYO PDF seal certificate expiry review (period=${String(hydratedValues['sealCert.period'] ?? '')}, asOfDate=${String(hydratedValues['sealCert.asOfDate'] ?? '')}, mode=${String(hydratedValues['sealCert.mode'] ?? '')}, expiryStatus=${String(hydratedValues['sealCert.expiryStatus'] ?? '')}, bucket=${String(hydratedValues['sealCert.bucket'] ?? '')}): daysUntilExpiry=${String(hydratedValues['sealCert.daysUntilExpiry'] ?? 0)}, expiredCount=${String(hydratedValues['sealCert.expiredCount'] ?? 0)}, expiringSoonCount=${String(hydratedValues['sealCert.expiringSoonCount'] ?? 0)}, sevenDayCount=${String(hydratedValues['sealCert.sevenDayCount'] ?? 0)}, fourteenDayCount=${String(hydratedValues['sealCert.fourteenDayCount'] ?? 0)}, thirtyDayCount=${String(hydratedValues['sealCert.thirtyDayCount'] ?? 0)}. Zero serials, subjects, issuers, labels, CSC URLs, credential IDs, hints, or ciphertext provided. Self-signed $0 default stays silent. Owner/admin renews manually with MFA step-up; zero auto-changes.`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -13735,6 +13982,15 @@ export const flowAiPreflight = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const sealCertExpiringCandidate =
+      triggerEvent === 'sign.seal_cert.expiring_soon'
+        ? await fetchSealCertExpiringCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -13759,6 +14015,7 @@ export const flowAiPreflight = defineCommand({
         ...(fctUnassessedCandidate !== undefined ? { fctUnassessedCandidate } : {}),
         ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
         ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
+        ...(sealCertExpiringCandidate !== undefined ? { sealCertExpiringCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -13820,6 +14077,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.fct.unassessed_due' &&
       triggerEvent !== 'finance.missing_invoices.detected' &&
       triggerEvent !== 'finance.document_request.overdue' &&
+      triggerEvent !== 'sign.seal_cert.expiring_soon' &&
       typeof step.config.sourceText === 'string' &&
       step.config.sourceText.trim().length > 0
         ? resolveStepString(step.config.sourceText, aiSnapshot, taintedStepIds, 4000).value
@@ -13899,7 +14157,9 @@ export const flowAiPreflight = defineCommand({
                                   ? flowMissingInvoicesFallbackSummary(snapshot.trigger, language)
                                   : triggerEvent === 'finance.document_request.overdue'
                                     ? flowDocumentRequestOverdueFallbackSummary(snapshot.trigger, language)
-                                    : undefined;
+                                    : triggerEvent === 'sign.seal_cert.expiring_soon'
+                                      ? flowSealCertExpiringFallbackSummary(snapshot.trigger, language)
+                                      : undefined;
         fallbackTainted =
           triggerEvent === 'finance.payable.overdue' ||
           triggerEvent === 'finance.advance.overdue' ||
@@ -13912,7 +14172,8 @@ export const flowAiPreflight = defineCommand({
           triggerEvent === 'finance.stock_lot.expiring_soon' ||
           triggerEvent === 'finance.fct.unassessed_due' ||
           triggerEvent === 'finance.missing_invoices.detected' ||
-          triggerEvent === 'finance.document_request.overdue'
+          triggerEvent === 'finance.document_request.overdue' ||
+          triggerEvent === 'sign.seal_cert.expiring_soon'
             ? Boolean(resolvedFallback?.tainted)
             : fallbackText
               ? resolvedFallback!.tainted
@@ -16811,6 +17072,106 @@ async function evaluateFlowScheduleCandidates(
             reason: last.reason,
           };
         }
+        break;
+      }
+
+      case 'sign.seal_cert.expiring_soon': {
+        // org_seal_config is org-scoped (UNIQUE (org_id)); fail closed for entity-scoped flows
+        // or non-whole-org / non-admin acting users.
+        if (flow.legal_entity_id !== null) {
+          break;
+        }
+        if (!ctx.installed('sign')) {
+          break;
+        }
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'sign') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          !actorCtx.wholeOrg ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+        ) {
+          break;
+        }
+        const keyPrefix = `sched:${flow.id}:sealcert:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const lookup = await ctx.query<FlowSealCertExpiringCandidateShape | null>(
+          'sign.flow.seal_cert_expiring_eval',
+          { excludeRunKeys },
+        );
+        if (lookup.status !== 'ok') {
+          break;
+        }
+        const row = lookup.value;
+        if (!row || !row.hasData || !row.runKey) {
+          break;
+        }
+        const triggerMap = new Map<string, unknown>([
+          ['sealCert.asOfDate', row.asOfDate],
+          ['sealCert.period', row.period],
+          ['sealCert.mode', row.mode],
+          ['sealCert.expiryStatus', row.expiryStatus],
+          ['sealCert.daysUntilExpiry', row.daysUntilExpiry],
+          ['sealCert.bucket', row.bucket],
+          ['sealCert.bucketLabel', flowSealCertExpiryBucketLabel(row.bucket, 'vi')],
+          ['sealCert.expiredCount', row.expiredCount],
+          ['sealCert.expiringSoonCount', row.expiringSoonCount],
+          ['sealCert.sevenDayCount', row.sevenDayCount],
+          ['sealCert.fourteenDayCount', row.fourteenDayCount],
+          ['sealCert.thirtyDayCount', row.thirtyDayCount],
+          ['sealCert.needsReview', row.needsReview],
+          ['sealCert.hasData', row.hasData],
+        ]);
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        if (
+          !evaluateFlowConditions(
+            flowConditions,
+            triggerMap,
+            FLOW_TRIGGER_SPECS['sign.seal_cert.expiring_soon'].fields,
+          )
+        ) {
+          break;
+        }
+        const idempotencyKey = `${keyPrefix}${row.runKey}`;
+        if (await alreadyHasRun(idempotencyKey)) {
+          break;
+        }
+        candidates.push({
+          triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+          triggerEventType: 'sign.seal_cert.expiring_soon',
+          idempotencyKey,
+          rawPayload: {
+            period: row.period,
+            bucket: row.bucket,
+          },
+        });
         break;
       }
 

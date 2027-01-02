@@ -86,6 +86,7 @@ export function VyRoutineEditorDialog({
   const [unhiredPolicy, setUnhiredPolicy] = useState<VyRoutineUnhiredPolicy>('deterministic_fallback');
   const [maxProposalsPerRun, setMaxProposalsPerRun] = useState(15);
   const [selectedStepKeys, setSelectedStepKeys] = useState<string[]>(['vy_today', 'ly_finance', 'dy_sales']);
+  const [customSteps, setCustomSteps] = useState<VyRoutinePlanStep[]>([]);
   const [scheduleDirty, setScheduleDirty] = useState(false);
   const [stepsDirty, setStepsDirty] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -118,6 +119,14 @@ export function VyRoutineEditorDialog({
         })
         .filter((k): k is string => k !== null);
       setSelectedStepKeys(Array.from(new Set(keys)).slice(0, VY_ROUTINE_MAX_PLAN_STEPS));
+      setCustomSteps(
+        routine.coworkerPlan.filter(
+          (step) =>
+            !ROUTINE_STEP_PRESETS.some(
+              (p) => p.stepKey === step.stepKey || (p.coworkerKey === step.coworkerKey && p.domainRead === step.domainRead),
+            ),
+        ),
+      );
     } else {
       setName('');
       setDescription('');
@@ -132,6 +141,7 @@ export function VyRoutineEditorDialog({
       setUnhiredPolicy('deterministic_fallback');
       setMaxProposalsPerRun(15);
       setSelectedStepKeys(['vy_today', 'ly_finance', 'dy_sales']);
+      setCustomSteps([]);
     }
   }, [open, routine]);
 
@@ -162,19 +172,17 @@ export function VyRoutineEditorDialog({
   const scheduleValid =
     scheduleValidation.ok && (builtSchedule.scheduleKind === 'manual' || nextRunPreview !== null);
 
-  const unmatchedCustomSteps = useMemo(() => {
-    if (!routine) return [];
-    return routine.coworkerPlan.filter(
-      (step) =>
-        !ROUTINE_STEP_PRESETS.some(
-          (preset) =>
-            preset.stepKey === step.stepKey ||
-            (preset.coworkerKey === step.coworkerKey && preset.domainRead === step.domainRead),
-        ),
-    );
-  }, [routine]);
+  const unmatchedCustomSteps = customSteps;
 
   const totalSelectedSteps = selectedStepKeys.length + unmatchedCustomSteps.length;
+
+  const removeCustomStep = (stepKey: string) => {
+    setStepsDirty(true);
+    setCustomSteps((prev) => {
+      if (selectedStepKeys.length + prev.length <= 1) return prev;
+      return prev.filter((step) => step.stepKey !== stepKey);
+    });
+  };
 
   const timezoneOptions = useMemo(() => {
     if (COMMON_ROUTINE_TIMEZONES.includes(timezone)) return COMMON_ROUTINE_TIMEZONES;
@@ -506,6 +514,36 @@ export function VyRoutineEditorDialog({
               {t('editor.stepsLabel', { count: String(totalSelectedSteps), max: String(VY_ROUTINE_MAX_PLAN_STEPS) })}
             </legend>
             <div className="grid gap-2 sm:grid-cols-2">
+              {unmatchedCustomSteps.map((step) => {
+                const disabled = totalSelectedSteps <= 1;
+                const coworkerLabel = resolveCoworkerDisplayName(step.coworkerKey, coworkerNames);
+                const checkId = `${idBase}-custom-step-${step.stepKey}`;
+                return (
+                  <label
+                    key={step.stepKey}
+                    htmlFor={checkId}
+                    data-testid={`vy-routine-editor-custom-step-${step.stepKey}`}
+                    className={cn(
+                      'flex cursor-pointer items-center gap-2 rounded-lg border border-border/80 bg-background px-2.5 py-2 text-xs transition-colors motion-reduce:transition-none hover:bg-muted/40',
+                      PHONE_TARGET,
+                      disabled && 'cursor-not-allowed opacity-60',
+                    )}
+                  >
+                    <Checkbox
+                      id={checkId}
+                      checked={true}
+                      disabled={disabled}
+                      onCheckedChange={() => removeCustomStep(step.stepKey)}
+                    />
+                    <span className="min-w-0 flex-1 truncate text-foreground">
+                      {t(`domainReads.${step.domainRead}`)}
+                    </span>
+                    <Badge variant="outline" className="shrink-0">
+                      {coworkerLabel}
+                    </Badge>
+                  </label>
+                );
+              })}
               {ROUTINE_STEP_PRESETS.map((preset) => {
                 const checked = selectedStepKeys.includes(preset.stepKey);
                 const disabled = !checked && totalSelectedSteps >= VY_ROUTINE_MAX_PLAN_STEPS;

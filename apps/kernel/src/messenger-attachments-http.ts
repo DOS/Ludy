@@ -254,7 +254,7 @@ export interface MessengerAttachmentRouteDeps {
     orgId: string,
     sizeBytes: number,
     sha256?: string,
-  ) => Promise<{ counted: boolean }>;
+  ) => Promise<{ counted: boolean; storageReservationId?: string }>;
   putFile: (
     store: BlobStore,
     key: string,
@@ -440,7 +440,7 @@ export function mountMessengerAttachmentRoutes(
         const storageKey = messengerAttachmentKey(orgId, attachmentId);
 
         // Per-org daily upload cap (no sha256: isolated table, not in ludy_kernel.file).
-        await admitUploadBytes(user, orgId, finalBytes.byteLength);
+        const admitted = await admitUploadBytes(user, orgId, finalBytes.byteLength);
         await store.put(storageKey, finalBytes, contentType);
 
         let attachment: MessengerAttachmentView;
@@ -456,6 +456,7 @@ export function mountMessengerAttachmentRoutes(
               sha256,
               storageKey,
               ...(dims ? { imageWidth: dims.width, imageHeight: dims.height } : {}),
+              ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
             },
             { actor: actorOf(user), orgId },
           );

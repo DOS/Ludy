@@ -98,12 +98,20 @@ export function NativeShareButton({
     sharingRef.current = true;
     setSharing(true);
     const seq = ++shareSeqRef.current;
+    const checkStale = () => {
+      if (!mountedRef.current || shareSeqRef.current !== seq) return true;
+      try {
+        return Boolean(isStale?.());
+      } catch {
+        return true;
+      }
+    };
     try {
-      const result = await shareOrCopy(sharePayload).catch(() => ({
+      const result = await shareOrCopy(sharePayload, { isStale: checkStale }).catch(() => ({
         ok: false as const,
         outcome: 'failed' as const,
       }));
-      if (!mountedRef.current || shareSeqRef.current !== seq || isStale?.()) return;
+      if (checkStale()) return;
       if (result.outcome === 'shared') {
         onShared?.();
         toast(sharedToast, 'success');

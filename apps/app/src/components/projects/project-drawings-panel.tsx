@@ -326,19 +326,18 @@ export function ProjectDrawingsPanel({
     ifcFilter !== 'all' ||
     portalFilter !== 'all';
 
-  const effectiveLimit = ifcFilter !== 'all' ? PROJECT_DRAWING_MAX_LIMIT : limit;
-
   // Queries
   const listInput = useMemo(
     () => ({
       projectId,
       ...(disciplineFilter === 'all' ? {} : { discipline: disciplineFilter }),
       ...(statusFilter === 'all' ? {} : { status: statusFilter }),
+      ...(ifcFilter === 'all' ? {} : { ifcFilter }),
       ...(portalFilter === 'all' ? {} : { portalVisible: portalFilter === 'visible' }),
       ...(debouncedSearch ? { search: debouncedSearch } : {}),
-      limit: effectiveLimit,
+      limit,
     }),
-    [projectId, disciplineFilter, statusFilter, portalFilter, debouncedSearch, effectiveLimit],
+    [projectId, disciplineFilter, statusFilter, ifcFilter, portalFilter, debouncedSearch, limit],
   );
 
   const listQuery = useQuery({
@@ -346,7 +345,7 @@ export function ProjectDrawingsPanel({
     enabled: Boolean(projectId) && !isTemplate,
     placeholderData: (prev, prevQuery) =>
       prev && queryKeyMatchesProjectId(prevQuery?.queryKey, projectId) ? prev : undefined,
-    ...(initialListData && !hasActiveFilters && effectiveLimit === PROJECT_DRAWING_INITIAL_LIMIT
+    ...(initialListData && !hasActiveFilters && limit === PROJECT_DRAWING_INITIAL_LIMIT
       ? { initialData: initialListData }
       : {}),
     retry: false,
@@ -1183,7 +1182,7 @@ export function ProjectDrawingsPanel({
               hint={hasActiveFilters ? t('empty.filteredHint') : t('empty.hint')}
             />
             <div className="flex flex-wrap items-center justify-center gap-2">
-              {rawItems.length >= effectiveLimit && effectiveLimit < PROJECT_DRAWING_MAX_LIMIT && (
+              {rawItems.length >= limit && limit < PROJECT_DRAWING_MAX_LIMIT && (
                 <Button
                   type="button"
                   size="sm"
@@ -1293,7 +1292,7 @@ export function ProjectDrawingsPanel({
               );
             })}
 
-            {rawItems.length >= effectiveLimit && effectiveLimit < PROJECT_DRAWING_MAX_LIMIT && (
+            {rawItems.length >= limit && limit < PROJECT_DRAWING_MAX_LIMIT && (
               <Button
                 type="button"
                 variant="outline"

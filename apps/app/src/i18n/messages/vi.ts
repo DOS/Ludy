@@ -1414,6 +1414,7 @@ export const vi = {
       sign_envelope_attention_needed: 'Hồ sơ eSign bị từ chối, có yêu cầu chỉnh sửa hoặc đã xem >= 48 giờ chưa ký (định kỳ)',
       sign_obligation_renewal_due: 'Hợp đồng đến hạn gia hạn (30/14/7 ngày)',
       sign_installment_due: 'Đợt thanh toán eSign đến hạn / quá hạn (định kỳ)',
+      sign_seal_cert_expiring_soon: 'Chứng thư niêm phong PDF (BYO) sắp hết hạn hoặc đã hết hạn (định kỳ)',
       finance_payment_collection_received: 'Nhận tiền về tài khoản',
       finance_voucher_recorded: 'Ghi nhận phiếu thu chi',
       finance_bank_imported: 'Nhập sao kê ngân hàng cần rà soát',
@@ -43526,7 +43527,6 @@ export const vi = {
   orgApps: {
     title: 'Ứng dụng & Phân hệ',
     hint: 'Chọn các phân hệ công ty bạn sử dụng, được nhóm theo từng ứng dụng. Phân hệ đã tắt biến mất khỏi menu, trang Hôm nay và những gì Vy nhắc tới. Dữ liệu vẫn được giữ nguyên cho tới hết thời hạn lưu trữ bạn đã đặt (việc dọn dẹp hằng đêm vẫn chạy), bật lại là có đủ phần còn lưu.',
-    readOnly: 'Chỉ chủ sở hữu hoặc quản trị viên đổi được.',
     switchLabel: 'Bật hoặc tắt {app}',
     // One signal per row (ST-2): the checked switch says an app is in use, so only a row that is off or not in the plan carries a badge.
     status: { off: 'Đã tắt', notInPlan: 'Chưa có trong gói' },
@@ -61845,6 +61845,7 @@ export const vi = {
       PROJECT_DRAWING_REVISION_LIMIT: 'Mỗi bản vẽ chỉ hỗ trợ tối đa 100 phiên bản',
       PROJECT_DRAWING_REVISION_NOT_FOUND: 'Không tìm thấy phiên bản bản vẽ này',
       PROJECT_DRAWING_REVISION_STALE: 'Phiên bản bản vẽ vừa được cập nhật đồng thời; vui lòng tải lại rồi thử lại',
+      PROJECT_DRAWING_REVISION_UPLOAD_TOKEN_TAKEN: 'Khóa tải lên phiên bản bản vẽ này đã được sử dụng',
       PROJECT_DRAWING_STALE: 'Thông tin bản vẽ vừa được cập nhật đồng thời; vui lòng tải lại rồi thử lại',
       PROJECT_RFI_SUBMITTAL_ALREADY_DECIDED: 'Phiếu RFI hoặc hồ sơ trình duyệt này đã được khách hàng ghi nhận quyết định trước đó',
       PROJECT_RFI_SUBMITTAL_CODE_TAKEN: 'Mã RFI hoặc hồ sơ trình duyệt này đã tồn tại trong dự án',
@@ -68145,6 +68146,7 @@ export const vi = {
           admit: 'Kiểm tra lượt tải lên với giới hạn tải lên trong ngày của tổ chức',
           begin: 'Bắt đầu tải tệp lên',
           claim: 'Hoàn tất tải tệp lên',
+          release_reservation: 'Giải phóng hạn mức lưu trữ tạm khi tệp đính kèm được lưu',
         },
       },
       files: {
@@ -69585,6 +69587,7 @@ export const vi = {
         create: 'Tải lên tệp phiên bản bản vẽ mới',
         delete: 'Xóa phiên bản bản vẽ ở trạng thái nháp hoặc đang duyệt',
         download_meta: 'Đọc thông tin tải xuống tệp phiên bản bản vẽ dự án',
+        find_by_upload_token: 'Tìm phiên bản bản vẽ theo khóa tải lên để đối soát khi gửi lại',
         list: 'Xem danh sách các phiên bản của bản vẽ',
         supersede: 'Đánh dấu phiên bản bản vẽ đã bị thay thế',
       },
@@ -70380,6 +70383,7 @@ export const vi = {
       },
       flow: {
         propose_draft: 'Chuẩn bị đề xuất tạo hồ sơ hợp đồng nháp eSign từ quy trình tự động',
+        seal_cert_expiring_eval: 'Đánh giá trạng thái hết hạn chứng thư niêm phong PDF (BYO) cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
       },
       folder: {
         create: 'Tạo thư mục lưu trữ hồ sơ ký',
@@ -83713,6 +83717,7 @@ export const vi = {
         costTotalsSuppressed: 'Ẩn tổng chi phí phòng ban (bảo vệ PDPL)',
         offersSuppressed: 'Ẩn tổng offer đã cam kết (bảo vệ PDPL)',
         statusBadge: 'Ngân sách: {status}',
+        statusSuppressed: 'Ngân sách: ẩn (PDPL)',
         varianceBadge: 'Chênh lệch: {amount} {currency}',
         cashCliffBadge: 'Mốc đột biến 60 ngày: {count}',
         cashCliffSuppressed: 'Mốc đột biến 60 ngày: ẩn (PDPL)',
@@ -84147,6 +84152,12 @@ export const vi = {
           description: '{gm} phối hợp {finance} rà điểm thấp tiền, ngày quỹ âm, sao kê chưa hạch toán và khoản chi chờ (chỉ đọc, không tự chuyển tiền).',
           instruction: 'Rà điểm thấp tiền, ngày quỹ âm, sao kê chưa hạch toán và khoản chi/FX chờ giải ngân. Chỉ đọc số liệu, không chuyển tiền hay ghi sổ.',
           scheduleLabel: 'Thứ Ba, 08:00',
+        },
+        morning_ops_executive_digest: {
+          name: 'Tổng hợp vận hành đầu ngày',
+          description: '{gm} tổng hợp nhanh tài chính, nhân sự (ẩn danh, riêng tư) và ký kết (không mật) mỗi sáng ngày làm việc. Chỉ đọc.',
+          instruction: 'Tổng hợp tài chính, nhân sự ẩn danh và ký kết không mật (trừ hợp đồng nhân sự, biên bản họp). Chỉ đọc, không tạo việc.',
+          scheduleLabel: 'Thứ 2 - Thứ 6, 08:00',
         },
       },
       runStatuses: {
@@ -87197,6 +87208,8 @@ export const vi = {
     printDialogReplyToLabel: 'Reply-To',
     printDialogAttachmentsLabel: 'Tệp đính kèm',
     printDialogDraftBadge: 'Nháp',
+    printDialogQueuedBadge: 'Đang chờ gửi',
+    printDialogSendingBadge: 'Đang gửi',
     printDialogFailedBadge: 'Gửi lỗi',
     printDialogAmbiguousBadge: 'Chưa rõ trạng thái',
     exportEmlBtn: 'Tải .eml',

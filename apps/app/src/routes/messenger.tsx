@@ -597,7 +597,8 @@ export function MessengerPage() {
         {
           queryClient: activeQueryClient,
           orgSlug: originSlug,
-          currentOrg: getCurrentOrg(),
+          getCurrentOrg,
+          getEpoch: () => getCacheEpoch(activeQueryClient),
           fetchPage: async (targetChannelId) => {
             if (
               getCurrentOrg() !== originSlug ||

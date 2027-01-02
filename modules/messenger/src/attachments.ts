@@ -175,6 +175,13 @@ export const messengerAttachmentCreate = defineCommand({
       .returning(['id', 'filename', 'content_type', 'size_bytes', 'image_width', 'image_height'])
       .executeTakeFirstOrThrow();
 
+    if (input.storageReservationId !== undefined) {
+      await ctx.run('kernel.file.upload.release_reservation', {
+        reservationId: input.storageReservationId.toLowerCase(),
+        sizeBytes: row.size_bytes,
+      });
+    }
+
     ctx.audit({ channelId, attachmentId: row.id, sizeBytes: row.size_bytes, contentType: row.content_type });
     return {
       fileId: row.id,

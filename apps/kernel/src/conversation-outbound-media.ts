@@ -85,7 +85,7 @@ export async function handleConversationOutboundAttachmentUpload(deps: {
   const storageKey = conversationKey(deps.orgId, newConversationBlobId());
 
   // Enforce per-org daily upload cap before writing the blob.
-  await deps.runtime.execute(
+  const admitted = await deps.runtime.execute<{ counted: boolean; storageReservationId?: string }>(
     'kernel.file.upload.admit',
     { sizeBytes: bytes.byteLength },
     { actor, orgId: deps.orgId },
@@ -108,6 +108,7 @@ export async function handleConversationOutboundAttachmentUpload(deps: {
         sizeBytes: bytes.byteLength,
         width: inspected.width,
         height: inspected.height,
+        ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
       },
       { actor, orgId: deps.orgId },
     );

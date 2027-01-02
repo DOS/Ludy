@@ -759,4 +759,143 @@ describe('sweepVyRoutines bounded concurrency and time budget (#13533)', () => {
       }),
     ).toBe(true);
   });
+
+  it('executes morning_ops_executive_digest read-only with AI off, AI on, and per-app disablement (#14387)', async () => {
+    const plan: VyRoutineView['coworkerPlan'] = [
+      { stepKey: 'vy_finance_overview', coworkerKey: 'gm', domainRead: 'finance_overview', actionKind: 'none' },
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ];
+    const orgId = makeUuid('80000000', 6);
+    const routineId = makeUuid('20000300', 6);
+
+    // 1. AI-off deterministic execution completes all 3 reads, marks privateRead=true, never calls writer or creates tasks.
+    const offHarness = createFakeSweepHarness({
+      dueRows: [{ org_id: orgId, routine_id: routineId }],
+      coworkerPlan: plan,
+      appOn: () => true,
+    });
+    const offRes = await sweepVyRoutines({
+      runtime: offHarness.runtime,
+      workerDb: offHarness.workerDb,
+      writer: null,
+    });
+    expect(offRes.executedModeA).toBe(1);
+    expect(offRes.failures).toBe(0);
+    expect(offHarness.runtime.execute).toHaveBeenCalledWith(
+      'kernel.vy.routine.finish_run',
+      expect.objectContaining({
+        status: 'completed',
+        executionMode: 'open_core_deterministic',
+        privateRead: true,
+        tainted: false,
+      }),
+      expect.objectContaining({ orgId }),
+    );
+    expect(offHarness.runtime.execute).not.toHaveBeenCalledWith(
+      'kernel.task.create_from_routine_run',
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(offHarness.runtime.query).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read',
+      expect.objectContaining({ domainRead: 'finance_overview' }),
+      expect.anything(),
+    );
+    expect(offHarness.runtime.query).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read',
+      expect.objectContaining({ domainRead: 'hr_operations_pulse' }),
+      expect.anything(),
+    );
+    expect(offHarness.runtime.query).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read_system',
+      expect.objectContaining({ domainRead: 'sign_ops_pulse' }),
+      expect.objectContaining({ orgId }),
+    );
+
+    // 2. AI-on execution calls writer once, still routes sign_ops_pulse via domain_read_system, keeps privateRead=true, and creates zero tasks.
+    const synthesize = vi.fn(async () => ({
+      summary: 'Tổng hợp sáng hoàn tất: 1 mục mở.',
+      tainted: true as const,
+      mode: 'open_core_metered_ai' as const,
+      tokensUsed: 120,
+      costMicrousd: '400',
+    }));
+    const onHarness = createFakeSweepHarness({
+      dueRows: [{ org_id: orgId, routine_id: routineId }],
+      coworkerPlan: plan,
+      appOn: () => true,
+      synthesize,
+    });
+    const onRes = await sweepVyRoutines({
+      runtime: onHarness.runtime,
+      workerDb: onHarness.workerDb,
+      writer: onHarness.writer,
+    });
+    expect(onRes.executedModeA).toBe(1);
+    expect(onRes.failures).toBe(0);
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    expect(onHarness.runtime.execute).toHaveBeenCalledWith(
+      'kernel.vy.routine.finish_run',
+      expect.objectContaining({
+        status: 'completed',
+        executionMode: 'open_core_metered_ai',
+        privateRead: true,
+        tainted: true,
+        aiTokensUsed: 120,
+        aiCostMicrousd: '400',
+      }),
+      expect.objectContaining({ orgId }),
+    );
+    expect(onHarness.runtime.query).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read',
+      expect.objectContaining({ domainRead: 'finance_overview' }),
+      expect.anything(),
+    );
+    expect(onHarness.runtime.query).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read',
+      expect.objectContaining({ domainRead: 'hr_operations_pulse' }),
+      expect.anything(),
+    );
+    expect(onHarness.runtime.query).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read_system',
+      expect.objectContaining({ domainRead: 'sign_ops_pulse' }),
+      expect.objectContaining({ orgId }),
+    );
+    expect(onHarness.runtime.execute).not.toHaveBeenCalledWith(
+      'kernel.task.create_from_routine_run',
+      expect.anything(),
+      expect.anything(),
+    );
+
+    // 3. Disabling hr skips only hr_operations_pulse while finance_overview and sign_ops_pulse still run.
+    const partialAppHarness = createFakeSweepHarness({
+      dueRows: [{ org_id: orgId, routine_id: routineId }],
+      coworkerPlan: plan,
+      appOn: (_org, mod) => mod !== 'hr',
+    });
+    const partialRes = await sweepVyRoutines({
+      runtime: partialAppHarness.runtime,
+      workerDb: partialAppHarness.workerDb,
+      writer: null,
+    });
+    expect(partialRes.executedModeA).toBe(1);
+    expect(partialRes.failures).toBe(0);
+    expect(
+      partialAppHarness.recordedSteps.some((s) => {
+        const detail = s.detail as { reason?: string; domain_read?: string } | undefined;
+        return detail?.reason === 'app_disabled' && detail?.domain_read === 'hr_operations_pulse';
+      }),
+    ).toBe(true);
+    expect(partialAppHarness.runtime.query).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read',
+      expect.objectContaining({ domainRead: 'finance_overview' }),
+      expect.anything(),
+    );
+    expect(partialAppHarness.runtime.query).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read_system',
+      expect.objectContaining({ domainRead: 'sign_ops_pulse' }),
+      expect.objectContaining({ orgId }),
+    );
+  });
 });

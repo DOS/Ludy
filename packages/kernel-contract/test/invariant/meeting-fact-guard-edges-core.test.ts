@@ -68,4 +68,11 @@ describe('factsHeldBack must-hold edge-trimming & union invariants (#9138)', () 
     expect(factsHeldBack(['Xem acme.', 'Gọi 090-', '123-', '456 xem congty.', 'vn/gia', 'vn/x'])).toEqual([true, true, true, true, true, true]);
     expect(factsHeldBack(['Xem acme. ', 'Gọi 090-', '123-', '456 xem congty.', 'vn/gia', ' vn/x'])).toEqual([true, true, true, true, true, true]);
   });
+
+  it('re-checks surviving neighbours under raw gluing after union drops middle facts so a capitalized tail email is held (#13349)', () => {
+    // `raw` and `trimmed` hold (3, 4) while `spaced` holds (1, 2, 3); `trimmed` inserts a space before "Com nhé" (opensSentence), whereas `raw` glues "Email lan@example.Com nhé" and catches the email.
+    expect(factsHeldBack(['Email lan@example.', ' Gọi 090-', '123-', '456 xem congty.', 'vn/gia', 'Com nhé'])).toEqual([true, true, true, true, true, true]);
+    // Place `lan@example.` past the 300-unit `shown` cut so `holdSentSequence` cannot see it and only the post-union raw survivor pass (reading full `safeTexts`) catches it.
+    expect(factsHeldBack([`${'a '.repeat(155)}Email lan@example.`, ' Gọi 090-', '123-', '456 xem congty.', 'vn/gia', 'Com nhé'])).toEqual([true, true, true, true, true, true]);
+  });
 });

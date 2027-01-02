@@ -73,10 +73,11 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
     tag: string,
     dailyCap = '5000000',
     monthlyCap = '100000000',
-    opts?: { baseCurrency?: string; accountCurrency?: string },
+    opts?: { baseCurrency?: string; accountCurrency?: string; timeZone?: string },
   ): Promise<OrgFixture> {
     const baseCurrency = opts?.baseCurrency ?? 'VND';
     const accountCurrency = opts?.accountCurrency ?? 'VND';
+    const zone = opts?.timeZone ?? ZONE;
     const owner = await person(`owner-${tag}`);
     const { orgId } = await createOrg(rt, asUser(owner), `Ads Flow ${tag}`);
     if (baseCurrency !== 'VND') {
@@ -91,7 +92,7 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
     const extAccountId = `act-${randomUUID().slice(0, 8)}`;
     const pageConnId = randomUUID();
     const accountId = randomUUID();
-    const today = todayIn(ZONE, new Date());
+    const today = todayIn(zone, new Date());
 
     await rows(
       `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
@@ -104,7 +105,7 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
       `INSERT INTO ludy_ads.ad_account
          (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, backfill_from, synced_through, currency, time_zone, result_kind)
        VALUES ($1, $2, $3, $4, 'sandbox_ads', $5, 'Tai khoan Ca Phe Moc', '2026-01-01', $6::date, $8, $7, 'purchase')`,
-      [orgId, accountId, entityId, connId, extAccountId, today, ZONE, accountCurrency],
+      [orgId, accountId, entityId, connId, extAccountId, today, zone, accountCurrency],
     );
     await rows(
       `INSERT INTO ludy_ads.ad_spend_cap (org_id, id, scope, period, amount, currency, set_by)
@@ -1006,5 +1007,81 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
     expect(metric?.metrics.roas).toBe('166.67');
     expect(metric?.status).toBe('healthy');
     expect(evalResult.proposals.find((p) => p.launchId === launch.launchId)).toBeUndefined();
+  });
+
+  it('buckets attribution conversations and won deals in a non-ICT ad account time zone (#14331)', async () => {
+    const nyZone = 'America/New_York';
+    const nyToday = todayIn(nyZone, new Date());
+    const targetDay = addDays(nyToday, -2);
+    // 20:00Z / 21:00Z fall on `targetDay` in New York (UTC-5 / UTC-4), but on `targetDay + 1` in Vietnam (UTC+7).
+    const convAt = `${targetDay}T20:00:00.000Z`;
+    const dealClosedAt = `${targetDay}T21:00:00.000Z`;
+
+    const nyOrg = await createTestOrg('ny-tz-attr', '500.00', '10000.00', {
+      baseCurrency: 'USD',
+      accountCurrency: 'USD',
+      timeZone: nyZone,
+    });
+    const launch = await seedLiveLaunch(nyOrg, 'nytz', '25.00', 'messenger', undefined, 'USD');
+    await seedSpendDay(nyOrg, {
+      externalObjectId: launch.campaignExtId,
+      objectName: 'NY Time Zone Campaign',
+      day: targetDay,
+      spend: '40.00',
+      impressions: 2000,
+      clicks: 60,
+      reach: 1500,
+      results: { message: '1' },
+      currency: 'USD',
+    });
+    const partyId = randomUUID();
+    await rows(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', 'NY Buyer')`, [
+      nyOrg.orgId,
+      partyId,
+    ]);
+    await workerRt.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: nyOrg.pageConnId,
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'thread_nytz_1',
+            messageId: 'mid_nytz_1',
+            direction: 'in',
+            contact: { id: 'cust_nytz_1', name: 'NY Buyer' },
+            text: 'Buying from NY',
+            at: convAt,
+            referralAdId: launch.adExtId,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId: nyOrg.orgId },
+    );
+    await rows(
+      `UPDATE ludy_kernel.conversation SET opened_at = $2::timestamptz, party_id = $3 WHERE org_id = $1 AND external_thread_id = 'thread_nytz_1'`,
+      [nyOrg.orgId, convAt, partyId],
+    );
+    await seedWonDeal({
+      orgId: nyOrg.orgId,
+      ownerId: nyOrg.owner,
+      partyId,
+      title: 'NY Deal 120.50',
+      amount: '120.50',
+      closedAt: dealClosedAt,
+      currency: 'USD',
+    });
+
+    const report = await rt.query<{
+      campaigns: Array<{ campaignExternalId: string; conversations: number; wonDeals: number; wonAmount: string }>;
+    }>(
+      'ads.attribution.report',
+      { adAccountId: nyOrg.accountId, from: targetDay, to: targetDay },
+      { actor: asUser(nyOrg.owner), orgId: nyOrg.orgId },
+    );
+    const camp = report.campaigns.find((c) => c.campaignExternalId === launch.campaignExtId);
+    expect(camp?.conversations).toBe(1);
+    expect(camp?.wonDeals).toBe(1);
+    expect(camp?.wonAmount).toBe('120.50');
   });
 });

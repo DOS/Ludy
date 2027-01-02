@@ -4,6 +4,7 @@
 // multipart upload / blob download helpers for Project Drawing & Document
 // Revision Studio.
 import {
+  PROJECT_DRAWING_CODE_PATTERN,
   PROJECT_DRAWING_LIST_LIMIT_MAX,
   PROJECT_DRAWING_REVISION_ALLOWED_MIMES,
   PROJECT_DRAWING_REVISION_CHANGE_SUMMARY_MAX,
@@ -12,6 +13,7 @@ import {
   PROJECT_DRAWING_REVISION_REVIEW_NOTE_MAX,
   PROJECT_DRAWING_REVISIONS_MAX_PER_DRAWING,
   zProjectDrawingRevisionMutateResult,
+  type ProjectDrawingIfcFilterContract,
   type ProjectDrawingRevisionAllowedMime,
   type ProjectDrawingRevisionCreateStatusContract,
   type ProjectDrawingRevisionItem,
@@ -27,10 +29,7 @@ export const PROJECT_DRAWING_INITIAL_LIMIT = 50;
 export const PROJECT_DRAWING_PAGE_STEP = 50;
 export const PROJECT_DRAWING_MAX_LIMIT = PROJECT_DRAWING_LIST_LIMIT_MAX;
 
-// Matches kernel outbox event code constraint (packages/kernel-runtime/src/event-payload.ts):
-// ASCII code token with no whitespace so drawing numbers and revision codes never fail
-// outbox event validation on projects.drawing* commands.
-export const PROJECT_DRAWING_CODE_PATTERN = /^[A-Za-z0-9+-][A-Za-z0-9_.:/+=,-]*$/;
+export { PROJECT_DRAWING_CODE_PATTERN };
 
 export function isValidProjectDrawingCode(value: string): boolean {
   const trimmed = value.trim();
@@ -73,7 +72,7 @@ const BLOCKED_MIME_SET = new Set<string>([
   'application/javascript',
 ]);
 
-export type ProjectDrawingIfcFilter = 'all' | 'has_ifc' | 'missing_ifc';
+export type ProjectDrawingIfcFilter = ProjectDrawingIfcFilterContract;
 export type ProjectDrawingPortalFilter = 'all' | 'visible' | 'hidden';
 
 export type ProjectDrawingFileValidationReason =

@@ -13300,6 +13300,7 @@ export function createHttpApp(deps: HttpDeps) {
   // on raster images only (preserving PDF bytes intact), server-generated revisionId/storageKey,
   // Origin check on POST, and attachment CSP + nosniff on GET.
   app.post('/api/projects/:projectId/drawings/:drawingId/revisions', uploadSlot, async (c) => {
+    c.header('x-drawing-upload-token-supported', '1');
     try {
       const who = uploaders.get(c);
       if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
@@ -13311,7 +13312,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
         throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
       }
-      const created = await handleProjectDrawingRevisionUpload({
+      const { result: created, replayed } = await handleProjectDrawingRevisionUpload({
         runtime,
         store,
         user,
@@ -13319,9 +13320,12 @@ export function createHttpApp(deps: HttpDeps) {
         projectId: c.req.param('projectId'),
         drawingId: c.req.param('drawingId'),
         req: c.req.raw,
+        onTokenChecked: () => {
+          c.header('x-drawing-upload-token-checked', '1');
+        },
       });
       c.header('cache-control', 'private, no-store');
-      return c.json(created, 201);
+      return c.json(created, replayed ? 200 : 201);
     } catch (error) {
       return problem(c, error);
     }

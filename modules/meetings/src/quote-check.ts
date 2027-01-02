@@ -738,8 +738,9 @@ async function loadDealPublishedMeetings(
       const { decisions, items: meetingItems } = facts;
 
       // Extreme fallback (> 4,200 published rows on a single meeting): bound JS memory and count remaining rows
-      // capped at QUOTE_CHECK_CUT_MAX (safe-side upper bound if unflagged contact items exist past row 4,200).
-      if (hitPageCap && lastItem !== undefined && meetingItems.length >= QUOTE_CHECK_ITEMS_MAX && cut + meetingCut < QUOTE_CHECK_CUT_MAX) {
+      // even when guards keep meetingItems below QUOTE_CHECK_ITEMS_MAX, capped at QUOTE_CHECK_CUT_MAX
+      // (safe-side upper bound if unflagged contact items exist past row 4,200).
+      if (hitPageCap && lastItem !== undefined && cut + meetingCut < QUOTE_CHECK_CUT_MAX) {
         const remainingCut = QUOTE_CHECK_CUT_MAX - (cut + meetingCut);
         const { rows: countRows } = await sql<{ n: number }>`
           SELECT pg_catalog.count(*)::int AS n

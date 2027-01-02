@@ -537,6 +537,7 @@ export const zProjectPunchItemPhotoAttachInput = z.strictObject({
   contentType: zProjectPunchItemPhotoAllowedMime.nullable().optional(),
   sizeBytes: z.number().int().min(1).max(PROJECT_PUNCH_ITEM_PHOTO_MAX_BYTES).nullable().optional(),
   sha256: z.string().regex(SHA256_PATTERN).nullable().optional(),
+  storageReservationId: zId.optional(),
 });
 export type ProjectPunchItemPhotoAttachInput = z.input<typeof zProjectPunchItemPhotoAttachInput>;
 

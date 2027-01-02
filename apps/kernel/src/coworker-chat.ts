@@ -1943,7 +1943,7 @@ export function mountCoworkerChatRoutes(
             // Single-process / direct-extract path: extract in sandbox BEFORE admitting quota or writing to
             // BlobStore so corrupt/encrypted files or extractor outages never leave orphaned blobs behind.
             const text = await extractCoworkerAttachment(extractClient, validated, bytes);
-            await runtime.execute<{ counted: boolean }>(
+            const admitted = await runtime.execute<{ counted: boolean; storageReservationId?: string }>(
               'kernel.file.upload.admit',
               { sizeBytes: bytes.byteLength },
               { actor, orgId },
@@ -1969,6 +1969,7 @@ export function mountCoworkerChatRoutes(
                 extractionStatus: extracted.extractionStatus,
                 extractedText: extracted.extractedText,
                 extractedMeta: extracted.extractedMeta,
+                ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
               },
               { actor, orgId },
             );
@@ -1978,7 +1979,7 @@ export function mountCoworkerChatRoutes(
           // Split API/worker topology (EXTRACT_URL is null on the API container, set only on the worker):
           // store verified bytes, create a pending row (emitting kernel.coworker.attachment.extract_queued),
           // and poll briefly for fast completion before returning 202 Accepted if still extracting.
-          await runtime.execute<{ counted: boolean }>(
+          const admitted = await runtime.execute<{ counted: boolean; storageReservationId?: string }>(
             'kernel.file.upload.admit',
             { sizeBytes: bytes.byteLength },
             { actor, orgId },
@@ -1998,6 +1999,7 @@ export function mountCoworkerChatRoutes(
               extractionStatus: 'pending',
               extractedText: null,
               extractedMeta: {},
+              ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
             },
             { actor, orgId },
           );

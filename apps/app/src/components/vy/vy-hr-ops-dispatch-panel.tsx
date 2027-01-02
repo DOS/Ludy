@@ -421,19 +421,23 @@ function BudgetDeptCostBadges({ pack }: { pack: HrVyOpsPayrollBudgetDeptCostPack
         <Badge variant="warning">{t('budgetCost.totalsSuppressed')}</Badge>
       ) : (
         <>
-          <Badge
-            variant={
-              pack.budgetOrg.status === 'over_budget'
-                ? 'destructive'
-                : pack.budgetOrg.status === 'near_cap'
-                  ? 'warning'
-                  : 'outline'
-            }
-          >
-            {t('budgetCost.statusBadge', {
-              status: t(`budgetCost.statuses.${pack.budgetOrg.status}`),
-            })}
-          </Badge>
+          {pack.committedOffersSuppressed ? (
+            <Badge variant="secondary">{t('budgetCost.statusSuppressed')}</Badge>
+          ) : (
+            <Badge
+              variant={
+                pack.budgetOrg.status === 'over_budget'
+                  ? 'destructive'
+                  : pack.budgetOrg.status === 'near_cap'
+                    ? 'warning'
+                    : 'outline'
+              }
+            >
+              {t('budgetCost.statusBadge', {
+                status: t(`budgetCost.statuses.${pack.budgetOrg.status}`),
+              })}
+            </Badge>
+          )}
           {pack.budgetOrg.varianceVsActual !== null ? (
             <Badge variant="outline" className="tabular-nums">
               {t('budgetCost.varianceBadge', {

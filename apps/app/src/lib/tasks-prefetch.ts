@@ -149,6 +149,7 @@ export async function prefetchTask<
   const queryBefore =
     cache && typeof cache.get === 'function' ? cache.get(targetHash) : undefined;
   const wasInvalidated = Boolean(queryBefore?.state.isInvalidated);
+  const dataUpdateCountBefore = queryBefore?.state.dataUpdateCount ?? 0;
   let invalidatedDuringFetch = false;
   let fetchSucceeded = false;
   let queryAfterIsInvalidated = false;
@@ -194,12 +195,14 @@ export async function prefetchTask<
       retry,
     });
     // In query-core, Query.invalidate() is a no-op when state.isInvalidated is already true.
-    // Clear the flag immediately once our fetch starts so any mid-flight invalidation still dispatches.
+    // Clear the flag immediately once our fetch starts or pauses offline so any mid-flight
+    // invalidation still dispatches.
     const activeQuery =
       cache && typeof cache.get === 'function' ? cache.get(targetHash) : undefined;
     if (
       activeQuery &&
-      activeQuery.state.fetchStatus === 'fetching' &&
+      (activeQuery.state.fetchStatus === 'fetching' ||
+        activeQuery.state.fetchStatus === 'paused') &&
       activeQuery.state.isInvalidated &&
       typeof activeQuery.setState === 'function'
     ) {
@@ -208,7 +211,11 @@ export async function prefetchTask<
     await prefetchPromise;
     const queryAfter =
       cache && typeof cache.get === 'function' ? cache.get(targetHash) : undefined;
-    fetchSucceeded = queryAfter ? queryAfter.state.status === 'success' : true;
+    fetchSucceeded = queryAfter
+      ? queryAfter.state.status === 'success' &&
+        (typeof queryAfter.state.dataUpdateCount !== 'number' ||
+          queryAfter.state.dataUpdateCount > dataUpdateCountBefore)
+      : true;
     queryAfterIsInvalidated = Boolean(queryAfter?.state.isInvalidated);
   } catch {
     // Opportunistic prefetch must never break navigation or surface unhandled rejections.

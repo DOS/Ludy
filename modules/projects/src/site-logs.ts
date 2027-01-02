@@ -1059,6 +1059,7 @@ const zProjectSiteLogPhotoAttachInput = z.strictObject({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   storageKey: z.string().regex(/^projects\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/),
   portalVisible: z.boolean().default(false),
+  storageReservationId: zId.optional(),
 });
 
 export const projectSiteLogPhotoAttach = defineCommand({
@@ -1157,6 +1158,13 @@ export const projectSiteLogPhotoAttach = defineCommand({
       })
       .returning(PHOTO_SELECT_COLS)
       .executeTakeFirstOrThrow()) as RawSiteLogPhotoRow;
+
+    if (input.storageReservationId !== undefined) {
+      await ctx.run('kernel.file.upload.release_reservation', {
+        reservationId: input.storageReservationId.toLowerCase(),
+        sizeBytes: Number(row.size_bytes),
+      });
+    }
 
     await ctx.trx
       .updateTable('ludy_projects.project_site_log')

@@ -220,4 +220,79 @@ describe('shareOrCopy (#14121)', () => {
     expect(share).not.toHaveBeenCalled();
     expect(copyText).not.toHaveBeenCalled();
   });
+
+  it('skips clipboard fallback when isStale turns true before non-AbortError fallback (#14339)', async () => {
+    let stale = false;
+    const writeText = vi.fn(async () => undefined);
+    const copyText = vi.fn(async () => true);
+    const share = vi.fn(async () => {
+      stale = true;
+      throw new Error('NotAllowedError');
+    });
+    const result = await shareOrCopy(
+      { title: 'Invite', url: 'https://app.ludy.vn/invite#old' },
+      {
+        navigator: { share, clipboard: { writeText } },
+        isSecureContext: true,
+        copyText,
+        isStale: () => stale,
+      },
+    );
+    expect(result).toEqual({ ok: false, outcome: 'cancelled' });
+    expect(writeText).not.toHaveBeenCalled();
+    expect(copyText).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without sharing or copying when isStale is true or throws (#14339)', async () => {
+    const share = vi.fn(async () => undefined);
+    const copyText = vi.fn(async () => true);
+    const alreadyStale = await shareOrCopy(
+      { title: 'Invite', url: 'https://app.ludy.vn/invite#old' },
+      { navigator: { share }, isSecureContext: true, copyText, isStale: () => true },
+    );
+    expect(alreadyStale).toEqual({ ok: false, outcome: 'cancelled' });
+    expect(share).not.toHaveBeenCalled();
+    expect(copyText).not.toHaveBeenCalled();
+
+    const throwingShare = vi.fn(async () => {
+      throw new Error('NotAllowedError');
+    });
+    let shouldThrow = false;
+    const thrown = await shareOrCopy(
+      { title: 'Invite', url: 'https://app.ludy.vn/invite#old' },
+      {
+        navigator: {
+          share: async () => {
+            shouldThrow = true;
+            await throwingShare();
+          },
+        },
+        isSecureContext: true,
+        copyText,
+        isStale: () => {
+          if (shouldThrow) throw new Error('stale check boom');
+          return false;
+        },
+      },
+    );
+    expect(thrown).toEqual({ ok: false, outcome: 'cancelled' });
+    expect(copyText).not.toHaveBeenCalled();
+  });
+
+  it('still copies fallback link on non-AbortError when isStale remains false (#14339)', async () => {
+    const writeText = vi.fn(async () => undefined);
+    const share = vi.fn(async () => {
+      throw new Error('NotAllowedError');
+    });
+    const result = await shareOrCopy(
+      { title: 'Invite', url: 'https://app.ludy.vn/invite#current' },
+      {
+        navigator: { share, clipboard: { writeText } },
+        isSecureContext: true,
+        isStale: () => false,
+      },
+    );
+    expect(result).toEqual({ ok: true, outcome: 'copied' });
+    expect(writeText).toHaveBeenCalledWith('https://app.ludy.vn/invite#current');
+  });
 });

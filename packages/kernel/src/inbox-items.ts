@@ -221,6 +221,12 @@ export const FILE_INGEST_WRITES = Object.freeze([
   tableWrite(kernelManifest.tables, 'ludy_kernel', 'org_storage_reservation', ['org_id', 'id']),
 ]);
 
+// Declared write target for kernel.file.upload.release_reservation (#13918); kept here so usage-limits.ts stays off
+// the kernelManifest importers allowlist.
+export const STORAGE_RESERVATION_WRITES = Object.freeze([
+  tableWrite(kernelManifest.tables, 'ludy_kernel', 'org_storage_reservation', ['org_id', 'id']),
+]);
+
 // Tables written by kernel.inbound.receive (#2319). Nested kernel.file.ingest now declares its own FILE_INGEST_WRITES,
 // so Runtime sets kernel.file.ingest's writes (file and extraction) aside automatically (alongside ctx.activity,
 // ctx.emit and audit rows). Declared here because inbox-items.ts is on the manifest importers list while commands.ts

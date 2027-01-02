@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Messenger hover-intent channel prefetch and idle top-channel warming (#14116).
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver, onlineManager } from '@tanstack/react-query';
 import type { MessengerMessageListResult } from '@ludy/kernel-contract';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -173,6 +173,7 @@ describe('isUnreadCacheStale (#14116)', () => {
 
 describe('prefetchMessengerChannel (#14116)', () => {
   afterEach(() => {
+    onlineManager.setOnline(true);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -184,7 +185,7 @@ describe('prefetchMessengerChannel (#14116)', () => {
     const fetchPage = vi.fn().mockResolvedValue(EMPTY_PAGE);
 
     await prefetchMessengerChannel(
-      { queryClient: qc, orgSlug: 'acme', currentOrg: 'acme', fetchPage },
+      { queryClient: qc, orgSlug: 'acme', getCurrentOrg: () => 'acme', fetchPage },
       'ch-1',
     );
 
@@ -199,19 +200,19 @@ describe('prefetchMessengerChannel (#14116)', () => {
     const fetchPage = vi.fn().mockResolvedValue(EMPTY_PAGE);
 
     await prefetchMessengerChannel(
-      { queryClient: qc, orgSlug: '', currentOrg: '', fetchPage },
+      { queryClient: qc, orgSlug: '', getCurrentOrg: () => '', fetchPage },
       'ch-1',
     );
     await prefetchMessengerChannel(
-      { queryClient: qc, orgSlug: 'acme', currentOrg: 'other', fetchPage },
+      { queryClient: qc, orgSlug: 'acme', getCurrentOrg: () => 'other', fetchPage },
       'ch-1',
     );
     await prefetchMessengerChannel(
-      { queryClient: qc, orgSlug: 'acme', currentOrg: null, fetchPage },
+      { queryClient: qc, orgSlug: 'acme', getCurrentOrg: () => null, fetchPage },
       'ch-1',
     );
     await prefetchMessengerChannel(
-      { queryClient: qc, orgSlug: 'acme', currentOrg: 'acme', fetchPage },
+      { queryClient: qc, orgSlug: 'acme', getCurrentOrg: () => 'acme', fetchPage },
       '   ',
     );
 
@@ -226,7 +227,7 @@ describe('prefetchMessengerChannel (#14116)', () => {
     const fetchPage = vi.fn().mockResolvedValue(EMPTY_PAGE);
 
     await prefetchMessengerChannel(
-      { queryClient: qc, orgSlug: 'acme', currentOrg: 'acme', fetchPage },
+      { queryClient: qc, orgSlug: 'acme', getCurrentOrg: () => 'acme', fetchPage },
       'ch-1',
     );
 
@@ -235,7 +236,7 @@ describe('prefetchMessengerChannel (#14116)', () => {
       {
         queryClient: qc,
         orgSlug: 'acme',
-        currentOrg: 'acme',
+        getCurrentOrg: () => 'acme',
         fetchPage,
         isSaveData: () => true,
       },
@@ -253,7 +254,7 @@ describe('prefetchMessengerChannel (#14116)', () => {
     const fetchPage = vi.fn().mockResolvedValue(EMPTY_PAGE);
 
     await prefetchMessengerChannel(
-      { queryClient: qc, orgSlug: 'acme', currentOrg: 'acme', fetchPage, staleTime: 5_000 },
+      { queryClient: qc, orgSlug: 'acme', getCurrentOrg: () => 'acme', fetchPage, staleTime: 5_000 },
       'ch-1',
     );
 
@@ -272,7 +273,7 @@ describe('prefetchMessengerChannel (#14116)', () => {
     expect(fetchPage).toHaveBeenCalledTimes(1);
 
     await prefetchMessengerChannel(
-      { queryClient: qc, orgSlug: 'acme', currentOrg: 'acme', fetchPage, staleTime: 120_000 },
+      { queryClient: qc, orgSlug: 'acme', getCurrentOrg: () => 'acme', fetchPage, staleTime: 120_000 },
       'ch-1',
     );
 
@@ -302,7 +303,7 @@ describe('prefetchMessengerChannel (#14116)', () => {
     const fetchPage = vi.fn().mockResolvedValue(EMPTY_PAGE);
 
     await prefetchMessengerChannel(
-      { queryClient: qc, orgSlug: 'acme', currentOrg: 'acme', fetchPage },
+      { queryClient: qc, orgSlug: 'acme', getCurrentOrg: () => 'acme', fetchPage },
       'ch-multi',
     );
 
@@ -325,7 +326,7 @@ describe('prefetchMessengerChannel (#14116)', () => {
       {
         queryClient: qc,
         orgSlug: 'acme',
-        currentOrg: 'acme',
+        getCurrentOrg: () => 'acme',
         fetchPage: () => fetchPromise,
       },
       'ch-sse',
@@ -356,7 +357,7 @@ describe('prefetchMessengerChannel (#14116)', () => {
       {
         queryClient: qc,
         orgSlug: 'acme',
-        currentOrg: 'acme',
+        getCurrentOrg: () => 'acme',
         fetchPage: () => fetchPromise,
       },
       'ch-sse-stale',
@@ -381,7 +382,7 @@ describe('prefetchMessengerChannel (#14116)', () => {
       {
         queryClient: qc,
         orgSlug: 'acme',
-        currentOrg: 'acme',
+        getCurrentOrg: () => 'acme',
         fetchPage: async () => {
           throw new Error('500 Boom');
         },
@@ -402,7 +403,7 @@ describe('prefetchMessengerChannel (#14116)', () => {
         {
           queryClient: qc,
           orgSlug: 'acme',
-          currentOrg: 'acme',
+          getCurrentOrg: () => 'acme',
           fetchPage: failingFetch,
         },
         'ch-1',
@@ -416,11 +417,260 @@ describe('prefetchMessengerChannel (#14116)', () => {
         {
           queryClient: qc,
           orgSlug: 'acme',
-          currentOrg: 'acme',
+          getCurrentOrg: () => 'acme',
           fetchPage: async () => EMPTY_PAGE,
         },
         'ch-2',
       ),
     ).resolves.toBeUndefined();
+  });
+
+  it('tracks mid-flight invalidation and restores prior invalidation when an invalidated query starts paused offline (#14339)', async () => {
+    stubBrowserEnv({ hasWindow: true, saveData: false });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.mount();
+    try {
+      const key = messengerMessageListQueryKey('ch-offline-1');
+      qc.setQueryData(key, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(false);
+      let fetchCalls = 0;
+      const pending = prefetchMessengerChannel(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          fetchPage: async () => {
+            fetchCalls += 1;
+            return EMPTY_PAGE;
+          },
+        },
+        'ch-offline-1',
+      );
+
+      expect(qc.getQueryState(key)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(true);
+      await pending;
+      expect(fetchCalls).toBe(1);
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      const keyCancel = messengerMessageListQueryKey('ch-offline-cancel');
+      qc.setQueryData(keyCancel, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+      await qc.invalidateQueries({ queryKey: keyCancel, exact: true });
+      onlineManager.setOnline(false);
+      const cancelledPending = prefetchMessengerChannel(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          fetchPage: async () => EMPTY_PAGE,
+        },
+        'ch-offline-cancel',
+      );
+      expect(qc.getQueryState(keyCancel)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(false);
+      await qc.cancelQueries({ queryKey: keyCancel, exact: true }, { revert: false });
+      await cancelledPending;
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(true);
+
+      // Directly exercise the dataUpdateCount > dataUpdateCountBefore guard and restore branch
+      // when prefetchInfiniteQuery settles with status 'success', isInvalidated false, and unchanged dataUpdateCount.
+      onlineManager.setOnline(true);
+      const keyNoOp = messengerMessageListQueryKey('ch-offline-noop');
+      qc.setQueryData(keyNoOp, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+      await qc.invalidateQueries({ queryKey: keyNoOp, exact: true });
+      const dataUpdateCountBefore = qc.getQueryState(keyNoOp)?.dataUpdateCount ?? 0;
+      const prefetchSpy = vi.spyOn(qc, 'prefetchInfiniteQuery').mockImplementationOnce(async () => {
+        qc.getQueryCache().find({ queryKey: keyNoOp, exact: true })?.setState({ isInvalidated: false });
+      });
+      try {
+        await prefetchMessengerChannel(
+          {
+            queryClient: qc,
+            orgSlug: 'acme',
+            getCurrentOrg: () => 'acme',
+            fetchPage: async () => EMPTY_PAGE,
+          },
+          'ch-offline-noop',
+        );
+      } finally {
+        prefetchSpy.mockRestore();
+      }
+      expect(qc.getQueryState(keyNoOp)?.status).toBe('success');
+      expect(qc.getQueryState(keyNoOp)?.dataUpdateCount).toBe(dataUpdateCountBefore);
+      expect(qc.getQueryState(keyNoOp)?.isInvalidated).toBe(true);
+
+      // Default revert cancel (revert: true) with an active observer must preserve isInvalidated
+      // without triggering an extra active refetch that could race an optimistic send.
+      onlineManager.setOnline(true);
+      const keyRevert = messengerMessageListQueryKey('ch-offline-revert');
+      qc.setQueryData(keyRevert, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+      await qc.invalidateQueries({ queryKey: keyRevert, exact: true });
+      let revertFetchCalls = 0;
+      let resolveRevert: ((value: MessengerMessageListResult) => void) | undefined;
+      const revertPending = prefetchMessengerChannel(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          fetchPage: () => {
+            revertFetchCalls += 1;
+            return new Promise<MessengerMessageListResult>((resolve) => {
+              resolveRevert = resolve;
+            });
+          },
+        },
+        'ch-offline-revert',
+      );
+      expect(qc.getQueryState(keyRevert)?.fetchStatus).toBe('fetching');
+      const observerQueryFn = vi.fn(async () => ({
+        pages: [EMPTY_PAGE],
+        pageParams: [undefined],
+      }));
+      const observer = new QueryObserver(qc, {
+        queryKey: keyRevert,
+        queryFn: observerQueryFn,
+        staleTime: Infinity,
+        refetchOnMount: false,
+      });
+      const unsubObserver = observer.subscribe(() => undefined);
+      try {
+        await qc.cancelQueries({ queryKey: keyRevert, exact: true });
+        await revertPending;
+        expect(qc.getQueryState(keyRevert)?.isInvalidated).toBe(true);
+        expect(revertFetchCalls).toBe(1);
+        expect(observerQueryFn).not.toHaveBeenCalled();
+      } finally {
+        resolveRevert?.(EMPTY_PAGE);
+        unsubObserver();
+      }
+    } finally {
+      onlineManager.setOnline(true);
+      qc.unmount();
+    }
+  });
+
+  it('skips post-await invalidation and restore when active org or cache epoch changes mid-flight (#14339)', async () => {
+    stubBrowserEnv({ hasWindow: true, saveData: false });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+
+    // Case 1: invalidatedDuringFetch with org switched mid-flight.
+    let activeOrg = 'acme';
+    const keyInv = messengerMessageListQueryKey('ch-org-switch-inv');
+    let resolveInv!: (value: MessengerMessageListResult) => void;
+    const invPromise = new Promise<MessengerMessageListResult>((resolve) => {
+      resolveInv = resolve;
+    });
+    const pendingInv = prefetchMessengerChannel(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        getCurrentOrg: () => activeOrg,
+        fetchPage: () => invPromise,
+      },
+      'ch-org-switch-inv',
+    );
+    await Promise.resolve();
+    await qc.invalidateQueries({ queryKey: keyInv, exact: true });
+    activeOrg = 'other';
+    qc.setQueryData(keyInv, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+    invalidateSpy.mockClear();
+    resolveInv(EMPTY_PAGE);
+    await pendingInv;
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(qc.getQueryState(keyInv)?.isInvalidated).toBe(false);
+
+    // Case 2: wasInvalidated && !fetchSucceeded restore path with org switched mid-flight.
+    // Use the no-op prefetchInfiniteQuery pattern so queryAfter stays status='success',
+    // isInvalidated=false, and unchanged dataUpdateCount, genuinely gating the restore branch
+    // on sameOrg.
+    activeOrg = 'acme';
+    const keyRestore = messengerMessageListQueryKey('ch-org-switch-restore');
+    qc.setQueryData(keyRestore, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+    await qc.invalidateQueries({ queryKey: keyRestore, exact: true });
+    invalidateSpy.mockClear();
+    const restoreSpy = vi.spyOn(qc, 'prefetchInfiniteQuery').mockImplementationOnce(async () => {
+      qc.getQueryCache().find({ queryKey: keyRestore, exact: true })?.setState({ isInvalidated: false });
+      activeOrg = 'other';
+    });
+    try {
+      await prefetchMessengerChannel(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => activeOrg,
+          fetchPage: async () => EMPTY_PAGE,
+        },
+        'ch-org-switch-restore',
+      );
+    } finally {
+      restoreSpy.mockRestore();
+    }
+    expect(qc.getQueryState(keyRestore)?.status).toBe('success');
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(qc.getQueryState(keyRestore)?.isInvalidated).toBe(false);
+
+    // Case 3: wasInvalidated && !fetchSucceeded restore path with cache epoch bumped mid-flight.
+    let epoch = 1;
+    const keyEpoch = messengerMessageListQueryKey('ch-epoch-bump');
+    qc.setQueryData(keyEpoch, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+    await qc.invalidateQueries({ queryKey: keyEpoch, exact: true });
+    invalidateSpy.mockClear();
+    const epochSpy = vi.spyOn(qc, 'prefetchInfiniteQuery').mockImplementationOnce(async () => {
+      qc.getQueryCache().find({ queryKey: keyEpoch, exact: true })?.setState({ isInvalidated: false });
+      epoch = 2;
+    });
+    try {
+      await prefetchMessengerChannel(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => epoch,
+          fetchPage: async () => EMPTY_PAGE,
+        },
+        'ch-epoch-bump',
+      );
+    } finally {
+      epochSpy.mockRestore();
+    }
+    expect(qc.getQueryState(keyEpoch)?.status).toBe('success');
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(qc.getQueryState(keyEpoch)?.isInvalidated).toBe(false);
+
+    // Case 4: invalidatedDuringFetch with cache epoch bumped mid-flight.
+    epoch = 1;
+    const keyEpochInv = messengerMessageListQueryKey('ch-epoch-bump-inv');
+    let resolveEpochInv!: (value: MessengerMessageListResult) => void;
+    const epochInvPromise = new Promise<MessengerMessageListResult>((resolve) => {
+      resolveEpochInv = resolve;
+    });
+    const pendingEpochInv = prefetchMessengerChannel(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        getCurrentOrg: () => 'acme',
+        getEpoch: () => epoch,
+        fetchPage: () => epochInvPromise,
+      },
+      'ch-epoch-bump-inv',
+    );
+    await Promise.resolve();
+    await qc.invalidateQueries({ queryKey: keyEpochInv, exact: true });
+    epoch = 2;
+    qc.setQueryData(keyEpochInv, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+    invalidateSpy.mockClear();
+    resolveEpochInv(EMPTY_PAGE);
+    await pendingEpochInv;
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(qc.getQueryState(keyEpochInv)?.isInvalidated).toBe(false);
   });
 });

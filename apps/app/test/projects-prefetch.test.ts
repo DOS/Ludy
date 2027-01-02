@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Projects idle `projects.board` prefetch warming (#14127).
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { QueryClient, QueryObserver, onlineManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PROJECTS_IDLE_WARM_FALLBACK_MS,
@@ -133,6 +133,7 @@ describe('selectIdleWarmProjectIds (#14127)', () => {
 
 describe('prefetchProject (#14127)', () => {
   afterEach(() => {
+    onlineManager.setOnline(true);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -598,6 +599,105 @@ describe('prefetchProject (#14127)', () => {
         UUID_B,
       ),
     ).resolves.toBeUndefined();
+  });
+
+  it('tracks mid-flight invalidation and restores prior invalidation when an invalidated query starts paused offline (#14339)', async () => {
+    stubBrowserEnv();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.mount();
+    try {
+      const key = projectBoardQueryKey(UUID_A);
+      qc.setQueryData(key, { project: { id: UUID_A, name: 'Initial' } });
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(false);
+      let fetchCalls = 0;
+      const pending = prefetchProject(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => 1,
+          getQueryOptions: (id) => ({
+            queryKey: projectBoardQueryKey(id),
+            queryFn: async () => {
+              fetchCalls += 1;
+              return { project: { id, name: 'Refreshed' } };
+            },
+          }),
+        },
+        UUID_A,
+      );
+
+      expect(qc.getQueryState(key)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(true);
+      await pending;
+      expect(fetchCalls).toBe(1);
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      const keyCancel = projectBoardQueryKey(UUID_B);
+      qc.setQueryData(keyCancel, { project: { id: UUID_B, name: 'Initial B' } });
+      await qc.invalidateQueries({ queryKey: keyCancel, exact: true });
+      onlineManager.setOnline(false);
+      const cancelledPending = prefetchProject(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => 1,
+          getQueryOptions: (id) => ({
+            queryKey: projectBoardQueryKey(id),
+            queryFn: async () => ({ project: { id, name: 'Never' } }),
+          }),
+        },
+        UUID_B,
+      );
+      expect(qc.getQueryState(keyCancel)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(false);
+      await qc.cancelQueries({ queryKey: keyCancel, exact: true }, { revert: false });
+      await cancelledPending;
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(true);
+
+      // Directly exercise the dataUpdateCount > dataUpdateCountBefore guard and restore branch
+      // when prefetchQuery settles with status 'success', isInvalidated false, and unchanged dataUpdateCount.
+      onlineManager.setOnline(true);
+      const keyNoOp = projectBoardQueryKey(UUID_C);
+      qc.setQueryData(keyNoOp, { project: { id: UUID_C, name: 'Initial C' } });
+      await qc.invalidateQueries({ queryKey: keyNoOp, exact: true });
+      const dataUpdateCountBefore = qc.getQueryState(keyNoOp)?.dataUpdateCount ?? 0;
+      const prefetchSpy = vi.spyOn(qc, 'prefetchQuery').mockImplementationOnce(async () => {
+        qc.getQueryCache().find({ queryKey: keyNoOp, exact: true })?.setState({ isInvalidated: false });
+      });
+      try {
+        await prefetchProject(
+          {
+            queryClient: qc,
+            orgSlug: 'acme',
+            getCurrentOrg: () => 'acme',
+            getEpoch: () => 1,
+            getQueryOptions: (id) => ({
+              queryKey: projectBoardQueryKey(id),
+              queryFn: async () => ({ project: { id, name: 'Never' } }),
+            }),
+          },
+          UUID_C,
+        );
+      } finally {
+        prefetchSpy.mockRestore();
+      }
+      expect(qc.getQueryState(keyNoOp)?.status).toBe('success');
+      expect(qc.getQueryState(keyNoOp)?.dataUpdateCount).toBe(dataUpdateCountBefore);
+      expect(qc.getQueryState(keyNoOp)?.isInvalidated).toBe(true);
+    } finally {
+      onlineManager.setOnline(true);
+      qc.unmount();
+    }
   });
 });
 

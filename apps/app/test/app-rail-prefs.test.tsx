@@ -9,6 +9,7 @@ import {
   APP_RAIL_EXPANDED_MIN_WIDTH,
   APP_RAIL_HIDDEN_STORAGE_PREFIX,
   APP_RAIL_ORDER_STORAGE_PREFIX,
+  APP_RAIL_PENDING_PINS_STORAGE_PREFIX,
   APP_RAIL_V2_MIGRATED_STORAGE_PREFIX,
   APP_RAIL_WIDTH_STORAGE_KEY,
   BUSINESS_SUITE_APP_IDS,
@@ -16,6 +17,7 @@ import {
   appRailB1PresetStorageKey,
   appRailHiddenStorageKey,
   appRailOrderStorageKey,
+  appRailPendingPinsStorageKey,
   appRailV2MigratedStorageKey,
   appTurnedOnByModule,
   applyAppRailOrder,
@@ -36,6 +38,7 @@ import {
   resetAppRailCollapsed,
   resetAppRailHidden,
   resetAppRailOrder,
+  resetAppRailPendingPins,
   resetAppRailToPreset,
   resetAppRailV2Migrated,
   resetAppRailWidth,
@@ -631,6 +634,163 @@ describe('app-rail-prefs', () => {
     expect(pinAppRailApp(null, 'hr')).toBe(false);
     expect(readAppRailHidden('acme')).toEqual(['hr']);
     expect(readAppRailHidden('other-org')).toEqual([]);
+  });
+
+  it('remembers explicit auto-pins queued before B1 preset seeds and preserves other defaults (#13932)', () => {
+    const teamModules = ['kernel', 'messenger', 'mail', 'projects', 'notes', 'finance', 'crm', 'social', 'hr', 'sign', 'analytics'];
+
+    // Fresh org/device: HRM enabled before navPrefs finishes loading.
+    expect(pinAppRailApp('fresh-early-hr', 'hr')).toBe(true);
+    // Duplicate call before seeding is a no-op; non-suite apps and blank orgs are ignored.
+    expect(pinAppRailApp('fresh-early-hr', 'hr')).toBe(false);
+    expect(pinAppRailApp('fresh-early-hr', 'mail')).toBe(false);
+    expect(pinAppRailApp(null, 'hr')).toBe(false);
+    expect(pinAppRailApp('   ', 'hr')).toBe(false);
+    expect(store.get(appRailPendingPinsStorageKey('fresh-early-hr')!)).toBe(JSON.stringify(['hr']));
+
+    // Another suite enabled on the same fresh org is merged, while other orgs remain untouched.
+    expect(pinAppRailApp('fresh-early-hr', 'sign')).toBe(true);
+    expect(store.has(appRailPendingPinsStorageKey('fresh-untouched')!)).toBe(false);
+
+    // When ensureAppRailB1Preset later runs, HRM and eSign stay pinned and remaining B1 defaults are hidden.
+    expect(
+      ensureAppRailB1Preset('fresh-early-hr', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: false }),
+    ).toBe(true);
+    expect(readAppRailHidden('fresh-early-hr')).toEqual(['crm', 'marketing', 'analytics']);
+    expect(store.has(appRailPendingPinsStorageKey('fresh-early-hr')!)).toBe(false);
+    expect(store.get(appRailB1PresetStorageKey('fresh-early-hr')!)).toBe('1');
+
+    // Once preset is applied, calling pinAppRailApp on an already-visible app does not queue anything.
+    expect(pinAppRailApp('fresh-early-hr', 'hr')).toBe(false);
+    expect(store.has(appRailPendingPinsStorageKey('fresh-early-hr')!)).toBe(false);
+
+    // Untouched org still receives full Model B1 defaults.
+    expect(
+      ensureAppRailB1Preset('fresh-untouched', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: false }),
+    ).toBe(true);
+    expect(readAppRailHidden('fresh-untouched')).toEqual(['crm', 'marketing', 'hr', 'sign', 'analytics']);
+
+    // Existing org/user with server pins: preset skips seeding and clears pending pins without hiding anything.
+    expect(pinAppRailApp('existing-server-pins', 'hr')).toBe(true);
+    expect(
+      ensureAppRailB1Preset('existing-server-pins', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: true }),
+    ).toBe(false);
+    expect(readAppRailHidden('existing-server-pins')).toEqual([]);
+    expect(store.has(appRailPendingPinsStorageKey('existing-server-pins')!)).toBe(false);
+
+    // All default-hidden suites explicitly enabled before seeding: nothing is hidden and preset is marked applied.
+    for (const suiteId of ['crm', 'marketing', 'hr', 'sign', 'analytics'] as const) {
+      expect(pinAppRailApp('all-pinned-early', suiteId)).toBe(true);
+    }
+    expect(
+      ensureAppRailB1Preset('all-pinned-early', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: false }),
+    ).toBe(false);
+    expect(readAppRailHidden('all-pinned-early')).toEqual([]);
+    expect(store.get(appRailB1PresetStorageKey('all-pinned-early')!)).toBe('1');
+    expect(store.has(appRailPendingPinsStorageKey('all-pinned-early')!)).toBe(false);
+
+    // Unpinning a suite before seeding removes its pending pin and records it as hidden.
+    expect(pinAppRailApp('unpin-before-seed', 'hr')).toBe(true);
+    toggleAppRailHidden('unpin-before-seed', 'hr');
+    expect(readAppRailHidden('unpin-before-seed')).toEqual(['hr']);
+    expect(store.has(appRailPendingPinsStorageKey('unpin-before-seed')!)).toBe(false);
+
+    // Unhiding the only hidden suite via pinAppRailApp before seeding queues a pending pin so seeding keeps it visible.
+    expect(pinAppRailApp('unpin-before-seed', 'hr')).toBe(true);
+    expect(store.get(appRailPendingPinsStorageKey('unpin-before-seed')!)).toBe(JSON.stringify(['hr']));
+    expect(
+      ensureAppRailB1Preset('unpin-before-seed', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: false }),
+    ).toBe(true);
+    expect(readAppRailHidden('unpin-before-seed')).toEqual(['crm', 'marketing', 'sign', 'analytics']);
+    expect(store.has(appRailPendingPinsStorageKey('unpin-before-seed')!)).toBe(false);
+
+    // Same flow via the normal pin button (toggleAppRailHidden): pin, toggle off, toggle on, then seed.
+    expect(pinAppRailApp('toggle-repin-before-seed', 'hr')).toBe(true);
+    expect(toggleAppRailHidden('toggle-repin-before-seed', 'hr')).toEqual(['hr']);
+    expect(store.has(appRailPendingPinsStorageKey('toggle-repin-before-seed')!)).toBe(false);
+    expect(toggleAppRailHidden('toggle-repin-before-seed', 'hr')).toEqual([]);
+    expect(store.get(appRailPendingPinsStorageKey('toggle-repin-before-seed')!)).toBe(JSON.stringify(['hr']));
+    expect(
+      ensureAppRailB1Preset('toggle-repin-before-seed', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: false }),
+    ).toBe(true);
+    expect(readAppRailHidden('toggle-repin-before-seed')).toEqual(['crm', 'marketing', 'sign', 'analytics']);
+    expect(store.has(appRailPendingPinsStorageKey('toggle-repin-before-seed')!)).toBe(false);
+
+    // Fail-closed cleanup: explicit null/blank orgKey does not wipe other orgs' pending pins.
+    expect(pinAppRailApp('cleanup-a', 'hr')).toBe(true);
+    expect(pinAppRailApp('cleanup-b', 'crm')).toBe(true);
+    resetAppRailPendingPins(null);
+    resetAppRailPendingPins('');
+    resetAppRailPendingPins('   ');
+    expect(store.get(appRailPendingPinsStorageKey('cleanup-a')!)).toBe(JSON.stringify(['hr']));
+    expect(store.get(appRailPendingPinsStorageKey('cleanup-b')!)).toBe(JSON.stringify(['crm']));
+    resetAppRailPendingPins('cleanup-a');
+    expect(store.has(appRailPendingPinsStorageKey('cleanup-a')!)).toBe(false);
+    expect(store.get(appRailPendingPinsStorageKey('cleanup-b')!)).toBe(JSON.stringify(['crm']));
+    resetAppRailPendingPins();
+    expect(store.has(`${APP_RAIL_PENDING_PINS_STORAGE_PREFIX}cleanup-b`)).toBe(false);
+
+    // Quota error when writing pending pins still preserves them in memory for same-session seeding.
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+      if (k.startsWith(APP_RAIL_PENDING_PINS_STORAGE_PREFIX)) throw new Error('QuotaExceededError');
+      store.set(k, v);
+    });
+    expect(pinAppRailApp('quota-pending', 'hr')).toBe(true);
+    setItemSpy.mockRestore();
+    expect(store.has(appRailPendingPinsStorageKey('quota-pending')!)).toBe(false);
+    expect(
+      ensureAppRailB1Preset('quota-pending', { role: 'owner', installedModules: teamModules }, { hasLegacyPins: false }),
+    ).toBe(true);
+    expect(readAppRailHidden('quota-pending')).toEqual(['crm', 'marketing', 'sign', 'analytics']);
+
+    // Quota error when seeding hidden keeps pending pins intact in storage for retry on next load.
+    const quotaStore = new Map<string, string>([
+      [appRailPendingPinsStorageKey('quota-seed')!, JSON.stringify(['hr'])],
+    ]);
+    const quotaStorage = {
+      get length() {
+        return quotaStore.size;
+      },
+      key: (i: number) => Array.from(quotaStore.keys())[i] ?? null,
+      getItem: (k: string) => quotaStore.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (k.startsWith(APP_RAIL_HIDDEN_STORAGE_PREFIX)) throw new Error('QuotaExceededError');
+        quotaStore.set(k, v);
+      },
+      removeItem: (k: string) => void quotaStore.delete(k),
+    };
+    ensureAppRailB1Preset(
+      'quota-seed',
+      { role: 'owner', installedModules: teamModules },
+      { storage: quotaStorage, hasLegacyPins: false },
+    );
+    expect(quotaStore.get(appRailPendingPinsStorageKey('quota-seed')!)).toBe(JSON.stringify(['hr']));
+    expect(quotaStore.has(appRailB1PresetStorageKey('quota-seed')!)).toBe(false);
+
+    // Quota error when writing preset marker after all suites were pinned early keeps pending pins intact.
+    const allSuites = ['crm', 'marketing', 'hr', 'sign', 'analytics'];
+    const presetQuotaStore = new Map<string, string>([
+      [appRailPendingPinsStorageKey('quota-preset')!, JSON.stringify(allSuites)],
+    ]);
+    const presetQuotaStorage = {
+      get length() {
+        return presetQuotaStore.size;
+      },
+      key: (i: number) => Array.from(presetQuotaStore.keys())[i] ?? null,
+      getItem: (k: string) => presetQuotaStore.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (k.startsWith(APP_RAIL_B1_PRESET_STORAGE_PREFIX)) throw new Error('QuotaExceededError');
+        presetQuotaStore.set(k, v);
+      },
+      removeItem: (k: string) => void presetQuotaStore.delete(k),
+    };
+    ensureAppRailB1Preset(
+      'quota-preset',
+      { role: 'owner', installedModules: teamModules },
+      { storage: presetQuotaStorage, hasLegacyPins: false },
+    );
+    expect(presetQuotaStore.get(appRailPendingPinsStorageKey('quota-preset')!)).toBe(JSON.stringify(allSuites));
+    expect(presetQuotaStore.has(appRailB1PresetStorageKey('quota-preset')!)).toBe(false);
   });
 
   it('names the app a module turns on only when the whole app was off (#13914)', () => {

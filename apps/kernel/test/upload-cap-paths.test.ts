@@ -10,13 +10,25 @@ import { BlobNotFoundError, DomainError, sha256Hex, type BlobStore, type Credent
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import type { AuthUser } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
+import { Hono } from 'hono';
+import { ConcurrencyLimiter } from '../src/concurrency.ts';
+import { handleConversationOutboundAttachmentUpload } from '../src/conversation-outbound-media.ts';
 import { handleHrCvExtractUpload } from '../src/hr-cv-http.ts';
 import { createHttpApp } from '../src/http.ts';
 import { handleMailAttachmentUpload } from '../src/mail-attachments-http.ts';
 import { handleMeetingTranscriptExtractUpload } from '../src/meeting-transcript-extract-http.ts';
+import { mountMessengerAttachmentRoutes } from '../src/messenger-attachments-http.ts';
 import { handleNoteAttachmentUpload } from '../src/note-attachments.ts';
 import { handleEnexImportUpload } from '../src/note-imports.ts';
-import { handleProjectCommsAttachmentUpload, handleProjectTaskAttachmentUpload } from '../src/project-attachments.ts';
+import {
+  handleProjectCommsAttachmentUpload,
+  handleProjectDrawingRevisionUpload,
+  handleProjectEquipmentPhotoUpload,
+  handleProjectProofRevisionUpload,
+  handleProjectPunchItemPhotoUpload,
+  handleProjectSiteLogPhotoUpload,
+  handleProjectTaskAttachmentUpload,
+} from '../src/project-attachments.ts';
 
 const SECRET = 'test-only-jwt-secret-for-upload-cap-paths-7263-0123456789abcdef';
 const TINY_PNG_BASE64 =
@@ -566,4 +578,248 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
       });
     });
   }
+
+  it('forwards storageReservationId from admit to messenger.attachment.create and outbound_staging_insert (#13918)', async () => {
+    const orgId = randomUUID();
+    const channelId = randomUUID();
+    const convId = randomUUID();
+    const connId = randomUUID();
+    const user = makeUser();
+    const msgReservationId = randomUUID();
+    const inboxReservationId = randomUUID();
+    const store = makeMemoryStore();
+
+    const msgExecuted: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const msgRuntime = {
+      installed: () => true,
+      query: vi.fn(async () => ({ channelId })),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
+        msgExecuted.push({ name, input });
+        if (name === 'messenger.attachment.create') {
+          return { fileId: input.attachmentId, filename: input.filename, contentType: input.contentType, sizeBytes: input.sizeBytes };
+        }
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    const msgApp = new Hono<{ Variables: { user: AuthUser } }>();
+    msgApp.use('*', async (c, next) => {
+      c.set('user', user);
+      await next();
+    });
+    mountMessengerAttachmentRoutes(msgApp, {
+      runtime: msgRuntime,
+      store,
+      directUploads: new ConcurrencyLimiter({ total: 2 }),
+      busy: () => new DomainError('BUSY', 503, 'busy'),
+      readOrgHeader: () => orgId,
+      resolveOrg: async () => orgId,
+      assertUploadOrigin: () => {},
+      admitUploadBytes: async () => ({ counted: true, storageReservationId: msgReservationId }),
+      putFile: async (s, key, bytes, ct) => s.put(key, bytes, ct),
+      readVerified: async () => {
+        throw new Error('unused');
+      },
+      problem: (c, err) => c.json({ error: String(err) }, 500),
+    });
+
+    const pdfReq = makeMultipartRequest(
+      `https://ludy.test/api/messenger/channels/${channelId}/attachments`,
+      SAMPLE_PDF,
+      'doc.pdf',
+      'application/pdf',
+    );
+    const msgRes = await msgApp.request(pdfReq);
+    expect(msgRes.status).toBe(201);
+    expect(msgExecuted).toHaveLength(1);
+    expect(msgExecuted[0]?.name).toBe('messenger.attachment.create');
+    expect(msgExecuted[0]?.input.storageReservationId).toBe(msgReservationId);
+
+    const inboxExecuted: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const inboxRuntime = {
+      query: vi.fn(async () => ({
+        conversationId: convId,
+        channelConnectionId: connId,
+        kind: 'direct',
+        provider: 'facebook_page',
+        pendingCount: 0,
+      })),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
+        inboxExecuted.push({ name, input });
+        if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: inboxReservationId };
+        if (name === 'kernel.conversation.outbound_staging_insert') return { id: randomUUID() };
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    const staged = await handleConversationOutboundAttachmentUpload({
+      runtime: inboxRuntime,
+      store,
+      user,
+      orgId,
+      conversationId: convId,
+      req: makeMultipartRequest('https://ludy.test/api/inbox/attachments', TINY_PNG_BYTES, 'photo.png', 'image/png'),
+    });
+    expect(staged.sizeBytes).toBe(TINY_PNG_BYTES.byteLength);
+    expect(inboxExecuted.map((e) => e.name)).toEqual([
+      'kernel.file.upload.admit',
+      'kernel.conversation.outbound_staging_insert',
+    ]);
+    expect(inboxExecuted[1]?.input.storageReservationId).toBe(inboxReservationId);
+  });
+
+  it('forwards storageReservationId from admit to note-attachments and all 7 project-attachments commit commands (#13918)', async () => {
+    const orgId = randomUUID();
+    const projectId = randomUUID();
+    const user = makeUser();
+    const store = makeMemoryStore();
+
+    const makeCapturingRuntime = (reservationId: string, queryResult: unknown = undefined) => {
+      const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
+      const runtime = {
+        query: vi.fn(async () => queryResult),
+        execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
+          executed.push({ name, input });
+          if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: reservationId };
+          if (name === 'notes.attachment.create') {
+            return {
+              attachmentId: input.attachmentId,
+              noteId: input.noteId,
+              extractStatus: input.extractStatus,
+              createdAt: new Date().toISOString(),
+            };
+          }
+          return { attachment: { id: input.attachmentId }, photo: { id: input.photoId }, revision: { id: input.revisionId } };
+        }),
+      } as unknown as Runtime;
+      return { runtime, executed };
+    };
+
+    const noteResId = randomUUID();
+    const noteCap = makeCapturingRuntime(noteResId);
+    await handleNoteAttachmentUpload({
+      runtime: noteCap.runtime,
+      store,
+      user,
+      orgId,
+      noteId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/notes/attachments', SAMPLE_PDF, 'note.pdf', 'application/pdf'),
+    });
+    expect(noteCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'notes.attachment.create']);
+    expect(noteCap.executed[1]?.input.storageReservationId).toBe(noteResId);
+
+    const taskResId = randomUUID();
+    const taskCap = makeCapturingRuntime(taskResId);
+    await handleProjectTaskAttachmentUpload({
+      runtime: taskCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      projectTaskId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/projects/attachments', SAMPLE_PDF, 'task.pdf', 'application/pdf'),
+    });
+    expect(taskCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.task.attachment.create']);
+    expect(taskCap.executed[1]?.input.storageReservationId).toBe(taskResId);
+
+    const commsResId = randomUUID();
+    const commsCap = makeCapturingRuntime(commsResId);
+    await handleProjectCommsAttachmentUpload({
+      runtime: commsCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      threadId: randomUUID(),
+      messageId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/projects/comms/attachments', SAMPLE_PDF, 'comms.pdf', 'application/pdf'),
+    });
+    expect(commsCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.comms.attachment.create']);
+    expect(commsCap.executed[1]?.input.storageReservationId).toBe(commsResId);
+
+    const proofResId = randomUUID();
+    const proofCap = makeCapturingRuntime(proofResId, { canManage: true, proof: { status: 'in_review' } });
+    await handleProjectProofRevisionUpload({
+      runtime: proofCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      proofId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/projects/proofs/revisions', TINY_PNG_BYTES, 'proof.png', 'image/png'),
+    });
+    expect(proofCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.proof.revision_add']);
+    expect(proofCap.executed[1]?.input.storageReservationId).toBe(proofResId);
+
+    const siteLogResId = randomUUID();
+    const siteLogCap = makeCapturingRuntime(siteLogResId, {
+      canEdit: true,
+      canManage: true,
+      siteLog: { status: 'draft', portalVisible: false, photos: [] },
+    });
+    await handleProjectSiteLogPhotoUpload({
+      runtime: siteLogCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      siteLogId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/projects/site-logs/photos', TINY_PNG_BYTES, 'site.png', 'image/png'),
+    });
+    expect(siteLogCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.site_log.photo_attach']);
+    expect(siteLogCap.executed[1]?.input.storageReservationId).toBe(siteLogResId);
+
+    const punchResId = randomUUID();
+    const punchCap = makeCapturingRuntime(punchResId, { canEdit: true, item: { status: 'open' }, photos: [] });
+    await handleProjectPunchItemPhotoUpload({
+      runtime: punchCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      punchItemId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/projects/punch/photos', TINY_PNG_BYTES, 'punch.png', 'image/png'),
+    });
+    expect(punchCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.punch_item.photo_attach']);
+    expect(punchCap.executed[1]?.input.storageReservationId).toBe(punchResId);
+
+    const equipResId = randomUUID();
+    const equipCap = makeCapturingRuntime(equipResId, {
+      canManage: true,
+      checkout: { status: 'checked_out' },
+      photos: [],
+    });
+    await handleProjectEquipmentPhotoUpload({
+      runtime: equipCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      checkoutId: randomUUID(),
+      req: makeMultipartRequest('https://ludy.test/api/projects/equipment/photos', TINY_PNG_BYTES, 'equip.png', 'image/png'),
+    });
+    expect(equipCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.equipment_photo.attach']);
+    expect(equipCap.executed[1]?.input.storageReservationId).toBe(equipResId);
+
+    const drawingResId = randomUUID();
+    const drawingCap = makeCapturingRuntime(drawingResId, {
+      canManage: true,
+      drawing: { status: 'active' },
+      revisions: [],
+    });
+    const drawingForm = new FormData();
+    drawingForm.append('file', new File([new Uint8Array(TINY_PNG_BYTES)], 'plan.png', { type: 'image/png' }));
+    drawingForm.append('revisionCode', 'REV-1');
+    await handleProjectDrawingRevisionUpload({
+      runtime: drawingCap.runtime,
+      store,
+      user,
+      orgId,
+      projectId,
+      drawingId: randomUUID(),
+      req: new Request('https://ludy.test/api/projects/drawings/revisions', { method: 'POST', body: drawingForm }),
+    });
+    expect(drawingCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.drawing_revision.create']);
+    expect(drawingCap.executed[1]?.input.storageReservationId).toBe(drawingResId);
+  });
 });
