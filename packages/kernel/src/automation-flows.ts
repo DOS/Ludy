@@ -37,6 +37,7 @@ import {
   fxRevalKey,
   hasNamePlaceholder,
   localDateInTimeZone,
+  mandatoryOnboardingDocumentKindsForPack,
   pgJsonbByteLength,
   resolveOrgTimezone,
   validateFlowTriggerConfig,
@@ -577,11 +578,11 @@ interface HrComplianceDocExpiringSnapshotRow {
   state_digest?: string;
 }
 
-async function resolveComplianceDocOrgDate(
+async function resolveComplianceDocOrgContext(
   trx: Transaction<Database>,
   orgId: string,
   now: Date,
-): Promise<string> {
+): Promise<{ asOfDate: string; localizationPack: 'vn' | 'global' }> {
   const tenant = await trx
     .selectFrom('ludy_kernel.tenant')
     .select(['localization_pack', 'country_code'])
@@ -593,7 +594,18 @@ async function resolveComplianceDocOrgDate(
     localizationPack,
     countryCode: tenant?.country_code ?? null,
   });
-  return localDateInTimeZone(now, orgTimezone);
+  return {
+    asOfDate: localDateInTimeZone(now, orgTimezone),
+    localizationPack,
+  };
+}
+
+async function resolveComplianceDocOrgDate(
+  trx: Transaction<Database>,
+  orgId: string,
+  now: Date,
+): Promise<string> {
+  return (await resolveComplianceDocOrgContext(trx, orgId, now)).asOfDate;
 }
 
 function resolveComplianceDocHorizonDays(
@@ -11057,7 +11069,12 @@ async function loadDryRunSamples(
       const { rows: appRows } = await sql<{ enabled: boolean }>`
         SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
       if (appRows[0]?.enabled !== true) return [];
-      const asOfDate = await resolveComplianceDocOrgDate(ctx.trx, ctx.orgId, new Date());
+      const { asOfDate, localizationPack } = await resolveComplianceDocOrgContext(
+        ctx.trx,
+        ctx.orgId,
+        new Date(),
+      );
+      const mandatoryKinds = mandatoryOnboardingDocumentKindsForPack(localizationPack);
       const horizonDays = resolveComplianceDocHorizonDays(triggerConfig);
       const entityClause =
         effectiveEntityIds === null
@@ -11081,6 +11098,17 @@ async function loadDryRunSamples(
             AND e.erased_at IS NULL
             AND e.status = 'active'
             AND ${entityClause}
+        ),
+        mandatory_kinds AS (
+          SELECT mk.document_kind
+          FROM (
+            VALUES
+              ('cccd_id'::text),
+              ('degree_certificate'::text),
+              ('health_check'::text),
+              ('tax_commitment_08'::text)
+          ) AS mk(document_kind)
+          WHERE mk.document_kind = ANY(${sql.val([...mandatoryKinds])}::text[])
         ),
         cert_counts AS (
           SELECT
@@ -11133,7 +11161,9 @@ async function loadDryRunSamples(
             )
             AND ${docEntityClause}
             AND NOT (
-              d.document_kind IN ('cccd_id', 'degree_certificate', 'health_check', 'tax_commitment_08')
+              EXISTS (
+                SELECT 1 FROM mandatory_kinds mk WHERE mk.document_kind = d.document_kind
+              )
               AND EXISTS (
                 SELECT 1
                   FROM ludy_hr.employee_document repl
@@ -11162,13 +11192,7 @@ async function loadDryRunSamples(
             e.le_id,
             COUNT(*)::integer AS missing_mandatory_doc_cnt
           FROM active_employees e
-          CROSS JOIN (
-            VALUES
-              ('cccd_id'::text),
-              ('degree_certificate'::text),
-              ('health_check'::text),
-              ('tax_commitment_08'::text)
-          ) AS mk(document_kind)
+          CROSS JOIN mandatory_kinds mk
           WHERE NOT EXISTS (
             SELECT 1
               FROM ludy_hr.employee_document d

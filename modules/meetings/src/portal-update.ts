@@ -314,11 +314,13 @@ export const portalUpdateSource = defineQuery({
     });
     const { summary, decisions, items } = sent;
     const decisionsHeld = Math.min(MEETING_PORTAL_UPDATE_DECISIONS_MAX, read.decisionsHeld + sent.decisionsHeld);
+    const itemsHeld = Math.min(MEETING_PORTAL_UPDATE_ITEMS_MAX, read.itemsHeld + sent.itemsHeld);
 
     const rawPublishedSummary = truncateUtf16((publishedResult?.summary ?? '').trim(), SUMMARY_MAX_UTF16).trimEnd();
     const hasPublishedMinutes =
       (publishedResult !== undefined && (rawPublishedSummary !== '' || summary !== '' || decisions.length > 0 || decisionsHeld > 0)) ||
-      items.length > 0;
+      items.length > 0 ||
+      itemsHeld > 0;
 
     const aiMeta = aiMetaRows.rows[0];
     const aiReason: MeetingPortalUpdateAiReason | null =
@@ -416,6 +418,7 @@ export const portalUpdateSource = defineQuery({
       decisions: minutes.decisions,
       items: minutes.items,
       decisionsKeptOut: decisionsHeld,
+      itemsKeptOut: itemsHeld,
     });
     const defaultDraft = {
       ...rawDraft,

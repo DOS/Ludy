@@ -6,8 +6,8 @@ import { memberProfiles, readAccessibleOrgFile } from '@ludy/kernel';
 import {
   HR_EMPLOYEE_DOCUMENT_KINDS,
   HR_EMPLOYEE_DOCUMENT_LIST_LIMIT_MAX,
-  HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS,
   auditValue,
+  mandatoryOnboardingDocumentKindsForPack,
   tableWrite,
   vietnamToday,
   zHrEmployeeDocumentChecklistAsk,
@@ -32,6 +32,7 @@ import {
   type HrMandatoryOnboardingDocumentKind,
   type HrSelfEmployeeDocumentListResult,
   type HrSelfEmployeeDocumentView,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { diffCalendarDays, parseIsoCalendarDate } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -222,9 +223,21 @@ interface RawDocChecklistRow {
   erased_at: Date | string | null;
 }
 
+export async function resolveTenantLocalizationPack(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+): Promise<LocalizationPack> {
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['localization_pack'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  return tenant?.localization_pack === 'global' ? 'global' : 'vn';
+}
+
 export function buildMandatoryChecklistForEmployee(
   docs: readonly RawDocChecklistRow[],
   todayVn: string,
+  localizationPack: LocalizationPack = 'vn',
 ): {
   items: HrEmployeeDocumentChecklistItem[];
   completedCount: number;
@@ -232,13 +245,14 @@ export function buildMandatoryChecklistForEmployee(
   pendingReviewKinds: HrMandatoryOnboardingDocumentKind[];
   expiredKinds: HrMandatoryOnboardingDocumentKind[];
 } {
+  const mandatoryKinds = mandatoryOnboardingDocumentKindsForPack(localizationPack);
   const items: HrEmployeeDocumentChecklistItem[] = [];
   const missingKinds: HrMandatoryOnboardingDocumentKind[] = [];
   const pendingReviewKinds: HrMandatoryOnboardingDocumentKind[] = [];
   const expiredKinds: HrMandatoryOnboardingDocumentKind[] = [];
   let completedCount = 0;
 
-  for (const kind of HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS) {
+  for (const kind of mandatoryKinds) {
     const matching = docs.filter((d) => d.document_kind === kind && d.erased_at === null && d.status !== 'revoked');
     const validDoc = matching.find((d) => {
       if (d.status !== 'valid') return false;
@@ -824,10 +838,12 @@ async function loadChecklistSnapshot(
     docQ = docQ.where('doc.legal_entity_id', '=', filters.legalEntityId);
   }
 
-  const [employeesRows, docsRows] = await Promise.all([
+  const [localizationPack, employeesRows, docsRows] = await Promise.all([
+    resolveTenantLocalizationPack(ctx),
     empQ.orderBy('e.id', 'asc').limit(500).execute(),
     docQ.orderBy(sql`doc.expires_on ASC NULLS LAST`).limit(2000).execute(),
   ]);
+  const mandatoryKinds = mandatoryOnboardingDocumentKindsForPack(localizationPack);
 
   const docsByEmployee = new Map<string, RawDocChecklistRow[]>();
   for (const row of docsRows) {
@@ -846,8 +862,8 @@ async function loadChecklistSnapshot(
 
   for (const emp of employeesRows) {
     const empDocs = docsByEmployee.get(emp.id) ?? [];
-    const built = buildMandatoryChecklistForEmployee(empDocs, todayVn);
-    if (built.completedCount === HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS.length) {
+    const built = buildMandatoryChecklistForEmployee(empDocs, todayVn, localizationPack);
+    if (built.completedCount === mandatoryKinds.length) {
       completeEmployees += 1;
     } else {
       missingAnyEmployees += 1;
@@ -866,7 +882,7 @@ async function loadChecklistSnapshot(
       legalEntityId: emp.legal_entity_id,
       departmentName: emp.department_name ?? null,
       completedCount: built.completedCount,
-      totalMandatory: HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS.length,
+      totalMandatory: mandatoryKinds.length,
       missingKinds: built.missingKinds,
       pendingReviewKinds: built.pendingReviewKinds,
       expiredKinds: built.expiredKinds,
@@ -896,6 +912,7 @@ async function loadChecklistSnapshot(
 
   return {
     todayVn,
+    mandatoryKinds,
     employeesRows,
     docsRows,
     employees,
@@ -930,7 +947,7 @@ export const employeeDocumentChecklist = defineQuery({
     });
     return {
       todayVn: snapshot.todayVn,
-      mandatoryKinds: [...HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS],
+      mandatoryKinds: [...snapshot.mandatoryKinds],
       employees: snapshot.employees,
       counts: snapshot.counts,
     };
@@ -948,33 +965,37 @@ export const selfEmployeeDocumentList = defineQuery({
     if (!selfEmp) throw selfNotLinked();
 
     const todayVn = vietnamToday();
-    const rows = await ctx.trx
-      .selectFrom('ludy_hr.employee_document')
-      .select([
-        'id',
-        'employee_id',
-        'document_kind',
-        'title',
-        'file_id',
-        'issuer',
-        'issued_on',
-        'expires_on',
-        'status',
-        'notes',
-        'reviewed_at',
-        'erased_at',
-        'created_at',
-        'updated_at',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('employee_id', '=', selfEmp.id)
-      .orderBy(sql`CASE WHEN status = 'pending_review' THEN 0 WHEN status = 'valid' THEN 1 ELSE 2 END`, 'asc')
-      .orderBy(sql`expires_on ASC NULLS LAST`)
-      .orderBy('created_at', 'desc')
-      .limit(HR_EMPLOYEE_DOCUMENT_LIST_LIMIT_MAX)
-      .execute();
+    const [localizationPack, rows] = await Promise.all([
+      resolveTenantLocalizationPack(ctx),
+      ctx.trx
+        .selectFrom('ludy_hr.employee_document')
+        .select([
+          'id',
+          'employee_id',
+          'document_kind',
+          'title',
+          'file_id',
+          'issuer',
+          'issued_on',
+          'expires_on',
+          'status',
+          'notes',
+          'reviewed_at',
+          'erased_at',
+          'created_at',
+          'updated_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('employee_id', '=', selfEmp.id)
+        .orderBy(sql`CASE WHEN status = 'pending_review' THEN 0 WHEN status = 'valid' THEN 1 ELSE 2 END`, 'asc')
+        .orderBy(sql`expires_on ASC NULLS LAST`)
+        .orderBy('created_at', 'desc')
+        .limit(HR_EMPLOYEE_DOCUMENT_LIST_LIMIT_MAX)
+        .execute(),
+    ]);
 
-    const checklist = buildMandatoryChecklistForEmployee(rows, todayVn).items;
+    const mandatoryKinds = mandatoryOnboardingDocumentKindsForPack(localizationPack);
+    const checklist = buildMandatoryChecklistForEmployee(rows, todayVn, localizationPack).items;
     const counts = {
       total: rows.length,
       valid: 0,
@@ -1025,7 +1046,7 @@ export const selfEmployeeDocumentList = defineQuery({
     return {
       todayVn,
       employeeId: selfEmp.id,
-      mandatoryKinds: [...HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS],
+      mandatoryKinds: [...mandatoryKinds],
       checklist,
       items,
       counts,

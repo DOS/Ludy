@@ -1987,6 +1987,125 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect((await mark(sender.id, secret.threadId, true)).isImportant).toBe(true);
   });
 
+  it('batches rfcMessageId duplicate checks with exact intra-batch, move, case, and tenancy semantics (#14179)', async () => {
+    const owner = await newUser('owner-rfc-batch');
+    const otherOwner = await newUser('other-owner-rfc-batch');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'RFC Batch Org');
+    const { orgId: otherOrgId } = await createOrg(api, asUser(otherOwner.id), 'Other RFC Batch Org');
+
+    const mailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const otherMailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'billing@example.com', displayName: 'Billing' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const otherOrgMailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@other.example.com', displayName: 'Other Sales' },
+      { actor: asUser(otherOwner.id), orgId: otherOrgId },
+    );
+
+    const makeMsg = (
+      key: string,
+      threadKey: string,
+      over: { direction?: 'inbound' | 'outbound'; isImportant?: boolean; rfcMessageId?: string } = {},
+    ) => ({
+      providerMessageId: key,
+      providerThreadId: threadKey,
+      providerFolderIds: ['INBOX'],
+      direction: over.direction ?? 'inbound',
+      fromAddress: 'an@minhphat.test',
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      subject: threadKey,
+      isImportant: over.isImportant ?? false,
+      ...(over.rfcMessageId ? { rfcMessageId: over.rfcMessageId } : {}),
+      sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+    });
+    const syncBatch = (
+      targetOrgId: string,
+      targetMailboxId: string,
+      messages: ReturnType<typeof makeMsg>[],
+    ) =>
+      worker.execute<{ upserted: number }>(
+        'mail.sync.apply',
+        {
+          mailboxId: targetMailboxId,
+          folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 }],
+          messages,
+        },
+        { actor: { type: 'system', component: 'mail.sync' }, orgId: targetOrgId },
+      );
+
+    await syncBatch(orgId, mailbox.id, [
+      makeMsg('pre-1', 't-pre', { isImportant: true, rfcMessageId: '<pre@example.test>' }),
+      makeMsg('eb-0', 't-existing-batch', { rfcMessageId: '<eb-0@example.test>' }),
+      makeMsg('oi-0', 't-out-in', { isImportant: true, rfcMessageId: '<oi-0@example.test>' }),
+      makeMsg('cs-1', 't-case', { rfcMessageId: '<CaseId@example.test>' }),
+      makeMsg('mv-1', 't-move-from', { rfcMessageId: '<move@example.test>' }),
+      makeMsg('mv-0', 't-move-to', { rfcMessageId: '<mv-0@example.test>' }),
+      makeMsg('cm-0', 't-cross-mb', { rfcMessageId: '<cm-0@example.test>' }),
+      makeMsg('co-0', 't-cross-org', { rfcMessageId: '<co-0@example.test>' }),
+    ]);
+    await syncBatch(orgId, otherMailbox.id, [
+      makeMsg('omb-1', 't-cross-mb', { rfcMessageId: '<cross-mb@example.test>' }),
+    ]);
+    await syncBatch(otherOrgId, otherOrgMailbox.id, [
+      makeMsg('oo-1', 't-cross-org', { rfcMessageId: '<cross-org@example.test>' }),
+    ]);
+
+    const allBefore = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: mailbox.id },
+      { actor: asUser(owner.id), orgId },
+    );
+    const idOf = (subject: string) => allBefore.items.find((item) => item.subject === subject)!.id;
+    await api.execute('mail.thread.set_important', { threadId: idOf('t-pre'), important: false }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.thread.set_important', { threadId: idOf('t-out-in'), important: false }, { actor: asUser(owner.id), orgId });
+
+    const res = await syncBatch(orgId, mailbox.id, [
+      makeMsg('pre-moved', 't-pre', { isImportant: true, rfcMessageId: '<pre@example.test>' }),
+      makeMsg('eb-1', 't-existing-batch', { isImportant: false, rfcMessageId: '<eb-dup@example.test>' }),
+      makeMsg('eb-2', 't-existing-batch', { isImportant: true, rfcMessageId: '<eb-dup@example.test>' }),
+      makeMsg('nb-1', 't-new-batch', { isImportant: false, rfcMessageId: '<nb-dup@example.test>' }),
+      makeMsg('nb-2', 't-new-batch', { isImportant: true, rfcMessageId: '<nb-dup@example.test>' }),
+      makeMsg('oi-out', 't-out-in', { direction: 'outbound', isImportant: false, rfcMessageId: '<oi-dup@example.test>' }),
+      makeMsg('oi-in', 't-out-in', { direction: 'inbound', isImportant: true, rfcMessageId: '<oi-dup@example.test>' }),
+      makeMsg('cs-2', 't-case', { isImportant: true, rfcMessageId: '<caseid@example.test>' }),
+      makeMsg('mv-1', 't-move-to', { isImportant: false, rfcMessageId: '<move@example.test>' }),
+      makeMsg('mv-in-from', 't-move-from', { isImportant: true, rfcMessageId: '<move@example.test>' }),
+      makeMsg('mv-in-to', 't-move-to', { isImportant: true, rfcMessageId: '<move@example.test>' }),
+      makeMsg('cm-1', 't-cross-mb', { isImportant: true, rfcMessageId: '<cross-mb@example.test>' }),
+      makeMsg('co-1', 't-cross-org', { isImportant: true, rfcMessageId: '<cross-org@example.test>' }),
+    ]);
+    expect(res.upserted).toBe(13);
+
+    const important = (
+      await api.query<MailThreadListResult>(
+        'mail.thread.list',
+        { mailboxId: mailbox.id, importantOnly: true },
+        { actor: asUser(owner.id), orgId },
+      )
+    ).items
+      .map((item) => item.subject)
+      .sort();
+    expect(important).toEqual(['t-case', 't-cross-mb', 't-cross-org', 't-move-from']);
+
+    const clearedRows = await withAdmin((c) =>
+      c.query<{ id: string; is_important_cleared_at: Date | null }>(
+        `SELECT id, is_important_cleared_at FROM ludy_mail.thread WHERE org_id = $1 AND mailbox_id = $2 AND id = ANY($3::uuid[])`,
+        [orgId, mailbox.id, [idOf('t-pre'), idOf('t-out-in')]],
+      ),
+    );
+    expect(clearedRows.rows).toHaveLength(2);
+    for (const row of clearedRows.rows) {
+      expect(row.is_important_cleared_at).not.toBeNull();
+    }
+  });
+
   it('filters threads strictly by sender via mail.thread.list without matching To/Cc/body (#13864)', async () => {
     const owner = await newUser('owner-sender');
     const peer = await newUser('peer-sender');
