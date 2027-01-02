@@ -2,7 +2,8 @@
 // System-actor read-only query for Ludy Flows Wave 54-1 (#14483):
 // finance.flow.stock_count_draft_overdue_eval reuses ludy_finance.stock_count and the existing
 // index stock_count_date_idx (org_id, legal_entity_id, count_date DESC) to detect overdue
-// status = 'draft' stock counts blocking month-end stock close.
+// status = 'draft' stock counts that should be confirmed before the month's stock is closed
+// (afterwards stock_count_guard raises STOCK_COUNT_CLOSED and the draft can only be cancelled).
 // A draft count is overdue on asOfDate (Vietnam calendar date, capped at databaseToday) when
 // count_date <= GREATEST(asOfDate - 7 days, first_of_month(asOfDate) - 1 day):
 //   - overdue_30d: days_old >= 30
@@ -107,15 +108,20 @@ function parseSqlCount(raw: string | null | undefined): number {
   return Number.isSafeInteger(n) && n >= 0 ? n : 0;
 }
 
-// Compact entity UUID + age bucket + YYYY-MM period + 12-hex newest-entrant fingerprint run key
+// Compact entity UUID + age bucket + YYYY-MM period + 12-hex bucket-entry fingerprint run key
 // (<= 71 chars, fitting sched:<flowId>:stockcnt:<runKey> <= 123 <= 160 chars) with zero notes,
 // amounts, item names, warehouse UUIDs, or raw stock_count UUIDs embedded.
-// The SQL fingerprint hashes (org_id, bucket, max(created_at|count_date|id)) in O(1) memory:
-//   - A newly created overdue draft (even backdated) has a newer created_at -> alerts immediately.
+// Per-bucket SQL fingerprint hashes (org_id, bucket, max(bucket_entry_at|created_at|id)) in O(1) memory:
+//   - Age buckets define bucket_entry_at = GREATEST(created_at, count_date + <30|14|7>d at 00:00 VN).
+//   - prior_month_draft defines bucket_entry_at = GREATEST(created_at, first of next month at 00:00 VN).
+//   - Late-entered draft X aging before draft Y still lets Y's newer bucket_entry_at alert immediately.
+//   - A newly created backdated draft has a newer created_at >= threshold -> alerts immediately.
 //   - Editing a draft's note does not change created_at, count_date, or id -> zero duplicate alert.
-//   - Confirming or cancelling an older draft while a newer draft remains keeps max() unchanged ->
-//     zero redundant re-alert when clearing a backlog FIFO.
-//   - Escalations (prior_month_draft -> overdue_7d -> overdue_14d -> overdue_30d) emit immediately.
+//   - Confirming or cancelling an earlier entrant keeps max() unchanged (zero re-alert).
+//   - Trade-off (zero schema migration): if multiple drafts enter in the same batch and the newest
+//     entrant is later cancelled/confirmed, max() falls back to the previous entrant (deduped only if
+//     that earlier entrant was already alerted individually in the 90-day window; otherwise emits one
+//     updated snapshot).
 export function compactStockCountDraftOverdueRunKey(
   legalEntityId: string,
   bucket: StockCountDraftOverdueBucketKey,
@@ -127,7 +133,7 @@ export function compactStockCountDraftOverdueRunKey(
 }
 
 // Single upper-bound date predicate aligned with stock_count_date_idx (org_id, legal_entity_id, count_date DESC):
-// matches drafts aged >= 7 days OR dated in any prior calendar month (blocking month-end close).
+// matches drafts aged >= 7 days OR dated in any prior calendar month (to confirm before stock close, or cancel if already closed).
 function overdueCutoffDateSql(asOfDate: string): RawBuilder<unknown> {
   return sql`GREATEST(
     (${asOfDate}::date - 7),
@@ -195,7 +201,7 @@ async function evaluateEntityStockCountDraftOverdue(
         pg_catalog.md5(
           ${ctx.orgId}::text || ':overdue_30d:' ||
           COALESCE(
-            pg_catalog.max(sub.entrant_key) FILTER (WHERE sub.days_old >= 30),
+            pg_catalog.max(sub.entry_30d_key) FILTER (WHERE sub.days_old >= 30),
             ''
           )
         ),
@@ -206,7 +212,7 @@ async function evaluateEntityStockCountDraftOverdue(
         pg_catalog.md5(
           ${ctx.orgId}::text || ':overdue_14d:' ||
           COALESCE(
-            pg_catalog.max(sub.entrant_key) FILTER (WHERE sub.days_old >= 14 AND sub.days_old < 30),
+            pg_catalog.max(sub.entry_14d_key) FILTER (WHERE sub.days_old >= 14 AND sub.days_old < 30),
             ''
           )
         ),
@@ -217,7 +223,7 @@ async function evaluateEntityStockCountDraftOverdue(
         pg_catalog.md5(
           ${ctx.orgId}::text || ':overdue_7d:' ||
           COALESCE(
-            pg_catalog.max(sub.entrant_key) FILTER (WHERE sub.days_old >= 7 AND sub.days_old < 14),
+            pg_catalog.max(sub.entry_7d_key) FILTER (WHERE sub.days_old >= 7 AND sub.days_old < 14),
             ''
           )
         ),
@@ -228,7 +234,7 @@ async function evaluateEntityStockCountDraftOverdue(
         pg_catalog.md5(
           ${ctx.orgId}::text || ':prior_month_draft:' ||
           COALESCE(
-            pg_catalog.max(sub.entrant_key) FILTER (WHERE sub.days_old < 7 AND sub.is_prior_month),
+            pg_catalog.max(sub.entry_pm_key) FILTER (WHERE sub.days_old < 7 AND sub.is_prior_month),
             ''
           )
         ),
@@ -238,10 +244,43 @@ async function evaluateEntityStockCountDraftOverdue(
     FROM (
       SELECT
         (
+          pg_catalog.to_char(
+            GREATEST(c.created_at, ((c.count_date + 30)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'))
+              AT TIME ZONE 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+          ) || '|' ||
           pg_catalog.to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ||
-          '|' || c.count_date::text ||
           '|' || c.id::text
-        ) AS entrant_key,
+        ) AS entry_30d_key,
+        (
+          pg_catalog.to_char(
+            GREATEST(c.created_at, ((c.count_date + 14)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'))
+              AT TIME ZONE 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+          ) || '|' ||
+          pg_catalog.to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ||
+          '|' || c.id::text
+        ) AS entry_14d_key,
+        (
+          pg_catalog.to_char(
+            GREATEST(c.created_at, ((c.count_date + 7)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'))
+              AT TIME ZONE 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+          ) || '|' ||
+          pg_catalog.to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ||
+          '|' || c.id::text
+        ) AS entry_7d_key,
+        (
+          pg_catalog.to_char(
+            GREATEST(
+              c.created_at,
+              ((pg_catalog.date_trunc('month', c.count_date) + interval '1 month') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+            ) AT TIME ZONE 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+          ) || '|' ||
+          pg_catalog.to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ||
+          '|' || c.id::text
+        ) AS entry_pm_key,
         c.count_date,
         GREATEST(0, (${asOfDate}::date - c.count_date)::int) AS days_old,
         (c.count_date < pg_catalog.date_trunc('month', ${asOfDate}::date)::date) AS is_prior_month,

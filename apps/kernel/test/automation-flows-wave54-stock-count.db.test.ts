@@ -62,15 +62,18 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
   let orgMany = '';
   let orgOff = '';
   let orgPrior = '';
+  let orgXY = '';
   let ownerA = '';
   let ownerB = '';
   let ownerMany = '';
   let ownerOff = '';
   let ownerPrior = '';
+  let ownerXY = '';
   let entityA1 = '';
   let entityB1 = '';
   let entityOff1 = '';
   let entityPrior1 = '';
+  let entityXY1 = '';
   let todayIso = '';
   let periodYm = '';
 
@@ -223,12 +226,19 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
       email: 'stockcnt-owner-prior@example.com',
       name: 'Owner Prior',
     });
+    ownerXY = await upsertIdentity(appBuilt.db, {
+      issuer: 'flows-w54-stockcnt-test',
+      subject: randomUUID(),
+      email: 'stockcnt-owner-xy@example.com',
+      name: 'Owner XY',
+    });
 
     orgA = (await createOrg(app, asUser(ownerA), 'Stock Count Flow Org A')).orgId;
     orgB = (await createOrg(app, asUser(ownerB), 'Stock Count Flow Org B')).orgId;
     orgMany = (await createOrg(app, asUser(ownerMany), 'Stock Count Many Entities Org')).orgId;
     orgOff = (await createOrg(app, asUser(ownerOff), 'Stock Count Finance Off Org')).orgId;
     orgPrior = (await createOrg(app, asUser(ownerPrior), 'Stock Count Prior Month Org')).orgId;
+    orgXY = (await createOrg(app, asUser(ownerXY), 'Stock Count XY Entry Org')).orgId;
 
     await admin(async (c) => {
       const vnNow = await c.query<{ today: string }>(
@@ -249,6 +259,7 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
       entityB1 = await getDefaultEntity(orgB);
       entityOff1 = await getDefaultEntity(orgOff);
       entityPrior1 = await getDefaultEntity(orgPrior);
+      entityXY1 = await getDefaultEntity(orgXY);
     });
   }, 120_000);
 
@@ -511,6 +522,62 @@ suite('Ludy Flows Wave 54-1 finance.stock_count.draft_overdue (#14483)', () => {
     expect(priorEval[0]!.priorMonthTotalCount).toBe(1);
     expect(priorEval[0]!.attentionTotalCount).toBe(1);
     expect(priorEval[0]!.maxDaysOld).toBe(3);
+
+    // 3b. Late-entered X vs later-aging Y in overdue_7d (calendar-independent, same month):
+    //     base = 1st of previous completed month (all dates stay within days 1..10 of that month).
+    //     X: count_date = base + 0d, created_at = base + 3d (enters overdue_7d at base + 7d)
+    //     Y: count_date = base + 2d, created_at = base + 2d (enters overdue_7d at base + 9d)
+    //     Even though X has newer created_at, evaluating at base + 9d MUST rotate overdue_7d runKey!
+    const xyDates = await admin(async (c) => {
+      const r = await c.query<{
+        x_date: string;
+        x_created: string;
+        y_date: string;
+        y_created: string;
+        as_of_7: string;
+        as_of_9: string;
+      }>(
+        `SELECT
+           pg_catalog.to_char((pg_catalog.date_trunc('month', '${todayIso}'::date) - interval '1 month')::date, 'YYYY-MM-DD') AS x_date,
+           pg_catalog.to_char((((pg_catalog.date_trunc('month', '${todayIso}'::date) - interval '1 month')::date + 3)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS x_created,
+           pg_catalog.to_char((pg_catalog.date_trunc('month', '${todayIso}'::date) - interval '1 month')::date + 2, 'YYYY-MM-DD') AS y_date,
+           pg_catalog.to_char((((pg_catalog.date_trunc('month', '${todayIso}'::date) - interval '1 month')::date + 2)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS y_created,
+           pg_catalog.to_char((pg_catalog.date_trunc('month', '${todayIso}'::date) - interval '1 month')::date + 7, 'YYYY-MM-DD') AS as_of_7,
+           pg_catalog.to_char((pg_catalog.date_trunc('month', '${todayIso}'::date) - interval '1 month')::date + 9, 'YYYY-MM-DD') AS as_of_9`,
+      );
+      return r.rows[0]!;
+    });
+    await seedStockCount({
+      orgId: orgXY,
+      legalEntityId: entityXY1,
+      countDateSql: `'${xyDates.x_date}'::date`,
+      createdAtSql: `'${xyDates.x_created}'::timestamptz`,
+      note: 'XY-LATE-ENTERED-X',
+      createdBy: ownerXY,
+    });
+    await seedStockCount({
+      orgId: orgXY,
+      legalEntityId: entityXY1,
+      countDateSql: `'${xyDates.y_date}'::date`,
+      createdAtSql: `'${xyDates.y_created}'::timestamptz`,
+      note: 'XY-LATER-AGING-Y',
+      createdBy: ownerXY,
+    });
+    const xyDay7 = await worker.query<FlowStockCountDraftOverdueCandidate[]>(
+      'finance.flow.stock_count_draft_overdue_eval',
+      { legalEntityId: entityXY1, asOfDate: xyDates.as_of_7 },
+      { orgId: orgXY, actor: asSystem },
+    );
+    const xyDay9 = await worker.query<FlowStockCountDraftOverdueCandidate[]>(
+      'finance.flow.stock_count_draft_overdue_eval',
+      { legalEntityId: entityXY1, asOfDate: xyDates.as_of_9 },
+      { orgId: orgXY, actor: asSystem },
+    );
+    expect(xyDay7[0]?.bucket).toBe('overdue_7d');
+    expect(xyDay7[0]?.overdue7dCount).toBe(1);
+    expect(xyDay9[0]?.bucket).toBe('overdue_7d');
+    expect(xyDay9[0]?.overdue7dCount).toBe(2);
+    expect(xyDay9[0]?.runKey).not.toBe(xyDay7[0]?.runKey);
 
     // 4. Install zero-setup stock_count_draft_overdue_review template and enable it.
     const installed = await app.execute<FlowView>(

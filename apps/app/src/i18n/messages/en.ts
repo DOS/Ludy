@@ -65561,7 +65561,7 @@ export const en = {
         misa_amis_push_attention_eval: 'Evaluate MISA AMIS voucher push rows needing attention for an automation flow (read-only system query)',
         bank_feed_sync_attention_eval: 'Evaluate mapped bank feed accounts needing sync attention for an automation flow (read-only system query)',
         einvoice_draft_health_eval: 'Evaluate stuck, failed, rejected, or missing-XML/PDF VN sales e-invoice draft aggregates for an automation flow (read-only system query)',
-        stock_count_draft_overdue_eval: 'Evaluate overdue draft stock count aggregates blocking month-end stock close for an automation flow (read-only system query)',
+        stock_count_draft_overdue_eval: 'Evaluate overdue draft stock count aggregates to confirm before stock close (or cancel after) for a flow',
         prepare_payment_reminder: 'Prepare an overdue payment reminder proposal from an automation flow',
         prepare_voucher: 'Prepare a cash or bank voucher proposal from an automation flow',
         recurring_candidates: 'Find due recurring fixed-expense templates without active drafts for an automation flow',

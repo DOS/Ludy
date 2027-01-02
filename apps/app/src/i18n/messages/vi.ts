@@ -65594,7 +65594,7 @@ export const vi = {
         misa_amis_push_attention_eval: 'Đánh giá số liệu tổng hợp lượt đẩy chứng từ MISA AMIS cần rà soát cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
         bank_feed_sync_attention_eval: 'Đánh giá số liệu tổng hợp nguồn sao kê ngân hàng cần rà soát đồng bộ cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
         einvoice_draft_health_eval: 'Đánh giá số liệu tổng hợp HĐĐT bán ra (VN) lỗi, từ chối, kẹt hoặc thiếu XML/PDF cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
-        stock_count_draft_overdue_eval: 'Đánh giá số liệu tổng hợp phiếu kiểm kê kho nháp quá hạn chắn khóa sổ kho cuối tháng cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
+        stock_count_draft_overdue_eval: 'Đánh giá phiếu kiểm kê kho nháp quá hạn (xác nhận trước khóa sổ hoặc hủy sau) cho quy trình tự động',
         prepare_payment_reminder: 'Chuẩn bị đề xuất nhắc thanh toán quá hạn từ quy trình tự động',
         prepare_voucher: 'Chuẩn bị đề xuất phiếu thu hoặc phiếu chi từ quy trình tự động',
         recurring_candidates: 'Tìm mẫu chi phí định kỳ đến hạn chưa có chứng từ nháp cho quy trình tự động',
