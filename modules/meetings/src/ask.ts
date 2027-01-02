@@ -482,6 +482,46 @@ export function parseLiveNoteLines(
   return hits;
 }
 
+export interface LiveLineRow {
+  id: string;
+  start_seconds: string | number;
+  text: string;
+}
+
+/** Splits chronological `live_line` preview rows into <= 500-char `MeetingSearchHit` chunks for live mid-call grounding. */
+export function buildLiveLineHits(
+  rows: readonly LiveLineRow[],
+  meta: { meetingId: string; meetingTitle: string; heldAt: string },
+): MeetingSearchHit[] {
+  const hits: MeetingSearchHit[] = [];
+  // Iterate newest-first so reaching MEETING_LINES_READ_MAX keeps the most recent lines and tail chunks.
+  for (let i = rows.length - 1; i >= 0 && hits.length < MEETING_LINES_READ_MAX; i -= 1) {
+    const row = rows[i]!;
+    const text = row.text.trim();
+    if (text === '') continue;
+    const startSeconds = safeStartSeconds(row.start_seconds);
+    const chunks = splitNoteLineChunks(text, LIVE_NOTE_CHUNK_CHARS);
+    for (let c = chunks.length - 1; c >= 0 && hits.length < MEETING_LINES_READ_MAX; c -= 1) {
+      const chunk = chunks[c]!;
+      const segmentId =
+        chunks.length === 1
+          ? row.id
+          : deterministicLiveUuid(`ludy:live-ask:live:${meta.meetingId}:${row.id}:${c}:${chunk}`);
+      hits.push({
+        meetingId: meta.meetingId,
+        meetingTitle: meta.meetingTitle,
+        heldAt: meta.heldAt,
+        segmentId,
+        startSeconds,
+        speakerLabel: LIVE_ASK_SPEAKER_LIVE,
+        text: chunk,
+        stage: 'draft',
+      });
+    }
+  }
+  return hits.reverse();
+}
+
 /** True when a mid-call question asks for a broad recap, action list, commitments, or reply guidance that needs full live context. */
 export function isBroadLiveQuestion(question: string): boolean {
   if (typeof question !== 'string' || question.trim() === '') return true;
@@ -495,6 +535,20 @@ export function isBroadLiveQuestion(question: string): boolean {
   return folded === '' || BROAD_LIVE_QUESTION_RE.test(folded);
 }
 
+function compareLivePosition(
+  a: Pick<MeetingSearchHit, 'startSeconds' | 'segmentId'>,
+  b: Pick<MeetingSearchHit, 'startSeconds' | 'segmentId'>,
+  sourceOrder: ReadonlyMap<string, number>,
+): number {
+  if (a.startSeconds !== b.startSeconds) return a.startSeconds - b.startSeconds;
+  const orderA = sourceOrder.get(a.segmentId);
+  const orderB = sourceOrder.get(b.segmentId);
+  if (orderA !== undefined && orderB !== undefined && orderA !== orderB) {
+    return orderA - orderB;
+  }
+  return compareSegmentPosition(a, b);
+}
+
 function pickBalancedLiveFallback(
   sources: {
     notes: readonly MeetingSearchHit[];
@@ -503,6 +557,7 @@ function pickBalancedLiveFallback(
   },
   limit: number,
   exclude: ReadonlySet<string>,
+  sourceOrder: ReadonlyMap<string, number>,
   existingCounts: { notes?: number; brief?: number } = {},
 ): MeetingSearchHit[] {
   if (limit <= 0) return [];
@@ -535,7 +590,7 @@ function pickBalancedLiveFallback(
   const pickedBrief = briefCap > 0 ? brief.slice(0, briefCap) : [];
   const pickedNotes = noteCap > 0 ? notes.slice(-noteCap) : [];
   const pickedLive = liveCap > 0 ? live.slice(-liveCap) : [];
-  const timeline = [...pickedNotes, ...pickedLive].sort(compareSegmentPosition);
+  const timeline = [...pickedNotes, ...pickedLive].sort((a, b) => compareLivePosition(a, b, sourceOrder));
   const seen = new Set(exclude);
   const out: MeetingSearchHit[] = [];
   for (const hit of [...pickedBrief, ...timeline]) {
@@ -568,6 +623,12 @@ export function selectLiveAskLines(
   const live = sources.live;
   const brief = sources.brief;
   if (notes.length === 0 && live.length === 0 && brief.length === 0) return [];
+  // Preserve source order for chunks that share startSeconds (e.g., long live_line or meeting_note rows)
+  // instead of scrambling them by SHA-256 segmentId.
+  const sourceOrder = new Map<string, number>();
+  for (const hit of [...brief, ...notes, ...live]) {
+    if (!sourceOrder.has(hit.segmentId)) sourceOrder.set(hit.segmentId, sourceOrder.size);
+  }
 
   if (words.length > 0) {
     // Break equal keyword-rank ties in favor of the newest notes and live lines (recency bias), then pre-meeting brief.
@@ -576,7 +637,7 @@ export function selectLiveAskLines(
     if (matched.length > 0) {
       const picked = pickLines(matched, words);
       if (!options.broad) {
-        return picked.sort(compareSegmentPosition);
+        return picked.sort((a, b) => compareLivePosition(a, b, sourceOrder));
       }
       // On broad mid-call prompts, cap keyword picks and count already-selected notes/brief against their quotas
       // so recent live transcript lines always keep capacity when present.
@@ -584,7 +645,7 @@ export function selectLiveAskLines(
       const seen = new Set(cappedPicked.map((h) => h.segmentId));
       const pickedNotesCount = cappedPicked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_NOTE).length;
       const pickedBriefCount = cappedPicked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF).length;
-      const backfill = pickBalancedLiveFallback(sources, ASK_LINES_MAX - cappedPicked.length, seen, {
+      const backfill = pickBalancedLiveFallback(sources, ASK_LINES_MAX - cappedPicked.length, seen, sourceOrder, {
         notes: pickedNotesCount,
         brief: pickedBriefCount,
       });
@@ -595,14 +656,14 @@ export function selectLiveAskLines(
       return [
         ...briefPicked,
         ...briefBackfill,
-        ...[...timelinePicked, ...timelineBackfill].sort(compareSegmentPosition),
+        ...[...timelinePicked, ...timelineBackfill].sort((a, b) => compareLivePosition(a, b, sourceOrder)),
       ].slice(0, ASK_LINES_MAX);
     }
     // Specific non-broad question with 0 keyword hits returns empty so AI-off local search never displays unrelated lines as matches.
     if (!options.broad) return [];
   }
 
-  return pickBalancedLiveFallback(sources, ASK_LINES_MAX, new Set());
+  return pickBalancedLiveFallback(sources, ASK_LINES_MAX, new Set(), sourceOrder);
 }
 
 /**
@@ -654,21 +715,7 @@ export async function linesOfLiveMeeting(
       .limit(MEETING_LINES_READ_MAX)
       .execute()
   ).reverse();
-  const liveHits: MeetingSearchHit[] = [];
-  for (const row of liveRows) {
-    const text = row.text.trim();
-    if (text === '') continue;
-    liveHits.push({
-      meetingId: meta.meetingId,
-      meetingTitle: meta.meetingTitle,
-      heldAt: meta.heldAt,
-      segmentId: row.id,
-      startSeconds: safeStartSeconds(row.start_seconds),
-      speakerLabel: LIVE_ASK_SPEAKER_LIVE,
-      text,
-      stage: 'draft',
-    });
-  }
+  const liveHits = buildLiveLineHits(liveRows, meta);
 
   // 2. Recorder's private scratchpad / 1-tap moment bookmarks.
   const noteRow = await ctx.trx

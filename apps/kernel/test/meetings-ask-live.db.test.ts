@@ -326,6 +326,62 @@ suite('Live Ask Vy mid-call copilot (ADR-0047, #12364)', () => {
     expect(modelCalls).toBe(0);
   });
 
+  it('chunks long live_line rows (>500 chars) so tail keywords survive grounding and model citations (#12378)', async () => {
+    const meetingId = await seedMeeting({
+      recorder: 'recorder',
+      title: 'Họp có đoạn thoại dài',
+    });
+    const longLineId = randomUUID();
+    const filler = Array.from({ length: 120 }, (_, i) => `noidung${i}`).join(' ');
+    const longText = `${filler} dieukhoanbaomat99`;
+    expect(longText.length).toBeGreaterThan(1000);
+
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.live_line (org_id, id, meeting_id, seq, start_seconds, end_seconds, text)
+       VALUES ($1, $2, $3, 0, 10, 20, 'Chào buổi sáng mọi người'),
+              ($1, $4, $3, 1, 95, 240, $5)`,
+      [orgId, randomUUID(), meetingId, longLineId, longText],
+    );
+
+    const plain = await plainAskLines(deps(), orgId, asUser('recorder'), {
+      question: 'Chi tiết dieukhoanbaomat99?',
+      meetingId,
+      live: true,
+    });
+    expect(plain.lines).toHaveLength(1);
+    const tailLine = plain.lines[0]!;
+    expect(tailLine.text).toContain('dieukhoanbaomat99');
+    expect(tailLine.text.length).toBeLessThanOrEqual(500);
+    expect(tailLine.startSeconds).toBe(95);
+    expect(tailLine.speakerLabel).toBe('Bản nháp trực tiếp');
+    expect(tailLine.stage).toBe('draft');
+    expect(zId.safeParse(tailLine.segmentId).success).toBe(true);
+    expect(tailLine.segmentId).not.toBe(longLineId);
+
+    let seenLines: Array<{ n: number; meeting: string; text: string }> = [];
+    const answer = await runMeetingAsk(
+      deps({
+        model: answering((lines) => {
+          seenLines = lines;
+          const matchedLine = lines.find((l) => l.text.includes('dieukhoanbaomat99'));
+          if (!matchedLine) throw new Error('expected tail chunk containing dieukhoanbaomat99');
+          return [{ text: 'Ghi nhận dieukhoanbaomat99.', cites: [matchedLine.n] }];
+        }),
+      }),
+      orgId,
+      asUser('recorder'),
+      'Chi tiết dieukhoanbaomat99?',
+      meetingId,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(modelCalls).toBe(1);
+    expect(seenLines.some((l) => l.text.includes('dieukhoanbaomat99') && l.text.length <= 500)).toBe(true);
+    expect(answer.state).toBe('answered');
+    expect(answer.sources.some((s) => s.segmentId === tailLine.segmentId && s.text.includes('dieukhoanbaomat99'))).toBe(true);
+  });
+
   it('rejects live: true when meetingId is missing or when combined with target or window', () => {
     const meetingId = randomUUID();
     const partyId = randomUUID();
