@@ -481,6 +481,7 @@ suite('Customer Referral Codes, Reward Vouchers, Anti-Fraud, MCP & PDPL Invarian
           lpSlug,
           JSON.stringify({
             pageId: lpId,
+            pageUpdatedAt: lpUpdatedAt,
             items: [{ itemId: lpCatItemId, quantity: 1 }],
             buyerName: 'Stranger Checkout',
             email: 'stranger-checkout@referral-inv.test',
