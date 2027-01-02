@@ -47,13 +47,19 @@ function escapeMarkdownCodeInline(value: string): string {
   return value.replaceAll('`', "'").replaceAll('\r', ' ').replaceAll('\n', ' ');
 }
 
-function neutralizeMarkdownText(value: string): string {
-  // Neutralize raw HTML tags and backtick fences from tainted AI text before embedding in GitHub issue markdown.
+export function neutralizeMarkdownText(value: string): string {
+  // Collapse newlines and neutralize HTML tags, mentions, links, images, and code fences from tainted AI text.
   return value
+    .replaceAll('\r', ' ')
+    .replaceAll('\n', ' ')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('```', "'''");
+    .replaceAll('```', "'''")
+    .replaceAll('@', '@\u200b')
+    .replaceAll('![', '!\\[')
+    .replaceAll('[', '\\[')
+    .replaceAll(']', '\\]');
 }
 
 function renderFindingCard(finding: QaFinding): string {
@@ -124,6 +130,21 @@ export function renderHtmlReport(report: QaReport): string {
     .join('\n');
 
   const safeBaseUrl = sanitizeHttpUrl(report.baseUrl);
+  const allErrors = [
+    ...report.captureErrors.map((e) => `Capture error: ${e}`),
+    ...report.criticErrors.map((e) => `Critic error: ${e}`),
+  ];
+  const errorsSection =
+    allErrors.length > 0
+      ? [
+          '    <section class="group">',
+          `      <h2>Run Errors (${allErrors.length})</h2>`,
+          '      <article class="finding sev-p1">',
+          ...allErrors.map((err) => `        <p>${escapeHtml(err)}</p>`),
+          '      </article>',
+          '    </section>',
+        ].join('\n')
+      : '';
 
   return [
     '<!doctype html>',
@@ -170,8 +191,11 @@ export function renderHtmlReport(report: QaReport): string {
     `      <div class="kpi"><div class="kpi-label">P2</div><div class="kpi-val sev-p2">${report.countsBySeverity.P2}</div></div>`,
     `      <div class="kpi"><div class="kpi-label">P3</div><div class="kpi-val sev-p3">${report.countsBySeverity.P3}</div></div>`,
     `      <div class="kpi"><div class="kpi-label">Captures</div><div class="kpi-val">${report.captures.length}</div></div>`,
+    `      <div class="kpi"><div class="kpi-label">AI reviewed</div><div class="kpi-val">${report.criticReviewed}</div></div>`,
+    `      <div class="kpi"><div class="kpi-label">AI skipped (cap)</div><div class="kpi-val">${report.criticSkippedDueToCap}</div></div>`,
     `      <div class="kpi"><div class="kpi-label">Telemetry failures</div><div class="kpi-val">${report.telemetryFailures}</div></div>`,
     '    </section>',
+    errorsSection,
     '    <section>',
     '      <h2>Findings</h2>',
     findingsSections || '      <div class="summary-card">No findings detected.</div>',
@@ -188,7 +212,16 @@ export function renderHtmlReport(report: QaReport): string {
 }
 
 export function formatJsonReport(report: QaReport): string {
-  return `${JSON.stringify(report, null, 2)}\n`;
+  // Keep report.json lean when screenshots are saved to disk; report.html embeds standalone base64 PNGs.
+  const jsonReport: QaReport = {
+    ...report,
+    captures: report.captures.map((capture) => {
+      if (!capture.screenshotPath) return capture;
+      const { screenshotBase64: _omitted, ...rest } = capture;
+      return rest;
+    }),
+  };
+  return `${JSON.stringify(jsonReport, null, 2)}\n`;
 }
 
 export function buildGitHubIssuePayloads(

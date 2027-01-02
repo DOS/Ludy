@@ -36,7 +36,7 @@ flowchart TD
 
 ## Tier 2 Design (`tools/qa-agent/`, Slice 1)
 
-Slice 1 adds zero npm dependencies and edits zero protected files (`package.json`, `pnpm-lock.yaml`, and CI workflows remain untouched). It runs on Node 22+ native `fetch()` and type stripping, resolves the workspace's existing `zod` package from `packages/kernel-contract`, and loads `@playwright/test` dynamically from `e2e/` only when running live captures (so `--dry-run` and unit tests run completely offline).
+Slice 1 adds zero npm dependencies and edits zero protected files (`package.json`, `pnpm-lock.yaml`, and CI workflows remain untouched). It runs on Node 22.18+/24+ (repository `engines.node` is `>=26`) using native `fetch()` and type stripping, resolves the workspace's existing `zod` package from `packages/kernel-contract`, and loads `@playwright/test` dynamically from `e2e/` only when running live captures (so `--dry-run` and unit tests run completely offline).
 
 Modules:
 
@@ -99,7 +99,7 @@ Use GitHub Actions OpenID Connect with GCP Workload Identity Federation (WIF) to
 
 ## Cost, Budget, and Data Safety Controls
 
-- **Hard per-run call cap:** `--max-calls` defaults to `18` live model calls per run (for example, 3 screens x 3 viewports x 2 themes, or 18 targeted captures). Runs stop invoking Gemini once the cap is reached while still recording deterministic DOM telemetry for any remaining captures.
+- **Hard per-run call cap:** `--max-calls` defaults to `18` live model HTTP attempts per run (including transient `429`/`503` retries). Runs stop invoking Gemini once the attempt budget is exhausted while still recording deterministic DOM telemetry for any remaining captures and reporting reviewed vs skipped counts in `report.html` and `report.json`.
 - **No customer data:** Run Tier 2 and Tier 3 exclusively against synthetic, seeded staging tenants or local Docker Compose stacks (`docker compose up`), never against real customer organizations or production personal data.
 - **No PR-blocking LLM cost:** PR CI runs only Tier 1 (0 tokens) and Tier 2 unit tests / offline `--dry-run`. Live Gemini Vision runs execute on staging, nightly schedules, or pre-release checklists.
 - **Human-in-the-loop action:** The QA agent never auto-fixes code, never mutates production data, and never posts GitHub issues unless a person or approved workflow explicitly passes `--create-issues --repo <owner/repo>`.

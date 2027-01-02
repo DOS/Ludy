@@ -133,9 +133,12 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
       i += 1;
     } else if (arg === '--max-calls') {
       const raw = readFlagValue(argv, i, arg);
+      if (!/^\d+$/.test(raw)) {
+        throw new Error(`Invalid --max-calls value "${raw}" (expected integer 0..200)`);
+      }
       const num = Number.parseInt(raw, 10);
-      if (!Number.isFinite(num) || num < 0 || num > 200) {
-        throw new Error(`Invalid --max-calls value "${raw}" (expected 0..200)`);
+      if (num < 0 || num > 200) {
+        throw new Error(`Invalid --max-calls value "${raw}" (expected integer 0..200)`);
       }
       maxCalls = num;
       i += 1;
@@ -156,6 +159,9 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   }
   if (repo !== undefined && !REPO_PATTERN.test(repo)) {
     throw new Error(`Invalid --repo "${repo}" (expected owner/repo)`);
+  }
+  if (createIssues && repo === undefined) {
+    throw new Error('--create-issues requires --repo <owner/repo>');
   }
 
   return {
@@ -265,21 +271,43 @@ interface PlaywrightPageLike {
   on(event: 'console', handler: (msg: { type(): string; text(): string }) => void): void;
   on(event: 'pageerror', handler: (err: Error) => void): void;
   on(event: 'response', handler: (res: { status(): number; url(): string }) => void): void;
+  on(event: 'requestfailed', handler: (req: { url(): string; failure(): { errorText?: string } | null }) => void): void;
+  url(): string;
   goto(url: string, options: { waitUntil: 'networkidle' | 'domcontentloaded'; timeout: number }): Promise<unknown>;
   waitForTimeout(ms: number): Promise<void>;
   evaluate<R>(expression: string): Promise<R>;
   screenshot(options: { path: string; fullPage: boolean }): Promise<Uint8Array>;
 }
 
-const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
+export function stripUrlQuery(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return `${parsed.origin}${parsed.pathname}`;
+    }
+    return parsed.protocol;
+  } catch {
+    return rawUrl.split('?')[0]?.split('#')[0] ?? rawUrl;
+  }
+}
+
+export function redactUrlsInText(text: string): string {
+  return text.replace(/https?:\/\/[^\s"'<>)]+/gi, (match) => stripUrlQuery(match));
+}
+
+export const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
   const docEl = document.documentElement;
   const horizontalOverflowPx = Math.max(0, docEl.scrollWidth - docEl.clientWidth);
 
+  const scrollCache = new Map();
   const isVerticallyScrollable = (el) => {
+    const cached = scrollCache.get(el);
+    if (cached !== undefined) return cached;
     const style = window.getComputedStyle(el);
     const overflowY = style.overflowY;
-    if (overflowY !== 'auto' && overflowY !== 'scroll') return false;
-    return el.scrollHeight > el.clientHeight + 4;
+    const scrollable = (overflowY === 'auto' || overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 4;
+    scrollCache.set(el, scrollable);
+    return scrollable;
   };
 
   let nestedVerticalScrollbars = 0;
@@ -315,13 +343,13 @@ const DOM_TELEMETRY_FN_SOURCE = `((opts) => {
   const imgs = Array.from(document.querySelectorAll('img'));
   let brokenImages = 0;
   for (const img of imgs) {
-    if (!img.complete || img.naturalWidth === 0) brokenImages += 1;
+    if (img.complete && img.naturalWidth === 0) brokenImages += 1;
   }
 
   let hasUnexpectedSidebarCollapse = false;
   if (opts.isDesktop && !opts.allowSidebarCollapse) {
     const collapseCandidates = Array.from(
-      document.querySelectorAll('button[aria-label*="sidebar" i], button[aria-label*="thu gọn" i]'),
+      document.querySelectorAll('button[aria-label*="sidebar" i]:not([data-testid="sidebar-toggle-btn"])'),
     );
     for (const btn of collapseCandidates) {
       const rect = btn.getBoundingClientRect();
@@ -386,14 +414,15 @@ async function captureWithPlaywright(
     viewport: { width: viewport.width, height: viewport.height },
     colorScheme: theme,
   };
-  if (storageState && existsSync(storageState)) {
+  if (storageState !== undefined) {
     contextOptions.storageState = storageState;
   }
 
   const context = await browser.newContext(contextOptions);
   try {
+    const themeJson = JSON.stringify(theme);
     await context.addInitScript(
-      `try { localStorage.setItem('ludy-theme', ${JSON.stringify(theme)}); if (${JSON.stringify(theme)} === 'dark') { document.documentElement.classList.add('dark'); } else { document.documentElement.classList.remove('dark'); } } catch {}`,
+      `try { localStorage.setItem('ludy-theme', ${themeJson}); const apply = () => { if (!document.documentElement) return; if (${themeJson} === 'dark') { document.documentElement.classList.add('dark'); } else { document.documentElement.classList.remove('dark'); } }; if (document.documentElement) apply(); else document.addEventListener('DOMContentLoaded', apply, { once: true }); } catch {}`,
     );
     const page = await context.newPage();
     const consoleErrors: string[] = [];
@@ -401,19 +430,38 @@ async function captureWithPlaywright(
     const failedRequests: string[] = [];
 
     page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text().slice(0, 500));
+      if (msg.type() === 'error' && consoleErrors.length < 100) {
+        const cleaned = redactUrlsInText(msg.text()).trim() || '(empty console error)';
+        consoleErrors.push(cleaned.slice(0, 500));
+      }
     });
     page.on('pageerror', (err) => {
-      pageErrors.push(err.message.slice(0, 500));
+      if (pageErrors.length < 100) {
+        const raw = err.message.trim() || err.name.trim() || '(empty page error)';
+        pageErrors.push(redactUrlsInText(raw).slice(0, 500));
+      }
     });
     page.on('response', (res) => {
-      if (res.status() >= 400) {
-        failedRequests.push(`${res.status()} ${res.url()}`.slice(0, 500));
+      if (res.status() >= 400 && failedRequests.length < 100) {
+        failedRequests.push(`${res.status()} ${stripUrlQuery(res.url())}`.slice(0, 500));
+      }
+    });
+    page.on('requestfailed', (req) => {
+      const reason = req.failure()?.errorText ?? 'request failed';
+      if (reason.includes('ERR_ABORTED') || reason.includes('NS_BINDING_ABORTED')) return;
+      if (failedRequests.length < 100) {
+        failedRequests.push(`FAILED(${reason}) ${stripUrlQuery(req.url())}`.slice(0, 500));
       }
     });
 
-    await page.goto(url, { waitUntil: 'networkidle', timeout: 30_000 });
-    await page.waitForTimeout(500);
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.waitForTimeout(1000);
+
+    const requestedPath = new URL(url).pathname;
+    const finalPath = new URL(page.url()).pathname;
+    if (requestedPath !== '/login' && (finalPath === '/login' || finalPath.startsWith('/login/'))) {
+      throw new Error(`Session redirected from ${requestedPath} to ${finalPath} (check --storage-state)`);
+    }
 
     const evalArgs = JSON.stringify({
       allowSidebarCollapse: Boolean(screen.allowSidebarCollapse),
@@ -423,9 +471,9 @@ async function captureWithPlaywright(
 
     const rawTelemetry = {
       ...domMetrics,
-      consoleErrors: consoleErrors.slice(0, 100),
-      pageErrors: pageErrors.slice(0, 100),
-      failedRequests: failedRequests.slice(0, 100),
+      consoleErrors,
+      pageErrors,
+      failedRequests,
     };
     const checked = validateDomTelemetry(rawTelemetry);
     if (!checked.ok) {
@@ -462,18 +510,24 @@ export interface PipelineResult {
   readonly htmlPath: string;
   readonly jsonPath: string;
   readonly issuesPath: string;
+  readonly issuePayloads: ReturnType<typeof buildGitHubIssuePayloads>;
   readonly issuePayloadsCount: number;
   readonly geminiCallsUsed: number;
 }
 
 export async function runQaPipeline(options: PipelineOptions): Promise<PipelineResult> {
   const { args, clientConfig } = options;
+  if (!args.dryRun && !options.preCaptured && args.storageState !== undefined && !existsSync(args.storageState)) {
+    throw new Error(`--storage-state file does not exist: ${args.storageState}`);
+  }
+
   const outDir = resolve(args.outDir);
   mkdirSync(outDir, { recursive: true });
 
   const screens = resolveScreens(args.screens);
   const viewports = resolveViewports(args.viewports);
   const captures: ScreenCapture[] = [];
+  const captureErrors: string[] = [];
 
   if (options.preCaptured) {
     captures.push(...options.preCaptured);
@@ -493,17 +547,24 @@ export async function runQaPipeline(options: PipelineOptions): Promise<PipelineR
       for (const screen of screens) {
         for (const viewport of viewports) {
           for (const theme of args.themes) {
-            const capture = await captureWithPlaywright(
-              browser,
-              screen,
-              args.baseUrl,
-              args.orgSlug,
-              viewport,
-              theme,
-              screenshotsDir,
-              args.storageState,
-            );
-            captures.push(capture);
+            try {
+              const capture = await captureWithPlaywright(
+                browser,
+                screen,
+                args.baseUrl,
+                args.orgSlug,
+                viewport,
+                theme,
+                screenshotsDir,
+                args.storageState,
+              );
+              captures.push(capture);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              captureErrors.push(
+                `${screen.name} (${viewport.width}x${viewport.height}, ${theme}): ${redactUrlsInText(msg)}`.slice(0, 1000),
+              );
+            }
           }
         }
       }
@@ -513,10 +574,14 @@ export async function runQaPipeline(options: PipelineOptions): Promise<PipelineR
   }
 
   const allFindings: QaFinding[] = [];
+  const criticErrors: string[] = [];
   let telemetryFailures = 0;
   let geminiCallsUsed = 0;
+  let criticReviewed = 0;
+  let criticSkippedDueToCap = 0;
 
   for (const capture of captures) {
+    const viewportLabel = `${capture.viewport.width}x${capture.viewport.height}`;
     const detFindings = deriveTelemetryFindings(capture);
     if (detFindings.length > 0) telemetryFailures += detFindings.length;
     allFindings.push(...detFindings);
@@ -524,10 +589,13 @@ export async function runQaPipeline(options: PipelineOptions): Promise<PipelineR
     if (clientConfig.mode === 'dry-run') {
       const mock = buildDryRunCriticResponse(capture);
       allFindings.push(...mock.findings);
+      criticReviewed += 1;
       continue;
     }
 
-    if (geminiCallsUsed >= args.maxCalls) {
+    const remainingAttempts = args.maxCalls - geminiCallsUsed;
+    if (remainingAttempts <= 0) {
+      criticSkippedDueToCap += 1;
       continue;
     }
 
@@ -538,9 +606,34 @@ export async function runQaPipeline(options: PipelineOptions): Promise<PipelineR
       theme: capture.theme,
       telemetryJson: JSON.stringify(capture.telemetry),
     });
-    const response = await invokeGeminiCritic(clientConfig, prompt, capture);
-    geminiCallsUsed += 1;
-    allFindings.push(...response.findings);
+
+    try {
+      const response = await invokeGeminiCritic(
+        {
+          ...clientConfig,
+          maxAttempts: Math.min(2, remainingAttempts),
+          onAttempt: () => {
+            geminiCallsUsed += 1;
+            clientConfig.onAttempt?.();
+          },
+        },
+        prompt,
+        capture,
+      );
+      criticReviewed += 1;
+      // Always attribute findings to the real capture metadata, never model-supplied labels.
+      for (const finding of response.findings) {
+        allFindings.push({
+          ...finding,
+          screen: capture.screen,
+          viewport: viewportLabel,
+          theme: capture.theme,
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      criticErrors.push(`${capture.screen} (${viewportLabel}, ${capture.theme}): ${msg}`.slice(0, 1000));
+    }
   }
 
   const findings = deduplicateAndSortFindings(allFindings);
@@ -553,9 +646,17 @@ export async function runQaPipeline(options: PipelineOptions): Promise<PipelineR
     model: clientConfig.model,
     captures,
     findings,
-    summary: `Evaluated ${captures.length} capture(s) in ${clientConfig.mode} mode (${geminiCallsUsed} model call(s)). Found P0:${countsBySeverity.P0} P1:${countsBySeverity.P1} P2:${countsBySeverity.P2} P3:${countsBySeverity.P3}.`,
+    summary:
+      `Evaluated ${captures.length} capture(s) in ${clientConfig.mode} mode ` +
+      `(${criticReviewed} AI reviewed, ${criticSkippedDueToCap} skipped due to --max-calls=${args.maxCalls}, ` +
+      `${geminiCallsUsed} HTTP attempt(s), ${captureErrors.length} capture error(s), ${criticErrors.length} critic error(s)). ` +
+      `Found P0:${countsBySeverity.P0} P1:${countsBySeverity.P1} P2:${countsBySeverity.P2} P3:${countsBySeverity.P3}.`,
     countsBySeverity,
     telemetryFailures,
+    criticReviewed,
+    criticSkippedDueToCap,
+    captureErrors,
+    criticErrors,
   };
 
   const htmlPath = join(outDir, 'report.html');
@@ -572,6 +673,7 @@ export async function runQaPipeline(options: PipelineOptions): Promise<PipelineR
     htmlPath,
     jsonPath,
     issuesPath,
+    issuePayloads,
     issuePayloadsCount: issuePayloads.length,
     geminiCallsUsed,
   };
@@ -641,8 +743,10 @@ async function main(): Promise<void> {
   console.log(result.report.summary);
   console.log(`HTML report: ${result.htmlPath}`);
   console.log(`JSON report: ${result.jsonPath}`);
-  const payloads = buildGitHubIssuePayloads(result.report);
-  maybeCreateIssues(args, result.issuesPath, payloads);
+  maybeCreateIssues(args, result.issuesPath, result.issuePayloads);
+  if (result.report.captureErrors.length > 0 || result.report.criticErrors.length > 0) {
+    process.exitCode = 1;
+  }
 }
 
 const isEntrypoint = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;

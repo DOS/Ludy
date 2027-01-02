@@ -21,6 +21,8 @@ export interface GeminiClientConfig {
   readonly apiKey?: string;
   readonly timeoutMs?: number;
   readonly retryDelayMs?: number;
+  readonly maxAttempts?: number;
+  readonly onAttempt?: () => void;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -38,7 +40,7 @@ const MODEL_PATTERN = /^[a-z0-9._-]+$/i;
 
 function assertSafeIdentifier(value: string | undefined, pattern: RegExp, label: string): string {
   const trimmed = (value ?? '').trim();
-  if (!trimmed || !pattern.test(trimmed)) {
+  if (!trimmed || trimmed === '.' || trimmed === '..' || !pattern.test(trimmed)) {
     throw new Error(`Invalid or missing ${label}`);
   }
   return trimmed;
@@ -112,7 +114,7 @@ export function buildGenerateContentPayload(prompt: BuiltPrompt, screenshotBase6
     generationConfig: {
       responseMimeType: 'application/json',
       temperature: 0.1,
-      maxOutputTokens: 4096,
+      maxOutputTokens: 8192,
     },
   };
 }
@@ -143,7 +145,7 @@ export function resolveConfigFromEnv(
     throw new Error('GEMINI_MODEL (or --model) is required when not running with --dry-run');
   }
   const project = env.GOOGLE_CLOUD_PROJECT?.trim();
-  const location = (env.GOOGLE_CLOUD_LOCATION ?? 'global').trim();
+  const location = env.GOOGLE_CLOUD_LOCATION?.trim() || 'global';
   const accessToken = env.GOOGLE_ACCESS_TOKEN?.trim();
   if (project && accessToken) {
     return {
@@ -250,15 +252,21 @@ export async function invokeGeminiCritic(
   const fetchFn = config.fetchImpl ?? fetch;
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const retryDelayMs = config.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const maxAttempts = Math.max(0, Math.min(2, config.maxAttempts ?? 2));
+  if (maxAttempts === 0) {
+    throw new Error('Gemini request skipped: attempt budget exhausted');
+  }
   const body = JSON.stringify(buildGenerateContentPayload(prompt, capture.screenshotBase64));
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    config.onAttempt?.();
     let response: Response;
     try {
       response = await fetchFn(endpoint.url, {
         method: 'POST',
         headers: endpoint.headers,
         body,
+        redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
@@ -266,7 +274,8 @@ export async function invokeGeminiCritic(
       throw new Error(redactSecrets(`Gemini request failed: ${msg}`, secrets));
     }
 
-    if ((response.status === 429 || response.status === 503) && attempt === 0) {
+    if ((response.status === 429 || response.status === 503) && attempt + 1 < maxAttempts) {
+      await response.body?.cancel().catch(() => {});
       await sleep(parseRetryAfterMs(response.headers.get('retry-after'), retryDelayMs));
       continue;
     }

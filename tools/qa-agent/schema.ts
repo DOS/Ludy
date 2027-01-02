@@ -65,6 +65,10 @@ export interface QaReport {
   readonly summary: string;
   readonly countsBySeverity: SeverityCounts;
   readonly telemetryFailures: number;
+  readonly criticReviewed: number;
+  readonly criticSkippedDueToCap: number;
+  readonly captureErrors: readonly string[];
+  readonly criticErrors: readonly string[];
 }
 
 export const MAX_MODEL_RESPONSE_BYTES = 256 * 1024;
@@ -193,6 +197,10 @@ export const QaReportSchema = z.strictObject({
   summary: boundedString(1, 4000),
   countsBySeverity: SeverityCountsSchema,
   telemetryFailures: z.number().int().finite().min(0),
+  criticReviewed: z.number().int().finite().min(0),
+  criticSkippedDueToCap: z.number().int().finite().min(0),
+  captureErrors: boundedStringList(200, 1000),
+  criticErrors: boundedStringList(200, 1000),
 });
 
 function formatZodIssues(issues: readonly { readonly path: readonly PropertyKey[]; readonly message: string }[]): string {
