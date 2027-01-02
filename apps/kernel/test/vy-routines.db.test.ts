@@ -1551,4 +1551,281 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     );
     expect(taskCount).toBe(0);
   });
+
+  it('Wave 55-4: activates monthly_ops_close_pulse as custom (0 migrations), runs all 3 reads read-only with AI off and AI on, and enforces HR privacy and eSign exclusions (#14503)', async () => {
+    const starter = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'monthly_ops_close_pulse');
+    expect(starter).toBeDefined();
+    expect(starter!.persistedStarterKind).toBe('custom');
+    expect(starter!.scheduleKind).toBe('monthly');
+    expect(starter!.scheduleCron).toBe('0 8 1 * *');
+    expect(starter!.coworkerPlan).toEqual([
+      { stepKey: 'vy_month_close', coworkerKey: 'gm', domainRead: 'finance_month_close_status', actionKind: 'none' },
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ]);
+    expect(validateRoutineSchedule(starter!.scheduleKind, starter!.scheduleCron, 'Asia/Ho_Chi_Minh').ok).toBe(true);
+
+    // Use a fresh owner so this test does not hit the 5/day org_create_per_day limit shared by ownerId across tests.
+    const closeOwnerId = await upsertIdentity(workerDb, {
+      issuer: 'vy-rt-e2e',
+      subject: randomUUID(),
+      email: `close-pulse-owner-${randomUUID().slice(0, 6)}@vy-e2e.test`,
+      name: 'Close Pulse Owner',
+    });
+    const closeOrg = await createOrg(appRt, asUser(closeOwnerId), `MonthlyOpsCloseW55 ${randomUUID().slice(0, 6)}`);
+    const closeAdminB = await upsertIdentity(workerDb, {
+      issuer: 'vy-rt-e2e',
+      subject: randomUUID(),
+      email: `close-pulse-admin-b-${randomUUID().slice(0, 6)}@vy-e2e.test`,
+      name: 'Close Pulse Admin B',
+    });
+    const closeMember = await upsertIdentity(workerDb, {
+      issuer: 'vy-rt-e2e',
+      subject: randomUUID(),
+      email: `close-pulse-member-${randomUUID().slice(0, 6)}@vy-e2e.test`,
+      name: 'Close Pulse Member',
+    });
+
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.tenant
+            SET apps_off = ARRAY(SELECT unnest(apps_off) EXCEPT SELECT unnest(ARRAY['finance', 'hr', 'sign']::text[]))
+          WHERE org_id = $1`,
+        [closeOrg.orgId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+        [closeOrg.orgId, closeAdminB, closeMember],
+      );
+
+      const closeEntityId = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+          [closeOrg.orgId],
+        )
+      ).rows[0]!.id;
+
+      // Prior-month unbooked bank line so finance_month_close_status is non-vacuous (has_data=true, unbooked=1, open_items>=1).
+      const prevMonthDate = (
+        await c.query<{ d: string }>(
+          `SELECT pg_catalog.to_char((pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh') - interval '1 month')::date, 'YYYY-MM-DD') AS d`,
+        )
+      ).rows[0]!.d;
+      await c.query(
+        `INSERT INTO ludy_finance.bank_line (
+           org_id, legal_entity_id, bank_account, import_id, position, value_date, amount, description
+         ) VALUES ($1, $2, '1121', $3, 1, $4::date, '-250000.0000', 'SECRET-BANK-LINE')`,
+        [closeOrg.orgId, closeEntityId, randomUUID(), prevMonthDate],
+      );
+
+      // HR pulse signal: 1 pending leave request so owner vs non-admin member privacy check is non-vacuous.
+      const hrEmployeeId = randomUUID();
+      const vnToday = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
+      await c.query(
+        `INSERT INTO ludy_hr.payroll_employee (
+           org_id, id, legal_entity_id, display_name, status, created_by
+         ) VALUES ($1, $2, $3, 'SECRET-HR-EMPLOYEE', 'active', $4)`,
+        [closeOrg.orgId, hrEmployeeId, closeEntityId, closeOwnerId],
+      );
+      await c.query(
+        `INSERT INTO ludy_hr.leave_request (
+           org_id, id, legal_entity_id, employee_id, month, start_on, end_on, kind, days, status, reason
+         ) VALUES ($1, $2, $3, $4, $5, $6::date, $6::date, 'annual_leave', 1, 'pending_l1', 'SECRET-LEAVE-REASON')`,
+        [closeOrg.orgId, randomUUID(), closeEntityId, hrEmployeeId, vnToday.slice(0, 7), vnToday],
+      );
+
+      // eSign confidentiality exclusions: seed 1 normal completed sealed standalone envelope (included)
+      // plus 1 hr_contract and 1 private meeting_minutes (retained_org_visible = false, both excluded).
+      const seedEnv = async (title: string, sourceKind: 'standalone' | 'hr_contract' | 'meeting_minutes') => {
+        const sha = randomUUID().replaceAll('-', '').padEnd(64, 'a').slice(0, 64);
+        const fileId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.file (
+               org_id, filename, content_type, size_bytes, storage_key, generation, sha256, source, created_by
+             ) VALUES ($1, $2, 'application/pdf', 1024, $3, $4, $5, 'sign_document', $6)
+             RETURNING id`,
+            [closeOrg.orgId, `${sourceKind}-${sha.slice(0, 6)}.pdf`, `org/${closeOrg.orgId}/${sha}`, `content:${sha}`, sha, closeOwnerId],
+          )
+        ).rows[0]!.id;
+        const isMinutes = sourceKind === 'meeting_minutes';
+        await c.query(
+          `INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind, source_id, source_file_id,
+             source_storage_key, source_generation, source_sha256, inspect_status, seal_status,
+             sealed_sha256, retained_org_visible, retained_reader_ids, completed_at, created_by
+           ) VALUES ($1, $2, 'completed', 'sequential', $3, $4, $5, $6, $7, $8, 'passed', 'sealed', $9, $10, $11, now(), $12)`,
+          [
+            closeOrg.orgId,
+            title,
+            sourceKind,
+            isMinutes ? randomUUID() : null,
+            fileId,
+            `org/${closeOrg.orgId}/${sha}`,
+            `content:${sha}`,
+            sha,
+            randomUUID().replaceAll('-', '').padEnd(64, 'c').slice(0, 64),
+            isMinutes ? false : null,
+            isMinutes ? [closeOwnerId] : null,
+            closeOwnerId,
+          ],
+        );
+      };
+
+      await seedEnv('MSA Vendor Public Close', 'standalone');
+      await seedEnv('SECRET-HR-CONTRACT', 'hr_contract');
+      await seedEnv('SECRET-MEETING-MINUTES', 'meeting_minutes');
+    });
+
+    const routine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: starter!.name,
+        description: starter!.description,
+        instruction: starter!.instruction,
+        starterKind: 'custom',
+        scheduleKind: starter!.scheduleKind,
+        scheduleCron: starter!.scheduleCron,
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [...starter!.coworkerPlan],
+        unhiredPolicy: 'deterministic_fallback',
+        maxProposalsPerRun: 15,
+      },
+      { actor: asUser(closeOwnerId), orgId: closeOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(routine.starterKind).toBe('custom');
+    expect(routine.scheduleKind).toBe('monthly');
+    expect(routine.scheduleCron).toBe('0 8 1 * *');
+    expect(routine.coworkerPlan.every((s) => s.coworkerKey === 'gm' && s.actionKind === 'none')).toBe(true);
+
+    // Cross-admin run_now is blocked with a clean 403 because coworkerPlan includes hr_operations_pulse.
+    let crossErr: unknown;
+    try {
+      await appRt.execute(
+        'kernel.vy.routine.run_now',
+        { routineId: routine.id, dryRun: true },
+        { actor: asUser(closeAdminB), orgId: closeOrg.orgId, idempotencyKey: randomUUID() },
+      );
+    } catch (error) {
+      crossErr = error;
+    }
+    expect(crossErr).toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Non-admin member evaluated through domain_read_system gets zeros + privateRead=true.
+    const memberHrRead = await workerRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; privateRead: boolean }>(
+      'kernel.vy.routine.domain_read_system',
+      { ownerUserId: closeMember, domainRead: 'hr_operations_pulse' },
+      { actor: { type: 'system', component: 'vy.routines.test' }, orgId: closeOrg.orgId },
+    );
+    expect(memberHrRead.privateRead).toBe(true);
+    expect(memberHrRead.recordsReadCount).toBe(0);
+    expect(memberHrRead.counts.hr_pending_approvals).toBe(0);
+
+    // eSign ops pulse counts only the 1 non-confidential standalone envelope.
+    const signRead = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string; privateRead: boolean }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'sign_ops_pulse' },
+      { actor: asUser(closeOwnerId), orgId: closeOrg.orgId },
+    );
+    expect(signRead.privateRead).toBe(false);
+    expect(signRead.counts.sign_pending_post_seal).toBe(1);
+    expect(signRead.summary).not.toContain('SECRET-');
+
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.vy_routine SET next_run_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`, [
+        closeOrg.orgId,
+        routine.id,
+      ]),
+    );
+
+    const closeWorkerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands, ...hrCommands, ...signCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...hrQueries, ...signQueries],
+    });
+
+    // 1. Mode A sweep with AI off (writer: null).
+    const sweepRes = await sweepVyRoutines({
+      runtime: closeWorkerRt,
+      workerDb,
+      writer: null,
+      dueLimit: 100,
+      reclaimLimit: 50,
+    });
+    expect(sweepRes.failures).toBe(0);
+
+    const runs = await appRt.query<VyRoutineRunView[]>(
+      'kernel.vy.routine.runs.list',
+      { routineId: routine.id, limit: 5 },
+      { actor: asUser(closeOwnerId), orgId: closeOrg.orgId },
+    );
+    expect(runs).toHaveLength(1);
+    const run = runs[0]!;
+    expect(run.status).toBe('completed');
+    expect(run.executionMode).toBe('open_core_deterministic');
+    expect(run.executionOwner).toBe('worker');
+    expect(run.sourceScope).toBe('member_private');
+    expect(run.privateRead).toBe(true);
+    expect(run.tainted).toBe(false);
+    expect(run.linkedTaskId).toBeNull();
+    expect(run.deterministicCounts.month_close_has_data).toBe(true);
+    expect(run.deterministicCounts.month_close_unbooked_bank_lines).toBe(1);
+    expect(run.deterministicCounts.hr_pending_approvals).toBe(1);
+    expect(run.deterministicCounts.sign_pending_post_seal).toBe(1);
+    expect(run.summary).toContain('month_close_unbooked_bank_lines: 1');
+    expect(run.summary).toContain('hr_pending_approvals: 1');
+    expect(run.summary).toContain('sign_pending_post_seal: 1');
+    expect(run.summary).not.toContain('SECRET-');
+
+    // 2. AI-on execution keeps privateRead=true, sourceScope=member_private, and zero side effects.
+    const aiRun = await appRt.execute<VyRoutineRunView>(
+      'kernel.vy.routine.run_now',
+      { routineId: routine.id, dryRun: false },
+      { actor: asUser(closeOwnerId), orgId: closeOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const meteredWriter: VyRoutineWriter = {
+      synthesize: async (input) => {
+        expect(input.deterministicCounts.month_close_unbooked_bank_lines).toBe(1);
+        expect(input.deterministicCounts.hr_pending_approvals).toBe(1);
+        expect(input.deterministicCounts.sign_pending_post_seal).toBe(1);
+        return {
+          summary: 'Chốt sổ đầu tháng: 1 sao kê chưa hạch toán, 1 duyệt nhân sự, 1 hồ sơ sau niêm phong.',
+          tainted: true,
+          mode: 'open_core_metered_ai',
+          tokensUsed: 190,
+          costMicrousd: '950',
+        };
+      },
+    };
+    const sweepAiRes = await sweepVyRoutines({
+      runtime: closeWorkerRt,
+      workerDb,
+      writer: meteredWriter,
+      dueLimit: 100,
+      reclaimLimit: 50,
+    });
+    expect(sweepAiRes.failures).toBe(0);
+
+    const aiDetail = await appRt.query<VyRoutineRunDetailView>(
+      'kernel.vy.routine.run_detail',
+      { runId: aiRun.id },
+      { actor: asUser(closeOwnerId), orgId: closeOrg.orgId },
+    );
+    expect(aiDetail.run.status).toBe('completed');
+    expect(aiDetail.run.executionMode).toBe('open_core_metered_ai');
+    expect(aiDetail.run.executionOwner).toBe('worker');
+    expect(aiDetail.run.sourceScope).toBe('member_private');
+    expect(aiDetail.run.privateRead).toBe(true);
+    expect(aiDetail.run.tainted).toBe(true);
+    expect(aiDetail.run.linkedTaskId).toBeNull();
+    expect(aiDetail.run.summary).not.toContain('SECRET-');
+
+    // Read-only guarantee: zero tasks, zero period locks, zero journal entries created.
+    const counts = await admin(async (c) => {
+      const tasks = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1`, [closeOrg.orgId])).rows[0]!.n);
+      const locks = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_finance.period_lock WHERE org_id = $1`, [closeOrg.orgId])).rows[0]!.n);
+      const journals = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1`, [closeOrg.orgId])).rows[0]!.n);
+      return { tasks, locks, journals };
+    });
+    expect(counts).toEqual({ tasks: 0, locks: 0, journals: 0 });
+  });
 });

@@ -82,4 +82,29 @@ describe('Vy Routines cron parsing and schedule expansion', () => {
     );
     expect(nextRun?.toISOString()).toBe('2026-12-28T01:00:00.000Z');
   });
+
+  it('wires monthly_ops_close_pulse as custom read-only cross-module starter under gm (#14503)', () => {
+    expect(VY_ROUTINE_STARTERS).toHaveLength(12);
+    const closePulse = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'monthly_ops_close_pulse');
+    expect(closePulse).toBeDefined();
+    expect(closePulse!.persistedStarterKind).toBe('custom');
+    expect(closePulse!.scheduleKind).toBe('monthly');
+    expect(closePulse!.scheduleCron).toBe('0 8 1 * *');
+    expect(closePulse!.coworkerPlan).toEqual([
+      { stepKey: 'vy_month_close', coworkerKey: 'gm', domainRead: 'finance_month_close_status', actionKind: 'none' },
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ]);
+    expect(closePulse!.coworkerPlan.every((step) => step.coworkerKey === 'gm' && step.actionKind === 'none')).toBe(true);
+    expect(validateRoutineSchedule(closePulse!.scheduleKind, closePulse!.scheduleCron, 'Asia/Ho_Chi_Minh').ok).toBe(true);
+
+    // 2026-12-28T01:00:00Z -> next 1st of month at 08:00+07:00 is 2027-01-01T01:00:00.000Z.
+    const nextRun = computeNextRoutineRunAt(
+      closePulse!.scheduleKind,
+      closePulse!.scheduleCron,
+      'Asia/Ho_Chi_Minh',
+      new Date('2026-12-28T01:00:00.000Z'),
+    );
+    expect(nextRun?.toISOString()).toBe('2027-01-01T01:00:00.000Z');
+  });
 });
