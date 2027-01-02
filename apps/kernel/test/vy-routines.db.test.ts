@@ -1322,6 +1322,28 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
         [digestOrg.orgId, `org/${digestOrg.orgId}/${finSha}`, `content:${finSha}`, finSha, ownerId],
       );
 
+      // HR pulse signal: 1 pending leave request so owner vs non-admin member privacy check is non-vacuous.
+      const digestEntityId = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+          [digestOrg.orgId],
+        )
+      ).rows[0]!.id;
+      const hrEmployeeId = randomUUID();
+      const vnToday = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
+      await c.query(
+        `INSERT INTO ludy_hr.payroll_employee (
+           org_id, id, legal_entity_id, display_name, status, created_by
+         ) VALUES ($1, $2, $3, 'SECRET-HR-EMPLOYEE', 'active', $4)`,
+        [digestOrg.orgId, hrEmployeeId, digestEntityId, ownerId],
+      );
+      await c.query(
+        `INSERT INTO ludy_hr.leave_request (
+           org_id, id, legal_entity_id, employee_id, month, start_on, end_on, kind, days, status, reason
+         ) VALUES ($1, $2, $3, $4, $5, $6::date, $6::date, 'annual_leave', 1, 'pending_l1', 'SECRET-LEAVE-REASON')`,
+        [digestOrg.orgId, randomUUID(), digestEntityId, hrEmployeeId, vnToday.slice(0, 7), vnToday],
+      );
+
       // eSign confidentiality exclusions: seed 1 normal completed sealed standalone envelope (included)
       // plus 1 hr_contract and 1 private meeting_minutes (retained_org_visible = false, both excluded).
       const seedEnv = async (title: string, sourceKind: 'standalone' | 'hr_contract' | 'meeting_minutes') => {
@@ -1396,11 +1418,11 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     }
     expect(crossErr).toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    // Non-admin member calling hr_operations_pulse gets zeros + privateRead=true (owner/admin only).
-    const memberHrRead = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; privateRead: boolean }>(
-      'kernel.vy.routine.domain_read',
-      { domainRead: 'hr_operations_pulse' },
-      { actor: asUser(digestMember), orgId: digestOrg.orgId },
+    // Non-admin member evaluated through domain_read_system gets zeros + privateRead=true (owner/admin only).
+    const memberHrRead = await workerRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; privateRead: boolean }>(
+      'kernel.vy.routine.domain_read_system',
+      { ownerUserId: digestMember, domainRead: 'hr_operations_pulse' },
+      { actor: { type: 'system', component: 'vy.routines.test' }, orgId: digestOrg.orgId },
     );
     expect(memberHrRead.privateRead).toBe(true);
     expect(memberHrRead.recordsReadCount).toBe(0);
@@ -1449,10 +1471,10 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     expect(run.tainted).toBe(false);
     expect(run.linkedTaskId).toBeNull();
     expect(run.deterministicCounts.failed_files).toBe(1);
-    expect(run.deterministicCounts.hr_pending_approvals).toBe(0);
+    expect(run.deterministicCounts.hr_pending_approvals).toBe(1);
     expect(run.deterministicCounts.sign_pending_post_seal).toBe(1);
     expect(run.summary).toContain('failed_files: 1');
-    expect(run.summary).toContain('hr_pending_approvals: 0');
+    expect(run.summary).toContain('hr_pending_approvals: 1');
     expect(run.summary).toContain('sign_pending_post_seal: 1');
     expect(run.summary).not.toContain('SECRET-');
 
@@ -1465,10 +1487,10 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     const meteredWriter: VyRoutineWriter = {
       synthesize: async (input) => {
         expect(input.deterministicCounts.failed_files).toBe(1);
-        expect(input.deterministicCounts.hr_pending_approvals).toBe(0);
+        expect(input.deterministicCounts.hr_pending_approvals).toBe(1);
         expect(input.deterministicCounts.sign_pending_post_seal).toBe(1);
         return {
-          summary: 'Tổng hợp sáng: 1 tệp lỗi, 0 duyệt nhân sự, 1 hồ sơ sau niêm phong.',
+          summary: 'Tổng hợp sáng: 1 tệp lỗi, 1 duyệt nhân sự, 1 hồ sơ sau niêm phong.',
           tainted: true,
           mode: 'open_core_metered_ai',
           tokensUsed: 180,

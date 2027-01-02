@@ -83,7 +83,13 @@ const zRoutineSynthesisOut = z.object({
 export function buildDeterministicRoutineSummary(input: VyRoutineSynthesisInput): string {
   const safeName = plainLine(input.routineName, 120) || 'Lịch chạy định kỳ';
   const countEntries = Object.entries(input.deterministicCounts)
-    .filter(([, value]) => value !== null && value !== undefined)
+    .filter(
+      ([key, value]) =>
+        value !== null &&
+        value !== undefined &&
+        key !== 'ai_off_fallback' &&
+        key !== 'ai_budget_fallback',
+    )
     .slice(0, 12)
     .map(([key, value]) => `${key}: ${String(value)}`);
 
@@ -166,6 +172,13 @@ function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string>
   }
   for (const step of input.steps) {
     allowed.add(String(step.recordsReadCount));
+    // Allow fixed reporting-window constants emitted in step summaries (30d, 48h).
+    if (step.domainRead === 'hr_operations_pulse') {
+      allowed.add('30');
+    } else if (step.domainRead === 'sign_ops_pulse') {
+      allowed.add('30');
+      allowed.add('48');
+    }
   }
   for (const blocked of blockedMagnitudes) {
     allowed.delete(blocked);

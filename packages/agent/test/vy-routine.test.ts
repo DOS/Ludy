@@ -833,6 +833,8 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
       instruction: 'Chỉ đọc số liệu tổng hợp không mật từ tài chính, nhân sự và ký kết.',
       scheduledOn: '2026-12-28',
       deterministicCounts: {
+        ai_off_fallback: true,
+        ai_budget_fallback: true,
         finance_pending_proposals: 2,
         finance_week_activities: 5,
         failed_files: 1,
@@ -884,7 +886,10 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     expect(summary).not.toMatch(/[\u2013\u2014]/);
 
     expect(
-      validateVyRoutineSummary('Tài chính có 2 đề xuất chờ duyệt, nhân sự có 3 đề xuất chờ duyệt, ký kết có 3 hồ sơ sau niêm phong.', input),
+      validateVyRoutineSummary(
+        'Tài chính có 2 đề xuất chờ duyệt, nhân sự có 3 đề xuất chờ duyệt, ký kết có 2 gia hạn trong 30 ngày và 2 hồ sơ xem quá 48 giờ.',
+        input,
+      ),
     ).not.toBeNull();
     expect(
       validateVyRoutineSummary('Ký kết có 99 hồ sơ sau niêm phong.', input),

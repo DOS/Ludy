@@ -798,6 +798,16 @@ describe('sweepVyRoutines bounded concurrency and time budget (#13533)', () => {
       expect.anything(),
     );
     expect(offHarness.runtime.query).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read',
+      expect.objectContaining({ domainRead: 'finance_overview' }),
+      expect.anything(),
+    );
+    expect(offHarness.runtime.query).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read',
+      expect.objectContaining({ domainRead: 'hr_operations_pulse' }),
+      expect.anything(),
+    );
+    expect(offHarness.runtime.query).toHaveBeenCalledWith(
       'kernel.vy.routine.domain_read_system',
       expect.objectContaining({ domainRead: 'sign_ops_pulse' }),
       expect.objectContaining({ orgId }),
@@ -836,6 +846,16 @@ describe('sweepVyRoutines bounded concurrency and time budget (#13533)', () => {
         aiCostMicrousd: '400',
       }),
       expect.objectContaining({ orgId }),
+    );
+    expect(onHarness.runtime.query).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read',
+      expect.objectContaining({ domainRead: 'finance_overview' }),
+      expect.anything(),
+    );
+    expect(onHarness.runtime.query).toHaveBeenCalledWith(
+      'kernel.vy.routine.domain_read',
+      expect.objectContaining({ domainRead: 'hr_operations_pulse' }),
+      expect.anything(),
     );
     expect(onHarness.runtime.query).toHaveBeenCalledWith(
       'kernel.vy.routine.domain_read_system',
