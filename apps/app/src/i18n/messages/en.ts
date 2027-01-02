@@ -1408,6 +1408,7 @@ export const en = {
       finance_document_request_overdue: 'Overdue bank-line document requests (scheduled)',
       finance_balance_confirmation_disputed_unhandled: 'Unhandled disputed balance confirmations (scheduled)',
       finance_einvoice_notice_pending_followup: 'Pending e-invoice 04/SS-HDDT notices (scheduled)',
+      finance_misa_amis_push_attention_needed: 'MISA AMIS voucher pushes needing attention (scheduled)',
       projects_task_created: 'Project task created',
       projects_cycle_completed: 'Project cycle completed',
       projects_budget_threshold_crossed: 'Project budget threshold crossed',
@@ -44069,7 +44070,7 @@ export const en = {
       sign_pipeline_pulse_brief: 'Summarizing weekly signing conversion pulse and deals viewed over 48h without signing with Vy',
       sign_installment_extract: 'Extracting multi-installment payment milestones from contract text with Vy',
       sign_installment_reminder_draft: 'Drafting a polite installment payment reminder message with Vy',
-      sign_vy_ops_dispatch: 'Classify and prepare 9 non-confidential aggregate eSign operations packs from anonymized counts only',
+      sign_vy_ops_dispatch: 'Classify and prepare 10 non-confidential aggregate eSign operations packs from anonymized counts only',
       kernel_unattributed: 'Not attributed to a feature (before the meter)',
       projects_portal_cash_csat_draft: 'Drafting milestone payment nudges, CSAT recovery replies, and testimonial requests with {gm}',
       projects_portal_notification_draft: 'Drafting client-safe portal approval reminders and updates for Email or manual Zalo with {gm}',
@@ -63786,7 +63787,7 @@ export const en = {
       SIGN_INVALID_SIGNER: 'This recipient setting is not valid for the chosen role.',
       SIGN_INVALID_SOURCE: 'The linked source record does not match the chosen envelope source type.',
       SIGN_CONFIDENTIAL_FLOW_BLOCKED: 'Confidential HR contract, meeting minutes, or private retained envelopes cannot be used in flow draft proposals.',
-      SIGN_VY_OPS_NO_MATCH: 'No match among 9 eSign packs: renewals, handoff, stuck/installments, obligations, VietQR, audit/Playbook, approvals/KYC, CA/webhooks, or Vault/seal/scheduled send.',
+      SIGN_VY_OPS_NO_MATCH: 'No match among 10 eSign packs: renewals, handoff, stuck/installments, obligations, VietQR, dossier, approvals/KYC, CA/WH, Vault, API/ZNS.',
       SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE: 'Multi-document source envelopes require a template for flow draft renewal so no documents are dropped.',
       SIGN_RECIPIENT_MAPPING_AMBIGUOUS: 'Source envelope signers do not unambiguously match template roles; specify recipients explicitly.',
       SIGN_INVALID_SOURCE_FILE: 'This file was not uploaded for signing or is missing its storage generation.',
@@ -65545,6 +65546,7 @@ export const en = {
         document_request_overdue_eval: 'Evaluate overdue bank-line-linked document request aggregates for an automation flow (read-only system query)',
         balance_confirmation_disputed_eval: 'Evaluate disputed or failed/stale-triage balance confirmation aggregates for an automation flow (read-only system query)',
         einvoice_notice_pending_eval: 'Evaluate pending VN e-invoice 04/SS-HDDT error notice aggregates for an automation flow (read-only system query)',
+        misa_amis_push_attention_eval: 'Evaluate MISA AMIS voucher push rows needing attention for an automation flow (read-only system query)',
         prepare_payment_reminder: 'Prepare an overdue payment reminder proposal from an automation flow',
         prepare_voucher: 'Prepare a cash or bank voucher proposal from an automation flow',
         recurring_candidates: 'Find due recurring fixed-expense templates without active drafts for an automation flow',
@@ -70166,7 +70168,7 @@ export const en = {
         post_seal_source: 'Read sealed contract total, counterparty, and deposit summary for Vy post-seal invoice drafting',
       },
       vy_ops: {
-        dispatch: 'Dispatch one of 9 non-confidential aggregate eSign operations packs (no auto-send/sign)',
+        dispatch: 'Dispatch one of 10 non-confidential aggregate eSign operations packs (no auto-send/sign)',
         readiness: 'Check eSign operations dispatch readiness and AI budget status',
       },
       ai_analysis: {
@@ -83883,7 +83885,7 @@ export const en = {
     },
     signOpsDispatch: {
       heading: 'eSign Operations Dispatch (non-confidential)',
-      subtitle: 'Run 9 anonymized aggregate eSign packs directly here. HR contracts, meeting minutes, and private retained envelopes are excluded.',
+      subtitle: 'Run 10 anonymized aggregate eSign packs directly here. HR contracts, meeting minutes, and private retained envelopes are excluded.',
       nonConfidentialBadge: 'Non-confidential only',
       adminOnlyBadge: 'Whole-org owner / admin only',
       loadingReadiness: 'Loading readiness status...',
@@ -83937,6 +83939,10 @@ export const en = {
         vault_seal_and_scheduled_send_health_pack: {
           title: 'Vault, seal & scheduled send',
           hint: 'Non-confidential Vault portfolio, BYO seal cert expiry & missed sends',
+        },
+        api_keys_templates_and_messaging_health_pack: {
+          title: 'API keys, templates & messaging',
+          hint: 'Expiring/stale API keys, template/catalog health & ZNS/SMS totals',
         },
       },
       aiStates: {
@@ -84022,6 +84028,17 @@ export const en = {
         scheduled_send_missed: 'Missed scheduled send',
         scheduled_send_failed: 'Other scheduled send failure',
         scheduled_send_due_now: 'Scheduled send due now',
+      },
+      apiKeysTemplatesMessagingHealthFlags: {
+        api_key_expired_not_revoked: 'API key expired (not revoked)',
+        api_key_expiring_30d: 'API key expiring <=30d',
+        api_key_stale_unused_90d: 'API key unused >90d',
+        template_failed_inspect: 'Template inspection failed',
+        template_pending_inspect: 'Template inspection pending',
+        messaging_zns_enabled: 'Zalo ZNS enabled',
+        messaging_sms_enabled: 'SMS enabled',
+        messaging_delivery_failed: 'Messaging delivery failed',
+        messaging_delivery_unknown: 'Messaging delivery status unknown',
       },
     },
     routines: {

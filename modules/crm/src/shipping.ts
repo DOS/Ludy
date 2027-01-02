@@ -279,11 +279,18 @@ export function buildOrderShipmentRecommendation(
     if (cmp !== 0) return cmp;
     return carrierOrderRank(a.carrier) - carrierOrderRank(b.carrier);
   });
-  const fastest = byEta[0] ?? null;
+  const earliest = byEta[0] ?? null;
+  // Name a fastest carrier only when every quote has a delivery day and one is strictly earlier in Vietnam (#12424, #12622).
+  const fastest =
+    earliest !== null &&
+    withEta.length === quoted.length &&
+    byEta.slice(1).every((c) => isEarlierVietnamDay(earliest.etaMs, c.etaMs))
+      ? earliest
+      : null;
 
   const recommended = cheapest;
   // Only a strictly earlier delivery day than a known one is "faster" (#12424): a carrier without an ETA proves nothing.
-  const fasterThanRecommended = fastest !== null && isEarlierVietnamDay(fastest.etaMs, recommended.etaMs) ? fastest : null;
+  const fasterThanRecommended = earliest !== null && isEarlierVietnamDay(earliest.etaMs, recommended.etaMs) ? earliest : null;
   const recLabel = shippingCarrierLabel(recommended.carrier);
   const recFeePlain = formatVndPlain(formatMoney2(recommended.feeDecimal));
   const savingsPlain = formatVndPlain(savingsVnd);
@@ -1321,12 +1328,15 @@ export const orderShipmentCreate = defineCommand({
 
     const carrierLabel = shippingCarrierLabel(existing.carrier);
     const cfg = await ctx.trx
-      .selectFrom('ludy_crm.shipping_carrier_config')
-      .select(['channel_connection_id', 'enabled', 'updated_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('carrier', '=', existing.carrier)
+      .selectFrom('ludy_crm.shipping_carrier_config as cfg')
+      .innerJoin('ludy_kernel.channel_connection as cc', (join) =>
+        join.onRef('cc.org_id', '=', 'cfg.org_id').onRef('cc.id', '=', 'cfg.channel_connection_id'),
+      )
+      .select(['cfg.channel_connection_id', 'cfg.enabled', 'cfg.updated_at', 'cc.status as conn_status', 'cc.provider as conn_provider', 'cc.updated_at as conn_updated_at'])
+      .where('cfg.org_id', '=', ctx.orgId)
+      .where('cfg.carrier', '=', existing.carrier)
       .executeTakeFirst();
-    if (!cfg || !cfg.enabled) {
+    if (!cfg || !cfg.enabled || cfg.conn_status !== 'active' || cfg.conn_provider !== shippingCarrierProvider(existing.carrier)) {
       throw new DomainError(
         existing.carrier === 'ghn' ? 'SHIPPING_GHN_NOT_ENABLED' : 'SHIPPING_CARRIER_NOT_ENABLED',
         409,
@@ -1352,7 +1362,8 @@ export const orderShipmentCreate = defineCommand({
     }
     if (
       existing.channel_connection_id !== cfg.channel_connection_id ||
-      new Date(cfg.updated_at).getTime() > new Date(existing.created_at).getTime()
+      new Date(cfg.updated_at).getTime() > new Date(existing.created_at).getTime() ||
+      new Date(cfg.conn_updated_at).getTime() > new Date(existing.created_at).getTime()
     ) {
       throw new DomainError('SHIPMENT_QUOTE_MISMATCH', 409, `Cấu hình ${carrierLabel} đã thay đổi sau khi báo phí; hãy tính lại phí vận chuyển`);
     }
@@ -1760,11 +1771,26 @@ export const orderShipmentSendRead = defineQuery({
   },
 });
 
+// Checks that the carrier config and its backing channel connection (including token rotations) have not moved past quote creation (#12424, #12622).
+const CARRIER_CONFIG_CURRENT_SQL = sql<boolean>`EXISTS (
+  SELECT 1 FROM ludy_crm.shipping_carrier_config cfg
+  INNER JOIN ludy_kernel.channel_connection cc
+    ON cc.org_id = cfg.org_id AND cc.id = cfg.channel_connection_id
+  WHERE cfg.org_id = sales_order_shipment.org_id
+    AND cfg.carrier = sales_order_shipment.carrier
+    AND cfg.channel_connection_id = sales_order_shipment.channel_connection_id
+    AND cfg.enabled
+    AND cc.status = 'active'
+    AND cc.provider = 'shipping_' || sales_order_shipment.carrier
+    AND cfg.updated_at <= sales_order_shipment.created_at
+    AND cc.updated_at <= sales_order_shipment.created_at
+)`;
+
 // Atomically stamps claimed_at right before the worker starts the outbound carrier HTTP call (#8428, twin of crm.booking.zns_send_claim).
 // Prevents duplicate outbound carrier requests and anchors stale-'queued' settlement strictly to outbound dispatch time.
-// A 'queued' claim also re-checks, in the same statement, that the carrier config is still the one the approved fee was quoted
-// with (#12424, same rule as crm.order.shipment_create). A changed pickup or service config is not dispatched: the worker settles
-// the shipment as failed and a person quotes again.
+// A 'queued' claim also re-checks that the carrier config and channel connection are still the ones the approved fee was quoted
+// with (#12424, #12622, same rule as crm.order.shipment_create). If changed, the same transaction refuses and settles the shipment
+// as failed (with recipient PII redacted) so a worker crash between steps can never leave it stuck in 'queued'.
 const orderShipmentClaim = defineCommand({
   name: 'crm.order.shipment_claim',
   input: z.strictObject({
@@ -1774,7 +1800,7 @@ const orderShipmentClaim = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  handler: async (ctx, input): Promise<{ claimed: boolean; configChanged?: true }> => {
+  handler: async (ctx, input): Promise<{ claimed: boolean; configChanged?: true; settled?: true }> => {
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
     const shipmentId = input.shipmentId.toLowerCase();
     let query = ctx.trx
@@ -1785,31 +1811,38 @@ const orderShipmentClaim = defineCommand({
       .where('status', '=', input.expectedStatus)
       .where('claimed_at', 'is', null);
     if (input.expectedStatus === 'queued') {
-      query = query.where(sql<boolean>`EXISTS (
-        SELECT 1 FROM ludy_crm.shipping_carrier_config cfg
-        WHERE cfg.org_id = sales_order_shipment.org_id
-          AND cfg.carrier = sales_order_shipment.carrier
-          AND cfg.channel_connection_id = sales_order_shipment.channel_connection_id
-          AND cfg.enabled
-          AND cfg.updated_at <= sales_order_shipment.created_at
-      )`);
+      query = query.where(CARRIER_CONFIG_CURRENT_SQL);
     }
     const updated = await query.returning('id').executeTakeFirst();
     let configChanged = false;
     if (!updated && input.expectedStatus === 'queued') {
-      // Still queued and unclaimed: only the config check can have refused it.
-      const waiting = await ctx.trx
-        .selectFrom('ludy_crm.sales_order_shipment')
-        .select('id')
+      // Refuse and settle in the same transaction (#12622): a worker crash cannot leave the shipment queued.
+      const failed = await ctx.trx
+        .updateTable('ludy_crm.sales_order_shipment')
+        .set({
+          status: 'failed',
+          error_code: 'CARRIER_CONFIG_CHANGED',
+          expected_delivery_at: null,
+          settled_at: ctx.now,
+          recipient_name: null,
+          recipient_phone: null,
+          recipient_address: null,
+          to_province: null,
+          to_district: null,
+          to_province_id: null,
+          pii_redacted_at: ctx.now,
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', shipmentId)
         .where('status', '=', 'queued')
         .where('claimed_at', 'is', null)
+        .where(sql<boolean>`NOT ${CARRIER_CONFIG_CURRENT_SQL}`)
+        .returning('id')
         .executeTakeFirst();
-      configChanged = Boolean(waiting);
+      configChanged = Boolean(failed);
     }
     ctx.audit({ shipment_id: shipmentId, expected_status: input.expectedStatus, claimed: Boolean(updated), config_changed: configChanged });
-    return configChanged ? { claimed: false, configChanged: true } : { claimed: Boolean(updated) };
+    return configChanged ? { claimed: false, configChanged: true, settled: true } : { claimed: Boolean(updated) };
   },
 });
 

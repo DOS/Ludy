@@ -27,6 +27,7 @@ const READY: SignVyOpsReadinessResult = {
     'approvals_redlines_and_kyc_pack',
     'ca_webhooks_and_turnaround_health_pack',
     'vault_seal_and_scheduled_send_health_pack',
+    'api_keys_templates_and_messaging_health_pack',
   ],
   actionHintVi: 'ready',
   actionHintEn: 'ready',
@@ -275,6 +276,30 @@ describe('runSignVyOpsDispatchRpc (#14017)', () => {
     );
     expect(executedInputs[0]).toMatchObject({
       kind: 'vault_seal_and_scheduled_send_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+  });
+
+  it('defaults direct api_keys_templates_and_messaging_health_pack RPC calls to windowDays 30 and horizonDays 30 (#14434)', async () => {
+    const executedInputs: Array<Record<string, unknown>> = [];
+    const runtime = {
+      query: async <T>(): Promise<T> => READY as unknown as T,
+      execute: async <T>(_name: string, input: unknown): Promise<T> => {
+        executedInputs.push(input as Record<string, unknown>);
+        return BASE_RESULT as unknown as T;
+      },
+    };
+    const budget = new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 5 });
+    await runSignVyOpsDispatchRpc(
+      signVyOpsAi(null, budget),
+      runtime,
+      { kind: 'api_keys_templates_and_messaging_health_pack', language: 'vi' },
+      { actor: OWNER_ACTOR, orgId: ORG_ID },
+      {},
+    );
+    expect(executedInputs[0]).toMatchObject({
+      kind: 'api_keys_templates_and_messaging_health_pack',
       windowDays: 30,
       horizonDays: 30,
     });

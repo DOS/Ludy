@@ -1084,4 +1084,120 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
     expect(camp?.wonDeals).toBe(1);
     expect(camp?.wonAmount).toBe('120.50');
   });
+
+  it('canonicalizes IANA zones and falls back to Vietnam time when ad account stores CST (#14406)', async () => {
+    // 2026-07-15T05:30:00Z is 2026-07-15 00:30 in America/Chicago (CDT, UTC-5),
+    // 2026-07-14 23:30 in PostgreSQL fixed CST (UTC-6), and 2026-07-15 12:30 in Vietnam (UTC+7).
+    const julyInstant = '2026-07-15T05:30:00.000Z';
+    // 2026-01-15T05:30:00Z is 2026-01-14 23:30 in America/Chicago (CST, UTC-6) and 2026-01-15 12:30 in Vietnam (UTC+7).
+    const janInstant = '2026-01-15T05:30:00.000Z';
+
+    const seedSingleTouch = async (org: OrgFixture, tag: string, at: string, amount: string) => {
+      const launch = await seedLiveLaunch(org, tag, '25.00', 'messenger', undefined, 'USD');
+      const partyId = randomUUID();
+      await rows(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', $3)`, [
+        org.orgId,
+        partyId,
+        `Buyer ${tag}`,
+      ]);
+      await workerRt.execute(
+        'kernel.conversation.ingest',
+        {
+          connectionId: org.pageConnId,
+          events: [
+            {
+              kind: 'direct',
+              threadId: `thread_${tag}`,
+              messageId: `mid_${tag}`,
+              direction: 'in',
+              contact: { id: `cust_${tag}`, name: `Buyer ${tag}` },
+              text: 'Buying',
+              at,
+              referralAdId: launch.adExtId,
+            },
+          ],
+        },
+        { actor: SYSTEM, orgId: org.orgId },
+      );
+      await rows(
+        `UPDATE ludy_kernel.conversation SET opened_at = $2::timestamptz, party_id = $3 WHERE org_id = $1 AND external_thread_id = $4`,
+        [org.orgId, at, partyId, `thread_${tag}`],
+      );
+      await seedWonDeal({
+        orgId: org.orgId,
+        ownerId: org.owner,
+        partyId,
+        title: `Deal ${tag}`,
+        amount,
+        closedAt: at,
+        currency: 'USD',
+      });
+      return launch;
+    };
+
+    const chicagoOrg = await createTestOrg('chi-tz-attr', '500.00', '10000.00', {
+      baseCurrency: 'USD',
+      accountCurrency: 'USD',
+      timeZone: 'America/Chicago',
+    });
+    const julyLaunch = await seedSingleTouch(chicagoOrg, 'chijuly', julyInstant, '50.00');
+    const janLaunch = await seedSingleTouch(chicagoOrg, 'chijan', janInstant, '75.00');
+
+    const julyChi = await rt.query<{
+      campaigns: Array<{ campaignExternalId: string; conversations: number; wonDeals: number }>;
+    }>(
+      'ads.attribution.report',
+      { adAccountId: chicagoOrg.accountId, from: '2026-07-15', to: '2026-07-15' },
+      { actor: asUser(chicagoOrg.owner), orgId: chicagoOrg.orgId },
+    );
+    expect(julyChi.campaigns.find((c) => c.campaignExternalId === julyLaunch.campaignExtId)).toMatchObject({
+      conversations: 1,
+      wonDeals: 1,
+    });
+
+    const janChi = await rt.query<{
+      campaigns: Array<{ campaignExternalId: string; conversations: number; wonDeals: number }>;
+    }>(
+      'ads.attribution.report',
+      { adAccountId: chicagoOrg.accountId, from: '2026-01-14', to: '2026-01-14' },
+      { actor: asUser(chicagoOrg.owner), orgId: chicagoOrg.orgId },
+    );
+    expect(janChi.campaigns.find((c) => c.campaignExternalId === janLaunch.campaignExtId)).toMatchObject({
+      conversations: 1,
+      wonDeals: 1,
+    });
+
+    // Ambiguous 'CST' on the ad account must NOT be sent to PostgreSQL or JS Intl; it falls back to Asia/Ho_Chi_Minh,
+    // so both July and January 05:30Z timestamps land on the 15th in both conversation and won-deal queries.
+    const cstOrg = await createTestOrg('cst-tz-attr', '500.00', '10000.00', {
+      baseCurrency: 'USD',
+      accountCurrency: 'USD',
+      timeZone: 'CST',
+    });
+    const cstJulyLaunch = await seedSingleTouch(cstOrg, 'cstjuly', julyInstant, '60.00');
+    const cstJanLaunch = await seedSingleTouch(cstOrg, 'cstjan', janInstant, '80.00');
+
+    const cstJuly = await rt.query<{
+      campaigns: Array<{ campaignExternalId: string; conversations: number; wonDeals: number }>;
+    }>(
+      'ads.attribution.report',
+      { adAccountId: cstOrg.accountId, from: '2026-07-15', to: '2026-07-15' },
+      { actor: asUser(cstOrg.owner), orgId: cstOrg.orgId },
+    );
+    expect(cstJuly.campaigns.find((c) => c.campaignExternalId === cstJulyLaunch.campaignExtId)).toMatchObject({
+      conversations: 1,
+      wonDeals: 1,
+    });
+    const cstJan = await rt.query<{
+      campaigns: Array<{ campaignExternalId: string; conversations: number; wonDeals: number }>;
+    }>(
+      'ads.attribution.report',
+      { adAccountId: cstOrg.accountId, from: '2026-01-15', to: '2026-01-15' },
+      { actor: asUser(cstOrg.owner), orgId: cstOrg.orgId },
+    );
+    expect(cstJan.campaigns.find((c) => c.campaignExternalId === cstJanLaunch.campaignExtId)).toMatchObject({
+      conversations: 1,
+      wonDeals: 1,
+    });
+  });
 });

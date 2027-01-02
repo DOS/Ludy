@@ -446,11 +446,10 @@ export function MeetingCoachingScorecard({
     meetingsAi.status !== 'off' &&
     meetingsAi.status !== 'budgetStop';
   // Fail closed until org permissions resolve for the active org slug, preventing unauthorized Vy flashes.
+  const orgSlug = orgPermissions.orgDetail?.data?.slug;
   const orgMatchesSlug =
     orgPermissions.permissionsLoaded &&
-    (typeof orgPermissions.orgDetail.data?.slug !== 'string' ||
-      cleanSlug === '' ||
-      orgPermissions.orgDetail.data.slug === cleanSlug);
+    (typeof orgSlug !== 'string' || cleanSlug === '' || orgSlug === cleanSlug);
   const showVyCoaching = aiEnabled && orgMatchesSlug && orgPermissions.canUseVy;
 
   const transcriptData = transcriptQuery.data;

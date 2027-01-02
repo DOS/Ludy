@@ -105,6 +105,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'finance.document_request.overdue',
   'finance.balance_confirmation.disputed_unhandled',
   'finance.einvoice_notice.pending_followup',
+  'finance.misa_amis_push.attention_needed',
   'hr.probation.ending_soon',
   'hr.contract.expiring_soon',
   'hr.journey.overdue',
@@ -474,6 +475,7 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
   'finance.document_request.overdue': [],
   'finance.balance_confirmation.disputed_unhandled': [],
   'finance.einvoice_notice.pending_followup': [],
+  'finance.misa_amis_push.attention_needed': [],
   'hr.probation.ending_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 60 }],
   'hr.contract.expiring_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 30 }],
   'hr.journey.overdue': [

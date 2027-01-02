@@ -2140,6 +2140,94 @@ export async function recordLastAttemptFailure(
   }
 }
 
+export interface OrderShipmentCreateJobDeps {
+  runtime: WorkerDeps['runtime'];
+  broker: NonNullable<WorkerDeps['channels']>['broker'] | null | undefined;
+  shippingCarriers: NonNullable<WorkerDeps['channels']>['shippingCarriers'] | null | undefined;
+}
+
+/** Executes a single crm-order-shipment-create job (exported for focused worker tests, #12622). */
+export async function processOrderShipmentCreateJob(
+  deps: OrderShipmentCreateJobDeps,
+  jobData: { orgId: string; shipmentId: string },
+): Promise<void> {
+  const { orgId, shipmentId } = jobData;
+  const actor = { type: 'system' as const, component: 'crm.order.shipment' };
+  const payload = await deps.runtime.query<OrderShipmentWorkerPayload | null>(
+    'crm.order.shipment_send_read',
+    { shipmentId, expectedStatus: 'queued' },
+    { actor, orgId },
+  );
+  if (!payload) {
+    await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'SKIPPED_BEFORE_CREATE', onlyUnclaimed: true }, { actor, orgId });
+    return;
+  }
+  const broker = deps.broker;
+  const adapter = deps.shippingCarriers?.[payload.carrier];
+  if (!broker || !adapter) {
+    const notConfigured = payload.carrier === 'ghn' ? 'GHN_NOT_CONFIGURED' : 'CARRIER_NOT_CONFIGURED';
+    await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: notConfigured, onlyUnclaimed: true }, { actor, orgId });
+    return;
+  }
+  let token: string;
+  try {
+    const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+    token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
+  } catch (error) {
+    const code = error instanceof DomainError ? error.code : payload.carrier === 'ghn' ? 'GHN_CREDENTIAL_ERROR' : 'CARRIER_CREDENTIAL_ERROR';
+    await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
+    return;
+  }
+  const claim = await deps.runtime.execute<{ claimed: boolean; configChanged?: true; settled?: true }>('crm.order.shipment_claim', { shipmentId, expectedStatus: 'queued' }, { actor, orgId });
+  if (!claim.claimed) {
+    // The carrier config or channel connection changed after the fee was approved (#12424): never dispatch at a price nobody approved.
+    // Current kernels settle the shipment atomically inside crm.order.shipment_claim (#12622); settle here only for an older kernel during rolling deploy.
+    if (claim.configChanged && !claim.settled) {
+      await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'CARRIER_CONFIG_CHANGED', onlyUnclaimed: true }, { actor, orgId });
+    }
+    return;
+  }
+  const created = await adapter.createShipment({
+    token,
+    shopId: payload.shopId,
+    clientOrderCode: `${payload.orderNumber.slice(0, 41)}-${payload.shipmentId.slice(0, 8)}`,
+    fromName: payload.fromName,
+    fromPhone: payload.fromPhone,
+    fromAddress: payload.fromAddress,
+    fromProvince: payload.fromProvince,
+    fromDistrict: payload.fromDistrict,
+    fromProvinceId: payload.fromProvinceId,
+    fromDistrictId: payload.fromDistrictId,
+    fromWardCode: payload.fromWardCode,
+    toName: payload.recipientName,
+    toPhone: payload.recipientPhone,
+    toAddress: payload.recipientAddress,
+    toProvince: payload.toProvince,
+    toDistrict: payload.toDistrict,
+    toProvinceId: payload.toProvinceId,
+    toDistrictId: payload.toDistrictId,
+    toWardCode: payload.toWardCode,
+    weightGrams: payload.weightGrams,
+    serviceTypeId: payload.serviceTypeId,
+    codAmountVnd: payload.codAmountVnd,
+    insuranceValueVnd: payload.orderTotalVnd,
+    items: payload.items,
+  });
+  await deps.runtime.execute(
+    'crm.order.shipment_settle',
+    {
+      shipmentId,
+      status: created.kind,
+      trackingCode: created.kind === 'created' ? created.trackingCode : null,
+      carrierOrderId: created.kind === 'created' ? created.carrierOrderId : null,
+      actualFeeVnd: created.kind === 'created' ? created.actualFeeVnd : null,
+      expectedDeliveryAt: created.kind === 'created' ? created.expectedDeliveryAt : null,
+      errorCode: created.kind === 'created' ? null : created.code,
+    },
+    { actor, orgId },
+  );
+}
+
 export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>> {
   const boss = new PgBoss({ connectionString: deps.connectionString, schema: JOB_SCHEMA, migrate: false, createSchema: false });
   // Every job runs with its queue, its id and the org its payload names on its log lines (#2175).
@@ -3088,79 +3176,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     // Never retried blindly (retryLimit: 0): ambiguous provider responses settle as 'unknown'.
     await boss.work<{ orgId: string; shipmentId: string }>(QUEUES.crmOrderShipmentCreate, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
-      const { orgId, shipmentId } = job.data;
-      const actor = { type: 'system' as const, component: 'crm.order.shipment' };
-      const payload = await deps.runtime.query<OrderShipmentWorkerPayload | null>(
-        'crm.order.shipment_send_read',
-        { shipmentId, expectedStatus: 'queued' },
-        { actor, orgId },
-      );
-      if (!payload) {
-        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'SKIPPED_BEFORE_CREATE', onlyUnclaimed: true }, { actor, orgId });
-        return;
-      }
-      const broker = deps.channels?.broker;
-      const adapter = deps.channels?.shippingCarriers?.[payload.carrier];
-      if (!broker || !adapter) {
-        const notConfigured = payload.carrier === 'ghn' ? 'GHN_NOT_CONFIGURED' : 'CARRIER_NOT_CONFIGURED';
-        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: notConfigured, onlyUnclaimed: true }, { actor, orgId });
-        return;
-      }
-      let token: string;
-      try {
-        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
-        token = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
-      } catch (error) {
-        const code = error instanceof DomainError ? error.code : payload.carrier === 'ghn' ? 'GHN_CREDENTIAL_ERROR' : 'CARRIER_CREDENTIAL_ERROR';
-        await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
-        return;
-      }
-      const claim = await deps.runtime.execute<{ claimed: boolean; configChanged?: true }>('crm.order.shipment_claim', { shipmentId, expectedStatus: 'queued' }, { actor, orgId });
-      if (!claim.claimed) {
-        // The carrier config changed after the fee was approved (#12424): never dispatch at a price nobody approved; a person quotes again.
-        if (claim.configChanged) {
-          await deps.runtime.execute('crm.order.shipment_settle', { shipmentId, status: 'failed', errorCode: 'CARRIER_CONFIG_CHANGED', onlyUnclaimed: true }, { actor, orgId });
-        }
-        return;
-      }
-      const created = await adapter.createShipment({
-        token,
-        shopId: payload.shopId,
-        clientOrderCode: `${payload.orderNumber.slice(0, 41)}-${payload.shipmentId.slice(0, 8)}`,
-        fromName: payload.fromName,
-        fromPhone: payload.fromPhone,
-        fromAddress: payload.fromAddress,
-        fromProvince: payload.fromProvince,
-        fromDistrict: payload.fromDistrict,
-        fromProvinceId: payload.fromProvinceId,
-        fromDistrictId: payload.fromDistrictId,
-        fromWardCode: payload.fromWardCode,
-        toName: payload.recipientName,
-        toPhone: payload.recipientPhone,
-        toAddress: payload.recipientAddress,
-        toProvince: payload.toProvince,
-        toDistrict: payload.toDistrict,
-        toProvinceId: payload.toProvinceId,
-        toDistrictId: payload.toDistrictId,
-        toWardCode: payload.toWardCode,
-        weightGrams: payload.weightGrams,
-        serviceTypeId: payload.serviceTypeId,
-        codAmountVnd: payload.codAmountVnd,
-        insuranceValueVnd: payload.orderTotalVnd,
-        items: payload.items,
-      });
-      await deps.runtime.execute(
-        'crm.order.shipment_settle',
+      await processOrderShipmentCreateJob(
         {
-          shipmentId,
-          status: created.kind,
-          trackingCode: created.kind === 'created' ? created.trackingCode : null,
-          carrierOrderId: created.kind === 'created' ? created.carrierOrderId : null,
-          actualFeeVnd: created.kind === 'created' ? created.actualFeeVnd : null,
-          expectedDeliveryAt: created.kind === 'created' ? created.expectedDeliveryAt : null,
-          errorCode: created.kind === 'created' ? null : created.code,
+          runtime: deps.runtime,
+          broker: deps.channels?.broker ?? null,
+          shippingCarriers: deps.channels?.shippingCarriers ?? null,
         },
-        { actor, orgId },
+        job.data,
       );
     });
     // Live carrier shipment cancellation (#12305): calls carrier cancel API using the org's sealed token.

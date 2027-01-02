@@ -676,6 +676,33 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'einvoiceNotice.hasData': { kind: 'boolean' },
     },
   },
+  'finance.misa_amis_push.attention_needed': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'misaAmisPush.legalEntityId': { kind: 'string' },
+      'misaAmisPush.asOfDate': { kind: 'string' },
+      'misaAmisPush.period': { kind: 'string' },
+      'misaAmisPush.bucket': { kind: 'string' },
+      'misaAmisPush.bucketLabel': { kind: 'string' },
+      'misaAmisPush.bucketPushCount': { kind: 'number' },
+      'misaAmisPush.attentionTotalCount': { kind: 'number' },
+      'misaAmisPush.ambiguousOver3dCount': { kind: 'number' },
+      'misaAmisPush.failedOrRefusedCount': { kind: 'number' },
+      'misaAmisPush.failedCount': { kind: 'number' },
+      'misaAmisPush.refusedCount': { kind: 'number' },
+      'misaAmisPush.stuckQueuedOrSendingCount': { kind: 'number' },
+      'misaAmisPush.stuckQueuedCount': { kind: 'number' },
+      'misaAmisPush.stuckSendingCount': { kind: 'number' },
+      'misaAmisPush.cashVoucherCount': { kind: 'number' },
+      'misaAmisPush.purchaseDocumentCount': { kind: 'number' },
+      'misaAmisPush.salesDocumentCount': { kind: 'number' },
+      'misaAmisPush.maxDaysPending': { kind: 'number' },
+      'misaAmisPush.oldestPendingDate': { kind: 'string' },
+      'misaAmisPush.needsReview': { kind: 'boolean' },
+      'misaAmisPush.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -1908,6 +1935,39 @@ export function normalizeTriggerEvent(
         rawBucket === 'pending_d8_plus' ||
         rawBucket === 'pending_d4_7' ||
         rawBucket === 'pending_d1_3'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.misa_amis_push.attention_needed': {
+      // Strictly exclude caller-supplied counts, reason text, org_refid, org_refno,
+      // party names, amounts, payload digests, params, or row/source/connection UUIDs.
+      // Aggregate push attention facts are always hydrated authoritatively via finance.flow.misa_amis_push_attention_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'ambiguous_over_3d' ||
+        rawBucket === 'failed_or_refused' ||
+        rawBucket === 'stuck_queued_or_sending'
           ? rawBucket
           : null;
       return {

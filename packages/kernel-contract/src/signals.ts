@@ -7,7 +7,7 @@
 // What a signal carries: ids, dates and amounts. Never text: no party name, no deal title, no invoice number. The schemas are strict, so a read that
 // adds a field fails its own test instead of leaking it, and nothing here crosses from one app's side to the other except an id and a date.
 import { z } from 'zod';
-import { zTimeZone } from './calendar.ts';
+import { canonicalIanaTimeZone } from './calendar.ts';
 import { zMoney } from './schemas.ts';
 
 // Rule: a deal won with no sales invoice after this many days. A constant, not a setting (plan V4).
@@ -46,10 +46,10 @@ export type FinanceSalesSignal = z.infer<typeof zFinanceSalesSignal>;
 export const zFinanceSalesSignals = z.array(zFinanceSalesSignal).max(SIGNALS_MAX_FINANCE);
 
 // Engage's side (the CRM): `crm.signals.won_deals`. One row per deal in the won stage that the caller can open: the deal, its party, the day it was
-// won (in the requested IANA time zone, default Vietnam time) and its amount. Rejects numeric/GMT/UTC offsets because PostgreSQL interprets `+07:00`
-// with POSIX sign inversion (as UTC-7) unlike `Intl.DateTimeFormat`.
+// won (in the requested IANA time zone, default Vietnam time) and its amount. Rejects numeric/GMT/UTC offsets (POSIX sign inversion in PostgreSQL)
+// and ambiguous abbreviations such as `CST`/`EST`/`PST` (JS `Intl.DateTimeFormat` applies DST while PostgreSQL `AT TIME ZONE` uses a fixed offset).
 export const zCrmWonDealsSignalsInput = z.strictObject({
-  timeZone: zTimeZone.refine((v) => !/^(?:[+-]|(?:GMT|UTC)[+-])/i.test(v), 'IANA time zone').optional(),
+  timeZone: z.string().refine((v) => canonicalIanaTimeZone(v) !== null, 'IANA time zone').optional(),
 });
 export type CrmWonDealsSignalsInput = z.infer<typeof zCrmWonDealsSignalsInput>;
 
