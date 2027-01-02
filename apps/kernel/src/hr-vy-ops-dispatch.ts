@@ -19,6 +19,7 @@ import {
 import {
   HR_VY_OPS_DISPATCH_COMMAND,
   HR_VY_OPS_READINESS_QUERY,
+  isHrVyOpsCertHorizonBucket,
   vietnamToday,
   type HrVyOpsDispatchResult,
   type HrVyOpsDispatchRpcInput,
@@ -121,6 +122,18 @@ export async function runHrVyOpsDispatchRpc(
       defaultMonth,
       ...(input.month !== undefined ? { explicitMonth: input.month } : {}),
     };
+
+    if (
+      input.horizonDays !== undefined &&
+      !isHrVyOpsCertHorizonBucket(input.horizonDays) &&
+      deterministicHrVyOpsPlanFallback(facts).kind === 'certificates_and_discipline_compliance_pack'
+    ) {
+      throw new DomainError(
+        'INVALID_INPUT',
+        400,
+        'Số ngày rà soát chứng chỉ và kỷ luật chỉ hỗ trợ mốc cố định 30, 60 hoặc 90 ngày',
+      );
+    }
 
     let planned: HrVyOpsPlanResponse;
     if (!ai.reader || !options.meter || readiness.aiStopped) {
@@ -262,6 +275,17 @@ export async function runHrVyOpsDispatchRpc(
     if (aiState !== 'busy') aiState = planned.ai;
     fallback = planned.fallback;
     tainted = planned.tainted;
+  }
+
+  if (
+    selectedKind === 'certificates_and_discipline_compliance_pack' &&
+    !isHrVyOpsCertHorizonBucket(selectedHorizon)
+  ) {
+    throw new DomainError(
+      'INVALID_INPUT',
+      400,
+      'Số ngày rà soát chứng chỉ và kỷ luật chỉ hỗ trợ mốc cố định 30, 60 hoặc 90 ngày',
+    );
   }
 
   // Free-text prompts are always marked taintedAiInput: true so AI-used vs fallback retries

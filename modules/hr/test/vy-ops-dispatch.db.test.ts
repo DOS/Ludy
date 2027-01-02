@@ -5720,5 +5720,25 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
         { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-cd-xorg-${randomUUID().slice(0, 8)}` },
       ),
     ).rejects.toMatchObject({ status: 404 });
+
+    // Fixed horizonDays buckets (30 | 60 | 90) enforced for Pack #12 (#14443).
+    for (const invalidHorizon of [31, 32, 45]) {
+      await expect(
+        rt.execute(
+          HR_VY_OPS_DISPATCH_COMMAND,
+          { kind: 'certificates_and_discipline_compliance_pack', horizonDays: invalidHorizon },
+          { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-cd-bad-h-${invalidHorizon}-${randomUUID().slice(0, 6)}` },
+        ),
+      ).rejects.toMatchObject({ status: 422, code: 'VALIDATION' });
+    }
+    const res90 = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'certificates_and_discipline_compliance_pack', horizonDays: 90, language: 'en' },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-cd-90-${randomUUID().slice(0, 8)}` },
+    );
+    expect(res90.pack.kind).toBe('certificates_and_discipline_compliance_pack');
+    if (res90.pack.kind === 'certificates_and_discipline_compliance_pack') {
+      expect(res90.pack.horizonDays).toBe(90);
+    }
   });
 });

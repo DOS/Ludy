@@ -2,6 +2,7 @@
 // Unit tests for Pack #12 (`certificates_and_discipline_compliance_pack`) truncation suppression
 // and deliberate `validCount` vs `employeesWithoutValidCert` semantics (#14448).
 import { describe, expect, it } from 'vitest';
+import type { HrVyOpsCertHorizonBucket } from '@ludy/kernel-contract';
 import {
   aggregateCertificatesDisciplinePack,
   draftTasksForPack,
@@ -376,5 +377,257 @@ describe('aggregateCertificatesDisciplinePack (#14448)', () => {
     const tasks = draftTasksForPack(pack);
     expect(tasks.find((t) => t.key === 'discipline.expungement_review')?.count).toBe(0);
     expect(tasks.find((t) => t.key === 'discipline.hearing_metadata_review')).toBeUndefined();
+  });
+
+  it('rejects non-bucket horizonDays values and enforces pairwise (60, 90] delta suppression (#14443)', () => {
+    for (const invalidHorizon of [15, 31, 32, 45, 91]) {
+      expect(() =>
+        aggregateCertificatesDisciplinePack({
+          horizonDays: invalidHorizon as HrVyOpsCertHorizonBucket,
+          isGlobalPack: false,
+          asOf: AS_OF,
+          activeEmployeeCount: 5,
+          erasedCertExcludedCount: 0,
+          employeesWithoutValidCertCount: 0,
+          certRows: [],
+          certsTruncated: false,
+          erasedDiscExcludedCount: 0,
+          discRows: [],
+          discTruncated: false,
+        }),
+      ).toThrow(/30, 60 hoặc 90/);
+    }
+
+    const pack90 = aggregateCertificatesDisciplinePack({
+      horizonDays: 90,
+      isGlobalPack: false,
+      asOf: AS_OF,
+      activeEmployeeCount: 5,
+      erasedCertExcludedCount: 0,
+      employeesWithoutValidCertCount: 0,
+      certRows: [
+        // 2 employees expiring within 30d (also in 60d and 90d).
+        certRow({ employee_id: 'emp-1', expires_on: '2026-10-25', has_evidence_file: true }),
+        certRow({ employee_id: 'emp-2', expires_on: '2026-10-26', has_evidence_file: true }),
+        // 1 additional employee expiring in (60, 90] -> must suppress 90d expiringWithinHorizon.
+        certRow({ employee_id: 'emp-3', expires_on: '2026-12-29', has_evidence_file: true }),
+        // 2 safe employees with no expiry so binary/3-way complements stay >= 2.
+        certRow({ employee_id: 'emp-4', expires_on: null, has_evidence_file: true }),
+        certRow({ employee_id: 'emp-5', expires_on: null, has_evidence_file: true }),
+      ],
+      certsTruncated: false,
+      erasedDiscExcludedCount: 0,
+      discRows: [],
+      discTruncated: false,
+    });
+
+    expect(pack90.horizonDays).toBe(90);
+    expect(pack90.certificates.expiring30d).toEqual({
+      suppressed: false,
+      recordCount: 2,
+      employeeCount: 2,
+    });
+    expect(pack90.certificates.expiring60d).toEqual({
+      suppressed: false,
+      recordCount: 2,
+      employeeCount: 2,
+    });
+    expect(pack90.certificates.expiringWithinHorizon).toEqual(SUPPRESSED_CELL);
+  });
+
+  it('suppresses cross-bucket single-employee deltas on discipline expungementUpcoming and byForm across 30/60/90 (#14443)', () => {
+    const discRows: HrVyOpsDiscAggregateRow[] = [
+      // 2 employees due in (0, 30]
+      discRow({ employee_id: 'emp-1', discipline_form: 'khien_trach', expunged_after_on: '2026-10-30' }),
+      discRow({ employee_id: 'emp-2', discipline_form: 'khien_trach', expunged_after_on: '2026-10-30' }),
+      // 1 employee due in (30, 60] -> delta(30, 60) = 1 -> 60d and 90d must suppress expungementUpcoming & byForm
+      discRow({ employee_id: 'emp-3', discipline_form: 'khien_trach', expunged_after_on: '2026-11-29' }),
+      // 2 employees well past 90d so complements stay >= 2
+      discRow({ employee_id: 'emp-4', discipline_form: 'khien_trach', expunged_after_on: '2027-06-01' }),
+      discRow({ employee_id: 'emp-5', discipline_form: 'khien_trach', expunged_after_on: '2027-06-01' }),
+    ];
+    const run = (horizonDays: 30 | 60 | 90) =>
+      aggregateCertificatesDisciplinePack({
+        horizonDays,
+        isGlobalPack: false,
+        asOf: AS_OF,
+        activeEmployeeCount: 5,
+        erasedCertExcludedCount: 0,
+        employeesWithoutValidCertCount: 5,
+        certRows: [],
+        certsTruncated: false,
+        erasedDiscExcludedCount: 0,
+        discRows,
+        discTruncated: false,
+      });
+
+    const p30 = run(30);
+    const p60 = run(60);
+    const p90 = run(90);
+
+    expect(p30.discipline.expungementUpcoming).toEqual({
+      suppressed: false,
+      recordCount: 2,
+      employeeCount: 2,
+    });
+    expect(p30.discipline.byForm[0]?.expungementUpcomingCount).toBe(2);
+
+    expect(p60.discipline.expungementUpcoming).toEqual(SUPPRESSED_CELL);
+    expect(p60.discipline.byForm[0]?.expungementUpcomingCount).toBeNull();
+
+    expect(p90.discipline.expungementUpcoming).toEqual(SUPPRESSED_CELL);
+    expect(p90.discipline.byForm[0]?.expungementUpcomingCount).toBeNull();
+
+    // Per-form delta (30 -> 60 = 1 each) even when top-level delta = 2.
+    const twoFormRows: HrVyOpsDiscAggregateRow[] = [
+      discRow({ employee_id: 'f1-a', discipline_form: 'khien_trach', expunged_after_on: '2026-10-30' }),
+      discRow({ employee_id: 'f1-b', discipline_form: 'khien_trach', expunged_after_on: '2026-10-30' }),
+      discRow({ employee_id: 'f1-c', discipline_form: 'khien_trach', expunged_after_on: '2026-11-29' }),
+      discRow({ employee_id: 'f1-d', discipline_form: 'khien_trach', expunged_after_on: '2027-06-01' }),
+      discRow({ employee_id: 'f1-e', discipline_form: 'khien_trach', expunged_after_on: '2027-06-01' }),
+      discRow({ employee_id: 'f2-a', discipline_form: 'cach_chuc', expunged_after_on: '2026-10-30' }),
+      discRow({ employee_id: 'f2-b', discipline_form: 'cach_chuc', expunged_after_on: '2026-10-30' }),
+      discRow({ employee_id: 'f2-c', discipline_form: 'cach_chuc', expunged_after_on: '2026-11-29' }),
+      discRow({ employee_id: 'f2-d', discipline_form: 'cach_chuc', expunged_after_on: '2027-06-01' }),
+      discRow({ employee_id: 'f2-e', discipline_form: 'cach_chuc', expunged_after_on: '2027-06-01' }),
+    ];
+    const p60TwoForms = aggregateCertificatesDisciplinePack({
+      horizonDays: 60,
+      isGlobalPack: false,
+      asOf: AS_OF,
+      activeEmployeeCount: 10,
+      erasedCertExcludedCount: 0,
+      employeesWithoutValidCertCount: 10,
+      certRows: [],
+      certsTruncated: false,
+      erasedDiscExcludedCount: 0,
+      discRows: twoFormRows,
+      discTruncated: false,
+    });
+    expect(p60TwoForms.discipline.expungementUpcoming).toEqual({
+      suppressed: false,
+      recordCount: 6,
+      employeeCount: 6,
+    });
+    expect(p60TwoForms.discipline.byForm.every((f) => f.expungementUpcomingCount === null)).toBe(true);
+  });
+
+  it('suppresses per-category cross-bucket single-employee deltas even when top-level delta >= 2 (#14443)', () => {
+    const certRows: HrVyOpsCertAggregateRow[] = [
+      // Category ehs_safety: 2 in 30d, +1 in (30, 60], 2 no-expiry
+      certRow({ employee_id: 'c1-a', category: 'ehs_safety', expires_on: '2026-10-25', has_evidence_file: true }),
+      certRow({ employee_id: 'c1-b', category: 'ehs_safety', expires_on: '2026-10-25', has_evidence_file: true }),
+      certRow({ employee_id: 'c1-c', category: 'ehs_safety', expires_on: '2026-11-29', has_evidence_file: true }),
+      certRow({ employee_id: 'c1-d', category: 'ehs_safety', expires_on: null, has_evidence_file: true }),
+      certRow({ employee_id: 'c1-e', category: 'ehs_safety', expires_on: null, has_evidence_file: true }),
+      // Category fire_pccc: 2 in 30d, +1 in (30, 60], 2 no-expiry
+      certRow({ employee_id: 'c2-a', category: 'fire_pccc', expires_on: '2026-10-25', has_evidence_file: true }),
+      certRow({ employee_id: 'c2-b', category: 'fire_pccc', expires_on: '2026-10-25', has_evidence_file: true }),
+      certRow({ employee_id: 'c2-c', category: 'fire_pccc', expires_on: '2026-11-29', has_evidence_file: true }),
+      certRow({ employee_id: 'c2-d', category: 'fire_pccc', expires_on: null, has_evidence_file: true }),
+      certRow({ employee_id: 'c2-e', category: 'fire_pccc', expires_on: null, has_evidence_file: true }),
+    ];
+    const run = (horizonDays: 30 | 60 | 90) =>
+      aggregateCertificatesDisciplinePack({
+        horizonDays,
+        isGlobalPack: false,
+        asOf: AS_OF,
+        activeEmployeeCount: 10,
+        erasedCertExcludedCount: 0,
+        employeesWithoutValidCertCount: 0,
+        certRows,
+        certsTruncated: false,
+        erasedDiscExcludedCount: 0,
+        discRows: [],
+        discTruncated: false,
+      });
+
+    const p30 = run(30);
+    const p60 = run(60);
+    const p90 = run(90);
+
+    expect(p30.certificates.categories).toHaveLength(2);
+    expect(p30.certificates.categories.every((c) => c.expiringWithinHorizonCount === 2)).toBe(true);
+
+    // Top-level delta is 2 (4 -> 6), so top-level stays visible while both categories suppress.
+    expect(p60.certificates.expiringWithinHorizon).toEqual({
+      suppressed: false,
+      recordCount: 6,
+      employeeCount: 6,
+    });
+    expect(p60.certificates.categories.every((c) => c.expiringWithinHorizonCount === null)).toBe(true);
+    expect(p90.certificates.categories.every((c) => c.expiringWithinHorizonCount === null)).toBe(true);
+  });
+
+  it('prevents subtraction recovery when one category/form has delta=1 and a partner has delta=2 at 60d and 90d (#14443)', () => {
+    // Certificate categories: A has 2 in 30d + 1 at day 45 + 2 no-expiry (delta=1 -> null);
+    // B has 0 in 30d + 2 at day 45 + 2 no-expiry (delta=2 -> partner MUST also be nulled or total suppressed).
+    const certRows: HrVyOpsCertAggregateRow[] = [
+      certRow({ employee_id: 'ca-1', category: 'ehs_safety', expires_on: '2026-10-25', has_evidence_file: true }),
+      certRow({ employee_id: 'ca-2', category: 'ehs_safety', expires_on: '2026-10-25', has_evidence_file: true }),
+      certRow({ employee_id: 'ca-3', category: 'ehs_safety', expires_on: '2026-11-29', has_evidence_file: true }),
+      certRow({ employee_id: 'ca-4', category: 'ehs_safety', expires_on: null, has_evidence_file: true }),
+      certRow({ employee_id: 'ca-5', category: 'ehs_safety', expires_on: null, has_evidence_file: true }),
+      certRow({ employee_id: 'cb-1', category: 'fire_pccc', expires_on: '2026-11-29', has_evidence_file: true }),
+      certRow({ employee_id: 'cb-2', category: 'fire_pccc', expires_on: '2026-11-29', has_evidence_file: true }),
+      certRow({ employee_id: 'cb-3', category: 'fire_pccc', expires_on: null, has_evidence_file: true }),
+      certRow({ employee_id: 'cb-4', category: 'fire_pccc', expires_on: null, has_evidence_file: true }),
+    ];
+    for (const h of [60, 90] as const) {
+      const pack = aggregateCertificatesDisciplinePack({
+        horizonDays: h,
+        isGlobalPack: false,
+        asOf: AS_OF,
+        activeEmployeeCount: 9,
+        erasedCertExcludedCount: 0,
+        employeesWithoutValidCertCount: 0,
+        certRows,
+        certsTruncated: false,
+        erasedDiscExcludedCount: 0,
+        discRows: [],
+        discTruncated: false,
+      });
+      const catA = pack.certificates.categories.find((c) => c.category === 'ehs_safety');
+      const catB = pack.certificates.categories.find((c) => c.category === 'fire_pccc');
+      expect(catA?.expiringWithinHorizonCount).toBeNull();
+      expect(
+        pack.certificates.expiringWithinHorizon.suppressed || catB?.expiringWithinHorizonCount === null,
+      ).toBe(true);
+    }
+
+    // Discipline forms: khien_trach has 2 in 30d + 1 at day 45 + 2 past 90d (delta=1 -> null);
+    // cach_chuc has 0 in 30d + 2 at day 45 + 2 past 90d (delta=2 -> partner MUST also be nulled or total suppressed).
+    const discRows: HrVyOpsDiscAggregateRow[] = [
+      discRow({ employee_id: 'da-1', discipline_form: 'khien_trach', expunged_after_on: '2026-10-30' }),
+      discRow({ employee_id: 'da-2', discipline_form: 'khien_trach', expunged_after_on: '2026-10-30' }),
+      discRow({ employee_id: 'da-3', discipline_form: 'khien_trach', expunged_after_on: '2026-11-29' }),
+      discRow({ employee_id: 'da-4', discipline_form: 'khien_trach', expunged_after_on: '2027-06-01' }),
+      discRow({ employee_id: 'da-5', discipline_form: 'khien_trach', expunged_after_on: '2027-06-01' }),
+      discRow({ employee_id: 'db-1', discipline_form: 'cach_chuc', expunged_after_on: '2026-11-29' }),
+      discRow({ employee_id: 'db-2', discipline_form: 'cach_chuc', expunged_after_on: '2026-11-29' }),
+      discRow({ employee_id: 'db-3', discipline_form: 'cach_chuc', expunged_after_on: '2027-06-01' }),
+      discRow({ employee_id: 'db-4', discipline_form: 'cach_chuc', expunged_after_on: '2027-06-01' }),
+    ];
+    for (const h of [60, 90] as const) {
+      const pack = aggregateCertificatesDisciplinePack({
+        horizonDays: h,
+        isGlobalPack: false,
+        asOf: AS_OF,
+        activeEmployeeCount: 9,
+        erasedCertExcludedCount: 0,
+        employeesWithoutValidCertCount: 9,
+        certRows: [],
+        certsTruncated: false,
+        erasedDiscExcludedCount: 0,
+        discRows,
+        discTruncated: false,
+      });
+      const formA = pack.discipline.byForm.find((f) => f.form === 'khien_trach');
+      const formB = pack.discipline.byForm.find((f) => f.form === 'cach_chuc');
+      expect(formA?.expungementUpcomingCount).toBeNull();
+      expect(
+        pack.discipline.expungementUpcoming.suppressed || formB?.expungementUpcomingCount === null,
+      ).toBe(true);
+    }
   });
 });

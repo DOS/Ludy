@@ -61,6 +61,27 @@ function usesHorizonParam(kind: HrVyOpsAgentDispatchKind): boolean {
   );
 }
 
+function isCertHorizonBucket(days: number): days is 30 | 60 | 90 {
+  return days === 30 || days === 60 || days === 90;
+}
+
+function snapCertHorizonBucket(days: number): 30 | 60 | 90 {
+  if (days <= 30) return 30;
+  if (days <= 60) return 60;
+  return 90;
+}
+
+function resolveExpectedHorizonDays(
+  kind: HrVyOpsAgentDispatchKind,
+  rawHorizonDays: number | null,
+): number {
+  if (!usesHorizonParam(kind)) return 30;
+  const base = rawHorizonDays ?? 30;
+  return kind === 'certificates_and_discipline_compliance_pack'
+    ? snapCertHorizonBucket(base)
+    : base;
+}
+
 function usesMonthParam(kind: HrVyOpsAgentDispatchKind): boolean {
   return (
     kind === 'payroll_close_readiness_pack' ||
@@ -920,7 +941,7 @@ export function deterministicHrVyOpsPlanFallback(
   }
 
   if (kind === 'certificates_and_discipline_compliance_pack') {
-    const horizonDays = signals.horizonDays ?? 30;
+    const horizonDays = resolveExpectedHorizonDays(kind, signals.horizonDays);
     return {
       kind,
       month: null,
@@ -969,6 +990,7 @@ export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOps
     'You are Vy (gm), the sole conversational coordinator for an SME business.',
     'Route an owner/admin HR operations request to at most one PDPL-safe aggregate pack using only the anonymized signals below.',
     `Allowed kinds: ${HR_VY_OPS_AGENT_DISPATCH_KINDS.join(', ')}, or null if none or ambiguous.`,
+    'For certificates_and_discipline_compliance_pack, horizonDays must be one of 30, 60, or 90 (matching ExtractedHorizonDays when present).',
     'When ExtractedBaselineMonth is present for payroll_variance_review_pack, echo it into "baselineMonth"; otherwise set "baselineMonth" to null.',
     'Never request, infer, or output employee names, salaries, CCCD/ID numbers, bank details, or contract text.',
     'Never include HTML, markdown, URLs, emails, phone numbers, em dashes, or claims of auto-approving/terminating/sending.',
@@ -979,6 +1001,15 @@ export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOps
     signals.matchedTopics.length === 1 && signals.matchedTopics[0] === 'payroll_variance_review_pack'
       ? signals.baselineMonth
       : null;
+  const isCertDiscSingle =
+    signals.matchedTopics.length === 1 &&
+    signals.matchedTopics[0] === 'certificates_and_discipline_compliance_pack';
+  const effectiveHorizonDays =
+    signals.horizonDays === null
+      ? null
+      : isCertDiscSingle
+        ? snapCertHorizonBucket(signals.horizonDays)
+        : signals.horizonDays;
 
   const prompt = [
     `Today: ${facts.todayIso}`,
@@ -988,7 +1019,7 @@ export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOps
     `MatchedTopics: ${signals.matchedTopics.length > 0 ? signals.matchedTopics.join(', ') : 'none'}`,
     `ExtractedMonth: ${effectiveExtractedMonth ?? 'none'}`,
     ...(effectiveBaselineMonth ? [`ExtractedBaselineMonth: ${effectiveBaselineMonth}`] : []),
-    `ExtractedHorizonDays: ${signals.horizonDays ?? 'default'}`,
+    `ExtractedHorizonDays: ${effectiveHorizonDays ?? 'default'}`,
     `ExtractedJourneyFilter: ${signals.journeyFilter}`,
   ].join('\n');
 
@@ -1021,6 +1052,13 @@ export function validateHrVyOpsDispatchPlanOutput(
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   }
   if (output.horizonDays != null && (!Number.isInteger(output.horizonDays) || output.horizonDays < 1 || output.horizonDays > 90)) {
+    return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
+  }
+  if (
+    output.kind === 'certificates_and_discipline_compliance_pack' &&
+    output.horizonDays != null &&
+    !isCertHorizonBucket(output.horizonDays)
+  ) {
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   }
   if (isUnsafeRationale(rationale, facts, output.month, output.horizonDays, output.baselineMonth)) {
@@ -1057,7 +1095,7 @@ export function validateHrVyOpsDispatchPlanOutput(
       ...(output.kind === 'payroll_variance_review_pack'
         ? { baselineMonth: output.baselineMonth ?? null }
         : {}),
-      horizonDays: usesHorizonParam(output.kind) ? (output.horizonDays ?? 30) : 30,
+      horizonDays: resolveExpectedHorizonDays(output.kind, output.horizonDays),
       journeyFilter: output.kind === 'onboarding_offboarding_gaps_pack' ? (output.journeyFilter ?? 'all') : 'all',
       rationale,
       tainted: true,
@@ -1153,7 +1191,7 @@ export async function planHrVyOpsDispatch(
         signals.baselineMonth < expectedMonth
           ? signals.baselineMonth
           : null;
-      const expectedHorizon = usesHorizonParam(expectedKind) ? (signals.horizonDays ?? 30) : 30;
+      const expectedHorizon = resolveExpectedHorizonDays(expectedKind, signals.horizonDays);
       const expectedJourney = expectedKind === 'onboarding_offboarding_gaps_pack' ? signals.journeyFilter : 'all';
       if (
         checked.plan.kind !== expectedKind ||

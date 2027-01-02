@@ -1225,4 +1225,84 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       }),
     );
   });
+
+  it('enforces fixed 30/60/90 horizonDays buckets for Pack #12 while snapping free-text and keeping Pack #2 flexible (#14443)', async () => {
+    for (const validBucket of [30, 60, 90] as const) {
+      expect(
+        zHrVyOpsDispatchRpcInput.parse({
+          kind: 'certificates_and_discipline_compliance_pack',
+          horizonDays: validBucket,
+        }).horizonDays,
+      ).toBe(validBucket);
+    }
+    for (const invalidBucket of [15, 31, 32, 45, 89]) {
+      expect(() =>
+        zHrVyOpsDispatchRpcInput.parse({
+          kind: 'certificates_and_discipline_compliance_pack',
+          horizonDays: invalidBucket,
+        }),
+      ).toThrow();
+    }
+    // Pack #2 still accepts arbitrary 1..90 values.
+    expect(
+      zHrVyOpsDispatchRpcInput.parse({
+        kind: 'probation_contract_renewal_pack',
+        horizonDays: 45,
+      }).horizonDays,
+    ).toBe(45);
+
+    const query = vi.fn(async () => ({
+      ...readinessOk,
+      supportedPacks: [
+        ...readinessOk.supportedPacks,
+        'certificates_and_discipline_compliance_pack' as const,
+      ],
+    }));
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => dispatchOk);
+    const budget = { take: vi.fn() } as unknown as DraftBudget;
+    const planHrVyOpsDispatchMock = vi.fn();
+
+    // Explicit non-bucket horizonDays passed alongside free-text routing to Pack #12 is rejected (400)
+    // before spending DraftBudget or calling the AI planner.
+    await expect(
+      runHrVyOpsDispatchRpc(
+        hrVyOpsAi({ planHrVyOpsDispatch: planHrVyOpsDispatchMock }, budget),
+        { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+        {
+          taskText: 'Kiểm tra chứng chỉ sắp hết hạn',
+          horizonDays: 31,
+          language: 'vi',
+        },
+        { actor, orgId },
+      ),
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_INPUT' });
+    expect(execute).not.toHaveBeenCalled();
+    expect(budget.take).not.toHaveBeenCalled();
+    expect(planHrVyOpsDispatchMock).not.toHaveBeenCalled();
+
+    // Free-text adjacent horizons (31 vs 32) without explicit horizonDays both snap to bucket 60.
+    await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'Kiểm tra chứng chỉ sắp hết hạn trong 31 ngày',
+        language: 'vi',
+      },
+      { actor, orgId },
+    );
+    await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'Kiểm tra chứng chỉ sắp hết hạn trong 32 ngày',
+        language: 'vi',
+      },
+      { actor, orgId },
+    );
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls[0]![1].horizonDays).toBe(60);
+    expect(execute.mock.calls[1]![1].horizonDays).toBe(60);
+  });
 });
