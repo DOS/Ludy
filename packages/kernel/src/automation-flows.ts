@@ -3588,6 +3588,9 @@ async function fetchDisbursementBatchAttentionCandidateForDispatch(
   actorCtx: AutomationActorContext,
   flowLegalEntityId: string | null,
 ): Promise<FlowDisbursementBatchAttentionCandidateShape | null | 'module_disabled'> {
+  if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+    return null;
+  }
   const { rows: appRows } = await sql<{ enabled: boolean }>`
     SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
   if (appRows[0]?.enabled !== true) {
@@ -8283,6 +8286,9 @@ async function hydrateTriggerSnapshot(
     }
 
     case 'finance.disbursement_batch.attention_needed': {
+      if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
       const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
       if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       const { rows: appRows } = await sql<{ enabled: boolean }>`
@@ -11692,9 +11698,13 @@ export const flowDispatch = defineCommand({
         }
 
         case 'kernel.flow.create_task': {
-          if (hydrated.confidential || hydrated.restrictedSource) {
-            // Refuse org-visible standalone tasks that interpolate restricted trigger/derived fields,
-            // while preserving static fallback notices for confidential envelope workflows (#13631).
+          if (
+            hydrated.confidential ||
+            hydrated.restrictedSource ||
+            input.triggerEventType === 'finance.disbursement_batch.attention_needed'
+          ) {
+            // Refuse org-visible standalone tasks that interpolate restricted or manager-only
+            // trigger/derived fields, while preserving static fallback notices (#13631, #14500).
             const derivedSteps = computeTriggerDerivedStepIds(steps, stepIndex, priorStepModes);
             if (valueReferencesTriggerOrDerived([step.config.title, step.config.description], derivedSteps)) {
               autoResult = { ok: false, errorCode: 'PRIVATE_SOURCE_VISIBILITY_LEAK' };
@@ -20051,7 +20061,7 @@ async function evaluateFlowScheduleCandidates(
           !actorCtx ||
           !actorCtx.activeMember ||
           !actorCtx.accountActive ||
-          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
         ) {
           break;
         }
@@ -20061,7 +20071,7 @@ async function evaluateFlowScheduleCandidates(
             break;
           }
           targetEntityIds = [flow.legal_entity_id];
-        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+        } else if (!actorCtx.wholeOrg) {
           if (actorCtx.legalEntityIds.length === 0) break;
           targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
         }

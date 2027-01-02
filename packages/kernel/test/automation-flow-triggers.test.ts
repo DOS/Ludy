@@ -3888,7 +3888,9 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
     expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
     expect(steps[0]?.config.fallbackText).toBeUndefined();
     expect(steps[0]?.config.sourceText).toBeUndefined();
-    expect(String(steps[1]?.config.title)).toContain('disbursementBatch.bucketLabel');
+    expect(String(steps[1]?.config.title)).not.toContain('{{');
+    expect(String(steps[1]?.config.description)).not.toContain('{{');
+    expect(String(steps[1]?.config.description)).toContain('Chi hộ nhà cung cấp');
     expect(String(steps[1]?.config.description)).toContain('không tự động gửi lại, hủy hay ghi nhận bút toán');
     expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
     expect(

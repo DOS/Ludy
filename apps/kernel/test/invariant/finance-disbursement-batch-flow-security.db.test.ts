@@ -7,6 +7,9 @@
 //   5. Zero nested R0 audit_event writes from finance.flow.disbursement_batch_attention_eval (#14104)
 //   6. Strict PII/UUID/bank/reference scrubbing in eval output and ai_preflight facts
 //      (fallbackTainted === false, zero legalEntityId/runKey/batchId/proposalId/supplierId/ownerId/provider/cancelReason)
+//   7. Content-free standalone task: member calling kernel.task.list sees zero disbursement counts or VND totals
+//   8. Custom flow interpolating disbursementBatch.* into kernel.flow.create_task fails with PRIVATE_SOURCE_VISIBILITY_LEAK
+//   9. Demoted member actor is blocked from evaluateFlowScheduleCandidates and flow.dispatch (MANAGERS gate)
 // Self-contained under test/invariant/: imports only workspace packages, ./fixtures/** helpers, and code under test.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -55,6 +58,8 @@ suite('finance.disbursement_batch.attention_needed security invariants (#14500)'
   let orgB = '';
   let orgOff = '';
   let ownerA = '';
+  let demotedAdmin = '';
+  let regularMember = '';
   let ownerB = '';
   let ownerOff = '';
   let entityA1 = '';
@@ -267,6 +272,18 @@ suite('finance.disbursement_batch.attention_needed security invariants (#14500)'
       email: 'inv-disb-a@example.com',
       name: 'Inv Owner A',
     });
+    demotedAdmin = await upsertIdentity(appBuilt.db, {
+      issuer: 'inv-disb-flow-test',
+      subject: randomUUID(),
+      email: 'inv-disb-demoted@example.com',
+      name: 'Inv Demoted Admin',
+    });
+    regularMember = await upsertIdentity(appBuilt.db, {
+      issuer: 'inv-disb-flow-test',
+      subject: randomUUID(),
+      email: 'inv-disb-member@example.com',
+      name: 'Inv Regular Member',
+    });
     ownerB = await upsertIdentity(appBuilt.db, {
       issuer: 'inv-disb-flow-test',
       subject: randomUUID(),
@@ -302,6 +319,12 @@ suite('finance.disbursement_batch.attention_needed security invariants (#14500)'
       entityA1 = await getDefaultEntity(orgA);
       entityB1 = await getDefaultEntity(orgB);
       entityOff1 = await getDefaultEntity(orgOff);
+
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+        [orgA, demotedAdmin, regularMember],
+      );
 
       const sA = await seedSupplierWithBank(c, orgA, ownerA, 'Private Vendor Inv A');
       supplierA = sA.supplierId;
@@ -497,7 +520,124 @@ suite('finance.disbursement_batch.attention_needed security invariants (#14500)'
       expect(preflightJson).not.toContain(privateValue);
     }
 
-    // 5. Finance app disabled -> Runtime refuses eval with MODULE_OFF (404).
+    // 5. Member calling kernel.task.list must NOT see manager-only disbursement counts or VND totals.
+    const completed = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.disbursement_batch.attention_needed',
+        idempotencyKey: `sched:${flow.id}:disb:inv-content-free-task`,
+        rawPayload: cand.rawPayload,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(completed.status).toBe('succeeded');
+
+    const memberTasks = await app.query<{ tasks: Array<{ title: string; description: string | null }> }>(
+      'kernel.task.list',
+      {},
+      { orgId: orgA, actor: asUser(regularMember) },
+    );
+    expect(memberTasks.tasks.length).toBeGreaterThanOrEqual(1);
+    const memberTaskText = JSON.stringify(memberTasks.tasks);
+    for (const leaked of ['5000000', 'Trạng thái mơ hồ', 'ambiguous', '1 lô', seeded.batchId, seeded.proposalId]) {
+      expect(memberTaskText).not.toContain(leaked);
+    }
+
+    // 6. Custom flow interpolating disbursementBatch.* into standalone task is blocked with PRIVATE_SOURCE_VISIBILITY_LEAK.
+    const leakCreated = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Disbursement task leak test',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.disbursement_batch.attention_needed',
+        triggerConfig: {},
+        conditions: { combinator: 'and', rules: [] },
+        steps: [
+          {
+            id: 'leak_task',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: 'Leak {{trigger.disbursementBatch.attentionTotalVnd}}',
+              description: 'Total {{trigger.disbursementBatch.attentionTotalCount}}',
+            },
+          },
+        ],
+      },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const leakFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: leakCreated.id },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const leakRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: leakFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.disbursement_batch.attention_needed',
+        idempotencyKey: `sched:${leakFlow.id}:disb:inv-leak-test`,
+        rawPayload: cand.rawPayload,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(leakRes.status).toBe('failed');
+    expect(leakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
+
+    // 7. Demoted member actor cannot sweep or dispatch manager-only disbursement batches.
+    const demotedCreated = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Demoted Admin Disb Flow',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.disbursement_batch.attention_needed',
+        triggerConfig: {},
+        conditions: { combinator: 'and', rules: [] },
+        steps: [
+          {
+            id: 'notify_owners',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { orgId: orgA, actor: asUser(demotedAdmin) },
+    );
+    const demotedFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: demotedCreated.id },
+      { orgId: orgA, actor: asUser(demotedAdmin) },
+    );
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`,
+        [orgA, demotedAdmin],
+      );
+    });
+    const demotedSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: demotedFlow.id, limit: 5 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(demotedSweep.candidates).toEqual([]);
+    const demotedDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: demotedFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.disbursement_batch.attention_needed',
+        idempotencyKey: `sched:${demotedFlow.id}:disb:inv-demoted`,
+        rawPayload: cand.rawPayload,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(demotedDispatch.status).toBe('blocked');
+
+    // 8. Finance app disabled -> Runtime refuses eval with MODULE_OFF (404).
     await seedPaymentBatch({
       orgId: orgOff,
       legalEntityId: entityOff1,

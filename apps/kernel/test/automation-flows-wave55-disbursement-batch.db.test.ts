@@ -1116,8 +1116,11 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
       ).rows,
     );
     expect(tasks.length).toBeGreaterThanOrEqual(1);
-    expect(tasks[0]!.title).toContain('Trạng thái mơ hồ');
+    expect(tasks[0]!.title).toBe('Rà soát lô chi hộ nhà cung cấp cần chú ý');
+    expect(tasks[0]!.description).toContain('Chi hộ nhà cung cấp');
     expect(tasks[0]!.description).toContain('không tự động gửi lại, hủy hay ghi nhận bút toán');
+    expect(tasks[0]!.description).not.toContain('11400000.25');
+    expect(tasks[0]!.description).not.toContain('Trạng thái mơ hồ');
 
     const statusSnapshotAfter = await admin(async (c) =>
       (

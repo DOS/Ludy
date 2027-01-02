@@ -2630,9 +2630,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         kind: 'action',
         actionType: 'kernel.flow.create_task',
         config: {
-          title: 'Rà soát lô chi hộ cần chú ý ({{trigger.disbursementBatch.bucketLabel}})',
+          title: 'Rà soát lô chi hộ nhà cung cấp cần chú ý',
           description:
-            '{{steps.summarize_disbursement_attention.summary}}\nMở Ludy Tài chính (Chi hộ nhà cung cấp) để kiểm tra và đối soát thủ công từng lô chi hộ. Hệ thống không tự động gửi lại, hủy hay ghi nhận bút toán.',
+            'Có lô chi hộ nhà cung cấp cần chủ sở hữu hoặc quản trị viên kiểm tra. Mở Ludy Tài chính > Chi hộ nhà cung cấp để đối soát thủ công từng lô. Hệ thống không tự động gửi lại, hủy hay ghi nhận bút toán.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },
