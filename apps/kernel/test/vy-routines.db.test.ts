@@ -1864,129 +1864,152 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     });
 
     await admin(async (c) => {
-      await c.query(
-        `UPDATE ludy_kernel.tenant
-            SET apps_off = ARRAY(SELECT unnest(apps_off) EXCEPT SELECT unnest(ARRAY['finance', 'hr', 'sign']::text[]))
-          WHERE org_id = $1`,
-        [complianceOrg.orgId],
-      );
-      await c.query(
-        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-         VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
-        [complianceOrg.orgId, complianceAdminB, complianceMember],
-      );
-
-      const entityId = (
-        await c.query<{ id: string }>(
-          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `UPDATE ludy_kernel.tenant
+              SET apps_off = ARRAY(SELECT unnest(apps_off) EXCEPT SELECT unnest(ARRAY['finance', 'hr', 'sign']::text[]))
+            WHERE org_id = $1`,
           [complianceOrg.orgId],
-        )
-      ).rows[0]!.id;
+        );
+        await c.query(
+          `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+           VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+          [complianceOrg.orgId, complianceAdminB, complianceMember],
+        );
 
-      // Seed an approaching draft FCT assessment (invoice_date = todayVn - 7 => due on/after todayVn + 3)
-      // with zero journal entries so finance_tax_calendar_readiness is non-vacuous and journals stay 0.
-      const vnDates = (
-        await c.query<{ today: string; invoice_date: string }>(
-          `SELECT
-             pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS today,
-             pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 7, 'YYYY-MM-DD') AS invoice_date`,
-        )
-      ).rows[0]!;
-      const partyId = randomUUID();
-      const fctDocId = randomUUID();
-      const fctFileId = randomUUID();
-      const fctSha = randomUUID().replaceAll('-', '').padEnd(64, 'f').slice(0, 64);
-      await c.query(
-        `INSERT INTO ludy_kernel.party (org_id, id, name, kind, tax_code)
-         VALUES ($1, $2, 'SECRET-FOREIGN-VENDOR', 'organization', 'SECRET-TAX-999')`,
-        [complianceOrg.orgId, partyId],
-      );
-      await c.query(
-        `INSERT INTO ludy_kernel.file (
-           org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by
-         ) VALUES ($1, $2, $3, $4, 'fct.pdf', 'application/pdf', 512, 'upload', $5)`,
-        [complianceOrg.orgId, fctFileId, fctSha, `org/${complianceOrg.orgId}/${fctSha}`, complianceOwnerId],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.purchase_document (
-           org_id, id, legal_entity_id, direction, party_id, invoice_number,
-           invoice_date, currency, subtotal, vat_amount, total, source_file_id, created_by
-         ) VALUES (
-           $1, $2, $3, 'purchase', $4, 'SECRET-INV-999',
-           $5::date, 'VND', 10000000, 0, 10000000, $6, $7
-         )`,
-        [complianceOrg.orgId, fctDocId, entityId, partyId, vnDates.invoice_date, fctFileId, complianceOwnerId],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.fct_assessment (
-           org_id, id, legal_entity_id, period, purchase_document_id, party_id,
-           contract_mode, service_category, currency, foreign_amount, exchange_rate,
-           base_vnd, cit_rate, vat_rate, cit_taxable_vnd, cit_amount_vnd,
-           vat_taxable_vnd, vat_amount_vnd, status, journal_entry_id, created_by
-         ) VALUES (
-           $1, $2, $3, $4, $5, $6,
-           'net', 'services_saas', 'USD', 400, 25000,
-           10000000, 0.05, 0.05, 10526316, 526316,
-           11080333, 554017, 'draft', NULL, $7
-         )`,
-        [complianceOrg.orgId, randomUUID(), entityId, vnDates.invoice_date.slice(0, 7), fctDocId, partyId, complianceOwnerId],
-      );
-
-      // HR pulse signal: 1 pending leave request so owner vs non-admin member privacy check is non-vacuous.
-      const hrEmployeeId = randomUUID();
-      await c.query(
-        `INSERT INTO ludy_hr.payroll_employee (
-           org_id, id, legal_entity_id, display_name, status, created_by
-         ) VALUES ($1, $2, $3, 'SECRET-HR-EMPLOYEE', 'active', $4)`,
-        [complianceOrg.orgId, hrEmployeeId, entityId, complianceOwnerId],
-      );
-      await c.query(
-        `INSERT INTO ludy_hr.leave_request (
-           org_id, id, legal_entity_id, employee_id, month, start_on, end_on, kind, days, status, reason
-         ) VALUES ($1, $2, $3, $4, $5, $6::date, $6::date, 'annual_leave', 1, 'pending_l1', 'SECRET-LEAVE-REASON')`,
-        [complianceOrg.orgId, randomUUID(), entityId, hrEmployeeId, vnDates.today.slice(0, 7), vnDates.today],
-      );
-
-      // eSign confidentiality exclusions: seed 1 normal completed sealed standalone envelope (included)
-      // plus 1 hr_contract and 1 private meeting_minutes (retained_org_visible = false, both excluded).
-      const seedEnv = async (title: string, sourceKind: 'standalone' | 'hr_contract' | 'meeting_minutes') => {
-        const sha = randomUUID().replaceAll('-', '').padEnd(64, 'a').slice(0, 64);
-        const fileId = (
+        const entityId = (
           await c.query<{ id: string }>(
-            `INSERT INTO ludy_kernel.file (
-               org_id, filename, content_type, size_bytes, storage_key, generation, sha256, source, created_by
-             ) VALUES ($1, $2, 'application/pdf', 1024, $3, $4, $5, 'sign_document', $6)
-             RETURNING id`,
-            [complianceOrg.orgId, `${sourceKind}-${sha.slice(0, 6)}.pdf`, `org/${complianceOrg.orgId}/${sha}`, `content:${sha}`, sha, complianceOwnerId],
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [complianceOrg.orgId],
           )
         ).rows[0]!.id;
-        const isMinutes = sourceKind === 'meeting_minutes';
-        await c.query(
-          `INSERT INTO ludy_sign.envelope (
-             org_id, title, status, routing_mode, source_kind, source_id, source_file_id,
-             source_storage_key, source_generation, source_sha256, inspect_status, seal_status,
-             sealed_sha256, retained_org_visible, retained_reader_ids, completed_at, created_by
-           ) VALUES ($1, $2, 'completed', 'sequential', $3, $4, $5, $6, $7, $8, 'passed', 'sealed', $9, $10, $11, now(), $12)`,
-          [
-            complianceOrg.orgId,
-            title,
-            sourceKind,
-            isMinutes ? randomUUID() : null,
-            fileId,
-            `org/${complianceOrg.orgId}/${sha}`,
-            `content:${sha}`,
-            sha,
-            randomUUID().replaceAll('-', '').padEnd(64, 'c').slice(0, 64),
-            isMinutes ? false : null,
-            isMinutes ? [complianceOwnerId] : null,
-            complianceOwnerId,
-          ],
-        );
-      };
 
-      await seedEnv('MSA Vendor Public Compliance', 'standalone');
-      await seedEnv('SECRET-HR-CONTRACT', 'hr_contract');
-      await seedEnv('SECRET-MEETING-MINUTES', 'meeting_minutes');
+        // Seed an approaching draft FCT assessment (invoice_date = todayVn - 7 => due on/after todayVn + 3)
+        // with its required balanced purchase journal entry inside the same transaction
+        // (deferred constraint trigger purchase_document_entry).
+        const vnDates = (
+          await c.query<{ today: string; invoice_date: string }>(
+            `SELECT
+               pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS today,
+               pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 7, 'YYYY-MM-DD') AS invoice_date`,
+          )
+        ).rows[0]!;
+        const partyId = randomUUID();
+        const fctDocId = randomUUID();
+        const fctFileId = randomUUID();
+        const purchaseEntryId = randomUUID();
+        const fctSha = randomUUID().replaceAll('-', '').padEnd(64, 'f').slice(0, 64);
+        await c.query(
+          `INSERT INTO ludy_kernel.party (org_id, id, name, kind, tax_code)
+           VALUES ($1, $2, 'SECRET-FOREIGN-VENDOR', 'organization', 'SECRET-TAX-999')`,
+          [complianceOrg.orgId, partyId],
+        );
+        await c.query(
+          `INSERT INTO ludy_kernel.file (
+             org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by
+           ) VALUES ($1, $2, $3, $4, 'fct.pdf', 'application/pdf', 512, 'upload', $5)`,
+          [complianceOrg.orgId, fctFileId, fctSha, `org/${complianceOrg.orgId}/${fctSha}`, complianceOwnerId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (
+             org_id, id, legal_entity_id, direction, party_id, invoice_number,
+             invoice_date, currency, subtotal, vat_amount, total, source_file_id, created_by
+           ) VALUES (
+             $1, $2, $3, 'purchase', $4, 'SECRET-INV-999',
+             $5::date, 'VND', 10000000, 0, 10000000, $6, $7
+           )`,
+          [complianceOrg.orgId, fctDocId, entityId, partyId, vnDates.invoice_date, fctFileId, complianceOwnerId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (
+             org_id, id, entry_date, description, source_type, source_id, legal_entity_id
+           ) VALUES ($1, $2, $3::date, 'SECRET-FOREIGN-SAAS', 'finance.purchase_document', $4, $5)`,
+          [complianceOrg.orgId, purchaseEntryId, vnDates.invoice_date, fctDocId, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (
+             org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+           ) VALUES
+             ($1, $2, 1, '6422', 10000000, 0, NULL, $3),
+             ($1, $2, 2, '331', 0, 10000000, $4, $3)`,
+          [complianceOrg.orgId, purchaseEntryId, entityId, partyId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.fct_assessment (
+             org_id, id, legal_entity_id, period, purchase_document_id, party_id,
+             contract_mode, service_category, currency, foreign_amount, exchange_rate,
+             base_vnd, cit_rate, vat_rate, cit_taxable_vnd, cit_amount_vnd,
+             vat_taxable_vnd, vat_amount_vnd, status, journal_entry_id, created_by
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6,
+             'net', 'services_saas', 'USD', 400, 25000,
+             10000000, 0.05, 0.05, 10526316, 526316,
+             11080333, 554017, 'draft', NULL, $7
+           )`,
+          [complianceOrg.orgId, randomUUID(), entityId, vnDates.invoice_date.slice(0, 7), fctDocId, partyId, complianceOwnerId],
+        );
+
+        // HR pulse signal: 1 pending leave request so owner vs non-admin member privacy check is non-vacuous.
+        const hrEmployeeId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_hr.payroll_employee (
+             org_id, id, legal_entity_id, display_name, status, created_by
+           ) VALUES ($1, $2, $3, 'SECRET-HR-EMPLOYEE', 'active', $4)`,
+          [complianceOrg.orgId, hrEmployeeId, entityId, complianceOwnerId],
+        );
+        await c.query(
+          `INSERT INTO ludy_hr.leave_request (
+             org_id, id, legal_entity_id, employee_id, month, start_on, end_on, kind, days, status, reason
+           ) VALUES ($1, $2, $3, $4, $5, $6::date, $6::date, 'annual_leave', 1, 'pending_l1', 'SECRET-LEAVE-REASON')`,
+          [complianceOrg.orgId, randomUUID(), entityId, hrEmployeeId, vnDates.today.slice(0, 7), vnDates.today],
+        );
+
+        // eSign confidentiality exclusions: seed 1 normal completed sealed standalone envelope (included)
+        // plus 1 hr_contract and 1 private meeting_minutes (retained_org_visible = false, both excluded).
+        const seedEnv = async (title: string, sourceKind: 'standalone' | 'hr_contract' | 'meeting_minutes') => {
+          const sha = randomUUID().replaceAll('-', '').padEnd(64, 'a').slice(0, 64);
+          const fileId = (
+            await c.query<{ id: string }>(
+              `INSERT INTO ludy_kernel.file (
+                 org_id, filename, content_type, size_bytes, storage_key, generation, sha256, source, created_by
+               ) VALUES ($1, $2, 'application/pdf', 1024, $3, $4, $5, 'sign_document', $6)
+               RETURNING id`,
+              [complianceOrg.orgId, `${sourceKind}-${sha.slice(0, 6)}.pdf`, `org/${complianceOrg.orgId}/${sha}`, `content:${sha}`, sha, complianceOwnerId],
+            )
+          ).rows[0]!.id;
+          const isMinutes = sourceKind === 'meeting_minutes';
+          await c.query(
+            `INSERT INTO ludy_sign.envelope (
+               org_id, title, status, routing_mode, source_kind, source_id, source_file_id,
+               source_storage_key, source_generation, source_sha256, inspect_status, seal_status,
+               sealed_sha256, retained_org_visible, retained_reader_ids, completed_at, created_by
+             ) VALUES ($1, $2, 'completed', 'sequential', $3, $4, $5, $6, $7, $8, 'passed', 'sealed', $9, $10, $11, now(), $12)`,
+            [
+              complianceOrg.orgId,
+              title,
+              sourceKind,
+              isMinutes ? randomUUID() : null,
+              fileId,
+              `org/${complianceOrg.orgId}/${sha}`,
+              `content:${sha}`,
+              sha,
+              randomUUID().replaceAll('-', '').padEnd(64, 'c').slice(0, 64),
+              isMinutes ? false : null,
+              isMinutes ? [complianceOwnerId] : null,
+              complianceOwnerId,
+            ],
+          );
+        };
+
+        await seedEnv('MSA Vendor Public Compliance', 'standalone');
+        await seedEnv('SECRET-HR-CONTRACT', 'hr_contract');
+        await seedEnv('SECRET-MEETING-MINUTES', 'meeting_minutes');
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
     });
 
     const routine = await appRt.execute<VyRoutineView>(
@@ -2135,7 +2158,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     expect(aiDetail.run.linkedTaskId).toBeNull();
     expect(aiDetail.run.summary).not.toContain('SECRET-');
 
-    // Read-only guarantee: zero tasks, zero period locks, zero journal entries, and zero filing receipts created.
+    // Read-only guarantee: zero tasks, zero period locks, zero new journal entries (only the 1 seeded purchase entry), and zero filing receipts created.
     const counts = await admin(async (c) => {
       const tasks = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1`, [complianceOrg.orgId])).rows[0]!.n);
       const locks = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_finance.period_lock WHERE org_id = $1`, [complianceOrg.orgId])).rows[0]!.n);
@@ -2143,6 +2166,6 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
       const receipts = Number((await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_finance.tax_filing_receipt WHERE org_id = $1`, [complianceOrg.orgId])).rows[0]!.n);
       return { tasks, locks, journals, receipts };
     });
-    expect(counts).toEqual({ tasks: 0, locks: 0, journals: 0, receipts: 0 });
+    expect(counts).toEqual({ tasks: 0, locks: 0, journals: 1, receipts: 0 });
   });
 });
