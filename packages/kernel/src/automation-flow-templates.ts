@@ -2602,9 +2602,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     titleVi: 'Lô chi hộ cần chú ý -> Tóm tắt & tạo việc rà soát',
     titleEn: 'Disbursement batches needing attention -> Summary & review task',
     descriptionVi:
-      'Tự động phát hiện lô chi hộ nhà cung cấp ở trạng thái mơ hồ, thất bại, hoàn tất một phần hoặc kẹt chờ gửi/đang gửi. AI và bản dự phòng chỉ dùng số lượng và tổng tiền VND theo nhóm trạng thái (không nêu tên NCC, số tài khoản, mã tham chiếu, lý do lỗi hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi lại, hủy hay hạch toán.',
+      'Tự động phát hiện lô chi hộ nhà cung cấp mơ hồ, thất bại chưa xử lý lại, hoàn tất một phần còn khoản lỗi hoặc kẹt chờ gửi/đang gửi. Số tiền VND chỉ tính phần chưa xử lý/bị kẹt (không gồm khoản đã trả). Không nêu tên NCC, số tài khoản, mã tham chiếu hay UUID. Không tự động gửi lại, hủy hay hạch toán.',
     descriptionEn:
-      'Automatically detects supplier disbursement batches in ambiguous, failed, partial, or stuck queued/submitting states. AI and deterministic fallback use status-bucket counts and VND totals only (zero vendor names, bank accounts, references, error text, or UUIDs), create an R1 review task, and send a link-only notice. Zero auto-dispatch, auto-cancel, or JE posting.',
+      'Automatically detects supplier disbursement batches that are ambiguous, unresolved failed, partial with unresolved failed items, or stuck queued/submitting. VND totals count unresolved/at-risk items only (excluding already-paid items). Zero vendor names, bank accounts, references, or UUIDs. Zero auto-dispatch, auto-cancel, or JE posting.',
     category: 'finance_ar',
     triggerType: 'schedule',
     triggerEvent: 'finance.disbursement_batch.attention_needed',
