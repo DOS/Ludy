@@ -3000,4 +3000,128 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
     expect(validateFlowTriggerConfig('sign.scheduled_send.missed', {})).toBeNull();
     expect(validateFlowTriggerConfig('sign.scheduled_send.missed', { unknownKey: 1 })).not.toBeNull();
   });
+
+  it('normalizes finance.balance_confirmation.disputed_unhandled strictly without PII and registers balance_confirmation_disputed_review (#14410)', () => {
+    const ENTITY_ID = '00000000-0000-4000-8000-000000000101';
+    const REQUEST_ID = '00000000-0000-4000-8000-000000000202';
+    const PARTY_ID = '00000000-0000-4000-8000-000000000303';
+    const res = normalizeTriggerEvent('finance.balance_confirmation.disputed_unhandled', {
+      legalEntityId: ENTITY_ID,
+      requestId: REQUEST_ID,
+      partyId: PARTY_ID,
+      asOfDate: '2027-01-15',
+      period: '2027-Q1',
+      bucket: 'bogus_bucket',
+      disputedTotalCount: 99,
+      triageFailedCount: 55,
+      entityName: 'Secret Entity Co',
+      partyName: 'Secret Partner JSC',
+      partyTaxCode: '0123456789',
+      responderName: 'Tran Van Secret',
+      disputeNote: 'Disputed amount mismatch invoice 888',
+      disputeClaimedAmount: '999999999',
+      linkTokenHash: 'deadbeefcafebabe',
+    });
+    expect(res).toEqual({
+      eventType: 'finance.balance_confirmation.disputed_unhandled',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: { asOfDate: '2027-01-15', period: null, bucket: null },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '99',
+      '55',
+      REQUEST_ID,
+      PARTY_ID,
+      'Secret Entity Co',
+      'Secret Partner JSC',
+      '0123456789',
+      'Tran Van Secret',
+      'Disputed amount mismatch invoice 888',
+      '999999999',
+      'deadbeefcafebabe',
+      'disputedTotalCount',
+      'triageFailedCount',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalidDate = normalizeTriggerEvent('finance.balance_confirmation.disputed_unhandled', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-02-31',
+      period: '2027-Q1',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
+
+    for (const validBucket of [
+      'triage_failed',
+      'disputed_unhandled_d8_plus',
+      'triage_pending_stale',
+      'disputed_unhandled_d4_7',
+    ] as const) {
+      const valid = normalizeTriggerEvent('finance.balance_confirmation.disputed_unhandled', {
+        legalEntityId: ENTITY_ID,
+        asOfDate: '2027-01-15',
+        period: '2027-01',
+        bucket: validBucket,
+      });
+      expect(valid.scalars).toEqual({
+        asOfDate: '2027-01-15',
+        period: '2027-01',
+        bucket: validBucket,
+      });
+    }
+
+    const spec = FLOW_TRIGGER_SPECS['finance.balance_confirmation.disputed_unhandled'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('balanceConfirmation.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields)
+        .map((k) => k.slice('balanceConfirmation.'.length))
+        .some((k) => /party|tax|responder|name|note|token|email|claim|amount|requestId|entityName/i.test(k)),
+    ).toBe(false);
+
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('balance_confirmation_disputed_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.balance_confirmation.disputed_unhandled');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(steps[0]?.config.sourceText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('balanceConfirmation.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động gửi email');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^finance\.(balance_confirmation|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('finance.balance_confirmation.disputed_unhandled')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.balance_confirmation.disputed_unhandled', {})).toBeNull();
+    expect(
+      validateFlowTriggerConfig('finance.balance_confirmation.disputed_unhandled', { unknownKey: 1 }),
+    ).not.toBeNull();
+  });
 });

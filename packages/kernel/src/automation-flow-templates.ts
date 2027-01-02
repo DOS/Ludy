@@ -2303,6 +2303,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
     ],
   },
+  {
+    templateKey: 'balance_confirmation_disputed_review',
+    titleVi: 'Đối chiếu công nợ chênh lệch chưa xử lý -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Unhandled disputed balance confirmations -> Summary & review task',
+    descriptionVi:
+      'Tự động kiểm tra các yêu cầu xác nhận công nợ (131/331) bị đối tác báo chênh lệch chưa xử lý hoặc phân loại AI bị lỗi/chậm. AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm và TK 131/331 (không nêu tên đối tác, MST, người phản hồi, ghi chú tranh chấp hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi hay hạch toán.',
+    descriptionEn:
+      'Automatically checks disputed party balance confirmations (131/331) awaiting follow-up or stuck/failed in triage. AI and deterministic fallback use aggregate counts by escalation bucket and direction (131/331) only (zero party names, tax codes, responder names, dispute notes, token hashes, or UUIDs), create an R1 review task, and send a link-only notice. Zero auto-send or auto-posting.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.balance_confirmation.disputed_unhandled',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_bal_conf_disputed',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình xác nhận công nợ bị báo chênh lệch chỉ dựa trên kỳ, nhóm mức độ ưu tiên và số lượng tổng hợp theo 131/331. Tuyệt đối không nêu tên đối tác, mã số thuế, người phản hồi, ghi chú chênh lệch, mã UUID hay đề xuất tự động gửi hoặc hạch toán.',
+        },
+      },
+      {
+        id: 'create_bal_conf_disputed_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát công nợ chênh lệch ({{trigger.balanceConfirmation.bucketLabel}})',
+          description:
+            '{{steps.summarize_bal_conf_disputed.summary}}\nMở Ludy Tài chính (Đối chiếu công nợ) để xem chi tiết tranh chấp và xử lý thủ công. Hệ thống không tự động gửi email hay hạch toán.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
 ];
 
 export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(

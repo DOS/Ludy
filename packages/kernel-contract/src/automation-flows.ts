@@ -103,6 +103,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'finance.fct.unassessed_due',
   'finance.missing_invoices.detected',
   'finance.document_request.overdue',
+  'finance.balance_confirmation.disputed_unhandled',
   'hr.probation.ending_soon',
   'hr.contract.expiring_soon',
   'hr.journey.overdue',
@@ -470,6 +471,7 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
   'finance.fct.unassessed_due': [],
   'finance.missing_invoices.detected': [],
   'finance.document_request.overdue': [],
+  'finance.balance_confirmation.disputed_unhandled': [],
   'hr.probation.ending_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 60 }],
   'hr.contract.expiring_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 30 }],
   'hr.journey.overdue': [
