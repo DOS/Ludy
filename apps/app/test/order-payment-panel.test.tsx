@@ -597,4 +597,35 @@ describe('OrderPaymentPanel stale reminderDraft guards (#12425)', () => {
       expect(replyInsertEvents).toHaveLength(0);
     },
   );
+
+  it('keeps the first reminder draft when clicked before initial paymentInfo loads on a legacy null-code order', async () => {
+    const initialLoad = createDeferred<OrderPaymentInfo>();
+    const laggedRefetch = createDeferred<OrderPaymentInfo>();
+    let infoCallCount = 0;
+    testState.paymentInfo = basePaymentInfo({ paymentCode: null, links: [] });
+    testState.allocatePaymentCodeOnCreateLink = 'LDYDHNEW12345';
+    testState.paymentInfoImpl = () => {
+      infoCallCount += 1;
+      return infoCallCount === 1 ? initialLoad.promise : laggedRefetch.promise;
+    };
+    testState.draftImpl = async () => sampleDraft({ paymentCode: 'LDYDHNEW12345' });
+
+    await renderPanel();
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-draft-reminder')!);
+      // Initial paymentInfo resolves with null paymentCode before the post-createLink refetch lands.
+      initialLoad.resolve(basePaymentInfo({ paymentCode: null, links: [] }));
+      await flushAsync();
+    });
+
+    expect(testState.draftCalls).toBe(1);
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+    expect(replyInsertEvents).toHaveLength(1);
+
+    await act(async () => {
+      laggedRefetch.resolve(basePaymentInfo({ version: 2, paymentCode: 'LDYDHNEW12345' }));
+      await flushAsync();
+    });
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+  });
 });

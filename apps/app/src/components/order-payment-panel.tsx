@@ -162,8 +162,9 @@ export function OrderPaymentPanel({
         return { stale: true as const };
       }
       // Legacy confirmed VND orders may have payment_code = null until createLink allocates one.
-      // Because refresh() runs asynchronously, allow info.paymentCode === null until the refetch lands.
-      if (snapshot.loaded && snapshot.paymentCode === null && created.paymentCode !== null) {
+      // Record the allocated code even if initial paymentInfo had not loaded yet, so a stale
+      // null response from an in-flight load/refetch does not drop the valid draft.
+      if (snapshot.paymentCode === null && created.paymentCode !== null) {
         snapshot.paymentCode = created.paymentCode;
         snapshot.codeAllocated = true;
       }
@@ -357,7 +358,13 @@ export function OrderPaymentPanel({
       if (milestoneSummary.nextUnpaidPosition !== null && target.position !== milestoneSummary.nextUnpaidPosition) {
         return false;
       }
-    } else if (info && !snapshot.loaded && draft.paymentCode !== null && info.paymentCode !== draft.paymentCode) {
+    } else if (
+      info &&
+      !snapshot.loaded &&
+      draft.paymentCode !== null &&
+      info.paymentCode !== draft.paymentCode &&
+      !(snapshot.codeAllocated && info.paymentCode === null && snapshot.paymentCode === draft.paymentCode)
+    ) {
       return false;
     }
     return true;
