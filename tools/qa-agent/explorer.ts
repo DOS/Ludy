@@ -1921,6 +1921,54 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
       }
 
       if (action.type === 'done') {
+        // Take one final observation before completing so late console/page/HTTP errors or redirects are never dropped.
+        try {
+          const finalObs = await driver.observe(stepIndex + 1);
+          const finalScope = validateSafeNavigationTarget(finalObs.url, baseUrl, orgSlug);
+          if (!finalScope.allowed) {
+            const redirectError = `Final observation left allowed scope: ${finalScope.reason}`;
+            errors.push(redirectError);
+            steps.push({
+              stepIndex: stepIndex + 1,
+              url: stripUrlQuery(finalObs.url),
+              pageTitle: finalObs.pageTitle,
+              reasoning: decision.reasoning,
+              action,
+              outcome: 'error',
+              detail: redirectError,
+              telemetry: finalObs.telemetry,
+              ...(finalObs.screenshotPath !== undefined ? { screenshotPath: finalObs.screenshotPath } : {}),
+              ...(finalObs.screenshotBase64 !== undefined ? { screenshotBase64: finalObs.screenshotBase64 } : {}),
+              timestamp: new Date().toISOString(),
+            });
+            status = 'error';
+            summary = redirectError;
+            break;
+          }
+          observation = finalObs;
+          recordVisitedRoute(observation.url);
+          recordTelemetryFindings(observation);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const detail = `Final observation failed: ${redactUrlsInText(msg)}`.slice(0, 1000);
+          errors.push(detail);
+          steps.push({
+            stepIndex: stepIndex + 1,
+            url: stripUrlQuery(observation.url),
+            pageTitle: observation.pageTitle,
+            reasoning: decision.reasoning,
+            action,
+            outcome: 'error',
+            detail,
+            telemetry: observation.telemetry,
+            ...(observation.screenshotPath !== undefined ? { screenshotPath: observation.screenshotPath } : {}),
+            ...(observation.screenshotBase64 !== undefined ? { screenshotBase64: observation.screenshotBase64 } : {}),
+            timestamp: new Date().toISOString(),
+          });
+          status = 'error';
+          summary = detail.slice(0, 500);
+          break;
+        }
         status = action.status;
         summary = action.summary;
         steps.push({

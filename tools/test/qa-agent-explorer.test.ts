@@ -6,7 +6,9 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { DOM_TELEMETRY_FN_SOURCE } from '../qa-agent/dom-helpers.ts';
 import {
   EXPLORER_SCENARIOS,
   buildScenarioStartUrl,
@@ -936,7 +938,7 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
       decisionProvider: async () => mutatedActions[mutIdx++],
     });
     expect(mutatedClicks).toBe(0);
-    expect(mutatedObserveCalls).toBe(2);
+    expect(mutatedObserveCalls).toBe(3);
     expect(mutatedRes.steps[0]?.outcome).toBe('blocked');
     expect(mutatedRes.steps[0]?.detail).toContain('mutated');
 
@@ -1367,6 +1369,50 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
       decisionProvider: async () => emptySteps[emptyStep++],
     });
     expect(emptyStateRes.status).toBe('pass');
+
+    // Verify the real DealsEmpty component in apps/app renders the exact marker queried by DOM_TELEMETRY_FN_SOURCE
+    const dealBoardSource = readFileSync(
+      fileURLToPath(new URL('../../apps/app/src/components/deal-board.tsx', import.meta.url)),
+      'utf8',
+    );
+    expect(dealBoardSource).toContain('data-testid="deals-empty-state"');
+    expect(DOM_TELEMETRY_FN_SOURCE).toContain('[data-testid="deals-empty-state"]');
+
+    // 12d. Late P0 page error arriving only during the final pre-done observation still downgrades pass to fail
+    let lateObsCount = 0;
+    const lateErrorDriver: ExplorerPageDriver = {
+      async observe(): Promise<ExplorerObservation> {
+        lateObsCount += 1;
+        return sampleObservation({
+          url: `${BASE_URL}/${ORG_SLUG}/deals`,
+          hasEmptyState: true,
+          telemetry: {
+            ...sampleObservation().telemetry,
+            pageErrors: lateObsCount >= 2 ? ['Uncaught Error: late async crash'] : [],
+          },
+        });
+      },
+      async clickByRef() {},
+      async clickAt() {},
+      async fillByRef() {},
+      async pressKey() {},
+      async scroll() {},
+      async navigate() {},
+      async close() {},
+    };
+    let lateStepIdx = 0;
+    const lateErrorRes = await runExplorerScenario({
+      scenario: crmScenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 6,
+      driver: lateErrorDriver,
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 6, callsUsed: 0 },
+      decisionProvider: async () => emptySteps[lateStepIdx++],
+    });
+    expect(lateErrorRes.status).toBe('fail');
+    expect(lateErrorRes.findings.some((f) => f.severity === 'P0')).toBe(true);
 
     // 13. Early done/pass without visiting required checkpoint route is downgraded to fail
     const earlyDoneRes = await runExplorerScenario({
