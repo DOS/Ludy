@@ -209,6 +209,7 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
       status: 'queued' | 'submitting' | 'submitted' | 'succeeded' | 'failed' | 'ambiguous' | 'cancelled';
       providerCode?: string | null;
       submittingAtSql?: string;
+      settledAtSql?: string;
       updatedAtSql?: string;
     }>;
   }): Promise<{ id: string; proposalId: string }> {
@@ -245,11 +246,12 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
         await c.query(
           `INSERT INTO ludy_finance.disbursement_batch_item (
              org_id, id, legal_entity_id, batch_id, supplier_payment_id, purchase_document_id,
-             idempotency_key, amount, status, provider_code, submitting_at, created_at, updated_at
+             idempotency_key, amount, status, provider_code, submitting_at, settled_at, created_at, updated_at
            ) VALUES (
              $1, $2, $3, $4, $5, $6,
              $7, $8::numeric(19, 4), $9, $10,
              ${item.submittingAtSql ?? 'NULL'},
+             ${item.settledAtSql ?? 'NULL'},
              ${opts.createdAtSql ?? 'pg_catalog.now()'},
              ${item.updatedAtSql ?? opts.updatedAtSql ?? 'pg_catalog.now()'}
            )`,
@@ -1204,6 +1206,66 @@ suite('Ludy Flows Wave 55-1 finance.disbursement_batch.attention_needed (#14500)
     );
     expect(statusSnapshotAfter).toEqual(statusSnapshotBefore);
     expect(vouchersAfter).toBe(vouchersBefore);
+
+    // P/Q partial entry-time sequence: batch P had an earlier failure (-4h) while its sibling was still
+    // submitted; after batch Q entered partial (-2h), P's sibling settles (-10m) and P enters partial ->
+    // partial runKey MUST rotate immediately so P is never silently masked by Q.
+    const partialBeforeP = await worker.query<FlowDisbursementBatchAttentionCandidate[]>(
+      'finance.flow.disbursement_batch_attention_eval',
+      { legalEntityId: entityA1, preferredBucket: 'partial' },
+      { orgId: orgA, actor: asSystem },
+    );
+    const payPPaid = await seedPaymentDoc({
+      orgId: orgA, legalEntityId: entityA1, supplierId: supplierA,
+      bankAccountId: bankAccountA, numberHash: bankHashA, ownerId: ownerA,
+      amount: '500000.0000',
+    });
+    const payPFail = await seedPaymentDoc({
+      orgId: orgA, legalEntityId: entityA1, supplierId: supplierA,
+      bankAccountId: bankAccountA, numberHash: bankHashA, ownerId: ownerA,
+      amount: '100000.0000',
+    });
+    const bPartP = await seedBatchWithItems({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      status: 'partial',
+      totalAmount: '600000.0000',
+      approvedBy: ownerA,
+      createdAtSql: `pg_catalog.now() - interval '5 hours'`,
+      updatedAtSql: `pg_catalog.now() - interval '10 minutes'`,
+      items: [
+        {
+          supplierPaymentId: payPPaid.paymentId,
+          purchaseDocumentId: payPPaid.documentId,
+          amount: '500000.0000',
+          status: 'succeeded',
+          settledAtSql: `pg_catalog.now() - interval '10 minutes'`,
+          updatedAtSql: `pg_catalog.now() - interval '10 minutes'`,
+        },
+        {
+          supplierPaymentId: payPFail.paymentId,
+          purchaseDocumentId: payPFail.documentId,
+          amount: '100000.0000',
+          status: 'failed',
+          updatedAtSql: `pg_catalog.now() - interval '4 hours'`,
+        },
+      ],
+    });
+    const partialAfterP = await worker.query<FlowDisbursementBatchAttentionCandidate[]>(
+      'finance.flow.disbursement_batch_attention_eval',
+      { legalEntityId: entityA1, preferredBucket: 'partial' },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(partialBeforeP[0]?.runKey).toBeTruthy();
+    expect(partialAfterP[0]?.partialCount).toBe(2);
+    expect(partialAfterP[0]?.runKey).not.toBe(partialBeforeP[0]?.runKey);
+    // Clean up bPartP so subsequent assertions stay scoped to the original fixture counts.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.disbursement_batch SET status = 'succeeded' WHERE org_id = $1 AND id = $2`,
+        [orgA, bPartP.id],
+      );
+    });
 
     // Reject stale preferredBucket on dispatch (after resolving partial batch so partial is inactive).
     await admin(async (c) => {

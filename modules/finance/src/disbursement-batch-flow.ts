@@ -264,6 +264,7 @@ function batchItemAggLateralSql(settledDocIds: readonly string[] = []): RawBuild
       pg_catalog.count(*) FILTER (WHERE ${unresolved})::int AS unresolved_failed_count,
       COALESCE(pg_catalog.sum(i.amount) FILTER (WHERE ${unresolved}), 0) AS unresolved_failed_amount,
       pg_catalog.max(i.updated_at) FILTER (WHERE ${unresolved}) AS failed_entry_at,
+      pg_catalog.max(i.settled_at) FILTER (WHERE i.status = 'succeeded') AS succeeded_settled_at,
       pg_catalog.count(*) FILTER (
         WHERE i.status = 'failed'
           AND i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
@@ -305,9 +306,14 @@ function disbursementBatchAttentionWhereSql(
         AND COALESCE(item_agg.ambiguous_entry_at, b.created_at) <= ${base}
       )
       OR (
-        b.status IN ('failed', 'partial')
+        b.status = 'failed'
         AND item_agg.unresolved_failed_count > 0
         AND item_agg.failed_entry_at <= ${base}
+      )
+      OR (
+        b.status = 'partial'
+        AND item_agg.unresolved_failed_count > 0
+        AND GREATEST(item_agg.failed_entry_at, COALESCE(item_agg.succeeded_settled_at, item_agg.failed_entry_at)) <= ${base}
       )
       OR (
         b.status = 'submitted'
@@ -373,26 +379,34 @@ async function evaluateEntityDisbursementBatchAttention(
   const subInt = submittingIntervalSql();
   const qInt = queuedIntervalSql();
   // Exclude non-LATE_*_DUPLICATE failed items whose invoice already has zero remaining open AP
-  // using the same namedPaymentsByDocument basis as disbursement.ts (internal lookup only;
-  // document UUIDs never leave this function).
+  // using the same namedPaymentsByDocument basis as disbursement.ts (keyset-paged in batches of
+  // 500 by purchase_document_id; document UUIDs never leave this function).
   const initialUnresolved = unresolvedFailedItemSql();
-  const { rows: nonLateDocs } = await sql<{ purchase_document_id: string; doc_total: string }>`
-    SELECT DISTINCT i.purchase_document_id::text AS purchase_document_id, d.total::text AS doc_total
-    FROM ludy_finance.disbursement_batch b
-    INNER JOIN ludy_finance.disbursement_batch_item i
-      ON i.org_id = b.org_id AND i.batch_id = b.id
-    INNER JOIN ludy_finance.supplier_payment p
-      ON p.org_id = i.org_id AND p.id = i.supplier_payment_id
-    INNER JOIN ludy_finance.purchase_document d
-      ON d.org_id = i.org_id AND d.id = i.purchase_document_id
-    WHERE b.org_id = ${ctx.orgId}::uuid
-      AND b.legal_entity_id = ${entity}::uuid
-      AND b.status IN ('ambiguous', 'failed', 'partial')
-      AND ${initialUnresolved}
-      AND (i.provider_code IS NULL OR i.provider_code NOT IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE'))
-    LIMIT 500`.execute(ctx.trx);
   const settledDocIds: string[] = [];
-  if (nonLateDocs.length > 0) {
+  let afterDocId: string | null = null;
+  for (let page = 0; page < 100; page += 1) {
+    const docCursor = afterDocId
+      ? sql`AND i.purchase_document_id > ${afterDocId}::uuid`
+      : sql``;
+    const { rows: nonLateDocs }: { rows: Array<{ purchase_document_id: string; doc_total: string }> } =
+      await sql<{ purchase_document_id: string; doc_total: string }>`
+      SELECT DISTINCT i.purchase_document_id::text AS purchase_document_id, d.total::text AS doc_total
+      FROM ludy_finance.disbursement_batch b
+      INNER JOIN ludy_finance.disbursement_batch_item i
+        ON i.org_id = b.org_id AND i.batch_id = b.id
+      INNER JOIN ludy_finance.supplier_payment p
+        ON p.org_id = i.org_id AND p.id = i.supplier_payment_id
+      INNER JOIN ludy_finance.purchase_document d
+        ON d.org_id = i.org_id AND d.id = i.purchase_document_id
+      WHERE b.org_id = ${ctx.orgId}::uuid
+        AND b.legal_entity_id = ${entity}::uuid
+        AND b.status IN ('ambiguous', 'failed', 'partial')
+        AND ${initialUnresolved}
+        AND (i.provider_code IS NULL OR i.provider_code NOT IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE'))
+        ${docCursor}
+      ORDER BY i.purchase_document_id ASC
+      LIMIT 500`.execute(ctx.trx);
+    if (nonLateDocs.length === 0) break;
     const namedPaid = await namedPaymentsByDocument(
       ctx,
       nonLateDocs.map((d) => d.purchase_document_id),
@@ -403,6 +417,8 @@ async function evaluateEntityDisbursementBatchAttention(
         settledDocIds.push(d.purchase_document_id);
       }
     }
+    if (nonLateDocs.length < 500) break;
+    afterDocId = nonLateDocs[nonLateDocs.length - 1]!.purchase_document_id;
   }
   const itemAgg = batchItemAggLateralSql(settledDocIds);
   const whereClause = disbursementBatchAttentionWhereSql(asOfDate, useLiveCutoff);
@@ -496,7 +512,8 @@ async function evaluateEntityDisbursementBatchAttention(
             (CASE
               WHEN b.status = 'ambiguous' THEN COALESCE(item_agg.ambiguous_entry_at, b.created_at)
               WHEN b.status = 'submitted' THEN item_agg.late_dup_entry_at
-              WHEN b.status IN ('failed', 'partial') THEN item_agg.failed_entry_at
+              WHEN b.status = 'partial' THEN GREATEST(item_agg.failed_entry_at, COALESCE(item_agg.succeeded_settled_at, item_agg.failed_entry_at))
+              WHEN b.status = 'failed' THEN item_agg.failed_entry_at
               WHEN b.status = 'submitting' THEN COALESCE(item_agg.submitting_entry_at, b.updated_at) + ${subInt}
               ELSE GREATEST(b.created_at, COALESCE(b.hold_until, b.created_at)) + ${qInt}
             END) AT TIME ZONE 'UTC',
@@ -508,7 +525,8 @@ async function evaluateEntityDisbursementBatchAttention(
         ((CASE
           WHEN b.status = 'ambiguous' THEN COALESCE(item_agg.ambiguous_entry_at, b.created_at)
           WHEN b.status = 'submitted' THEN item_agg.late_dup_entry_at
-          WHEN b.status IN ('failed', 'partial') THEN item_agg.failed_entry_at
+          WHEN b.status = 'partial' THEN GREATEST(item_agg.failed_entry_at, COALESCE(item_agg.succeeded_settled_at, item_agg.failed_entry_at))
+          WHEN b.status = 'failed' THEN item_agg.failed_entry_at
           WHEN b.status = 'submitting' THEN COALESCE(item_agg.submitting_entry_at, b.updated_at)
           ELSE GREATEST(b.created_at, COALESCE(b.hold_until, b.created_at))
         END) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS batch_date,
@@ -520,7 +538,8 @@ async function evaluateEntityDisbursementBatchAttention(
                 ${base} - (CASE
                   WHEN b.status = 'ambiguous' THEN COALESCE(item_agg.ambiguous_entry_at, b.created_at)
                   WHEN b.status = 'submitted' THEN item_agg.late_dup_entry_at
-                  WHEN b.status IN ('failed', 'partial') THEN item_agg.failed_entry_at
+                  WHEN b.status = 'partial' THEN GREATEST(item_agg.failed_entry_at, COALESCE(item_agg.succeeded_settled_at, item_agg.failed_entry_at))
+                  WHEN b.status = 'failed' THEN item_agg.failed_entry_at
                   WHEN b.status = 'submitting' THEN COALESCE(item_agg.submitting_entry_at, b.updated_at)
                   ELSE GREATEST(b.created_at, COALESCE(b.hold_until, b.created_at))
                 END)
