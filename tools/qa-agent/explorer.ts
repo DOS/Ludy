@@ -528,6 +528,9 @@ export function validateSafeNavigationTarget(
   if (AUTH_PATH_SEGMENTS.has(firstSegment)) {
     return { allowed: false, reason: `Navigation to auth route /${firstSegment} is blocked` };
   }
+  if (firstSegment === 'api' && (relativeSegments[1]?.toLowerCase() ?? '') === 'rpc') {
+    return { allowed: false, reason: 'Navigation to /api/rpc endpoint is blocked' };
+  }
 
   const encodedSlug = encodeURIComponent(orgSlug);
   const expectedPrefix = `${basePathPrefix}/${encodedSlug}`;
@@ -594,8 +597,8 @@ const READ_ONLY_NON_RPC_POST_PATHS = new Set([
   '/api/email/preview/ticket',
 ]);
 
-// Server-side runtime.execute / *Command procedures whose leaf name looks read-like
-// (audited against apps/kernel/src/rpc.ts). Always blocked in read-only mode.
+// Server-side runtime.execute / *Command / metered-AI / external-spend procedures whose leaf name looks read-like
+// (enforced by static audit against apps/kernel/src/rpc.ts in tools/test/qa-agent-explorer.test.ts).
 const WRITE_RPC_PATH_OVERRIDES = new Set([
   'hr/attendance/qr/rotating/get',
   'hr/payroll/leave/carryover/preview',
@@ -603,12 +606,48 @@ const WRITE_RPC_PATH_OVERRIDES = new Set([
   'meetingPlatform/pick',
   'financeCustoms/xmlPreview',
   'analytics/bigquery/usage',
+  'analytics/bigquery/query',
+  'analytics/overview/get',
+  'analytics/source/list',
+  'misaAmis/matches/check',
+  'email/checkDomain',
+  'social/linkPreviews/get',
+  'social/posts/describeImage',
+  'financeCloseAutopilot/preview',
+  'financeCloseAutopilot/brief',
 ]);
 
-// Verified read-only oRPC paths whose leaf name is otherwise ambiguous.
-const READ_ONLY_RPC_EXACT_PATHS = new Set(['parties/pick']);
+// Verified pure-read oRPC paths (audited against apps/kernel/src/rpc.ts) needed by Ludy's app shell and explorer routes.
+const READ_ONLY_RPC_EXACT_PATHS = new Set([
+  'parties/pick',
+  'org/apps',
+  'inbox/raised',
+  'inbox/hidden',
+  'inbox/originals',
+  'social/reviewInbox',
+  'notes/onboardingPacks/myPending',
+  'bank/openLines',
+  'files/staged',
+  'marketplace/columnsFiles',
+  'marketplace/incomeStaged',
+  'marketplace/staged',
+  'crm/deals/conversations',
+  'crm/deals/bookings',
+  'crm/bookings/meetingBrief',
+  'crm/quotes/setting',
+  'crm/priceLists/resolveForParty',
+  'einvoice/drafts/check',
+  'einvoice/drafts/orderLines',
+  'stock/opening/check',
+  'crm/repMailbox/dealEmails',
+  'crm/repMailbox/contactEmails',
+  'messenger/messageSearch',
+  'hr/team/directory',
+]);
 
 // Verified read-only oRPC leaf names used by Ludy's oRPC query procedures (all oRPC calls use HTTP POST).
+// Ambiguous/AI-capable leaves such as "check", "brief", and "summary" are intentionally excluded here
+// and allowlisted only by verified full path in READ_ONLY_RPC_EXACT_PATHS.
 const READ_ONLY_RPC_EXACT_LEAVES = new Set([
   'get',
   'list',
@@ -617,7 +656,6 @@ const READ_ONLY_RPC_EXACT_LEAVES = new Set([
   'query',
   'status',
   'state',
-  'summary',
   'preview',
   'overview',
   'board',
@@ -631,10 +669,8 @@ const READ_ONLY_RPC_EXACT_LEAVES = new Set([
   'connections',
   'effective',
   'customers',
-  'check',
   'checklist',
   'facts',
-  'brief',
   'report',
   'analytics',
   'balance',
@@ -903,10 +939,12 @@ const WRITE_RPC_WORDS = new Set([
   'log',
   'done',
   'fetch',
+  'ai',
+  'vy',
 ]);
 
 const READ_ONLY_RPC_LEAF_PATTERN =
-  /^(?:(?:get|list|find|lookup|inspect|describe|count|check)[A-Z]|.*[a-z](?:Get|List|Page|Status|Summary|Preview|Overview|Counts|History|Metrics|Report|Analytics|Readiness|Timeline|Health|Coverage|Forecast|Details|Detail|Logs|Options|State|Facets|Matches|Ticket))$/;
+  /^(?:(?:get|list|find|lookup|inspect|count)[A-Z][a-zA-Z0-9_]*|.*[a-z](?:Get|List|Page|Status|Preview|Overview|Counts|History|Metrics|Report|Analytics|Readiness|Timeline|Health|Coverage|Forecast|Details|Detail|Logs|Options|State|Facets|Matches|Ticket))$/;
 
 function splitIdentifierWords(identifier: string): string[] {
   return identifier
@@ -1002,11 +1040,12 @@ export function checkReadOnlyApiRequest(input: {
     };
   }
 
-  if (SAFE_HTTP_METHODS.has(normalizedMethod)) {
+  if (normalizedMethod === 'OPTIONS') {
     return { allowed: true };
   }
 
-  if (normalizedMethod !== 'POST') {
+  const isGetOrHead = normalizedMethod === 'GET' || normalizedMethod === 'HEAD';
+  if (!isGetOrHead && normalizedMethod !== 'POST') {
     return {
       allowed: false,
       reason: `Blocked read-only API write: HTTP ${normalizedMethod} ${strippedUrl} is forbidden without --allow-destructive`,
@@ -1021,29 +1060,64 @@ export function checkReadOnlyApiRequest(input: {
   } catch {
     return {
       allowed: false,
-      reason: `Blocked read-only API write: malformed POST URL (${strippedUrl})`,
+      reason: `Blocked read-only API write: malformed ${normalizedMethod} URL (${strippedUrl})`,
     };
   }
 
-  if (
+  // Non-HTTP(S) subresources (e.g. data: / blob: images/fonts) on GET/HEAD are harmless browser reads.
+  if (isGetOrHead && parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { allowed: true };
+  }
+
+  const hasUnsafeUrlSyntax =
     (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    Boolean(parsed.username || parsed.password) ||
     hasControlCharacters(input.url) ||
     parsed.pathname.includes('\\') ||
-    /(?:%2e%2e|%2f|%5c)/i.test(parsed.pathname)
-  ) {
-    return {
-      allowed: false,
-      reason: `Blocked read-only API write: unsafe POST URL (${strippedUrl})`,
-    };
-  }
+    /(?:%2e%2e|%2f|%5c)/i.test(parsed.pathname);
 
-  let decodedPath: string;
+  let decodedPath: string | null = null;
   try {
     decodedPath = decodeURIComponent(parsed.pathname);
   } catch {
+    decodedPath = null;
+  }
+
+  const basePathPrefix = base.pathname.replace(/\/+$/, '');
+  const relativePath =
+    decodedPath !== null
+      ? (
+          parsed.origin === base.origin &&
+          basePathPrefix.length > 0 &&
+          (decodedPath === basePathPrefix || decodedPath.startsWith(`${basePathPrefix}/`))
+            ? decodedPath.slice(basePathPrefix.length) || '/'
+            : decodedPath
+        ).replace(/\/+$/, '') || '/'
+      : null;
+
+  const targetsRpcPath =
+    (relativePath !== null && (relativePath === '/api/rpc' || relativePath.startsWith('/api/rpc/'))) ||
+    (decodedPath !== null && /(?:^|\/)api\/rpc(?:\/|$)/i.test(decodedPath)) ||
+    /api(?:\/|%2f)rpc/i.test(parsed.pathname);
+
+  // Apps/kernel mounts `app.all('/api/rpc/*', ...)` without StrictGetMethodPlugin, so GET/HEAD
+  // requests to `/api/rpc/<proc>?data=...` can execute mutating oRPC procedures too.
+  // Non-RPC GET/HEAD requests (assets, `/api/config`, `/api/files/*`, etc.) stay allowed.
+  if (isGetOrHead && !targetsRpcPath) {
+    return { allowed: true };
+  }
+
+  if (hasUnsafeUrlSyntax) {
     return {
       allowed: false,
-      reason: `Blocked read-only API write: malformed percent-encoding in POST URL (${strippedUrl})`,
+      reason: `Blocked read-only API write: unsafe ${normalizedMethod} URL (${strippedUrl})`,
+    };
+  }
+
+  if (decodedPath === null || relativePath === null) {
+    return {
+      allowed: false,
+      reason: `Blocked read-only API write: malformed percent-encoding in ${normalizedMethod} URL (${strippedUrl})`,
     };
   }
 
@@ -1051,26 +1125,48 @@ export function checkReadOnlyApiRequest(input: {
   if (rawSegments.some((seg) => seg === '.' || seg === '..')) {
     return {
       allowed: false,
-      reason: `Blocked read-only API write: path traversal in POST URL (${strippedUrl})`,
+      reason: `Blocked read-only API write: path traversal in ${normalizedMethod} URL (${strippedUrl})`,
     };
   }
 
-  const basePathPrefix = base.pathname.replace(/\/+$/, '');
-  const relativePath = (
-    parsed.origin === base.origin &&
-    basePathPrefix.length > 0 &&
-    (decodedPath === basePathPrefix || decodedPath.startsWith(`${basePathPrefix}/`))
-      ? decodedPath.slice(basePathPrefix.length) || '/'
-      : decodedPath
-  ).replace(/\/+$/, '') || '/';
-
   const allowedApiOrigin = isAllowedReadOnlyApiOrigin(parsed, base);
 
+  if (isGetOrHead) {
+    if (!allowedApiOrigin) {
+      return {
+        allowed: false,
+        reason: `Blocked read-only API write: cross-origin ${normalizedMethod} ${strippedUrl} to /api/rpc is forbidden without --allow-destructive`,
+      };
+    }
+    if (relativePath.startsWith('/api/rpc/')) {
+      const procedurePath = relativePath.slice('/api/rpc/'.length);
+      const procSegments = procedurePath.split('/');
+      if (
+        procSegments.length > 0 &&
+        procSegments.every((seg) => seg.length > 0 && RPC_SEGMENT_PATTERN.test(seg)) &&
+        isReadOnlyRpcProcedure(procedurePath)
+      ) {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        reason: `Blocked read-only API write: ${normalizedMethod} ${strippedUrl} (mutating or non-allowlisted oRPC procedure "${procedurePath}")`,
+      };
+    }
+    return {
+      allowed: false,
+      reason: `Blocked read-only API write: ${normalizedMethod} ${strippedUrl} targets /api/rpc without an allowlisted read-only procedure`,
+    };
+  }
+
   // Allow silent Supabase/GoTrue refresh-token renewal during read-only inspection so existing sessions do not expire mid-run.
+  const grantTypes = parsed.searchParams.getAll('grant_type');
   const isRefreshTokenEndpoint =
     relativePath === '/auth/v1/token' &&
-    parsed.searchParams.get('grant_type') === 'refresh_token' &&
-    (allowedApiOrigin || parsed.hostname.toLowerCase().endsWith('.supabase.co'));
+    grantTypes.length === 1 &&
+    grantTypes[0] === 'refresh_token' &&
+    (allowedApiOrigin ||
+      (parsed.protocol === 'https:' && parsed.hostname.toLowerCase().endsWith('.supabase.co')));
   if (isRefreshTokenEndpoint) {
     return { allowed: true };
   }
@@ -1944,6 +2040,9 @@ function validateSafeSubframeTarget(
   const firstSegment = relativeSegments[0]?.toLowerCase() ?? '';
   if (AUTH_PATH_SEGMENTS.has(firstSegment)) {
     return { allowed: false, reason: `Subframe navigation to auth route /${firstSegment} is blocked` };
+  }
+  if (firstSegment === 'api' && (relativeSegments[1]?.toLowerCase() ?? '') === 'rpc') {
+    return { allowed: false, reason: 'Subframe navigation to /api/rpc endpoint is blocked' };
   }
   for (const seg of relativeSegments.slice(1)) {
     const lower = seg.toLowerCase();

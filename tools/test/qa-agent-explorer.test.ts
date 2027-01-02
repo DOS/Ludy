@@ -397,16 +397,34 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
     const allowedRpcReads = [
       `${BASE_URL}/api/rpc/me/get`,
       `${BASE_URL}/api/rpc/org/get`,
+      `${BASE_URL}/api/rpc/org/apps`,
+      `${BASE_URL}/api/rpc/inbox/raised`,
+      `${BASE_URL}/api/rpc/inbox/hidden`,
+      `${BASE_URL}/api/rpc/inbox/originals`,
+      `${BASE_URL}/api/rpc/social/reviewInbox`,
+      `${BASE_URL}/api/rpc/notes/onboardingPacks/myPending`,
+      `${BASE_URL}/api/rpc/bank/openLines`,
+      `${BASE_URL}/api/rpc/files/staged`,
       `${BASE_URL}/api/rpc/mail/threadGet`,
       `${BASE_URL}/api/rpc/mail/threadList`,
       `${BASE_URL}/api/rpc/mail/folderList`,
       `${BASE_URL}/api/rpc/mail/mailboxList`,
       `${BASE_URL}/api/rpc/mail/providerStatus`,
       `${BASE_URL}/api/rpc/crm/deals/board`,
+      `${BASE_URL}/api/rpc/crm/deals/conversations`,
+      `${BASE_URL}/api/rpc/crm/deals/bookings`,
+      `${BASE_URL}/api/rpc/crm/bookings/meetingBrief`,
+      `${BASE_URL}/api/rpc/crm/quotes/setting`,
+      `${BASE_URL}/api/rpc/crm/loyalty/getParty`,
+      `${BASE_URL}/api/rpc/crm/referrals/getProgram`,
+      `${BASE_URL}/api/rpc/crm/repMailbox/dealEmails`,
+      `${BASE_URL}/api/rpc/crm/repMailbox/contactEmails`,
       `${BASE_URL}/api/rpc/crm/pipeline/stages`,
       `${BASE_URL}/api/rpc/calendar/unifiedRange`,
       `${BASE_URL}/api/rpc/calendar/findOpenSlots`,
       `${BASE_URL}/api/rpc/documents/listPage`,
+      `${BASE_URL}/api/rpc/einvoice/drafts/check`,
+      `${BASE_URL}/api/rpc/einvoice/drafts/orderLines`,
       `${BASE_URL}/api/rpc/inbox/list`,
       `${BASE_URL}/api/rpc/parties/pick`,
     ];
@@ -416,6 +434,37 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
         `expected read-only oRPC allowed: ${url}`,
       ).toBe(true);
     }
+
+    // GET/HEAD to /api/rpc/* must also be inspected because kernel mounts app.all('/api/rpc/*') without StrictGetMethodPlugin
+    expect(
+      checkReadOnlyApiRequest({
+        url: `${BASE_URL}/api/rpc/mail/threadMarkRead?data=%7B%22threadId%22%3A%22t1%22%7D`,
+        method: 'GET',
+        baseUrl: BASE_URL,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkReadOnlyApiRequest({
+        url: `${BASE_URL}/api/rpc/crm/deals/delete`,
+        method: 'HEAD',
+        baseUrl: BASE_URL,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkReadOnlyApiRequest({
+        url: `${BASE_URL}/api/rpc/me/get`,
+        method: 'GET',
+        baseUrl: BASE_URL,
+      }).allowed,
+    ).toBe(true);
+    expect(
+      checkReadOnlyApiRequest({
+        url: 'https://evil.example/api/rpc/me/get',
+        method: 'GET',
+        baseUrl: BASE_URL,
+      }).allowed,
+    ).toBe(false);
+    expect(validateSafeNavigationTarget('/api/rpc/mail/threadMarkRead', BASE_URL, 'api').allowed).toBe(false);
 
     // Split app/API origin (beta-app -> beta-api) and non-root baseUrl prefix also allow read-only oRPC
     expect(
@@ -440,7 +489,7 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       }).allowed,
     ).toBe(true);
 
-    // Safe read-only non-RPC ticket & silent token refresh POST endpoints pass
+    // Safe read-only non-RPC ticket & silent token refresh POST endpoints pass; duplicate grant_type, HTTP supabase, and embedded credentials are blocked
     expect(
       checkReadOnlyApiRequest({ url: `${BASE_URL}/api/stream/tickets`, method: 'POST', baseUrl: BASE_URL }).allowed,
     ).toBe(true);
@@ -457,8 +506,36 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
         baseUrl: BASE_URL,
       }).allowed,
     ).toBe(true);
+    expect(
+      checkReadOnlyApiRequest({
+        url: 'https://example-auth.supabase.co/auth/v1/token?grant_type=refresh_token',
+        method: 'POST',
+        baseUrl: BASE_URL,
+      }).allowed,
+    ).toBe(true);
+    expect(
+      checkReadOnlyApiRequest({
+        url: `${BASE_URL}/auth/v1/token?grant_type=refresh_token&grant_type=password`,
+        method: 'POST',
+        baseUrl: BASE_URL,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkReadOnlyApiRequest({
+        url: 'http://example-auth.supabase.co/auth/v1/token?grant_type=refresh_token',
+        method: 'POST',
+        baseUrl: BASE_URL,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkReadOnlyApiRequest({
+        url: 'https://user:pass@staging.example.test/api/rpc/me/get',
+        method: 'POST',
+        baseUrl: BASE_URL,
+      }).allowed,
+    ).toBe(false);
 
-    // Mutating oRPC procedures (including mail.threadMarkRead, server-side command overrides, embedded write verbs, unknown procedures, and non-RPC writes) are blocked
+    // Mutating, AI-spending, and external-side-effect oRPC procedures plus non-RPC writes are blocked
     const blockedWrites = [
       `${BASE_URL}/api/rpc/mail/threadMarkRead`,
       `${BASE_URL}/api/rpc/mail/messageSend`,
@@ -468,15 +545,30 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       `${BASE_URL}/api/rpc/inbox/request`,
       `${BASE_URL}/api/rpc/crm/deals/create`,
       `${BASE_URL}/api/rpc/crm/nextSteps/done`,
+      `${BASE_URL}/api/rpc/crm/groupSessions/checkIn`,
       `${BASE_URL}/api/rpc/notifications/read`,
       `${BASE_URL}/api/rpc/social/notifications/read`,
+      `${BASE_URL}/api/rpc/social/linkPreviews/get`,
+      `${BASE_URL}/api/rpc/social/posts/describeImage`,
       `${BASE_URL}/api/rpc/hr/appraisal/cycleSetStatus`,
+      `${BASE_URL}/api/rpc/hr/self/attendance/checkIn`,
+      `${BASE_URL}/api/rpc/hr/self/attendance/checkOut`,
+      `${BASE_URL}/api/rpc/hr/addendum/check`,
+      `${BASE_URL}/api/rpc/hr/payroll/c12/summary`,
       `${BASE_URL}/api/rpc/hr/attendance/qr/rotating/get`,
       `${BASE_URL}/api/rpc/hr/payroll/leave/carryover/preview`,
+      `${BASE_URL}/api/rpc/misaAmis/matches/check`,
+      `${BASE_URL}/api/rpc/email/checkDomain`,
+      `${BASE_URL}/api/rpc/today/brief`,
+      `${BASE_URL}/api/rpc/financeCloseAutopilot/preview`,
+      `${BASE_URL}/api/rpc/financeCloseAutopilot/brief`,
       `${BASE_URL}/api/rpc/meetings/ownerList`,
       `${BASE_URL}/api/rpc/meetingPlatform/pick`,
       `${BASE_URL}/api/rpc/financeCustoms/xmlPreview`,
       `${BASE_URL}/api/rpc/analytics/bigquery/usage`,
+      `${BASE_URL}/api/rpc/analytics/bigquery/query`,
+      `${BASE_URL}/api/rpc/analytics/overview/get`,
+      `${BASE_URL}/api/rpc/analytics/source/list`,
       `${BASE_URL}/api/rpc/unknown/customAction`,
       `${BASE_URL}/api/rpc/mail/threadMarkRead%2f..%2fget`,
       `${BASE_URL}/api/files/upload`,
@@ -489,6 +581,31 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       const res = checkReadOnlyApiRequest({ url, method: 'POST', baseUrl: BASE_URL });
       expect(res.allowed, `expected write blocked: ${url}`).toBe(false);
     }
+
+    // Static invariant: every runtime.execute / *Command handler in apps/kernel/src/rpc.ts must be blocked by checkReadOnlyApiRequest
+    const rpcSource = readFileSync(
+      fileURLToPath(new URL('../../apps/kernel/src/rpc.ts', import.meta.url)),
+      'utf8',
+    );
+    const handlerMatches = [...rpcSource.matchAll(/os\.([a-zA-Z0-9_.]+)\.handler\(/g)];
+    expect(handlerMatches.length).toBeGreaterThan(500);
+    const leakedCommands: string[] = [];
+    for (let i = 0; i < handlerMatches.length; i += 1) {
+      const match = handlerMatches[i];
+      if (!match || match.index === undefined || !match[1]) continue;
+      const nextIndex = handlerMatches[i + 1]?.index ?? rpcSource.length;
+      const handlerBody = rpcSource.slice(match.index, nextIndex);
+      if (!/\b(?:runtime\.execute|[a-zA-Z]+Command\s*\()/.test(handlerBody)) continue;
+      const procPath = match[1].replaceAll('.', '/');
+      const rpcUrl = `${BASE_URL}/api/rpc/${procPath}`;
+      if (
+        checkReadOnlyApiRequest({ url: rpcUrl, method: 'POST', baseUrl: BASE_URL }).allowed ||
+        checkReadOnlyApiRequest({ url: rpcUrl, method: 'GET', baseUrl: BASE_URL }).allowed
+      ) {
+        leakedCommands.push(procPath);
+      }
+    }
+    expect(leakedCommands).toEqual([]);
 
     // Opting into allowDestructive permits mutating API requests
     expect(
@@ -1994,7 +2111,7 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     });
     expect(postFormNavRes.abortedWith).toBe('blockedbyclient');
 
-    // Out-of-scenario navigation (/demo/mail during shell-calendar-nav) is aborted before fetch
+    // Out-of-scenario navigation (/demo/mail during shell-calendar-nav) and subframe GET to /api/rpc/* are aborted before fetch
     const mailNavRes = await invokeRoRoute({
       url: `${BASE_URL}/${ORG_SLUG}/mail`,
       method: 'GET',
@@ -2003,6 +2120,35 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     });
     expect(mailNavRes.abortedWith).toBe('blockedbyclient');
     expect((roDriver.drainPopupErrors?.() ?? []).some((n) => n.includes('allowed route prefixes'))).toBe(true);
+
+    let subframeRpcAborted: string | undefined;
+    await roRouteHandler?.({
+      request: () => ({
+        url: () => `${BASE_URL}/api/rpc/mail/threadMarkRead?data=%7B%22threadId%22%3A%22t1%22%7D`,
+        method: () => 'GET',
+        isNavigationRequest: () => true,
+        resourceType: () => 'document',
+        frame: () => ({ parentFrame: () => ({ id: 'main' }) }),
+      }),
+      async abort(code?: string) {
+        subframeRpcAborted = code ?? 'failed';
+      },
+      async continue() {},
+      async fetch() {
+        throw new Error('Subframe /api/rpc navigation must be aborted before fetch');
+      },
+      async fulfill() {},
+    });
+    expect(subframeRpcAborted).toBe('blockedbyclient');
+    expect((roDriver.drainPopupErrors?.() ?? []).some((n) => n.includes('/api/rpc'))).toBe(true);
+
+    // GET request to mutating /api/rpc/mail/threadMarkRead is also aborted in read-only mode
+    const getRpcWriteRes = await invokeRoRoute({
+      url: `${BASE_URL}/api/rpc/mail/threadMarkRead?data=%7B%7D`,
+      method: 'GET',
+      resourceType: 'fetch',
+    });
+    expect(getRpcWriteRes.abortedWith).toBe('blockedbyclient');
 
     // Read-only oRPC queries, stream tickets, and GET assets continue cleanly
     const threadGetRes = await invokeRoRoute({
@@ -2033,11 +2179,12 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
       failure: () => ({ errorText: 'net::ERR_BLOCKED_BY_CLIENT' }),
     });
     const drainedApiBlocks = roDriver.drainBlockedApiRequests?.() ?? [];
-    expect(drainedApiBlocks).toHaveLength(4);
+    expect(drainedApiBlocks).toHaveLength(5);
     expect(drainedApiBlocks[0]).toContain('mail/threadMarkRead');
     expect(drainedApiBlocks.some((entry) => entry.includes('secret999'))).toBe(false);
     expect(drainedApiBlocks.some((entry) => entry.includes('HTTP DELETE'))).toBe(true);
     expect(drainedApiBlocks.some((entry) => entry.includes('read-only navigation write'))).toBe(true);
+    expect(drainedApiBlocks.some((entry) => entry.includes('GET ') && entry.includes('mail/threadMarkRead'))).toBe(true);
     const roObs = await roDriver.observe(0);
     expect(roObs.telemetry.failedRequests).toEqual([]);
     await roDriver.close();
