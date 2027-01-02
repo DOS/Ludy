@@ -84149,6 +84149,12 @@ export const vi = {
           instruction: 'Rà điểm thấp tiền, ngày quỹ âm, sao kê chưa hạch toán và khoản chi/FX chờ giải ngân. Chỉ đọc số liệu, không chuyển tiền hay ghi sổ.',
           scheduleLabel: 'Thứ Ba, 08:00',
         },
+        morning_ops_executive_digest: {
+          name: 'Tổng hợp vận hành đầu ngày',
+          description: '{gm} kết hợp tổng quan tài chính, nhịp vận hành nhân sự (số đếm ẩn danh, riêng tư) và nhịp ký kết (không mật) mỗi sáng ngày làm việc. Chỉ đọc.',
+          instruction: 'Tổng hợp tổng quan tài chính, nhịp nhân sự ẩn danh (không nêu tên hay thông tin cá nhân) và nhịp ký kết không mật (loại trừ hợp đồng nhân sự và biên bản họp). Chỉ đọc, không tạo công việc.',
+          scheduleLabel: 'Thứ 2 - Thứ 6, 08:00',
+        },
       },
       runStatuses: {
         queued: 'Đang xếp hàng',

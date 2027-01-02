@@ -84,7 +84,7 @@ export function buildDeterministicRoutineSummary(input: VyRoutineSynthesisInput)
   const safeName = plainLine(input.routineName, 120) || 'Lịch chạy định kỳ';
   const countEntries = Object.entries(input.deterministicCounts)
     .filter(([, value]) => value !== null && value !== undefined)
-    .slice(0, 8)
+    .slice(0, 12)
     .map(([key, value]) => `${key}: ${String(value)}`);
 
   const stepLines = input.steps.slice(0, 6).map((step) => {

@@ -1272,4 +1272,244 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     expect(journalCountAfter).toBe(journalCountBefore);
     expect(paymentCountAfter).toBe(paymentCountBefore);
   });
+
+  it('Wave 50-4: activates morning_ops_executive_digest as custom (0 migrations), runs all 3 reads read-only with AI off, and enforces HR privacy and eSign exclusions (#14387)', async () => {
+    const starter = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'morning_ops_executive_digest');
+    expect(starter).toBeDefined();
+    expect(starter!.persistedStarterKind).toBe('custom');
+    expect(starter!.scheduleKind).toBe('weekdays');
+    expect(starter!.scheduleCron).toBe('0 8 * * 1-5');
+    expect(starter!.coworkerPlan).toEqual([
+      { stepKey: 'vy_finance_overview', coworkerKey: 'gm', domainRead: 'finance_overview', actionKind: 'none' },
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ]);
+    expect(validateRoutineSchedule(starter!.scheduleKind, starter!.scheduleCron, 'Asia/Ho_Chi_Minh').ok).toBe(true);
+
+    const digestOrg = await createOrg(appRt, asUser(ownerId), `MorningOpsW50 ${randomUUID().slice(0, 6)}`);
+    const digestAdminB = await upsertIdentity(workerDb, {
+      issuer: 'vy-rt-e2e',
+      subject: randomUUID(),
+      email: `digest-admin-b-${randomUUID().slice(0, 6)}@vy-e2e.test`,
+      name: 'Digest Admin B',
+    });
+    const digestMember = await upsertIdentity(workerDb, {
+      issuer: 'vy-rt-e2e',
+      subject: randomUUID(),
+      email: `digest-member-${randomUUID().slice(0, 6)}@vy-e2e.test`,
+      name: 'Digest Member',
+    });
+
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.tenant
+            SET apps_off = ARRAY(SELECT unnest(apps_off) EXCEPT SELECT unnest(ARRAY['finance', 'hr', 'sign']::text[]))
+          WHERE org_id = $1`,
+        [digestOrg.orgId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+        [digestOrg.orgId, digestAdminB, digestMember],
+      );
+
+      // Finance overview signal: 1 failed file with hold_error in the last 7 days.
+      const finSha = randomUUID().replaceAll('-', '').padEnd(64, 'f').slice(0, 64);
+      await c.query(
+        `INSERT INTO ludy_kernel.file (
+           org_id, filename, content_type, size_bytes, storage_key, generation, sha256, source, hold_error, created_by
+         ) VALUES ($1, 'receipt-failed.pdf', 'application/pdf', 512, $2, $3, $4, 'upload', 'HOLD_RETRY_EXHAUSTED', $5)`,
+        [digestOrg.orgId, `org/${digestOrg.orgId}/${finSha}`, `content:${finSha}`, finSha, ownerId],
+      );
+
+      // eSign confidentiality exclusions: seed 1 normal completed sealed standalone envelope (included)
+      // plus 1 hr_contract and 1 private meeting_minutes (retained_org_visible = false, both excluded).
+      const seedEnv = async (title: string, sourceKind: 'standalone' | 'hr_contract' | 'meeting_minutes') => {
+        const sha = randomUUID().replaceAll('-', '').padEnd(64, 'a').slice(0, 64);
+        const fileId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.file (
+               org_id, filename, content_type, size_bytes, storage_key, generation, sha256, source, created_by
+             ) VALUES ($1, $2, 'application/pdf', 1024, $3, $4, $5, 'sign_document', $6)
+             RETURNING id`,
+            [digestOrg.orgId, `${sourceKind}-${sha.slice(0, 6)}.pdf`, `org/${digestOrg.orgId}/${sha}`, `content:${sha}`, sha, ownerId],
+          )
+        ).rows[0]!.id;
+        const isMinutes = sourceKind === 'meeting_minutes';
+        await c.query(
+          `INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind, source_id, source_file_id,
+             source_storage_key, source_generation, source_sha256, inspect_status, seal_status,
+             sealed_sha256, retained_org_visible, retained_reader_ids, completed_at, created_by
+           ) VALUES ($1, $2, 'completed', 'sequential', $3, $4, $5, $6, $7, $8, 'passed', 'sealed', $9, $10, $11, now(), $12)`,
+          [
+            digestOrg.orgId,
+            title,
+            sourceKind,
+            isMinutes ? randomUUID() : null,
+            fileId,
+            `org/${digestOrg.orgId}/${sha}`,
+            `content:${sha}`,
+            sha,
+            randomUUID().replaceAll('-', '').padEnd(64, 'c').slice(0, 64),
+            isMinutes ? false : null,
+            isMinutes ? [ownerId] : null,
+            ownerId,
+          ],
+        );
+      };
+
+      await seedEnv('MSA Vendor Public', 'standalone');
+      await seedEnv('SECRET-HR-CONTRACT', 'hr_contract');
+      await seedEnv('SECRET-MEETING-MINUTES', 'meeting_minutes');
+    });
+
+    const routine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: starter!.name,
+        description: starter!.description,
+        instruction: starter!.instruction,
+        starterKind: 'custom',
+        scheduleKind: starter!.scheduleKind,
+        scheduleCron: starter!.scheduleCron,
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [...starter!.coworkerPlan],
+        unhiredPolicy: 'deterministic_fallback',
+        maxProposalsPerRun: 15,
+      },
+      { actor: asUser(ownerId), orgId: digestOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(routine.starterKind).toBe('custom');
+    expect(routine.coworkerPlan.every((s) => s.coworkerKey === 'gm' && s.actionKind === 'none')).toBe(true);
+
+    // Cross-admin run_now is blocked with a clean Vietnamese 403 because coworkerPlan includes hr_operations_pulse.
+    let crossErr: unknown;
+    try {
+      await appRt.execute(
+        'kernel.vy.routine.run_now',
+        { routineId: routine.id, dryRun: true },
+        { actor: asUser(digestAdminB), orgId: digestOrg.orgId, idempotencyKey: randomUUID() },
+      );
+    } catch (error) {
+      crossErr = error;
+    }
+    expect(crossErr).toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Non-admin member calling hr_operations_pulse gets zeros + privateRead=true (owner/admin only).
+    const memberHrRead = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; privateRead: boolean }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'hr_operations_pulse' },
+      { actor: asUser(digestMember), orgId: digestOrg.orgId },
+    );
+    expect(memberHrRead.privateRead).toBe(true);
+    expect(memberHrRead.recordsReadCount).toBe(0);
+    expect(memberHrRead.counts.hr_pending_approvals).toBe(0);
+
+    // eSign ops pulse counts only the 1 non-confidential standalone envelope (excludes hr_contract and private meeting_minutes).
+    const signRead = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string; privateRead: boolean }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'sign_ops_pulse' },
+      { actor: asUser(ownerId), orgId: digestOrg.orgId },
+    );
+    expect(signRead.privateRead).toBe(false);
+    expect(signRead.counts.sign_pending_post_seal).toBe(1);
+    expect(signRead.summary).not.toContain('SECRET-');
+
+    // Run Mode A via sweepVyRoutines with AI off (writer: null); must complete deterministically with all 3 module counts,
+    // mark privateRead=true, exclude Mode B, and create zero review tasks.
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.vy_routine SET next_run_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`, [
+        digestOrg.orgId,
+        routine.id,
+      ]),
+    );
+
+    const sweepRes = await sweepVyRoutines({
+      runtime: workerRt,
+      workerDb,
+      writer: null,
+      dueLimit: 100,
+      reclaimLimit: 50,
+    });
+    expect(sweepRes.failures).toBe(0);
+
+    const runs = await appRt.query<VyRoutineRunView[]>(
+      'kernel.vy.routine.runs.list',
+      { routineId: routine.id, limit: 5 },
+      { actor: asUser(ownerId), orgId: digestOrg.orgId },
+    );
+    expect(runs).toHaveLength(1);
+    const run = runs[0]!;
+    expect(run.status).toBe('completed');
+    expect(run.executionMode).toBe('open_core_deterministic');
+    expect(run.executionOwner).toBe('worker');
+    expect(run.sourceScope).toBe('member_private');
+    expect(run.privateRead).toBe(true);
+    expect(run.tainted).toBe(false);
+    expect(run.linkedTaskId).toBeNull();
+    expect(run.deterministicCounts.failed_files).toBe(1);
+    expect(run.deterministicCounts.hr_pending_approvals).toBe(0);
+    expect(run.deterministicCounts.sign_pending_post_seal).toBe(1);
+    expect(run.summary).toContain('failed_files: 1');
+    expect(run.summary).toContain('hr_pending_approvals: 0');
+    expect(run.summary).toContain('sign_pending_post_seal: 1');
+    expect(run.summary).not.toContain('SECRET-');
+
+    // Also verify AI-on execution on real DB keeps privateRead=true, sourceScope=member_private, and creates zero review tasks.
+    const aiRun = await appRt.execute<VyRoutineRunView>(
+      'kernel.vy.routine.run_now',
+      { routineId: routine.id, dryRun: false },
+      { actor: asUser(ownerId), orgId: digestOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const meteredWriter: VyRoutineWriter = {
+      synthesize: async (input) => {
+        expect(input.deterministicCounts.failed_files).toBe(1);
+        expect(input.deterministicCounts.hr_pending_approvals).toBe(0);
+        expect(input.deterministicCounts.sign_pending_post_seal).toBe(1);
+        return {
+          summary: 'Tổng hợp sáng: 1 tệp lỗi, 0 duyệt nhân sự, 1 hồ sơ sau niêm phong.',
+          tainted: true,
+          mode: 'open_core_metered_ai',
+          tokensUsed: 180,
+          costMicrousd: '900',
+        };
+      },
+    };
+    const sweepAiRes = await sweepVyRoutines({
+      runtime: workerRt,
+      workerDb,
+      writer: meteredWriter,
+      dueLimit: 100,
+      reclaimLimit: 50,
+    });
+    expect(sweepAiRes.failures).toBe(0);
+
+    const aiDetail = await appRt.query<VyRoutineRunDetailView>(
+      'kernel.vy.routine.run_detail',
+      { runId: aiRun.id },
+      { actor: asUser(ownerId), orgId: digestOrg.orgId },
+    );
+    expect(aiDetail.run.status).toBe('completed');
+    expect(aiDetail.run.executionMode).toBe('open_core_metered_ai');
+    expect(aiDetail.run.executionOwner).toBe('worker');
+    expect(aiDetail.run.sourceScope).toBe('member_private');
+    expect(aiDetail.run.privateRead).toBe(true);
+    expect(aiDetail.run.tainted).toBe(true);
+    expect(aiDetail.run.linkedTaskId).toBeNull();
+    expect(aiDetail.run.summary).not.toContain('SECRET-');
+
+    const taskCount = await admin(
+      async (c) =>
+        Number(
+          (
+            await c.query<{ n: string }>(
+              `SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1`,
+              [digestOrg.orgId],
+            )
+          ).rows[0]!.n,
+        ),
+    );
+    expect(taskCount).toBe(0);
+  });
 });

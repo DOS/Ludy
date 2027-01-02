@@ -825,4 +825,69 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     expect(closeOnlyDraft.coworkerPlan.some((s) => s.domainRead === 'finance_month_close_status')).toBe(true);
     expect(closeOnlyDraft.coworkerPlan.some((s) => s.domainRead === 'finance_tax_calendar_readiness')).toBe(false);
   });
+
+  it('includes all 12 cross-module counts in deterministic morning_ops_executive_digest summary (#14387)', () => {
+    const input = {
+      routineName: 'Tổng hợp vận hành đầu ngày',
+      starterKind: 'custom',
+      instruction: 'Chỉ đọc số liệu tổng hợp không mật từ tài chính, nhân sự và ký kết.',
+      scheduledOn: '2026-12-28',
+      deterministicCounts: {
+        finance_pending_proposals: 2,
+        finance_week_activities: 5,
+        failed_files: 1,
+        hr_pending_approvals: 3,
+        hr_probation_ending_30d: 1,
+        hr_contract_expiring_30d: 2,
+        hr_journey_gaps_pending: 4,
+        hr_journey_gaps_overdue: 1,
+        sign_upcoming_renewals: 2,
+        sign_pending_post_seal: 3,
+        sign_overdue_installments: 1,
+        sign_stuck_viewed_48h: 2,
+      },
+      steps: [
+        {
+          stepKey: 'vy_finance_overview',
+          coworkerKey: 'gm',
+          domainRead: 'finance_overview',
+          status: 'completed' as const,
+          recordsReadCount: 3,
+          summary: 'Tổng quan tài chính: 2 đề xuất chờ duyệt, 1 tệp chứng từ lỗi',
+        },
+        {
+          stepKey: 'vy_hr_pulse',
+          coworkerKey: 'gm',
+          domainRead: 'hr_operations_pulse',
+          status: 'completed' as const,
+          recordsReadCount: 10,
+          summary: 'Nhịp vận hành nhân sự: 3 đề xuất chờ duyệt, 1 thử việc sắp hết hạn, 2 hợp đồng sắp hết hạn, 4 bước hành trình chưa xong (1 quá hạn)',
+        },
+        {
+          stepKey: 'vy_sign_ops',
+          coworkerKey: 'gm',
+          domainRead: 'sign_ops_pulse',
+          status: 'completed' as const,
+          recordsReadCount: 8,
+          summary: 'Vận hành ký kết: 2 hợp đồng sắp đến hạn gia hạn (30 ngày tới), 3 hồ sơ sau niêm phong đang chờ xử lý, 1 đợt thanh toán quá hạn, 2 hồ sơ đã xem chưa ký quá 48 giờ',
+        },
+      ],
+    };
+
+    const summary = buildDeterministicRoutineSummary(input);
+    expect(summary).toContain('finance_pending_proposals: 2');
+    expect(summary).toContain('hr_pending_approvals: 3');
+    expect(summary).toContain('sign_upcoming_renewals: 2');
+    expect(summary).toContain('sign_pending_post_seal: 3');
+    expect(summary).toContain('sign_overdue_installments: 1');
+    expect(summary).toContain('sign_stuck_viewed_48h: 2');
+    expect(summary).not.toMatch(/[\u2013\u2014]/);
+
+    expect(
+      validateVyRoutineSummary('Tài chính có 2 đề xuất chờ duyệt, nhân sự có 3 đề xuất chờ duyệt, ký kết có 3 hồ sơ sau niêm phong.', input),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary('Ký kết có 99 hồ sơ sau niêm phong.', input),
+    ).toBeNull();
+  });
 });
