@@ -788,8 +788,52 @@ const ORDER_PAYMENT_PROPOSAL_BIDI_RE = /[\u061c\u200b-\u200f\u2028-\u202e\u2060-
 // (e.g. "bit.ly/abc", "evil.shop/pay", "sub.evil.invalid/auth", "evil.shop:8080/pay"), or bare hosts
 // with common TLDs. Requiring an alphabetic/punycode TLD before `/` avoids false positives on ordinary
 // numbers, dates, decimals, and version strings such as "1.5/2", "1.000.000/tháng", "05.12/2027", or "v1.2/v1.3".
+// Matches scheme URLs, www. hosts, internal /-/order paths, and bare hosts with common TLDs in linear time.
 export const ORDER_PAYMENT_PROPOSAL_URL_RE =
-  /(?:https?:\/\/|www\.|\/-\/order\b|(?<![\p{L}\p{N}-])(?:[\p{L}\p{N}-]+\.)+(?:\p{L}{2,}|xn--[a-z0-9-]+)(?::\d{1,5})?(?:\/|[?#]\S)|\b[a-z0-9-]+\.(?:com|vn|net|org|io|co|me|so|app|xyz|info|biz|example)\b)/iu;
+  /(?:https?:\/\/|www\.|\/-\/order\b|\b[a-z0-9-]+\.(?:com|vn|net|org|io|co|me|so|app|xyz|info|biz|example)\b)/i;
+
+const HOST_LABEL_CHAR_RE = /^[\p{L}\p{N}-]$/u;
+const HOST_TLD_RE = /^(?:\p{L}{2,}|xn--[a-z0-9-]+)$/iu;
+const ASCII_DIGIT_RE = /^[0-9]$/;
+const SPACE_CHAR_RE = /^\s$/u;
+
+// Linear O(N) backward scan from '/', '?', and '#' delimiters to catch bare dotted host+path/query/hash
+// patterns (e.g. "bit.ly/abc", "evil.shop?pay=1", "evil.shop#pay", "evil.рф/pay", "evil.shop:8080/pay")
+// without backtracking on long dotted inputs or falsely flagging numbers/decimals/versions ("1.5/2", "v1.2/v1.3").
+function hasBareDottedHostDelimiter(value: string): boolean {
+  const chars = Array.from(value);
+  let lastDelimiter = -1;
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i] as string;
+    if (ch !== '/' && ch !== '?' && ch !== '#') continue;
+    const prevBreak = lastDelimiter;
+    lastDelimiter = i;
+    if ((ch === '?' || ch === '#') && (i + 1 >= chars.length || SPACE_CHAR_RE.test(chars[i + 1] as string))) {
+      continue;
+    }
+    let end = i;
+    let portStart = end;
+    while (portStart > prevBreak + 1 && ASCII_DIGIT_RE.test(chars[portStart - 1] as string) && end - portStart < 6) {
+      portStart -= 1;
+    }
+    if (portStart < end && end - portStart <= 5 && portStart > prevBreak + 1 && chars[portStart - 1] === ':') {
+      end = portStart - 1;
+    }
+    const tldEnd = end;
+    let p = end;
+    while (p > prevBreak + 1 && HOST_LABEL_CHAR_RE.test(chars[p - 1] as string)) {
+      p -= 1;
+    }
+    if (p === tldEnd) continue;
+    if (!HOST_TLD_RE.test(chars.slice(p, tldEnd).join(''))) continue;
+    if (p <= prevBreak + 1 || chars[p - 1] !== '.') continue;
+    const prevLabelEnd = p - 1;
+    if (prevLabelEnd > prevBreak + 1 && HOST_LABEL_CHAR_RE.test(chars[prevLabelEnd - 1] as string)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function hasOrderPaymentProposalExternalLink(value: string): boolean {
   const normalized = value.normalize('NFKC');
@@ -798,7 +842,7 @@ export function hasOrderPaymentProposalExternalLink(value: string): boolean {
   const sanitized = normalized
     .replace(/(?<![a-z0-9-/:.])TP\.HCM(?=\/(?!\/))/gi, ' ')
     .replace(/(?<=\p{L}\.)anh(?=\/chị(?!\p{L}))/giu, ' ');
-  return ORDER_PAYMENT_PROPOSAL_URL_RE.test(sanitized);
+  return ORDER_PAYMENT_PROPOSAL_URL_RE.test(sanitized) || hasBareDottedHostDelimiter(sanitized);
 }
 
 function hasOrderPaymentProposalControlChar(value: string): boolean {
@@ -820,6 +864,8 @@ export const zSalesOrderSendPaymentLinkProposal = z
     lastSeenSeq: z.number().int().min(0).optional(),
   })
   .superRefine((val, ctx) => {
+    // Do not run link/control scans on already-oversized values rejected by .max(ORDER_PAYMENT_REMINDER_MAX).
+    if (val.message.length > ORDER_PAYMENT_REMINDER_MAX) return;
     if (hasOrderPaymentProposalControlChar(val.message)) {
       ctx.addIssue({
         code: 'custom',

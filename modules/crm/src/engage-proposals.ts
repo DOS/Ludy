@@ -4,6 +4,7 @@
 // original command as the approver, so every check the original has runs then, on what stands then (a quote that was edited since is refused as stale, a booking that already started is not
 // changeable). The payload is the original's own strict input.
 import {
+  ORDER_PAYMENT_REMINDER_MAX,
   findDirectOrderProposalLinesIssue,
   hasOrderPaymentProposalExternalLink,
   resolveBookingTypeCreateInput,
@@ -662,7 +663,7 @@ function hasStealthControlChar(value: string): boolean {
 
 function assertSafePaymentLinkProposalMessage(message: string, allowedRefs: readonly (string | null | undefined)[]): string {
   const trimmed = message.trim();
-  if (!trimmed || hasStealthControlChar(trimmed)) {
+  if (!trimmed || trimmed.length > ORDER_PAYMENT_REMINDER_MAX || hasStealthControlChar(trimmed)) {
     throw new DomainError('VALIDATION', 422, 'Nội dung tin nhắn nhắc thanh toán chứa ký tự không hợp lệ');
   }
   if (hasOrderPaymentProposalExternalLink(trimmed)) {

@@ -308,4 +308,12 @@ describe('payment-reminder external link filter (#12425)', () => {
       expect(zSalesOrderSendPaymentLinkProposal.safeParse({ ...baseProposal(), message }).success, message).toBe(true);
     }
   });
+
+  it('handles oversized dotted input in linear time and short-circuits validation before link scanning', () => {
+    const dotted = 'a.'.repeat(30_000);
+    const start = Date.now();
+    expect(hasOrderPaymentProposalExternalLink(dotted)).toBe(false);
+    expect(zSalesOrderSendPaymentLinkProposal.safeParse({ ...baseProposal(), message: dotted }).success).toBe(false);
+    expect(Date.now() - start).toBeLessThan(500);
+  });
 });
