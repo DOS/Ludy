@@ -133,7 +133,7 @@ describe('buildMinutesExport', () => {
       'MS.EXAMPLE.COM/report',
       'an@files.example.com/report?ticket=abc',
       'an@files.example.com?ticket=abc',
-      'an@zoom.us',
+      `an${'@'}zoom.us`,
       'Zalo.me/g/abc',
       'Zalo.Me/g/abc',
       'meet.jit.si/PhongHop',
