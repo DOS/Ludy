@@ -146,7 +146,7 @@ const IS_WORD_CHAR_RE = /[\p{L}\p{N}]/u;
 const IS_INVISIBLE_CHAR_RE = new RegExp(INVISIBLE, 'u');
 const IS_SPACE_OR_FEFF_RE = /[\s\uFEFF]/;
 const IS_DIGIT_RE = /\d/;
-const IS_PHONE_SEP_RE = /[\s.-]/;
+const IS_PHONE_SEP_RE = /[\s.()-]/;
 
 // Haystack and needles share one form, so a double space or a decomposed (NFD) accent cannot slip a
 // known literal past the masker (#13424). Invisible characters stay in the haystack as word
@@ -459,12 +459,7 @@ function sliceCleanlyToMaxChars(text: string, maxChars: number): string {
   return text.slice(0, cut).trimEnd();
 }
 
-/**
- * Deterministically removes customer PII (known contact names, phones, emails, addresses, order IDs,
- * plus regex-matched phones, emails, URLs, order/tracking codes, street addresses, and honorific names)
- * from conversation text before sending it to an LLM.
- */
-export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticleDraftKnownPii): string {
+function scrubHelpFaqConversationTextUnsliced(raw: string, knownPii?: HelpArticleDraftKnownPii): string {
   const wasTruncated = raw.length >= HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX;
   let out = composePiiText(raw.slice(0, HELP_ARTICLE_DRAFT_RAW_WINDOW_MAX));
   const windowTruncated = wasTruncated || out.length > HELP_ARTICLE_DRAFT_MASK_WINDOW_MAX;
@@ -492,7 +487,28 @@ export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticle
     .replace(ADMIN_AREA_RE, '$1[DIA_CHI]')
     .replace(HONORIFIC_NAME_RE, '$1[KHACH_HANG]')
     .replace(SELF_NAME_RE, '$1$2 tên [KHACH_HANG]');
-  return sliceCleanlyToMaxChars(cleanSingleLine(out), HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
+  return cleanSingleLine(out);
+}
+
+/**
+ * Deterministically removes customer PII (known contact names, phones, emails, addresses, order IDs,
+ * plus regex-matched phones, emails, URLs, order/tracking codes, street addresses, and honorific names)
+ * from conversation text before sending it to an LLM.
+ */
+export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticleDraftKnownPii): string {
+  return sliceCleanlyToMaxChars(
+    scrubHelpFaqConversationTextUnsliced(raw, knownPii),
+    HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX,
+  );
+}
+
+// Check residuals on the full masked window BEFORE slicing to 800 chars, so a literal that only the
+// residual check catches (mixed-accent name, parenthesized phone) crossing char 800 drops the line (#13476).
+function scrubAndFilterHelpArticleLine(body: string, knownPii?: HelpArticleDraftKnownPii): string | null {
+  const unsliced = scrubHelpFaqConversationTextUnsliced(body, knownPii);
+  if (!unsliced || hasResidualKnownLiteral(unsliced, knownPii)) return null;
+  const scrubbed = sliceCleanlyToMaxChars(unsliced, HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
+  return scrubbed || null;
 }
 
 function hasWholeWords(text: string, words: string): boolean {
@@ -604,8 +620,8 @@ export function buildHelpArticleDraftPrompt(input: HelpArticleDraftFromConversat
   const bounded = input.messages.slice(-HELP_ARTICLE_DRAFT_MESSAGES_MAX);
   const lines = bounded
     .map((m) => {
-      const scrubbed = scrubHelpFaqConversationText(m.body, input.knownPii);
-      if (!scrubbed || hasResidualKnownLiteral(scrubbed, input.knownPii)) return null;
+      const scrubbed = scrubAndFilterHelpArticleLine(m.body, input.knownPii);
+      if (!scrubbed) return null;
       const role = m.direction === 'in' ? 'Customer' : 'Support';
       return `${role}: ${fenced(scrubbed)}`;
     })
@@ -663,10 +679,7 @@ export async function draftHelpArticleFromConversationWithDy(
 ): Promise<HelpArticleDraftFromConversationCheckResult> {
   const scrubbedNonEmpty = input.messages
     .slice(-HELP_ARTICLE_DRAFT_MESSAGES_MAX)
-    .some((m) => {
-      const scrubbed = scrubHelpFaqConversationText(m.body, input.knownPii);
-      return scrubbed !== '' && !hasResidualKnownLiteral(scrubbed, input.knownPii);
-    });
+    .some((m) => scrubAndFilterHelpArticleLine(m.body, input.knownPii) !== null);
   if (!scrubbedNonEmpty) return { kind: 'refused', code: 'EMPTY' };
 
   const built = buildHelpArticleDraftPrompt(input);

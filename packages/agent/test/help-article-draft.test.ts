@@ -228,6 +228,24 @@ describe('Help Center FAQ draft extraction from resolved Inbox conversations (#1
     expect(scrubHelpFaqConversationText('Chào shop, mình muốn hỏi thêm', knownPii)).toBe(
       'Chào shop, mình muốn hỏi thêm',
     );
+
+    // 5. Residual-only literals (mixed-accent name, parenthesized phone) crossing char 800 drop the line
+    // because hasResidualKnownLiteral runs on the unsliced masked window before slicing to 800 chars.
+    const mixedAccentCrossing = `${'a '.repeat(397)}Nguyễn Van An, cảm ơn shop đã hỗ trợ ạ.`;
+    const parenPhoneCrossing = `${'a '.repeat(396)}(0912) 345 678, cảm ơn shop đã hỗ trợ ạ.`;
+    const builtCrossing = buildHelpArticleDraftPrompt({
+      knownPii: { names: ['Nguyễn Văn An'], phones: ['0912345678'] },
+      messages: [
+        { direction: 'in', body: mixedAccentCrossing },
+        { direction: 'in', body: parenPhoneCrossing },
+        { direction: 'out', body: 'Dạ shop hỗ trợ đổi trả miễn phí trong 7 ngày ạ.' },
+      ],
+    });
+    expect(builtCrossing.prompt).not.toContain('Nguyễn');
+    expect(builtCrossing.prompt).not.toContain('Van');
+    expect(builtCrossing.prompt).not.toContain('0912');
+    expect(builtCrossing.prompt).not.toContain('345');
+    expect(builtCrossing.prompt).toContain('Support: Dạ shop hỗ trợ đổi trả miễn phí trong 7 ngày ạ.');
   });
 
   it('masks plain names and addresses when stored known PII uses invisible characters as word breaks (#13476)', () => {
