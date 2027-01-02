@@ -976,6 +976,20 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'API keys unused or expired',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Khóa API bỏ không hoặc sắp hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Kiểm tra playbook cho mẫu hợp đồng',
         language: 'vi',
       }),

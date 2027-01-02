@@ -2321,22 +2321,25 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
               // Active fresh key with sign:draft
               {
                 has_draft_scope: true,
+                has_send_scope: false,
                 expires_at: '2027-06-01T00:00:00.000Z',
                 revoked_at: null,
                 last_used_at: '2027-01-01T00:00:00.000Z',
                 created_at: '2026-12-01T00:00:00.000Z',
               },
-              // Active expiring within 30d + unused >90d (read-only)
+              // Active expiring within 30d + unused >90d (sign:send without sign:draft)
               {
                 has_draft_scope: false,
+                has_send_scope: true,
                 expires_at: '2027-01-15T00:00:00.000Z',
                 revoked_at: null,
                 last_used_at: null,
                 created_at: '2026-09-01T00:00:00.000Z',
               },
-              // Expired not revoked (must NOT count in activeCount or draftScopeEnabledCount)
+              // Expired not revoked (must NOT count in activeCount, draftScopeEnabledCount, or sendScopeEnabledCount)
               {
                 has_draft_scope: true,
+                has_send_scope: true,
                 expires_at: '2026-12-31T00:00:00.000Z',
                 revoked_at: null,
                 last_used_at: '2026-12-20T00:00:00.000Z',
@@ -2345,6 +2348,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
               // Revoked key
               {
                 has_draft_scope: true,
+                has_send_scope: true,
                 expires_at: '2027-06-01T00:00:00.000Z',
                 revoked_at: '2026-12-10T00:00:00.000Z',
                 last_used_at: '2026-12-05T00:00:00.000Z',
@@ -2492,6 +2496,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
           staleUnused90dCount: 1,
           revokedCount: 1,
           draftScopeEnabledCount: 1,
+          sendScopeEnabledCount: 1,
         });
         expect(res.pack.templates).toEqual({
           activeCount: 2,
@@ -2535,7 +2540,6 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
           'api_key_stale_unused_90d',
           'template_failed_inspect',
           'template_pending_inspect',
-          'template_catalog_missing_credential',
           'messaging_zns_enabled',
           'messaging_sms_enabled',
           'messaging_delivery_failed',

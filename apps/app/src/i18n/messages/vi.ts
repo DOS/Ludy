@@ -84037,7 +84037,6 @@ export const vi = {
         api_key_stale_unused_90d: 'Khóa API bỏ không >90 ngày',
         template_failed_inspect: 'Mẫu lỗi kiểm tra PDF',
         template_pending_inspect: 'Mẫu chờ kiểm tra PDF',
-        template_catalog_missing_credential: 'Nguồn danh mục thiếu khóa',
         messaging_zns_enabled: 'Zalo ZNS đang bật',
         messaging_sms_enabled: 'SMS đang bật',
         messaging_delivery_failed: 'Có lượt gửi tin thất bại',

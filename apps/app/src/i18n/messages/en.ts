@@ -84031,7 +84031,6 @@ export const en = {
         api_key_stale_unused_90d: 'API key unused >90d',
         template_failed_inspect: 'Template inspection failed',
         template_pending_inspect: 'Template inspection pending',
-        template_catalog_missing_credential: 'Catalog source missing credential',
         messaging_zns_enabled: 'Zalo ZNS enabled',
         messaging_sms_enabled: 'SMS enabled',
         messaging_delivery_failed: 'Messaging delivery failed',

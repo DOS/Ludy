@@ -744,6 +744,7 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
           staleUnused90dCount: 1,
           revokedCount: 1,
           draftScopeEnabledCount: 1,
+          sendScopeEnabledCount: 1,
         },
         templates: {
           activeCount: 2,
@@ -784,7 +785,6 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
         healthFlags: [
           'api_key_expired_not_revoked',
           'template_failed_inspect',
-          'template_catalog_missing_credential',
           'messaging_zns_enabled',
           'messaging_delivery_failed',
         ],
@@ -838,7 +838,6 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
     });
     expect(container.textContent).toContain('Khóa API hết hạn chưa thu hồi');
     expect(container.textContent).toContain('Mẫu lỗi kiểm tra PDF');
-    expect(container.textContent).toContain('Nguồn danh mục thiếu khóa');
     expect(container.textContent).toContain('Zalo ZNS đang bật');
     expect(container.textContent).toContain('Có lượt gửi tin thất bại');
     expect(container.textContent).not.toContain('Hỏi ');

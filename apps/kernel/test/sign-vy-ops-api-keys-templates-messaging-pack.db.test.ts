@@ -306,7 +306,7 @@ suite('sign.vy_ops.dispatch api_keys_templates_and_messaging_health_pack DB inte
         orgId: orgA,
         name: 'SECRET-KEY-EXPIRING-STALE',
         prefix: 'ludy_sk_exp30d001',
-        scopes: ['sign:read'],
+        scopes: ['sign:read', 'sign:send'],
         expiresAt: daysOffset(10),
         revokedAt: null,
         lastUsedAt: null,
@@ -653,6 +653,7 @@ suite('sign.vy_ops.dispatch api_keys_templates_and_messaging_health_pack DB inte
           staleUnused90dCount: 1,
           revokedCount: 1,
           draftScopeEnabledCount: 1,
+          sendScopeEnabledCount: 1,
         });
         expect(res.pack.templates).toEqual({
           activeCount: 1,
@@ -696,7 +697,6 @@ suite('sign.vy_ops.dispatch api_keys_templates_and_messaging_health_pack DB inte
           'api_key_stale_unused_90d',
           'template_failed_inspect',
           'template_pending_inspect',
-          'template_catalog_missing_credential',
           'messaging_zns_enabled',
           'messaging_sms_enabled',
           'messaging_delivery_failed',

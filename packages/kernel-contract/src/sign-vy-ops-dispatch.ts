@@ -563,7 +563,6 @@ export const SIGN_VY_OPS_API_KEYS_TEMPLATES_MESSAGING_HEALTH_FLAGS = [
   'api_key_stale_unused_90d',
   'template_failed_inspect',
   'template_pending_inspect',
-  'template_catalog_missing_credential',
   'messaging_zns_enabled',
   'messaging_sms_enabled',
   'messaging_delivery_failed',
@@ -602,6 +601,7 @@ export const zSignVyOpsApiKeysTemplatesAndMessagingHealthPack = z.strictObject({
     staleUnused90dCount: z.number().int().nonnegative(),
     revokedCount: z.number().int().nonnegative(),
     draftScopeEnabledCount: z.number().int().nonnegative(),
+    sendScopeEnabledCount: z.number().int().nonnegative(),
   }),
   templates: z.strictObject({
     activeCount: z.number().int().nonnegative(),
@@ -629,7 +629,7 @@ export const zSignVyOpsApiKeysTemplatesAndMessagingHealthPack = z.strictObject({
     zns: zSignVyOpsMessagingChannelSummary,
     sms: zSignVyOpsMessagingChannelSummary,
   }),
-  healthFlags: z.array(z.enum(SIGN_VY_OPS_API_KEYS_TEMPLATES_MESSAGING_HEALTH_FLAGS)).max(10),
+  healthFlags: z.array(z.enum(SIGN_VY_OPS_API_KEYS_TEMPLATES_MESSAGING_HEALTH_FLAGS)).max(9),
   truncated: z.boolean(),
 });
 export type SignVyOpsApiKeysTemplatesAndMessagingHealthPack = z.infer<

@@ -3599,6 +3599,7 @@ async function buildApiKeysTemplatesAndMessagingHealthPack(
   //    names, prefixes, hashes, and creator UUIDs never enter JS memory.
   const apiKeyRowsResult = await sql<{
     has_draft_scope: boolean | null;
+    has_send_scope: boolean | null;
     expires_at: string | null;
     revoked_at: string | null;
     last_used_at: string | null;
@@ -3610,6 +3611,11 @@ async function buildApiKeysTemplatesAndMessagingHealthPack(
           THEN (k -> 'scopes') ? 'sign:draft'
         ELSE false
       END AS has_draft_scope,
+      CASE
+        WHEN pg_catalog.jsonb_typeof(k -> 'scopes') = 'array'
+          THEN (k -> 'scopes') ? 'sign:send'
+        ELSE false
+      END AS has_send_scope,
       (k ->> 'expiresAt') AS expires_at,
       (k ->> 'revokedAt') AS revoked_at,
       (k ->> 'lastUsedAt') AS last_used_at,
@@ -3710,6 +3716,7 @@ async function buildApiKeysTemplatesAndMessagingHealthPack(
   let staleUnused90dCount = 0;
   let revokedCount = 0;
   let draftScopeEnabledCount = 0;
+  let sendScopeEnabledCount = 0;
 
   for (const row of apiKeyRowsResult.rows) {
     if (row.revoked_at !== null) {
@@ -3732,6 +3739,9 @@ async function buildApiKeysTemplatesAndMessagingHealthPack(
     }
     if (row.has_draft_scope === true) {
       draftScopeEnabledCount += 1;
+    }
+    if (row.has_send_scope === true) {
+      sendScopeEnabledCount += 1;
     }
   }
 
@@ -3810,17 +3820,17 @@ async function buildApiKeysTemplatesAndMessagingHealthPack(
     staleUnused90dCount,
     revokedCount,
     draftScopeEnabledCount,
+    sendScopeEnabledCount,
   };
 
+  // Note: templateCatalog.missingCredentialCount is strictly informational because keyless public
+  // catalogs are supported (optional Bearer key), so it does not emit a warning flag or draft task.
   const healthFlags: SignVyOpsApiKeysTemplatesMessagingHealthFlag[] = [];
   if (apiKeys.expiredNotRevokedCount > 0) healthFlags.push('api_key_expired_not_revoked');
   if (apiKeys.expiringWithin30dCount > 0) healthFlags.push('api_key_expiring_30d');
   if (apiKeys.staleUnused90dCount > 0) healthFlags.push('api_key_stale_unused_90d');
   if (templates.failedInspectCount > 0) healthFlags.push('template_failed_inspect');
   if (templates.pendingInspectCount > 0) healthFlags.push('template_pending_inspect');
-  if (templateCatalog.missingCredentialCount > 0) {
-    healthFlags.push('template_catalog_missing_credential');
-  }
   if (znsEnabled) healthFlags.push('messaging_zns_enabled');
   if (smsEnabled) healthFlags.push('messaging_sms_enabled');
   if (znsAcc.statusCounts.failed + smsAcc.statusCounts.failed > 0) {
@@ -4170,14 +4180,12 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
         });
       }
       const tmplIssueCount =
-        pack.templates.failedInspectCount +
-        pack.templates.pendingInspectCount +
-        pack.templateCatalog.missingCredentialCount;
+        pack.templates.failedInspectCount + pack.templates.pendingInspectCount;
       if (tmplIssueCount > 0) {
         tasks.push({
           key: 'sign.templates_catalog_review',
-          titleVi: `Kiểm tra mẫu & nguồn danh mục (${pack.templates.failedInspectCount} lỗi kiểm tra, ${pack.templates.pendingInspectCount} chờ kiểm tra, ${pack.templateCatalog.missingCredentialCount} nguồn thiếu khóa)`,
-          titleEn: `Review templates & catalog sources (${pack.templates.failedInspectCount} failed inspect, ${pack.templates.pendingInspectCount} pending inspect, ${pack.templateCatalog.missingCredentialCount} missing credential)`,
+          titleVi: `Kiểm tra mẫu PDF (${pack.templates.failedInspectCount} lỗi kiểm tra, ${pack.templates.pendingInspectCount} chờ kiểm tra)`,
+          titleEn: `Review PDF templates (${pack.templates.failedInspectCount} failed inspect, ${pack.templates.pendingInspectCount} pending inspect)`,
           priority: pack.templates.failedInspectCount > 0 ? 'high' : 'medium',
           count: tmplIssueCount,
         });
@@ -4306,8 +4314,8 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
       const znsStateEn = m.znsEnabled ? 'on' : 'off';
       const smsStateEn = m.smsEnabled ? 'on' : 'off';
       return {
-        summaryVi: `API key, mẫu & nhắn tin (${m.monthKey}): ${k.activeCount} khóa hoạt động (${k.expiringWithin30dCount} sắp hết hạn 30n, ${k.expiredNotRevokedCount} hết hạn chưa thu hồi, ${k.staleUnused90dCount} bỏ không >90n, ${k.draftScopeEnabledCount} có sign:draft); Mẫu ${t.activeCount} hoạt động/${t.draftCount} nháp/${t.archivedCount} lưu trữ (${t.pendingInspectCount} chờ KT, ${t.failedInspectCount} lỗi KT, ${t.directLinkEnabledCount} link trực tiếp), nguồn danh mục ${c.enabledCount}/${c.totalCount} bật (${c.missingCredentialCount} thiếu khóa); ZNS ${znsStateVi}/SMS ${smsStateVi}: ${m.totalDeliveriesCount} lượt (chi ${m.spentCostVnd} VND, tổng ${m.totalCostVnd} VND).`,
-        summaryEn: `API keys, templates & messaging (${m.monthKey}): ${k.activeCount} active keys (${k.expiringWithin30dCount} expiring <=30d, ${k.expiredNotRevokedCount} expired not revoked, ${k.staleUnused90dCount} unused >90d, ${k.draftScopeEnabledCount} with sign:draft); Templates ${t.activeCount} active/${t.draftCount} draft/${t.archivedCount} archived (${t.pendingInspectCount} pending inspect, ${t.failedInspectCount} failed inspect, ${t.directLinkEnabledCount} direct link), catalog ${c.enabledCount}/${c.totalCount} enabled (${c.missingCredentialCount} missing credential); ZNS ${znsStateEn}/SMS ${smsStateEn}: ${m.totalDeliveriesCount} deliveries (spent ${m.spentCostVnd} VND, total ${m.totalCostVnd} VND).`,
+        summaryVi: `API key, mẫu & nhắn tin (${m.monthKey}): ${k.activeCount} khóa hoạt động (${k.expiringWithin30dCount} sắp hết hạn 30n, ${k.expiredNotRevokedCount} hết hạn chưa thu hồi, ${k.staleUnused90dCount} bỏ không >90n, ${k.draftScopeEnabledCount} draft, ${k.sendScopeEnabledCount} send); Mẫu ${t.activeCount} hoạt động/${t.draftCount} nháp/${t.archivedCount} lưu trữ (${t.pendingInspectCount} chờ KT, ${t.failedInspectCount} lỗi KT, ${t.directLinkEnabledCount} link trực tiếp), danh mục ${c.enabledCount}/${c.totalCount} bật (${c.missingCredentialCount} không API key); ZNS ${znsStateVi}/SMS ${smsStateVi}: ${m.totalDeliveriesCount} lượt (chi ${m.spentCostVnd} VND, tổng ${m.totalCostVnd} VND).`,
+        summaryEn: `API keys, templates & messaging (${m.monthKey}): ${k.activeCount} active keys (${k.expiringWithin30dCount} expiring <=30d, ${k.expiredNotRevokedCount} expired not revoked, ${k.staleUnused90dCount} unused >90d, ${k.draftScopeEnabledCount} draft, ${k.sendScopeEnabledCount} send); Templates ${t.activeCount} active/${t.draftCount} draft/${t.archivedCount} archived (${t.pendingInspectCount} pending inspect, ${t.failedInspectCount} failed inspect, ${t.directLinkEnabledCount} direct link), catalog ${c.enabledCount}/${c.totalCount} enabled (${c.missingCredentialCount} without API key); ZNS ${znsStateEn}/SMS ${smsStateEn}: ${m.totalDeliveriesCount} deliveries (spent ${m.spentCostVnd} VND, total ${m.totalCostVnd} VND).`,
       };
     }
   }
