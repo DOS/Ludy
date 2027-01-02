@@ -801,6 +801,6 @@ export const en: Dictionary = {
     privacy: 'Privacy',
     terms: 'Terms',
     support: 'Support',
-    copyright: '© 2026 Ludy',
+    copyright: `© ${new Date().getUTCFullYear()} Ludy`,
   },
 };

@@ -27,11 +27,11 @@ export function SiteHeader({ dict, linkToHome = false, edition = 'vn' }: { dict:
         {nav.skip}
       </a>
       <div className="wrap flex h-16 items-center gap-6">
-        <a href={home} className="flex items-center gap-2 text-fg" aria-label="Ludy">
+        <a href={home} className="flex shrink-0 items-center gap-2 whitespace-nowrap text-fg" aria-label="Ludy">
           <LudyMark className="size-6" />
           <span className="font-display text-lg font-semibold tracking-[-0.01em]">Ludy</span>
         </a>
-        <nav aria-label={nav.label} className="hidden items-center gap-1 md:flex">
+        <nav aria-label={nav.label} className="hidden items-center gap-1 lg:flex">
           <ProductsMenu
             label={nav.product}
             mega={nav.mega}
@@ -41,23 +41,23 @@ export function SiteHeader({ dict, linkToHome = false, edition = 'vn' }: { dict:
             homeBase={base}
           />
           {sections.map(({ label, href }) => (
-            <a key={href} href={href} className="rounded-md px-3 py-2 text-sm text-muted transition-colors hover:bg-surface-2 hover:text-fg">
+            <a key={href} href={href} className="rounded-md px-3 py-2 text-sm whitespace-nowrap text-muted transition-colors hover:bg-surface-2 hover:text-fg">
               {label}
             </a>
           ))}
         </nav>
-        <div className="ml-auto flex items-center gap-1 sm:gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
           <a
             href={`?${LANG_PARAM}=${otherLang}`}
             rel="nofollow"
             title={nav.otherLangLabel}
-            className="inline-flex h-9 items-center rounded-md px-2 text-xs font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+            className="inline-flex h-9 shrink-0 items-center rounded-md px-2 text-xs font-semibold whitespace-nowrap text-muted transition-colors hover:bg-surface-2 hover:text-fg"
           >
             <span lang={otherLang}>{nav.otherLang}</span>
             <span className="sr-only">, {nav.otherLangLabel}</span>
           </a>
           <ThemeToggle toLight={nav.toLight} toDark={nav.toDark} />
-          <a href={signInUrl} className="hidden h-9 items-center rounded-md px-3 text-sm text-muted transition-colors hover:bg-surface-2 hover:text-fg sm:inline-flex">
+          <a href={signInUrl} className="hidden h-9 items-center rounded-md px-3 text-sm whitespace-nowrap text-muted transition-colors hover:bg-surface-2 hover:text-fg sm:inline-flex">
             {nav.signIn}
           </a>
           <a href={signUpUrl} className="hidden h-9 items-center rounded-md bg-accent px-3 text-sm font-medium whitespace-nowrap text-accent-fg transition-colors hover:bg-accent/90 sm:inline-flex">
@@ -70,7 +70,11 @@ export function SiteHeader({ dict, linkToHome = false, edition = 'vn' }: { dict:
             allProductsLabel={nav.viewAllProducts}
             signUpHref={signUpUrl}
             homeBase={base}
-            links={[...sections, { label: nav.signIn, href: signInUrl }, { label: nav.cta, href: signUpUrl }]}
+            links={[
+              ...sections,
+              { label: nav.signIn, href: signInUrl, mobileOnly: true },
+              { label: nav.cta, href: signUpUrl, mobileOnly: true },
+            ]}
             openLabel={nav.openMenu}
             closeLabel={nav.closeMenu}
           />
