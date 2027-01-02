@@ -127,6 +127,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #11552 (Step 0 #11563 -> Step 1): ludy_sign.ca_connection_update_session_cas(uuid,text,text,text,text,text) graduated to EXEMPT below.
   // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): all 12 ludy_messenger.*_webhook_* sealed definers graduated to EXEMPT below.
   [
+    'ludy_hr.is_file_attached_to_other_employee(uuid)',
+    'sealed-context read-only boolean helper checking whether the caller\'s own un-erased hr_evidence file is attached (currently or via previous_file_ids) to another or erased employee certificate/document row; derives org/user/actor/kind from sealed context, blocks mcp_*/member_vy, fails closed (TRUE) on NULL, and grants direct EXECUTE solely to ludy_tenant (#14515 Option B)',
+    { reason: '#14515 (Option B PR 2 HR vault self-upload isolation helper)', expires: '2027-02-28' },
+  ],
+  [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
     BOT_RTMS_PENDING,
