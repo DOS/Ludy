@@ -3117,6 +3117,114 @@ export const emailSequenceEnrollFromLandingPage = defineCommand({
           skippedReason: 'already_enrolled',
         };
       }
+
+      // Recover the confirm-before-link race and retry-after-failed-link window:
+      // if THIS submission's opt_in/double_opt_in event was followed directly by a confirm/double_opt_in
+      // event with no intervening opt_in/opt_out, enroll now (or return the enrollment created for it).
+      const { rows: confirmedRows } = await sql<{ confirmed_at: Date }>`
+        SELECT conf_ev.created_at AS confirmed_at
+          FROM ludy_email.consent_event opt_ev
+          JOIN ludy_email.consent_event conf_ev
+            ON conf_ev.org_id = opt_ev.org_id
+           AND conf_ev.contact_point_id = opt_ev.contact_point_id
+           AND conf_ev.topic_id = opt_ev.topic_id
+           AND conf_ev.action = 'confirm'
+           AND conf_ev.basis = 'double_opt_in'
+           AND (conf_ev.created_at, conf_ev.id) > (opt_ev.created_at, opt_ev.id)
+         WHERE opt_ev.org_id = ${ctx.orgId}::uuid
+           AND opt_ev.contact_point_id = ${cp.id}::uuid
+           AND opt_ev.topic_id = ${sequence.topic_id}::uuid
+           AND opt_ev.action = 'opt_in'
+           AND opt_ev.basis = 'double_opt_in'
+           AND opt_ev.evidence->>'messageId' = ${input.submissionId}
+           AND NOT EXISTS (
+             SELECT 1
+               FROM ludy_email.consent_event mid
+              WHERE mid.org_id = opt_ev.org_id
+                AND mid.contact_point_id = opt_ev.contact_point_id
+                AND mid.topic_id = opt_ev.topic_id
+                AND mid.action IN ('opt_in', 'opt_out')
+                AND (mid.created_at, mid.id) > (opt_ev.created_at, opt_ev.id)
+                AND (mid.created_at, mid.id) < (conf_ev.created_at, conf_ev.id)
+           )
+         ORDER BY conf_ev.created_at DESC, conf_ev.id DESC
+         LIMIT 1
+      `.execute(ctx.trx);
+      const confirmedAt = confirmedRows[0]?.confirmed_at;
+      if (confirmedAt) {
+        const existingForConfirm = await ctx.trx
+          .selectFrom('ludy_email.sequence_enrollment')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('sequence_id', '=', sequence.id)
+          .where('contact_point_id', '=', cp.id)
+          .where('enrolled_at', '>=', confirmedAt)
+          .orderBy('enrolled_at', 'desc')
+          .orderBy('id', 'desc')
+          .limit(1)
+          .executeTakeFirst();
+        if (existingForConfirm) {
+          return {
+            enrolled: true,
+            pendingConfirmation: false,
+            contactPointId: cp.id,
+            enrollmentId: existingForConfirm.id,
+            skippedReason: 'already_enrolled',
+          };
+        }
+
+        const firstDelayHours = steps[0]?.delayHours ?? 0;
+        const nextSendAt = new Date(ctx.now.getTime() + firstDelayHours * 3_600_000);
+        const { rows: inserted } = await sql<{ id: string }>`
+          INSERT INTO ludy_email.sequence_enrollment (
+            org_id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, completed_at, stopped_at, updated_at
+          )
+          VALUES (
+            ${ctx.orgId}::uuid,
+            ${sequence.id}::uuid,
+            ${cp.id}::uuid,
+            'active',
+            0,
+            ${nextSendAt}::timestamptz,
+            ${ctx.now}::timestamptz,
+            NULL,
+            NULL,
+            ${ctx.now}::timestamptz
+          )
+          ON CONFLICT (org_id, sequence_id, contact_point_id) WHERE status = 'active' DO NOTHING
+          RETURNING id
+        `.execute(ctx.trx);
+        let enrollmentId = inserted[0]?.id ?? null;
+        const alreadyEnrolled = enrollmentId === null;
+        if (!enrollmentId) {
+          const raceActive = await ctx.trx
+            .selectFrom('ludy_email.sequence_enrollment')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('sequence_id', '=', sequence.id)
+            .where('contact_point_id', '=', cp.id)
+            .where('status', '=', 'active')
+            .limit(1)
+            .executeTakeFirst();
+          enrollmentId = raceActive?.id ?? null;
+        }
+        ctx.audit({
+          sequenceId: sequence.id,
+          partyId: party.id,
+          contactPointId: cp.id,
+          enrolled: enrollmentId !== null,
+          alreadyEnrolled,
+          enrollmentId,
+          reconciledFromConfirm: true,
+        });
+        return {
+          enrolled: enrollmentId !== null,
+          pendingConfirmation: false,
+          contactPointId: cp.id,
+          enrollmentId,
+          skippedReason: alreadyEnrolled ? 'already_enrolled' : null,
+        };
+      }
     }
 
     // Case 2: Unconfirmed, previously unsubscribed, or already-subscribed without an active enrollment
@@ -3197,35 +3305,47 @@ export const emailSequenceEnrollFromLandingPage = defineCommand({
     };
     // Preserve an existing verified 'subscribed' status so anonymous submissions cannot downgrade a subscriber to 'pending';
     // ludy_social.landing_page_subscription_sync() enrolls on the confirm/double_opt_in latest_event_id transition.
-    const eventId =
-      currentSub?.status === 'subscribed'
-        ? (
-            await ctx.trx
-              .insertInto('ludy_email.consent_event')
-              .values({
-                org_id: ctx.orgId,
-                contact_point_id: cp.id,
-                topic_id: sequence.topic_id,
-                action: 'opt_in',
-                basis: 'double_opt_in',
-                source: 'origin:web_form',
-                evidence: JSON.stringify(evidence),
-                occurred_at: occurredAt,
-              })
-              .returning('id')
-              .executeTakeFirstOrThrow()
-          ).id
-        : (
-            await appendConsentAndSyncSubscription(ctx, {
-              contactPointId: cp.id,
-              topicId: sequence.topic_id,
-              action: 'opt_in',
-              basis: 'double_opt_in',
-              source: 'origin:web_form',
-              evidence,
-              occurredAt,
-            })
-          ).eventId;
+    let eventId: string;
+    if (currentSub?.status === 'subscribed') {
+      const lockedCp = await ctx.trx
+        .selectFrom('ludy_kernel.contact_point')
+        .select(['id', 'erased_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', cp.id)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!lockedCp || lockedCp.erased_at !== null) {
+        return { enrolled: false, pendingConfirmation: false, contactPointId: null, enrollmentId: null, skippedReason: 'erased' };
+      }
+      eventId = (
+        await ctx.trx
+          .insertInto('ludy_email.consent_event')
+          .values({
+            org_id: ctx.orgId,
+            contact_point_id: cp.id,
+            topic_id: sequence.topic_id,
+            action: 'opt_in',
+            basis: 'double_opt_in',
+            source: 'origin:web_form',
+            evidence: JSON.stringify(evidence),
+            occurred_at: occurredAt,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow()
+      ).id;
+    } else {
+      eventId = (
+        await appendConsentAndSyncSubscription(ctx, {
+          contactPointId: cp.id,
+          topicId: sequence.topic_id,
+          action: 'opt_in',
+          basis: 'double_opt_in',
+          source: 'origin:web_form',
+          evidence,
+          occurredAt,
+        })
+      ).eventId;
+    }
 
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
