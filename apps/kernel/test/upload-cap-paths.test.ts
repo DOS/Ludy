@@ -869,7 +869,7 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
       { name: 'kernel.file.upload.admit', input: { sizeBytes: SAMPLE_PDF.byteLength }, orgId },
       {
         name: 'kernel.file.upload.release_failed_reservation',
-        input: { reservationId: putFailResId, sizeBytes: SAMPLE_PDF.byteLength, reason: 'blob_put_failed' },
+        input: { reservationId: putFailResId, sizeBytes: SAMPLE_PDF.byteLength, releaseCause: 'blob_put_failed' },
         orgId,
       },
     ]);
@@ -913,7 +913,7 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
     ]);
     expect(commitFailExec[2]).toEqual({
       name: 'kernel.file.upload.release_failed_reservation',
-      input: { reservationId: commitFailResId, sizeBytes: SAMPLE_PDF.byteLength, reason: 'commit_failed' },
+      input: { reservationId: commitFailResId, sizeBytes: SAMPLE_PDF.byteLength, releaseCause: 'commit_failed' },
       orgId,
     });
 
@@ -964,7 +964,7 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
     ]);
     expect(raceExec[2]).toEqual({
       name: 'kernel.file.upload.release_failed_reservation',
-      input: { reservationId: raceResId, sizeBytes: SAMPLE_PDF.byteLength, reason: 'replay_race' },
+      input: { reservationId: raceResId, sizeBytes: SAMPLE_PDF.byteLength, releaseCause: 'replay_race' },
       orgId,
     });
 
@@ -1007,7 +1007,7 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
     expect(foreignStore.blobs.size).toBe(0);
     expect(foreignExec[2]).toEqual({
       name: 'kernel.file.upload.release_failed_reservation',
-      input: { reservationId: foreignResId, sizeBytes: SAMPLE_PDF.byteLength, reason: 'commit_failed' },
+      input: { reservationId: foreignResId, sizeBytes: SAMPLE_PDF.byteLength, releaseCause: 'commit_failed' },
     });
 
     // 5. Self-host admit (no storageReservationId) never calls release_failed_reservation.

@@ -491,7 +491,7 @@ export const releaseFailedUploadStorageReservation = defineCommand({
   input: z.strictObject({
     reservationId: zId,
     sizeBytes: z.number().int().min(1).max(MAX_ORG_USAGE_INTEGER_BYTES),
-    reason: z.enum(['blob_put_failed', 'commit_failed', 'replay_race']),
+    releaseCause: z.enum(['blob_put_failed', 'commit_failed', 'replay_race']),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -503,7 +503,7 @@ export const releaseFailedUploadStorageReservation = defineCommand({
     }
     const reservationId = input.reservationId.toLowerCase();
     const released = await releaseOrgStorageReservationById(ctx.trx, ctx.orgId, reservationId, input.sizeBytes);
-    ctx.audit({ reservationId, sizeBytes: input.sizeBytes, releaseCause: input.reason, released });
+    ctx.audit({ reservationId, sizeBytes: input.sizeBytes, releaseCause: input.releaseCause, released });
     return { released };
   },
 });

@@ -1580,13 +1580,13 @@ export async function handleProjectDrawingRevisionUpload(deps: {
   );
   const storageReservationId = admitted?.storageReservationId;
   const releaseFailedReservation = async (
-    reason: 'blob_put_failed' | 'commit_failed' | 'replay_race',
+    releaseCause: 'blob_put_failed' | 'commit_failed' | 'replay_race',
   ): Promise<void> => {
     if (!storageReservationId) return;
     await deps.runtime
       .execute(
         'kernel.file.upload.release_failed_reservation',
-        { reservationId: storageReservationId, sizeBytes: storedBytes.byteLength, reason },
+        { reservationId: storageReservationId, sizeBytes: storedBytes.byteLength, releaseCause },
         { actor: actorOf(deps.user), orgId: deps.orgId },
       )
       .catch((releaseErr: unknown) => {

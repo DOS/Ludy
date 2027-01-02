@@ -1084,7 +1084,7 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     await expect(
       runtime.execute(
         'kernel.file.upload.release_failed_reservation',
-        { reservationId: resIdA, sizeBytes: capBytes, reason: 'commit_failed' },
+        { reservationId: resIdA, sizeBytes: capBytes, releaseCause: 'commit_failed' },
         {
           actor: {
             type: 'user',
@@ -1102,7 +1102,7 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     expect(
       await runtime.execute<{ released: boolean }>(
         'kernel.file.upload.release_failed_reservation',
-        { reservationId: resIdA, sizeBytes: capBytes, reason: 'commit_failed' },
+        { reservationId: resIdA, sizeBytes: capBytes, releaseCause: 'commit_failed' },
         { actor: asUser(otherOwner.id), orgId: orgB },
       ),
     ).toEqual({ released: false });
@@ -1112,7 +1112,7 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     expect(
       await runtime.execute<{ released: boolean }>(
         'kernel.file.upload.release_failed_reservation',
-        { reservationId: resIdA, sizeBytes: capBytes + 1, reason: 'commit_failed' },
+        { reservationId: resIdA, sizeBytes: capBytes + 1, releaseCause: 'commit_failed' },
         { actor: asUser(owner.id), orgId: orgA },
       ),
     ).toEqual({ released: false });
@@ -1134,7 +1134,7 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     expect(
       await runtime.execute<{ released: boolean }>(
         'kernel.file.upload.release_failed_reservation',
-        { reservationId: hashedIdB, sizeBytes: capBytes, reason: 'commit_failed' },
+        { reservationId: hashedIdB, sizeBytes: capBytes, releaseCause: 'commit_failed' },
         { actor: asUser(otherOwner.id), orgId: orgB },
       ),
     ).toEqual({ released: false });
@@ -1144,7 +1144,7 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     expect(
       await runtime.execute<{ released: boolean }>(
         'kernel.file.upload.release_failed_reservation',
-        { reservationId: resIdA, sizeBytes: capBytes, reason: 'commit_failed' },
+        { reservationId: resIdA, sizeBytes: capBytes, releaseCause: 'commit_failed' },
         { actor: asUser(owner.id), orgId: orgA },
       ),
     ).toEqual({ released: true });
@@ -1152,7 +1152,7 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     expect(
       await runtime.execute<{ released: boolean }>(
         'kernel.file.upload.release_failed_reservation',
-        { reservationId: resIdA, sizeBytes: capBytes, reason: 'commit_failed' },
+        { reservationId: resIdA, sizeBytes: capBytes, releaseCause: 'commit_failed' },
         { actor: asUser(owner.id), orgId: orgA },
       ),
     ).toEqual({ released: false });
