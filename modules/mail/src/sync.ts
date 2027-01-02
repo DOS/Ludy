@@ -869,6 +869,50 @@ export const mailSyncApply = defineCommand({
       return state;
     };
 
+    // Pre-fetch existing (thread_id, rfc_message_id) counts once for the batch so inbound duplicate checks
+    // avoid N+1 lookups inside the message loop while keeping intra-batch inserts and thread moves exact (#14179).
+    const batchInboundRfcIds = new Set<string>();
+    for (const msg of input.messages) {
+      if (msg.direction === 'inbound' && msg.rfcMessageId) {
+        batchInboundRfcIds.add(msg.rfcMessageId);
+      }
+    }
+    const rfcCountByThread = new Map<string, Map<string, number>>();
+    const adjustThreadRfcCount = (threadId: string, rfcMessageId: string | null | undefined, delta: number): void => {
+      if (!rfcMessageId || !batchInboundRfcIds.has(rfcMessageId) || delta === 0) return;
+      let byRfc = rfcCountByThread.get(threadId);
+      if (!byRfc) {
+        if (delta < 0) return;
+        byRfc = new Map<string, number>();
+        rfcCountByThread.set(threadId, byRfc);
+      }
+      const next = (byRfc.get(rfcMessageId) ?? 0) + delta;
+      if (next <= 0) {
+        byRfc.delete(rfcMessageId);
+        if (byRfc.size === 0) rfcCountByThread.delete(threadId);
+      } else {
+        byRfc.set(rfcMessageId, next);
+      }
+    };
+    const hasThreadRfcMessage = (threadId: string, rfcMessageId: string): boolean =>
+      (rfcCountByThread.get(threadId)?.get(rfcMessageId) ?? 0) > 0;
+    if (batchInboundRfcIds.size > 0) {
+      const existingRfcRows = await ctx.trx
+        .selectFrom('ludy_mail.message')
+        .select(['thread_id', 'rfc_message_id', sql<number>`pg_catalog.count(*)::int`.as('cnt')])
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('rfc_message_id', 'is not', null)
+        .where('rfc_message_id', 'in', [...batchInboundRfcIds])
+        .groupBy(['thread_id', 'rfc_message_id'])
+        .execute();
+      for (const row of existingRfcRows) {
+        if (row.rfc_message_id && row.cnt > 0) {
+          adjustThreadRfcCount(row.thread_id, row.rfc_message_id, row.cnt);
+        }
+      }
+    }
+
     let upserted = 0;
     for (const msg of input.messages) {
       if (msg.sanitizedHtmlKey) {
@@ -887,7 +931,7 @@ export const mailSyncApply = defineCommand({
 
       let existingMsg = await ctx.trx
         .selectFrom('ludy_mail.message')
-        .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'created_at', 'external_call_key', 'pii_erased_at', 'provider_uid'])
+        .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'created_at', 'external_call_key', 'pii_erased_at', 'provider_uid', 'rfc_message_id'])
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', mailbox.id)
         .where('provider_message_id', '=', msg.providerMessageId)
@@ -899,7 +943,7 @@ export const mailSyncApply = defineCommand({
       if (!existingMsg && msg.direction === 'outbound' && msg.rfcMessageId) {
         existingMsg = await ctx.trx
           .selectFrom('ludy_mail.message')
-          .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'created_at', 'external_call_key', 'pii_erased_at', 'provider_uid'])
+          .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'created_at', 'external_call_key', 'pii_erased_at', 'provider_uid', 'rfc_message_id'])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('status', 'in', ['queued', 'sending', 'ambiguous', 'sent'])
@@ -932,6 +976,7 @@ export const mailSyncApply = defineCommand({
             'm.external_call_key',
             'm.pii_erased_at',
             'm.provider_uid',
+            'm.rfc_message_id',
           ])
           .where('m.org_id', '=', ctx.orgId)
           .where('m.mailbox_id', '=', mailbox.id)
@@ -1082,6 +1127,7 @@ export const mailSyncApply = defineCommand({
             'external_call_key',
             'pii_erased_at',
             'provider_uid',
+            'rfc_message_id',
           ])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
@@ -1297,6 +1343,7 @@ export const mailSyncApply = defineCommand({
                   updated_at: ctx.now,
                 })
                 .execute();
+              adjustThreadRfcCount(kept.thread_id, kept.rfc_message_id, 1);
               for (const fid of folderIds) {
                 await ctx.trx
                   .insertInto('ludy_mail.thread_folder')
@@ -1572,6 +1619,10 @@ export const mailSyncApply = defineCommand({
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', existingMsg.id)
           .execute();
+        if (existingMsg.thread_id !== threadRow.id) {
+          adjustThreadRfcCount(existingMsg.thread_id, existingMsg.rfc_message_id, -1);
+          adjustThreadRfcCount(threadRow.id, existingMsg.rfc_message_id, 1);
+        }
 
         if (
           existingMsg.provider_uid != null &&
@@ -1703,28 +1754,17 @@ export const mailSyncApply = defineCommand({
 
         // Only a new email marks its conversation: an email synced again never brings back a mark a person took off (#14024).
         // Skip moved copies (e.g. Outlook changing provider_message_id on folder move) that share rfc_message_id in the
-        // same thread, and batch the thread updates once after the message loop (#14074).
-        if (msg.direction === 'inbound') {
-          let isMovedDuplicate = false;
-          if (isExistingThread && msg.rfcMessageId) {
-            const dup = await ctx.trx
-              .selectFrom('ludy_mail.message')
-              .select('id')
-              .where('org_id', '=', ctx.orgId)
-              .where('mailbox_id', '=', mailbox.id)
-              .where('thread_id', '=', effectiveThreadId)
-              .where('rfc_message_id', '=', msg.rfcMessageId)
-              .where('id', '<>', messageId)
-              .limit(1)
-              .executeTakeFirst();
-            isMovedDuplicate = Boolean(dup);
-          }
-          if (!isMovedDuplicate) {
-            if (msg.isImportant) {
-              threadsToMarkImportant.add(effectiveThreadId);
-            } else if (isExistingThread) {
-              threadsToResetImportantClear.add(effectiveThreadId);
-            }
+        // same thread, using the pre-fetched batch counts to avoid N+1 lookups (#14074, #14179).
+        let isMovedDuplicate = false;
+        if (msg.direction === 'inbound' && isExistingThread && msg.rfcMessageId) {
+          isMovedDuplicate = hasThreadRfcMessage(effectiveThreadId, msg.rfcMessageId);
+        }
+        adjustThreadRfcCount(effectiveThreadId, msg.rfcMessageId, 1);
+        if (msg.direction === 'inbound' && !isMovedDuplicate) {
+          if (msg.isImportant) {
+            threadsToMarkImportant.add(effectiveThreadId);
+          } else if (isExistingThread) {
+            threadsToResetImportantClear.add(effectiveThreadId);
           }
         }
 
