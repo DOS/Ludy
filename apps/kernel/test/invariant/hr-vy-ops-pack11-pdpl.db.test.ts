@@ -489,13 +489,14 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
       'Case 1 Pack #11 result',
     );
 
-    // Generic zero-count VI reminder only.
+    // Generic zero-count VI reminder only (unassigned, org-visible task must hold zero HR details).
     const taskRowVi = (
-      await adminPool.query<{ title: string; description: string }>(
-        `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+      await adminPool.query<{ title: string; description: string; assignee_position_id: string | null }>(
+        `SELECT title, description, assignee_position_id FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
         [orgId, res.stagedTaskIds[0]!],
       )
     ).rows[0]!;
+    expect(taskRowVi.assignee_position_id).toBeNull();
     expect(taskRowVi.title).not.toMatch(/\d/);
     expect(taskRowVi.description).not.toMatch(/\d/);
     assertNoSecrets(
@@ -530,6 +531,7 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
     expect(pack.staffExpenses.missingVatAboveThresholdCount).toBe(1);
     expect(pack.staffExpenses.duplicateFlaggedCount).toBe(2);
     expect(pack.staffExpenses.invoiceTupleDuplicateCount).toBe(2);
+    expect(pack.staffExpenses.vendorTupleDuplicateCount).toBe(2);
     expect(pack.staffExpenses.softCapsSuppressed).toBe(false);
     expect(pack.staffExpenses.softCapAlertCount).toBe(1);
     expect(pack.staffExpenses.softCapExceededCount).toBe(1);
@@ -597,6 +599,22 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
       )
     ).rows;
     expect(commStatuses.find((r) => r.id === commDraftClawbackId)?.status).toBe('draft');
+
+    // Historical month matching eExitErased's retention-compliant ended_on ('2010-01-01')
+    // directly exercises offboarding's erased_at IS NULL exclusion branch.
+    const resErasedWindow = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'offboarding_expenses_and_commission_pack', month: '2010-01', legalEntityId: entityId },
+      { actor: asUser(adminA), orgId, idempotencyKey: `inv-p11-er-${randomUUID().slice(0, 8)}` },
+    );
+    const packErasedWindow = expectPack11(resErasedWindow);
+    expect(packErasedWindow.offboarding.employeeCount).toBe(0);
+    expect(packErasedWindow.offboarding.erasedExcludedCount).toBe(1);
+    assertNoSecrets(
+      resErasedWindow,
+      ['Erased Exit 14411', eExitErased],
+      'Case 1 historical offboarding erased_at IS NULL',
+    );
   }, 60_000);
 
   it('Case 2: suppresses offboarding.estimatedFinalPayNet when nonZeroContributors === 1 across 2 exits, un-suppresses at 2, and stages generic zero-count EN task', async () => {
@@ -638,13 +656,19 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
 
     expect(resSup.stagedTaskIds).toHaveLength(1);
     const taskRowEn = (
-      await adminPool.query<{ title: string; description: string }>(
-        `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+      await adminPool.query<{ title: string; description: string; assignee_position_id: string | null }>(
+        `SELECT title, description, assignee_position_id FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
         [orgSup.orgId, resSup.stagedTaskIds[0]!],
       )
     ).rows[0]!;
+    expect(taskRowEn.assignee_position_id).toBeNull();
     expect(taskRowEn.title).not.toMatch(/\d/);
     expect(taskRowEn.description).not.toMatch(/\d/);
+    assertNoSecrets(
+      taskRowEn,
+      ['Leaver One 14411', 'Leaver Two 14411', '15000000'],
+      'Case 2a staged EN task',
+    );
 
     // 2b: 2 disclosed exits, both with non-zero net -> settlementSuppressed = false, exact sum.
     const orgOpen = await createCaseOrg('Inv Pack11 Offboarding 2NZ Org');
@@ -1012,6 +1036,72 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
       amount: null,
     });
     assertNoSecrets(resLine, ['2200000', '8500000'], 'Case 4b zero-amount peer suppression');
+
+    // 4c: Isolate nonZeroLineContributors === 1 with nonZeroNetContributors === 0:
+    // k1 has synced +2200000 commission + -2200000 clawback (net = 0); k2 has synced 0 commission (net = 0).
+    // -> Only nonZeroLineContributors === 1 triggers direct suppression on approvedSynced and totalApproved.
+    const orgLineOnly = await createCaseOrg('Inv Pack11 Comm LineOnly NZ Org');
+    const k1 = randomUUID();
+    const k2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $4, 'Comm LineOnly 1', 'active', $5),
+         ($1, $3, $4, 'Comm LineOnly 2', 'active', $5)`,
+      [orgLineOnly.orgId, k1, k2, orgLineOnly.entityId, orgLineOnly.caseOwner],
+    );
+    const runLineOnlyId = await seedDraftRunWithPayLines(
+      orgLineOnly.orgId,
+      orgLineOnly.entityId,
+      orgLineOnly.caseOwner,
+      MONTH,
+      [],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.commission_statement_line
+         (org_id, id, legal_entity_id, period_month, employee_id, line_kind, source_kind, settlement_state,
+          split_pct, eligible_revenue_vnd, effective_rate_pct, commission_amount_vnd, status,
+          reviewed_by, reviewed_at, payroll_run_id, synced_at, created_by)
+       VALUES
+         ($1, $2, $5, $8, $6, 'commission', 'manual_batch', 'manual', 100, 22000000, 10, 2200000, 'approved', $9, pg_catalog.now(), $10, pg_catalog.now(), $9),
+         ($1, $3, $5, $8, $6, 'clawback', 'manual_batch', 'manual', 100, 0, 0, -2200000, 'approved', $9, pg_catalog.now(), $10, pg_catalog.now(), $9),
+         ($1, $4, $5, $8, $7, 'commission', 'manual_batch', 'manual', 100, 0, 0, 0, 'approved', $9, pg_catalog.now(), $10, pg_catalog.now(), $9)`,
+      [
+        orgLineOnly.orgId,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        orgLineOnly.entityId,
+        k1,
+        k2,
+        MONTH,
+        orgLineOnly.caseOwner,
+        runLineOnlyId,
+      ],
+    );
+    const resLineOnly = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'offboarding_expenses_and_commission_pack', month: MONTH },
+      {
+        actor: asUser(orgLineOnly.caseOwner),
+        orgId: orgLineOnly.orgId,
+        idempotencyKey: `inv-p11-c4c-${randomUUID().slice(0, 8)}`,
+      },
+    );
+    const packLineOnly = expectPack11(resLineOnly);
+    expect(packLineOnly.salesCommissions.buckets.approvedSynced).toEqual({
+      lineCount: 3,
+      employeeCount: 2,
+      suppressed: true,
+      amount: null,
+    });
+    expect(packLineOnly.salesCommissions.buckets.totalApproved).toEqual({
+      lineCount: 3,
+      employeeCount: 2,
+      suppressed: true,
+      amount: null,
+    });
+    assertNoSecrets(resLineOnly, ['2200000'], 'Case 4c nonZeroLineContributors-only suppression');
   }, 60_000);
 
   it('Case 5: preserves global-pack offboarding readiness parity, USD staffExpenses formatting, and VND salesCommissions formatting', async () => {
@@ -1034,7 +1124,7 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_employment
          (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, created_by)
-       VALUES ($1, $2, $3, $4, '2025-01-01'::date, 'indefinite', 'I', 3000.00, $5)`,
+       VALUES ($1, $2, $3, $4, '2025-01-01'::date, 'indefinite', 'I', 3141592.00, $5)`,
       [orgId, randomUUID(), entityId, usdLeaver, caseOwner],
     );
     await adminPool.query(
@@ -1044,8 +1134,15 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
       [orgId, randomUUID(), entityId, usdLeaver, MONTH, caseOwner],
     );
     await seedDraftRunWithPayLines(orgId, entityId, caseOwner, MONTH, [
-      { employeeId: usdLeaver, net: '3000.00' },
+      { employeeId: usdLeaver, net: '3141592.00' },
     ]);
+    // Set VAT threshold below both USD claims (12.50 and 7.25) so global mode non-vacuously proves !isGlobalPack skips VAT checks.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.staff_expense_policy
+         (org_id, id, legal_entity_id, work_location_id, category, monthly_soft_cap_vnd, vat_invoice_threshold_vnd, require_receipt, active, created_by)
+       VALUES ($1, $2, $3, NULL, 'transport_grab', NULL, 5, false, true, $4)`,
+      [orgId, randomUUID(), entityId, caseOwner],
+    );
     await adminPool.query(
       `INSERT INTO ludy_hr.staff_expense_claim
          (org_id, id, legal_entity_id, employee_id, category, expense_on, amount, has_vat_invoice, status, created_by)
@@ -1091,7 +1188,7 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
     expect(pack.staffExpenses.buckets.submitted.amount).toBe('19.75');
     expect(pack.staffExpenses.missingVatAboveThresholdCount).toBe(0);
     expect(pack.salesCommissions.buckets.totalApproved.amount).toBe('7000000');
-    assertNoSecrets(resGlobal, ['3000', 'USD Staff 1 14411', 'USD Staff 2 14411', 'USD Leaver 14411'], 'Case 5 global mode');
+    assertNoSecrets(resGlobal, ['3141592', 'USD Staff 1 14411', 'USD Staff 2 14411', 'USD Leaver 14411'], 'Case 5 global mode');
   }, 60_000);
 
   it('Case 6: denies member, viewer, cross-admin, NULL owner, company/member MCP, member_vy, cross-org entity, and isolates same-org entities', async () => {
@@ -1315,6 +1412,8 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
     expect(resA2.legalEntityId).toBe(entityA2);
     expect(packA2.offboarding.employeeCount).toBe(1);
     expect(packA2.staffExpenses.buckets.submitted.claimCount).toBe(1);
+    expect(packA2.staffExpenses.buckets.submitted.suppressed).toBe(true);
+    expect(packA2.staffExpenses.buckets.submitted.amount).toBeNull();
     expect(packA2.staffExpenses.duplicateFlaggedCount).toBe(0);
     expect(packA2.salesCommissions.buckets.draftCommission.lineCount).toBe(1);
     expect(packA2.salesCommissions.buckets.draftCommission.suppressed).toBe(true);
