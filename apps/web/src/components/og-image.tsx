@@ -1,22 +1,85 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ImageResponse } from 'next/og';
 
 export const OG_SIZE = { width: 1200, height: 630 };
 
-// Satori draws only with the fonts it is given, and next/font keeps its files out of reach here, so the image asks
-// Google Fonts for Be Vietnam Pro cut down to exactly the characters it draws (the `text` parameter returns one file,
-// Vietnamese marks included). This runs at build time, like next/font itself.
-async function font(weight: 400 | 600, text: string): Promise<ArrayBuffer> {
-  const url = `https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@${weight}&text=${encodeURIComponent(text)}`;
-  // Google Fonts picks the format from the User-Agent. An old Safari gets TrueType, which Satori reads (it cannot read
-  // WOFF2), whatever fetch would send by default; WOFF is accepted too in case the answer changes.
-  const userAgent = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_6_8) AppleWebKit/533.21.1 (KHTML, like Gecko) Version/5.0.5 Safari/533.21.1';
-  const css = await (await fetch(url, { headers: { 'User-Agent': userAgent } })).text();
-  const src = css.match(/src: url\((.+?)\) format\('(?:truetype|opentype|woff)'\)/)?.[1];
-  if (!src) throw new Error('Be Vietnam Pro: no TrueType, OpenType or WOFF source in the Google Fonts answer');
-  return (await fetch(src)).arrayBuffer();
+type OgFontWeight = 400 | 600;
+
+interface OgFontSpec {
+  readonly file: string;
+  readonly sha256: string;
+}
+
+// Committed OFL TrueType faces in apps/web/assets/fonts/be-vietnam-pro/ (#5208): Satori cannot read WOFF2,
+// and bundling full Latin + Vietnamese TrueType files avoids live Google Fonts network calls during next build.
+const FONT_FILES: Readonly<Record<OgFontWeight, OgFontSpec>> = {
+  400: {
+    file: 'BeVietnamPro-Regular.ttf',
+    sha256: 'cd1ef6e9d7db28ad5cdb88a65ccbe693870e60d340b791f349d248342b4fe4c3',
+  },
+  600: {
+    file: 'BeVietnamPro-SemiBold.ttf',
+    sha256: 'bd8e27eb02720b9d91e59e4f10a90878643219f25ce6a8d9a4f06a8a88d3bb71',
+  },
+};
+
+const fontCache = new Map<OgFontWeight, Promise<ArrayBuffer>>();
+let markCache: Promise<string> | undefined;
+
+function resolveWebRoot(): string {
+  const cwd = process.cwd();
+  if (existsSync(join(cwd, 'assets', 'fonts', 'be-vietnam-pro'))) {
+    return cwd;
+  }
+  const monorepoWeb = join(cwd, 'apps', 'web');
+  if (existsSync(join(monorepoWeb, 'assets', 'fonts', 'be-vietnam-pro'))) {
+    return monorepoWeb;
+  }
+  return cwd;
+}
+
+function loadLocalFont(weight: OgFontWeight): Promise<ArrayBuffer> {
+  const cached = fontCache.get(weight);
+  if (cached) return cached;
+
+  const spec = FONT_FILES[weight];
+  const pending = readFile(join(resolveWebRoot(), 'assets', 'fonts', 'be-vietnam-pro', spec.file))
+    .then((bytes) => {
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      if (digest !== spec.sha256) {
+        throw new Error(`Be Vietnam Pro integrity check failed for ${spec.file}`);
+      }
+      // Copy into a dedicated ArrayBuffer so Satori never sees a shared Node Buffer slab offset.
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      return copy.buffer;
+    })
+    .catch((err: unknown) => {
+      fontCache.delete(weight);
+      throw err;
+    });
+
+  fontCache.set(weight, pending);
+  return pending;
+}
+
+export async function loadOgFonts(): Promise<{ regular: ArrayBuffer; semibold: ArrayBuffer }> {
+  const [regular, semibold] = await Promise.all([loadLocalFont(400), loadLocalFont(600)]);
+  return { regular, semibold };
+}
+
+function loadBrandMark(): Promise<string> {
+  if (!markCache) {
+    markCache = readFile(join(resolveWebRoot(), 'public', 'brand', 'ludy-mark.svg'), 'utf8').catch((err: unknown) => {
+      markCache = undefined;
+      throw err;
+    });
+  }
+  return markCache;
 }
 
 export interface OgContent {
@@ -71,28 +134,7 @@ export async function renderOgImage({
   const badgeText = badge ?? c.defaultBadge;
   const headlineSize = title.length <= 36 ? 50 : title.length <= 58 ? 42 : 36;
 
-  // Collect every literal string rendered in the card so Google Fonts subsets every Vietnamese
-  // diacritic and punctuation mark needed by Satori.
-  const allStrings = [
-    name,
-    badgeText,
-    title,
-    tagline,
-    'Ludy Cloud',
-    c.ossPill,
-    'ludy.vn',
-    c.workspaceName,
-    c.aiLive,
-    'Vy',
-    c.vyRole,
-    ...c.coworkers.flatMap((cw) => [cw.code, cw.role]),
-    c.trustBar,
-  ];
-  const text = [...new Set(allStrings.join(' '))].join('');
-  const [regular, semibold] = await Promise.all([font(400, text), font(600, text)]);
-
-  // Light-mode brand mark for the luminous studio-white canvas.
-  const mark = await readFile(join(process.cwd(), 'public', 'brand', 'ludy-mark.svg'), 'utf8');
+  const [{ regular, semibold }, mark] = await Promise.all([loadOgFonts(), loadBrandMark()]);
 
   return new ImageResponse(
     (
