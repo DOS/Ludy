@@ -4093,6 +4093,15 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       { language: 'en', rationale: 'Review pushes 10>7 days' },
       { language: 'en', rationale: 'Review confirmations <= 7 days' },
       { language: 'en', rationale: 'Review pushes < 3 days' },
+      { language: 'en', rationale: 'Review pushes =>7 days' },
+      { language: 'en', rationale: 'Review pushes <>7 days' },
+      { language: 'en', rationale: 'Check 04/SSHDDT notices for review' },
+      { language: 'en', rationale: 'Check 04/SS-hđdt notices for review' },
+      // Flanking digits around a stripped phrase must not bridge into allowed date tokens (2027, 12, 02).
+      { language: 'en', rationale: '20 04/SS 27 overdue requests' },
+      { language: 'vi', rationale: 'Có 20 > 7 days 27 yêu cầu' },
+      { language: 'en', rationale: '202 >7 days 7 errors' },
+      { language: 'en', rationale: '0 04/SS 2 overdue requests' },
     ];
     for (const c of rejectedCases) {
       const res = validateVyLyDispatchPlanOutput(

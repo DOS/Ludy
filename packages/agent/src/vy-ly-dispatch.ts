@@ -360,10 +360,12 @@ function allowedRationaleFigures(
 // Scope Pack #14 digit exemptions to exact form-code and aging-threshold phrases so bare
 // tokens ('04', '4', '3', '7') can never validate ungrounded count claims in rationales.
 const PACK14_EXEMPT_RATIONALE_PHRASES_RE =
-  /(?<![\p{L}\p{N}.,/+-])04\/ss(?:-?h[dđ][dđ]t)?(?![\p{L}\p{N}/-])|(?<![\p{L}\p{N}.,+-])(?:>\s*|(?:over|older\s+than|more\s+than|tr[eê]n|qu[aá]|h[oơ]n)\s+)[37]\s*(?:days?|ng[aà]y)(?![\p{L}\p{N}])/giu;
+  /(?<![\p{L}\p{N}.,/+-])04\/ss(?:-(?:hddt|hđđt))?(?![\p{L}\p{N}/-])|(?<![\p{L}\p{N}.,+<=>\u2260-])(?:>\s*|(?:over|older\s+than|more\s+than|tr[eê]n|qu[aá]|h[oơ]n)\s+)[37]\s*(?:days?|ng[aà]y)(?![\p{L}\p{N}])/giu;
 
 function stripPack14ExemptRationalePhrases(normalized: string): string {
-  return normalized.replace(PACK14_EXEMPT_RATIONALE_PHRASES_RE, ' ');
+  // Replace with a non-whitespace separator so draftFiguresOutside's digit-joining read()
+  // cannot merge flanking digits across a stripped phrase into an allowed date token.
+  return normalized.replace(PACK14_EXEMPT_RATIONALE_PHRASES_RE, ' ; ');
 }
 
 function isUnsafeRationale(
