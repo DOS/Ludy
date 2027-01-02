@@ -1200,6 +1200,118 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'API key sắp hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'API key của tôi đã hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'API key hết hạn và gia hạn hợp đồng',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'API key renewals',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'API keys renewals',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'API keys soon expiring',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check API keys, expiring contracts',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check API keys, expiring soon contracts',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'API keys expiring soon and renewal of contracts',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'API keys expiring soon and renewal of my contract',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Khóa API sắp hết hạn và gia hạn các hợp đồng',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra khóa API, hết hạn hợp đồng',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hợp đồng sắp hết hạn và ZNS bị lỗi',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hợp đồng sắp hết hạn và chi phí gửi ZNS',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'ZNS send cost',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'ZNS sending failure',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Kiểm tra gia hạn hợp đồng và khóa API',
         language: 'vi',
       }).kind,

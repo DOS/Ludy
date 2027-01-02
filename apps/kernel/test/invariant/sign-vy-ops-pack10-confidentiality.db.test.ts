@@ -18,7 +18,7 @@
 //     null expectedOwnerUserId (409 ROUTINE_OWNER_INELIGIBLE).
 //   - Optional stageTasks: true creates one generic zero-leak review task idempotently with
 //     zero signing tokens minted, zero API keys revoked, and zero deliveries queued.
-//   - Disabled sign app fails closed (readiness.appEnabled = false, dispatch 404 MODULE_OFF).
+//   - Disabled sign app fails closed with MODULE_OFF (404) on both readiness and dispatch.
 // Part of the invariant suite (docs/security/invariant-suite.md): imports only code under test and ./fixtures/.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -888,11 +888,18 @@ suite('sign.vy_ops Pack #10 RBAC, confidentiality & zero-leak invariants (#14446
   });
 
   it('fails closed for non-admin, viewer, branch-scoped, MCP, agent, cross-org, cross-admin, and null-owner callers', async () => {
+    await expect(
+      app.execute(
+        SIGN_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'api_keys_templates_and_messaging_health_pack', language: 'en' },
+        { actor: browser(ownerB), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_A_MEMBER', status: 403 });
+
     for (const actor of [
       browser(memberA),
       browser(viewerA),
       browser(branchMemberA),
-      browser(ownerB),
       companyMcp(ownerA, companyGrantA),
       memberMcp(ownerA, memberGrantA),
     ]) {
@@ -973,9 +980,16 @@ suite('sign.vy_ops Pack #10 RBAC, confidentiality & zero-leak invariants (#14446
       )
     ).rows[0]!;
     expect(taskRow.title).toBe('Review eSign operations pack (admin only)');
+    expect(taskRow.description).toBe(
+      'A non-confidential eSign operations pack is ready for owner or admin review inside the eSign app. Envelope IDs, titles, counts, and amounts are omitted from shared tasks.',
+    );
     for (const secret of secretTokens) {
       expect(taskRow.title).not.toContain(secret);
       expect(taskRow.description).not.toContain(secret);
+    }
+    for (const agg of ['600.5500', '350.5500', '250.3000', '350.2500', '0.3000', '500000.0000']) {
+      expect(taskRow.title).not.toContain(agg);
+      expect(taskRow.description).not.toContain(agg);
     }
     for (const id of [ownerA, adminA, memberA, viewerA, branchMemberA, ownerB, ownerC, orgA, orgB, orgC]) {
       expect(taskRow.title).not.toContain(id);
@@ -1005,17 +1019,14 @@ suite('sign.vy_ops Pack #10 RBAC, confidentiality & zero-leak invariants (#14446
     expect(deliveriesAfter).toBe(deliveriesBefore);
   });
 
-  it('fails closed with appEnabled=false and MODULE_OFF (404) when sign app is disabled', async () => {
+  it('fails closed with MODULE_OFF (404) on readiness and dispatch when sign app is disabled', async () => {
     await adminPool!.query(
       `UPDATE ${ids.schema('kernel')}.tenant SET apps_off = array_append(apps_off, 'sign') WHERE org_id = $1`,
       [orgB],
     );
-    const readiness = await app.query<SignVyOpsReadinessResult>(
-      SIGN_VY_OPS_READINESS_QUERY,
-      {},
-      { actor: browser(ownerB), orgId: orgB },
-    );
-    expect(readiness.appEnabled).toBe(false);
+    await expect(
+      app.query(SIGN_VY_OPS_READINESS_QUERY, {}, { actor: browser(ownerB), orgId: orgB }),
+    ).rejects.toMatchObject({ code: 'MODULE_OFF', status: 404 });
     await expect(
       app.execute(
         SIGN_VY_OPS_DISPATCH_COMMAND,
