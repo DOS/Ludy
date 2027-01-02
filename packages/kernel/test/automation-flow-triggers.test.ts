@@ -3310,6 +3310,7 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
 
     for (const validBucket of [
       'ambiguous_over_3d',
+      'sent_over_24h',
       'failed_or_refused',
       'stuck_queued_or_sending',
     ] as const) {
@@ -3329,6 +3330,7 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
     const spec = FLOW_TRIGGER_SPECS['finance.misa_amis_push.attention_needed'];
     expect(spec.module).toBe('finance');
     expect(spec.confidential).toBe(false);
+    expect(spec.fields['misaAmisPush.sentOver24hCount']).toEqual({ kind: 'number' });
     expect(Object.keys(spec.fields).every((k) => k.startsWith('misaAmisPush.'))).toBe(true);
     expect(
       Object.keys(spec.fields)

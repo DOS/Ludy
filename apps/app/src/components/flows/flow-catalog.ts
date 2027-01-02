@@ -934,6 +934,7 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'misaAmisPush.bucketPushCount', kind: 'number' },
       { key: 'misaAmisPush.attentionTotalCount', kind: 'number' },
       { key: 'misaAmisPush.ambiguousOver3dCount', kind: 'number' },
+      { key: 'misaAmisPush.sentOver24hCount', kind: 'number' },
       { key: 'misaAmisPush.failedOrRefusedCount', kind: 'number' },
       { key: 'misaAmisPush.failedCount', kind: 'number' },
       { key: 'misaAmisPush.refusedCount', kind: 'number' },
