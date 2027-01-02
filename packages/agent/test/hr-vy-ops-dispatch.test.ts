@@ -1493,4 +1493,232 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(built.prompt).not.toContain('Grab');
     expect(built.prompt).toContain('offboarding_expenses_and_commission_pack');
   });
+
+  it('extracts and enforces explicit non-adjacent payroll variance baselineMonth (#14179)', async () => {
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance March 2026 vs January 2026',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-03',
+      baselineMonth: '2026-01',
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance January 2026 vs March 2026',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-03',
+      baselineMonth: '2026-01',
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'So sánh bảng lương tháng 3/2026 với tháng 1/2026',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-03',
+      baselineMonth: '2026-01',
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'So sánh bảng lương tháng 1/2026 và tháng 3/2026',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-03',
+      baselineMonth: '2026-01',
+    });
+    // Bare comparison month resolves strictly before the explicit target month (even across year boundary).
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance March 2026 vs January',
+        language: 'en',
+        todayIso: '2026-12-31',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-03',
+      baselineMonth: '2026-01',
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance January 2026 vs October',
+        language: 'en',
+        todayIso: '2026-12-31',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-01',
+      baselineMonth: '2025-10',
+    });
+    // Relative "this month" / "tháng này" in comparison clause stays anchored to real todayIso.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance March 2026 vs this month',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-06',
+      baselineMonth: '2026-03',
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'So sánh bảng lương tháng 3/2026 với tháng này',
+        todayIso: '2026-03-15',
+        defaultMonth: '2026-03',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-03',
+      baselineMonth: null,
+    });
+    // Relative comparison, same-month, and 3-month ambiguity keep baselineMonth null.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance for 2026-03 vs last month',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-03',
+      baselineMonth: null,
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance 2026-03 vs 2026-03',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-03',
+      baselineMonth: null,
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance March 2026 vs February 2026 vs January 2026',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-03',
+      baselineMonth: null,
+    });
+
+    const nonAdjacentFacts = {
+      ...FACTS,
+      taskText: 'Payroll variance March 2026 vs January 2026',
+      language: 'en' as const,
+      todayIso: '2026-06-15',
+      defaultMonth: '2026-06',
+    };
+    const built = buildHrVyOpsDispatchPlanPrompt(nonAdjacentFacts);
+    expect(built.system).toContain('ExtractedBaselineMonth');
+    expect(built.system).toContain('"baselineMonth"');
+    expect(built.prompt).toContain('ExtractedMonth: 2026-03');
+    expect(built.prompt).toContain('ExtractedBaselineMonth: 2026-01');
+
+    // Fallback rationale referencing both 2026-03 and 2026-01 passes output validation.
+    const fb = deterministicHrVyOpsPlanFallback(nonAdjacentFacts);
+    expect(
+      validateHrVyOpsDispatchPlanOutput(
+        {
+          kind: fb.kind,
+          month: fb.month,
+          baselineMonth: fb.baselineMonth,
+          horizonDays: fb.horizonDays,
+          journeyFilter: fb.journeyFilter,
+          rationale: fb.rationale,
+        },
+        nonAdjacentFacts,
+      ),
+    ).toMatchObject({ kind: 'ok' });
+
+    // Reject baselineMonth >= month (including when output.month is omitted and defaults to defaultMonth).
+    expect(
+      validateHrVyOpsDispatchPlanOutput(
+        {
+          kind: 'payroll_variance_review_pack',
+          month: '2026-03',
+          baselineMonth: '2026-03',
+          horizonDays: 30,
+          journeyFilter: 'all',
+          rationale: 'Prepare payroll variance for 2026-03 vs 2026-03.',
+        },
+        nonAdjacentFacts,
+      ),
+    ).toMatchObject({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    expect(
+      validateHrVyOpsDispatchPlanOutput(
+        {
+          kind: 'payroll_variance_review_pack',
+          month: null,
+          baselineMonth: '2026-12',
+          horizonDays: 30,
+          journeyFilter: 'all',
+          rationale: 'Prepare payroll variance for 2026-06 vs 2026-12.',
+        },
+        nonAdjacentFacts,
+      ),
+    ).toMatchObject({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+    // Refuse AI attempt to substitute intervening month (2026-02) for extracted baseline (2026-01).
+    const meter: AiMeter = { admit: async () => {}, record: async () => {} };
+    const overridden = await withAiScope({ orgId: 'org-test', meter }, () =>
+      planHrVyOpsDispatch(
+        {
+          generator: async () => ({
+            output: {
+              kind: 'payroll_variance_review_pack',
+              month: '2026-03',
+              baselineMonth: '2026-02',
+              horizonDays: 30,
+              journeyFilter: 'all',
+              rationale: 'Prepare payroll variance for 2026-03 vs 2026-02.',
+            },
+            usage: { inputTokens: 40, outputTokens: 15 },
+          }),
+        },
+        nonAdjacentFacts,
+      ),
+    );
+    expect(overridden.ai).toBe('failed');
+    expect(overridden.fallback).toBe(true);
+    expect(overridden.plan.month).toBe('2026-03');
+    expect(overridden.plan.baselineMonth).toBe('2026-01');
+  });
 });

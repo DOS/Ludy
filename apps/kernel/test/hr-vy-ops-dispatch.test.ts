@@ -999,4 +999,86 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       }),
     );
   });
+
+  it('forwards extracted non-adjacent baselineMonth for payroll_variance_review_pack and guards explicit month override (#14179)', async () => {
+    const emptyMetric = { current: null, baseline: null, deltaAmount: null, deltaPercent: null };
+    const varianceResult: HrVyOpsDispatchResult = {
+      ...dispatchOk,
+      kind: 'payroll_variance_review_pack',
+      pack: {
+        kind: 'payroll_variance_review_pack',
+        month: '2026-03',
+        hasRun: true,
+        runStatus: 'draft',
+        hasBaseline: true,
+        baselineMonth: '2026-01',
+        baselineStatus: 'approved',
+        totalsSuppressed: false,
+        totals: {
+          gross: { current: '30000000', baseline: '20000000', deltaAmount: '10000000', deltaPercent: '50.0' },
+          net: { current: '26000000', baseline: '18000000', deltaAmount: '8000000', deltaPercent: '44.4' },
+          employerCost: { current: '36000000', baseline: '24000000', deltaAmount: '12000000', deltaPercent: '50.0' },
+          employeeInsurance: emptyMetric,
+          pit: emptyMetric,
+        },
+        headcount: { current: 2, baseline: 2, joiners: 0, leavers: 0, unchanged: 0, flaggedCount: 2 },
+        departments: [],
+        suppressedDepartmentCount: 0,
+        reasonCounts: [],
+        movers: [],
+        suppressedMoverCount: 0,
+        totalMoverCount: 0,
+        truncated: false,
+      },
+      summaryVi: 'Biến động lương 2026-03 so với 2026-01',
+      summaryEn: 'Payroll variance 2026-03 vs 2026-01',
+    };
+    const query = vi.fn(async () => ({
+      ...readinessOk,
+      supportedPacks: [...readinessOk.supportedPacks, 'payroll_variance_review_pack' as const],
+    }));
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => varianceResult);
+    const budget = { take: vi.fn() } as unknown as DraftBudget;
+
+    await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'Payroll variance March 2026 vs January 2026',
+        language: 'en',
+        idempotencyKey: 'hr-vy-var-nonadj',
+      },
+      { actor, orgId },
+    );
+
+    expect(execute).toHaveBeenLastCalledWith(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      expect.objectContaining({
+        kind: 'payroll_variance_review_pack',
+        month: '2026-03',
+        baselineMonth: '2026-01',
+        taintedAiInput: true,
+      }),
+      expect.objectContaining({ orgId, idempotencyKey: 'hr-vy-var-nonadj' }),
+    );
+
+    // Explicit month override that differs from planned target must NOT carry stale plan baselineMonth or rationale.
+    const overrideRes = await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'Payroll variance March 2026 vs January 2026',
+        month: '2026-02',
+        language: 'en',
+        idempotencyKey: 'hr-vy-var-override',
+      },
+      { actor, orgId },
+    );
+    const overridePayload = execute.mock.calls[1]![1];
+    expect(overridePayload.month).toBe('2026-02');
+    expect(overridePayload.baselineMonth).toBeUndefined();
+    expect(overrideRes.rationale).toBeNull();
+  });
 });

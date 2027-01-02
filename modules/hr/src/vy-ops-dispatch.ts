@@ -5648,6 +5648,14 @@ export const hrVyOpsDispatch = defineCommand({
     const asOf = vietnamToday(new Date());
     const month = input.month ?? asOf.slice(0, 7);
 
+    if (input.baselineMonth !== undefined && input.kind !== 'payroll_variance_review_pack') {
+      throw new DomainError(
+        'INVALID_INPUT',
+        400,
+        'Tháng đối chiếu (baselineMonth) chỉ hỗ trợ cho gói biến động lương',
+      );
+    }
+
     let effectiveLegalEntityId = legalEntityId;
     let pack: HrVyOpsPackPayload;
     switch (input.kind) {
@@ -5688,6 +5696,13 @@ export const hrVyOpsDispatch = defineCommand({
         break;
       }
       case 'payroll_variance_review_pack': {
+        if (input.baselineMonth !== undefined && input.baselineMonth >= month) {
+          throw new DomainError(
+            'INVALID_INPUT',
+            400,
+            'Kỳ đối chiếu phải trước kỳ lương cần rà soát',
+          );
+        }
         const entity = await resolveScopedEntity(ctx, legalEntityId ?? undefined);
         effectiveLegalEntityId = entity.id;
         const runRow = await ctx.trx
@@ -5700,9 +5715,28 @@ export const hrVyOpsDispatch = defineCommand({
         if (!runRow) {
           pack = buildEmptyPayrollVarianceReviewPack(month);
         } else {
+          let baselineRunId: string | undefined;
+          if (input.baselineMonth !== undefined) {
+            const baselineRunRow = await ctx.trx
+              .selectFrom('ludy_hr.payroll_run')
+              .select(['id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('legal_entity_id', '=', entity.id)
+              .where('month', '=', input.baselineMonth)
+              .executeTakeFirst();
+            if (!baselineRunRow) {
+              throw new DomainError(
+                'HR_RUN_NOT_FOUND',
+                404,
+                `Không tìm thấy bảng lương kỳ đối chiếu ${input.baselineMonth}`,
+              );
+            }
+            baselineRunId = baselineRunRow.id;
+          }
           // Call deterministic core helper directly with includeNames: false (zero employee/dept names fetched).
           const core = await computePayrollVarianceCore(ctx, {
             runId: runRow.id,
+            ...(baselineRunId !== undefined ? { baselineRunId } : {}),
             includeNames: false,
           });
           pack = buildPayrollVarianceReviewPack(month, core);
