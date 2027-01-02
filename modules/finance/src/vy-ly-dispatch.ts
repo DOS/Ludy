@@ -95,6 +95,7 @@ import { badDebtProvision } from './bad-debt-provision.ts';
 import { suggestBankLineAccountFromMatch, type BankAccountSuggestCache } from './bank-account-suggest.ts';
 import { BANK_LINE_PENDING_COMMANDS, findBankLines, lineMatchesFor, readParties } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
+import { loadBankReconciliationSummary, reconciliationBrief } from './bank-reconciliation.ts';
 import { orgLocale } from './book-currency.ts';
 import { financeBooksHealthSummary } from './books-health.ts';
 import { financeCapitalizationGuard } from './capitalization-guard-query.ts';
@@ -2249,6 +2250,7 @@ async function handleBankUnmatchedTriagePackDispatch(
     suggestedCount,
     ambiguousCount,
     items,
+    reconciliation: reconciliationBrief(await loadBankReconciliationSummary(queryCtx, legalEntityId, 30)),
     taintedAiInput: Boolean(input.taintedAiInput),
     requiresHumanApproval: true,
     bankTransferAllowed: false,

@@ -5,6 +5,7 @@ import { NAMED_COWORKER_KEYS } from './coworkers.ts';
 import { ACCOUNT_CODE_PATTERN } from './accounts.ts';
 import { VAT_FILING_PERIODS } from './vat-deadline.ts';
 import { zTaxDueView } from './tax-calendar.ts';
+import { zBankReconciliationBrief } from './finance-bank-reconciliation.ts';
 
 export * from './finance-intl-reports.ts';
 
@@ -1722,6 +1723,7 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
     totalOpenCount: z.number().int().nonnegative().optional(),
     suggestedCount: z.number().int().nonnegative(),
     ambiguousCount: z.number().int().nonnegative(),
+    reconciliation: zBankReconciliationBrief.optional(),
     taintedAiInput: z.boolean(),
     items: z.array(zInboxVyLyDraftBankTriageItem).min(1).max(50),
   }),

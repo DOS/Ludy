@@ -110,6 +110,19 @@ Wave 68c adds a read-only summary query `finance.ai_efficiency.summary` over exi
 - Displays the four headline metrics (Straight-through acceptance, Zero-AI hit rate, Median review time / conservative minutes saved, Learned rules) with an `InfoPopover` explaining each formula plainly in Vietnamese and English.
 - Empty state for new orgs with zero reviewed items shows a calm, zero-noise placeholder instead of misleading `0%` alerts.
 
+### 4.4 Bank reconciliation results and memo quality (#14426)
+
+`finance.bank.reconciliation_summary` answers the same kind of question for bank lines: one legal entity, lines imported in the last 30, 60 or 90 days, at most 1,000 (`truncated` past it). It adds no table, migration or model call.
+
+- **Matched with certainty:** open lines in the clean group (the rule of `finance.bank.match_groups`) plus reconciled lines that took the matcher's suggestion for a tax code or invoice, over open and reconciled lines.
+- **Why lines need a look:** open lines by their first reason (`several`, `weak`, `no_invoice`, `duplicate`), and those with no party found.
+- **Suggestions changed:** suggestions a person rejected, reversed after posting, or settled with another party or invoice, over all suggestions decided. The suggestion on a hand-matched line was never stored, so the matcher is run on it again, without the rules the person's own choice may have taught.
+- **Time to clear an exception:** the median from import to voucher, for reconciled lines that were not matched with certainty.
+- **Matched without AI, and AI cost per line:** the deterministic matcher finds the party; no model picks a match. The meter counts per org, so the cost shows only to an owner or admin who sees the whole org, when it has one legal entity.
+- **Memo quality:** lines whose memo names neither an invoice number nor a tax code with a valid check digit, and the one thing to fix first.
+
+The Bank screen shows it as a card. Vy reports it in the `bank_unmatched_triage_pack` it hands over: counts and rates only, with no memo, party or account number.
+
 ## 5. Wave 68d: ND123 Purchase Discount & Return Adjustment XML Linked Drafts
 
 ### 5.1 Goal

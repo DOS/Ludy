@@ -44,6 +44,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { BankFeeSettlementBanner, BankFeeSettlementDialog, formatInvoiceRef } from '../components/bank-fee-settlement-dialog.tsx';
 import { BankInternalTransferLine } from '../components/bank-internal-transfer-line.tsx';
 import { BankMatchGroups } from '../components/bank-match-groups.tsx';
+import { BankReconciliationCard } from '../components/bank-reconciliation-card.tsx';
 import { BankMultiMatchPanel } from '../components/bank-multi-match-panel.tsx';
 import { BankPayrollLine } from '../components/bank-payroll-line.tsx';
 import { BankSignDepositLine } from '../components/bank-sign-deposit-line.tsx';
@@ -1562,6 +1563,7 @@ export function BankPage() {
           {canImport && /^\d{4}-\d{2}$/.test(month) && (
             <BankMatchGroups key={`${account}:${month}`} slug={slug} bankAccount={account} month={month} canApprove={canApproveProposals(org.data?.role, org.data?.permissions)} />
           )}
+          <BankReconciliationCard />
           {entering && (
             <div key={entering.id} className="accounting-panel-reveal">
               <LineVoucher slug={slug} line={entering} onClose={() => setEntering(null)} />

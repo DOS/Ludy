@@ -9,6 +9,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { isZeroAmount } from '../lib/decimal.ts';
+import { BankReconciliationBriefView } from './bank-reconciliation-card.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 
 function stageKey(stage: 'pre_due_3d' | 'due' | 'overdue') {
@@ -525,6 +526,8 @@ export function VyLyDraftProposalCard({
           </div>
         </div>
       )}
+
+      {isBankTriage && draft.reconciliation && <BankReconciliationBriefView brief={draft.reconciliation} />}
 
       {isBankTriage && (
         <div>

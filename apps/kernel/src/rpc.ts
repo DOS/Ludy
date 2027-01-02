@@ -17069,6 +17069,9 @@ export function createRpcHandler(
       suggestions: os.bank.suggestions.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.suggestions', input, { actor, orgId })),
       ),
+      reconciliationSummary: os.bank.reconciliationSummary.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.reconciliation_summary', input, { actor, orgId })),
+      ),
       matchGroups: os.bank.matchGroups.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.match_groups', input, { actor, orgId })),
       ),

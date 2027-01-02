@@ -20,6 +20,7 @@
 import { z } from 'zod';
 import { zAccountingRegime } from './accounting-standards.ts';
 import { BAD_DEBT_KINDS } from './finance-bad-debt-provision.ts';
+import { zBankReconciliationBrief } from './finance-bank-reconciliation.ts';
 import { zBooksHealthBand, zBooksHealthHintCode, zBooksHealthItemKey } from './finance-books-health.ts';
 import { CIT_EVIDENCE_CATEGORY_VALUES, zCitEvidenceCategory } from './finance-cit-evidence.ts';
 import { zCloseAutopilotPackVersion, zCloseAutopilotStepKey } from './finance-close-autopilot.ts';
@@ -728,6 +729,8 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
     suggestedCount: z.number().int().nonnegative(),
     ambiguousCount: z.number().int().nonnegative(),
     items: z.array(zVyLyBankUnmatchedTriageItem).min(1).max(VY_LY_BANK_UNMATCHED_ITEMS_MAX),
+    // How reconciliation has gone over the last 30 days (#14426); absent in packs made before it.
+    reconciliation: zBankReconciliationBrief.optional(),
     taintedAiInput: z.boolean(),
     requiresHumanApproval: z.literal(true),
     bankTransferAllowed: z.literal(false),

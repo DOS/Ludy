@@ -65,6 +65,7 @@ export {
 import { bankAccountSuggestion } from './bank-account-suggest.ts';
 import { bankInternalTransferMatches, bankLineVoucher, bankOpenLines, bankPayrollMatch, bankPayrollMatches, bankSignDepositMatch, bankSignDepositMatches, bankSuggestions } from './bank-match.ts';
 import { bankGroupQueries } from './bank-groups.ts';
+import { bankReconciliationSummary } from './bank-reconciliation.ts';
 import { bankVoucherLinkCommands, bankVoucherLinkQueries } from './bank-voucher-link.ts';
 import { bankFeeSettlementCommands, bankFeeSettlementQueries, learnedBankFeeAccount, proposeBankFeeSettlementsWithLy } from './bank-fee-settlement.ts';
 export { learnedBankFeeAccount, proposeBankFeeSettlementsWithLy };
@@ -1154,6 +1155,7 @@ export const financeQueries: FinanceQueryList = [
   ...bankFeeSettlementQueries,
   bankMultiMatchCandidates,
   ...bankGroupQueries,
+  bankReconciliationSummary,
   ...bankVoucherLinkQueries,
   ...bankAccountRuleQueries,
   ...bankPartyRuleQueries,
@@ -1319,6 +1321,7 @@ export * from './domain/tt58-profile.ts';
 export { buildFct01NtnnXml, fctCommands, fctQueries, toFctExportInput, type FctDeclaration } from './fct.ts';
 export { buildFctWorkbook, type FctExportInput, type FctExportRow } from './fct-export.ts';
 export { AI_EFFICIENCY_ITEM_LIMIT } from './ai-efficiency.ts';
+export { BANK_RECONCILIATION_LINE_LIMIT } from './bank-reconciliation.ts';
 export { INTAKE_APPROVE_BATCH_MAX, INTAKE_RULE_LIMIT } from './intake.ts';
 export * as voucherPrint from './voucher-print.ts';
 

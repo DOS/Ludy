@@ -1180,6 +1180,7 @@ export const inboxGet = defineQuery({
           totalOpenCount: parsedVyLyDraft.totalOpenCount,
           suggestedCount: parsedVyLyDraft.suggestedCount,
           ambiguousCount: parsedVyLyDraft.ambiguousCount,
+          ...(parsedVyLyDraft.reconciliation ? { reconciliation: parsedVyLyDraft.reconciliation } : {}),
           taintedAiInput: parsedVyLyDraft.taintedAiInput,
           items: parsedVyLyDraft.items.map((item) => ({
             bankLineId: item.bankLineId.toLowerCase(),

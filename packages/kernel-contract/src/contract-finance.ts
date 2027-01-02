@@ -188,6 +188,7 @@ import {
   zInvoiceAdjustmentMatchInput,
   zInvoiceAdjustmentMatchOutput,
 } from './finance-intake.ts';
+import { zBankReconciliationSummary, zBankReconciliationSummaryInput } from './finance-bank-reconciliation.ts';
 import {
   zMarketplaceAuthorizeReturn,
   zMarketplaceAuthorizeStarted,
@@ -2243,6 +2244,7 @@ export const financeContractParts = {
     // The open lines of an account and period sorted into a clean group (one exact candidate, no warning: ask for and approve
     // together) and lines that need a look, each with why (#2385). Deterministic; the SPA asks for the clean lines' vouchers
     // with inbox.request and approves them with inbox.approveMany. Owners, admins and members.
+    reconciliationSummary: oc.input(zBankReconciliationSummaryInput).output(zBankReconciliationSummary),
     matchGroups: oc.input(z.object({ bankAccount: zAccountCode, period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zBankMatchGroups),
     // The lines a voucher settles in a period (all accounts, or one), with the voucher, who approved it and how its party
     // was found (#2385). Every member.
