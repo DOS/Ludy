@@ -5166,6 +5166,31 @@ function isOuterWindowDeltaSuppressed(
   return false;
 }
 
+function isHiddenHorizonSetUnsafe(
+  hiddenEmployees: ReadonlySet<string>,
+  hiddenDaysEntries: ReadonlyArray<{ employeeId: string; days: number }>,
+  horizonDays: HrVyOpsCertHorizonBucket,
+): boolean {
+  if (hiddenEmployees.size === 1) return true;
+  const outerEmps = new Set<string>();
+  for (const item of hiddenDaysEntries) {
+    if (item.days <= horizonDays) outerEmps.add(item.employeeId);
+  }
+  for (const innerDays of HR_VY_OPS_CERT_HORIZON_BUCKETS) {
+    if (innerDays >= horizonDays) continue;
+    const innerEmps = new Set<string>();
+    const deltaEmps = new Set<string>();
+    for (const item of hiddenDaysEntries) {
+      if (item.days <= innerDays) innerEmps.add(item.employeeId);
+      else if (item.days <= horizonDays) deltaEmps.add(item.employeeId);
+    }
+    if (deltaEmps.size === 1 || outerEmps.size - innerEmps.size === 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Pure aggregator for Pack #12 (`certificates_and_discipline_compliance_pack`).
  *
@@ -5497,6 +5522,7 @@ export function aggregateCertificatesDisciplinePack(
       empIds: Set<string>;
       expiredEmpIds: Set<string>;
       soonEmpIds: Set<string>;
+      soonDaysEntries: Array<{ employeeId: string; days: number }>;
       missEmpIds: Set<string>;
       summary: HrVyOpsCertCategorySummary;
     }> = [];
@@ -5506,6 +5532,7 @@ export function aggregateCertificatesDisciplinePack(
       soon: new Set<string>(),
       miss: new Set<string>(),
     };
+    const omittedCatSoonDaysEntries: Array<{ employeeId: string; days: number }> = [];
     suppressedCategoryCount = 0;
 
     for (const category of HR_CERTIFICATE_CATEGORIES) {
@@ -5516,6 +5543,7 @@ export function aggregateCertificatesDisciplinePack(
         for (const id of bucket.valid.employeeIds) omittedCategoryEmployeeIds.add(id);
         for (const id of bucket.expired.employeeIds) omittedCatSubEmployeeIds.expired.add(id);
         for (const id of bucket.expiringHorizon.employeeIds) omittedCatSubEmployeeIds.soon.add(id);
+        omittedCatSoonDaysEntries.push(...bucket.expiringDaysEntries);
         for (const id of bucket.missingEvidence.employeeIds) omittedCatSubEmployeeIds.miss.add(id);
         continue;
       }
@@ -5542,6 +5570,7 @@ export function aggregateCertificatesDisciplinePack(
         empIds: bucket.valid.employeeIds,
         expiredEmpIds: bucket.expired.employeeIds,
         soonEmpIds: bucket.expiringHorizon.employeeIds,
+        soonDaysEntries: bucket.expiringDaysEntries,
         missEmpIds: bucket.missingEvidence.employeeIds,
         summary: {
           category,
@@ -5568,11 +5597,13 @@ export function aggregateCertificatesDisciplinePack(
       for (const id of dropped.empIds) omittedCategoryEmployeeIds.add(id);
       for (const id of dropped.expiredEmpIds) omittedCatSubEmployeeIds.expired.add(id);
       for (const id of dropped.soonEmpIds) omittedCatSubEmployeeIds.soon.add(id);
+      omittedCatSoonDaysEntries.push(...dropped.soonDaysEntries);
       for (const id of dropped.missEmpIds) omittedCatSubEmployeeIds.miss.add(id);
     }
 
     // Sub-column complementary suppression against visible top-level totals using the union of
-    // distinct employees across all hidden cells for each metric (omitted rows + nulled visible cells).
+    // distinct employees (and cross-bucket {30, 60, 90} day entries for horizon metrics) across all
+    // hidden cells (omitted rows + nulled visible cells).
     expiredCell = expiredCellInit;
     expiringWithinHorizonFinal = expiringHorizonCell;
     missingEvidenceCell = missingEvidenceCellBase;
@@ -5583,36 +5614,47 @@ export function aggregateCertificatesDisciplinePack(
       empIdsKey: 'expiredEmpIds' | 'soonEmpIds' | 'missEmpIds',
       topCell: HrVyOpsCertCountCell,
     ): HrVyOpsCertCountCell => {
-      if (topCell.suppressed) {
-        // Never let visible category sub-cells reconstruct a suppressed top-level total.
+      const suppressAllVisible = () => {
         for (const entry of visibleCategoryEntries) {
           if (entry.summary[metricKey] !== null) {
             entry.summary[metricKey] = null;
             entry.summary.suppressed = true;
           }
         }
+      };
+      if (topCell.suppressed) {
+        // Never let visible category sub-cells reconstruct a suppressed top-level total.
+        suppressAllVisible();
         return topCell;
       }
+      const isHorizonMetric = metricKey === 'expiringWithinHorizonCount';
       const hiddenEmployees = new Set<string>(omittedCatSubEmployeeIds[omittedKey]);
+      const hiddenDaysEntries: Array<{ employeeId: string; days: number }> = isHorizonMetric
+        ? [...omittedCatSoonDaysEntries]
+        : [];
       for (const entry of visibleCategoryEntries) {
         if (entry.summary[metricKey] === null) {
           for (const id of entry[empIdsKey]) hiddenEmployees.add(id);
+          if (isHorizonMetric) hiddenDaysEntries.push(...entry.soonDaysEntries);
         }
       }
-      if (hiddenEmployees.size === 1) {
+      const isHiddenUnsafe = () =>
+        isHorizonMetric
+          ? isHiddenHorizonSetUnsafe(hiddenEmployees, hiddenDaysEntries, horizonDays)
+          : hiddenEmployees.size === 1;
+      while (isHiddenUnsafe()) {
         const candidates = visibleCategoryEntries
           .filter((e) => e.summary[metricKey] !== null && (e.summary[metricKey] ?? 0) > 0)
           .sort((a, b) => a[empIdsKey].size - b[empIdsKey].size || a.category.localeCompare(b.category));
-        if (candidates.length > 0) {
-          candidates[0]!.summary[metricKey] = null;
-          candidates[0]!.summary.suppressed = true;
-          for (const id of candidates[0]![empIdsKey]) hiddenEmployees.add(id);
-          if (hiddenEmployees.size === 1) {
-            return suppressedCertCountCell();
-          }
-        } else {
+        if (candidates.length === 0) {
+          suppressAllVisible();
           return suppressedCertCountCell();
         }
+        const partner = candidates[0]!;
+        partner.summary[metricKey] = null;
+        partner.summary.suppressed = true;
+        for (const id of partner[empIdsKey]) hiddenEmployees.add(id);
+        if (isHorizonMetric) hiddenDaysEntries.push(...partner.soonDaysEntries);
       }
       return topCell;
     };
@@ -5769,6 +5811,7 @@ export function aggregateCertificatesDisciplinePack(
       empIds: Set<string>;
       dueNowEmpIds: Set<string>;
       upcomingEmpIds: Set<string>;
+      upcomingDaysEntries: Array<{ employeeId: string; days: number }>;
       summary: HrVyOpsDisciplineFormSummary;
     }> = [];
     const omittedFormEmployeeIds = new Set<string>();
@@ -5776,6 +5819,7 @@ export function aggregateCertificatesDisciplinePack(
       dueNow: new Set<string>(),
       upcoming: new Set<string>(),
     };
+    const omittedFormUpcomingDaysEntries: Array<{ employeeId: string; days: number }> = [];
     suppressedFormCount = 0;
 
     for (const form of HR_DISCIPLINE_FORMS) {
@@ -5786,6 +5830,7 @@ export function aggregateCertificatesDisciplinePack(
         for (const id of fb.active.employeeIds) omittedFormEmployeeIds.add(id);
         for (const id of fb.dueNow.employeeIds) omittedFormSubEmployeeIds.dueNow.add(id);
         for (const id of fb.upcoming.employeeIds) omittedFormSubEmployeeIds.upcoming.add(id);
+        omittedFormUpcomingDaysEntries.push(...fb.upcomingDaysEntries);
         continue;
       }
       let dueNowSup =
@@ -5806,6 +5851,7 @@ export function aggregateCertificatesDisciplinePack(
         empIds: fb.active.employeeIds,
         dueNowEmpIds: fb.dueNow.employeeIds,
         upcomingEmpIds: fb.upcoming.employeeIds,
+        upcomingDaysEntries: fb.upcomingDaysEntries,
         summary: {
           form,
           suppressed: dueNowSup || upcomingSup,
@@ -5830,6 +5876,7 @@ export function aggregateCertificatesDisciplinePack(
       for (const id of dropped.empIds) omittedFormEmployeeIds.add(id);
       for (const id of dropped.dueNowEmpIds) omittedFormSubEmployeeIds.dueNow.add(id);
       for (const id of dropped.upcomingEmpIds) omittedFormSubEmployeeIds.upcoming.add(id);
+      omittedFormUpcomingDaysEntries.push(...dropped.upcomingDaysEntries);
     }
 
     const toDisciplineSubsetCell = (
@@ -5885,36 +5932,47 @@ export function aggregateCertificatesDisciplinePack(
       topCell: HrVyOpsCertCountCell,
     ): HrVyOpsCertCountCell => {
       if (disciplineSuppressed) return topCell;
-      if (topCell.suppressed) {
-        // Never let visible form sub-cells reconstruct a suppressed top-level total.
+      const suppressAllVisible = () => {
         for (const entry of visibleFormEntries) {
           if (entry.summary[metricKey] !== null) {
             entry.summary[metricKey] = null;
             entry.summary.suppressed = true;
           }
         }
+      };
+      if (topCell.suppressed) {
+        // Never let visible form sub-cells reconstruct a suppressed top-level total.
+        suppressAllVisible();
         return topCell;
       }
+      const isHorizonMetric = metricKey === 'expungementUpcomingCount';
       const hiddenEmployees = new Set<string>(omittedFormSubEmployeeIds[omittedKey]);
+      const hiddenDaysEntries: Array<{ employeeId: string; days: number }> = isHorizonMetric
+        ? [...omittedFormUpcomingDaysEntries]
+        : [];
       for (const entry of visibleFormEntries) {
         if (entry.summary[metricKey] === null) {
           for (const id of entry[empIdsKey]) hiddenEmployees.add(id);
+          if (isHorizonMetric) hiddenDaysEntries.push(...entry.upcomingDaysEntries);
         }
       }
-      if (hiddenEmployees.size === 1) {
+      const isHiddenUnsafe = () =>
+        isHorizonMetric
+          ? isHiddenHorizonSetUnsafe(hiddenEmployees, hiddenDaysEntries, horizonDays)
+          : hiddenEmployees.size === 1;
+      while (isHiddenUnsafe()) {
         const candidates = visibleFormEntries
           .filter((e) => e.summary[metricKey] !== null && (e.summary[metricKey] ?? 0) > 0)
           .sort((a, b) => a[empIdsKey].size - b[empIdsKey].size || a.form.localeCompare(b.form));
-        if (candidates.length > 0) {
-          candidates[0]!.summary[metricKey] = null;
-          candidates[0]!.summary.suppressed = true;
-          for (const id of candidates[0]![empIdsKey]) hiddenEmployees.add(id);
-          if (hiddenEmployees.size === 1) {
-            return suppressedCertCountCell();
-          }
-        } else {
+        if (candidates.length === 0) {
+          suppressAllVisible();
           return suppressedCertCountCell();
         }
+        const partner = candidates[0]!;
+        partner.summary[metricKey] = null;
+        partner.summary.suppressed = true;
+        for (const id of partner[empIdsKey]) hiddenEmployees.add(id);
+        if (isHorizonMetric) hiddenDaysEntries.push(...partner.upcomingDaysEntries);
       }
       return topCell;
     };

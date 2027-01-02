@@ -558,4 +558,76 @@ describe('aggregateCertificatesDisciplinePack (#14448)', () => {
     expect(p60.certificates.categories.every((c) => c.expiringWithinHorizonCount === null)).toBe(true);
     expect(p90.certificates.categories.every((c) => c.expiringWithinHorizonCount === null)).toBe(true);
   });
+
+  it('prevents subtraction recovery when one category/form has delta=1 and a partner has delta=2 at 60d and 90d (#14443)', () => {
+    // Certificate categories: A has 2 in 30d + 1 at day 45 + 2 no-expiry (delta=1 -> null);
+    // B has 0 in 30d + 2 at day 45 + 2 no-expiry (delta=2 -> partner MUST also be nulled or total suppressed).
+    const certRows: HrVyOpsCertAggregateRow[] = [
+      certRow({ employee_id: 'ca-1', category: 'ehs_safety', expires_on: '2026-10-25', has_evidence_file: true }),
+      certRow({ employee_id: 'ca-2', category: 'ehs_safety', expires_on: '2026-10-25', has_evidence_file: true }),
+      certRow({ employee_id: 'ca-3', category: 'ehs_safety', expires_on: '2026-11-29', has_evidence_file: true }),
+      certRow({ employee_id: 'ca-4', category: 'ehs_safety', expires_on: null, has_evidence_file: true }),
+      certRow({ employee_id: 'ca-5', category: 'ehs_safety', expires_on: null, has_evidence_file: true }),
+      certRow({ employee_id: 'cb-1', category: 'fire_pccc', expires_on: '2026-11-29', has_evidence_file: true }),
+      certRow({ employee_id: 'cb-2', category: 'fire_pccc', expires_on: '2026-11-29', has_evidence_file: true }),
+      certRow({ employee_id: 'cb-3', category: 'fire_pccc', expires_on: null, has_evidence_file: true }),
+      certRow({ employee_id: 'cb-4', category: 'fire_pccc', expires_on: null, has_evidence_file: true }),
+    ];
+    for (const h of [60, 90] as const) {
+      const pack = aggregateCertificatesDisciplinePack({
+        horizonDays: h,
+        isGlobalPack: false,
+        asOf: AS_OF,
+        activeEmployeeCount: 9,
+        erasedCertExcludedCount: 0,
+        employeesWithoutValidCertCount: 0,
+        certRows,
+        certsTruncated: false,
+        erasedDiscExcludedCount: 0,
+        discRows: [],
+        discTruncated: false,
+      });
+      const catA = pack.certificates.categories.find((c) => c.category === 'ehs_safety');
+      const catB = pack.certificates.categories.find((c) => c.category === 'fire_pccc');
+      expect(catA?.expiringWithinHorizonCount).toBeNull();
+      expect(
+        pack.certificates.expiringWithinHorizon.suppressed || catB?.expiringWithinHorizonCount === null,
+      ).toBe(true);
+    }
+
+    // Discipline forms: khien_trach has 2 in 30d + 1 at day 45 + 2 past 90d (delta=1 -> null);
+    // cach_chuc has 0 in 30d + 2 at day 45 + 2 past 90d (delta=2 -> partner MUST also be nulled or total suppressed).
+    const discRows: HrVyOpsDiscAggregateRow[] = [
+      discRow({ employee_id: 'da-1', discipline_form: 'khien_trach', expunged_after_on: '2026-10-30' }),
+      discRow({ employee_id: 'da-2', discipline_form: 'khien_trach', expunged_after_on: '2026-10-30' }),
+      discRow({ employee_id: 'da-3', discipline_form: 'khien_trach', expunged_after_on: '2026-11-29' }),
+      discRow({ employee_id: 'da-4', discipline_form: 'khien_trach', expunged_after_on: '2027-06-01' }),
+      discRow({ employee_id: 'da-5', discipline_form: 'khien_trach', expunged_after_on: '2027-06-01' }),
+      discRow({ employee_id: 'db-1', discipline_form: 'cach_chuc', expunged_after_on: '2026-11-29' }),
+      discRow({ employee_id: 'db-2', discipline_form: 'cach_chuc', expunged_after_on: '2026-11-29' }),
+      discRow({ employee_id: 'db-3', discipline_form: 'cach_chuc', expunged_after_on: '2027-06-01' }),
+      discRow({ employee_id: 'db-4', discipline_form: 'cach_chuc', expunged_after_on: '2027-06-01' }),
+    ];
+    for (const h of [60, 90] as const) {
+      const pack = aggregateCertificatesDisciplinePack({
+        horizonDays: h,
+        isGlobalPack: false,
+        asOf: AS_OF,
+        activeEmployeeCount: 9,
+        erasedCertExcludedCount: 0,
+        employeesWithoutValidCertCount: 9,
+        certRows: [],
+        certsTruncated: false,
+        erasedDiscExcludedCount: 0,
+        discRows,
+        discTruncated: false,
+      });
+      const formA = pack.discipline.byForm.find((f) => f.form === 'khien_trach');
+      const formB = pack.discipline.byForm.find((f) => f.form === 'cach_chuc');
+      expect(formA?.expungementUpcomingCount).toBeNull();
+      expect(
+        pack.discipline.expungementUpcoming.suppressed || formB?.expungementUpcomingCount === null,
+      ).toBe(true);
+    }
+  });
 });
