@@ -2783,6 +2783,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               output: {
                 kind: 'attendance_approval_triage_pack',
                 month: null,
+                baselineMonth: null,
                 horizonDays: 30,
                 journeyFilter: 'all',
                 rationale: c.poisonedOutput,

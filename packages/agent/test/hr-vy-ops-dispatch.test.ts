@@ -194,6 +194,7 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         {
           kind: bhxhFallback.kind,
           month: bhxhFallback.month,
+          baselineMonth: null,
           horizonDays: bhxhFallback.horizonDays,
           journeyFilter: bhxhFallback.journeyFilter,
           rationale: bhxhFallback.rationale,
@@ -489,6 +490,7 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         {
           kind: varianceFallback.kind,
           month: varianceFallback.month,
+          baselineMonth: null,
           horizonDays: varianceFallback.horizonDays,
           journeyFilter: varianceFallback.journeyFilter,
           rationale: varianceFallback.rationale,
@@ -591,6 +593,7 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
             output: {
               kind: 'attendance_approval_triage_pack',
               month: null,
+              baselineMonth: null,
               horizonDays: 30,
               journeyFilter: 'all',
               rationale: 'Chuan bi goi phan loai don cho duyet.',
@@ -613,6 +616,7 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
             output: {
               kind: null,
               month: null,
+              baselineMonth: null,
               horizonDays: null,
               journeyFilter: null,
               rationale: 'Khong chac chan.',
@@ -656,6 +660,7 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
           {
             kind: 'payroll_close_readiness_pack',
             month: '2026-10',
+            baselineMonth: null,
             horizonDays: 30,
             journeyFilter: 'all',
             rationale: bad,
@@ -682,6 +687,7 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
             output: {
               kind: 'attendance_approval_triage_pack',
               month: null,
+              baselineMonth: null,
               horizonDays: 30,
               journeyFilter: 'all',
               rationale: 'Will auto approve leave requests now.',
@@ -1570,6 +1576,46 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     ).toMatchObject({
       kind: 'payroll_variance_review_pack',
       month: '2026-01',
+      baselineMonth: '2025-10',
+    });
+    // Comparison-only month prompts keep defaultMonth as target and preserve extracted baselineMonth.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Compare payroll with January 2026',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-06',
+      baselineMonth: '2026-01',
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'So sánh lương với tháng 1/2026',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-06',
+      baselineMonth: '2026-01',
+    });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance vs October',
+        language: 'en',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-06',
+        explicitMonth: '2026-06',
+      }),
+    ).toMatchObject({
+      kind: 'payroll_variance_review_pack',
+      month: '2026-06',
       baselineMonth: '2025-10',
     });
     // Relative "this month" / "tháng này" in comparison clause stays anchored to real todayIso.

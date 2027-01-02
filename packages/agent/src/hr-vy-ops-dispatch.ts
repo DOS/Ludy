@@ -134,7 +134,7 @@ const ATTENDANCE_EXPLICIT_NON_APPROVAL_RE =
 export const zHrVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(HR_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
   month: zMonthStr.nullable(),
-  baselineMonth: zMonthStr.nullable().optional(),
+  baselineMonth: zMonthStr.nullable(),
   horizonDays: z.number().int().min(1).max(90).nullable(),
   journeyFilter: z.enum(['all', 'onboarding', 'exit']).nullable(),
   rationale: z.string().min(1).max(HR_VY_OPS_PLAN_RATIONALE_MAX_CHARS),
@@ -480,6 +480,7 @@ function extractSignals(
   rawTaskText: string,
   todayIso: string,
   language: HrVyOpsPlanFacts['language'],
+  defaultMonth: string = todayIso.slice(0, 7),
 ): ExtractedSignals {
   const sanitized = sanitizeHrVyOpsTaskText(rawTaskText);
   const text = normalizeTextForMatch(sanitized);
@@ -571,6 +572,13 @@ function extractSignals(
         : [];
     if (stripped === null) {
       extractedMonth = null;
+      if (!hasRelativeComparison && !clauseHasThisMonth && clauseMonths.length === 1) {
+        const clauseYm = clauseMonths[0]!;
+        const resolvedClause = comparisonMissingYear
+          ? resolveMonthBeforeTarget(clauseYm, defaultMonth)
+          : clauseYm;
+        extractedBaselineMonth = resolvedClause < defaultMonth ? resolvedClause : null;
+      }
     } else if (hasRelativeComparison) {
       extractedMonth = stripped;
     } else if (targetHasExplicitYear && comparisonMissingYear) {
@@ -716,7 +724,7 @@ function isUnsafeRationale(
 export function deterministicHrVyOpsPlanFallback(
   facts: HrVyOpsPlanFacts,
 ): HrVyOpsPlanResponse['plan'] {
-  const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
+  const signals = extractSignals(facts.taskText, facts.todayIso, facts.language, facts.defaultMonth);
   const isEn = facts.language === 'en';
 
   if (signals.matchedTopics.length === 0) {
@@ -899,7 +907,7 @@ export function deterministicHrVyOpsPlanFallback(
  */
 export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOpsPlanPrompt {
   const langName = facts.language === 'vi' ? 'Vietnamese' : 'English';
-  const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
+  const signals = extractSignals(facts.taskText, facts.todayIso, facts.language, facts.defaultMonth);
   const isPack10Or11Single =
     signals.matchedTopics.length === 1 &&
     (signals.matchedTopics[0] === 'contractors_and_recruiting_pipeline_pack' ||
@@ -1036,7 +1044,7 @@ export async function planHrVyOpsDispatch(
   }
 
   // If deterministic extraction found zero or conflicting topics, avoid sending ambiguous free text to AI.
-  const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
+  const signals = extractSignals(facts.taskText, facts.todayIso, facts.language, facts.defaultMonth);
   if (signals.matchedTopics.length !== 1) {
     return {
       ai: 'off',

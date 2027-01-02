@@ -253,7 +253,9 @@ export async function runHrVyOpsDispatchRpc(
     selectedHorizon = input.horizonDays ?? planned.plan.horizonDays;
     selectedJourneyFilter = input.journeyFilter ?? planned.plan.journeyFilter;
     const periodOverridden =
-      (input.month !== undefined && input.month !== planned.plan.month) ||
+      (input.month !== undefined &&
+        planned.plan.month !== null &&
+        input.month !== planned.plan.month) ||
       (input.baselineMonth !== undefined &&
         input.baselineMonth !== (planned.plan.baselineMonth ?? undefined));
     rationale = periodOverridden ? null : planned.plan.rationale;

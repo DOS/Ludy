@@ -1080,5 +1080,67 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
     expect(overridePayload.month).toBe('2026-02');
     expect(overridePayload.baselineMonth).toBeUndefined();
     expect(overrideRes.rationale).toBeNull();
+
+    // Comparison-only prompt with explicit input.month forwards the recognized baselineMonth.
+    await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'Payroll variance vs January 2026',
+        month: '2026-06',
+        language: 'en',
+        idempotencyKey: 'hr-vy-var-compare-only',
+      },
+      { actor, orgId },
+    );
+    expect(execute).toHaveBeenLastCalledWith(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      expect.objectContaining({
+        kind: 'payroll_variance_review_pack',
+        month: '2026-06',
+        baselineMonth: '2026-01',
+      }),
+      expect.objectContaining({ orgId, idempotencyKey: 'hr-vy-var-compare-only' }),
+    );
+
+    // Non-month packs (month: null) preserve valid rationale even when caller supplies input.month.
+    const triageReader = {
+      planHrVyOpsDispatch: vi.fn(async () => ({
+        ai: 'used' as const,
+        plan: {
+          kind: 'attendance_approval_triage_pack' as const,
+          month: null,
+          horizonDays: 30,
+          journeyFilter: 'all' as const,
+          rationale: 'Valid triage rationale',
+        },
+        fallback: false,
+        tainted: true,
+      })),
+    };
+    const triageBudget = {
+      take: vi.fn(() => ({ allowed: true as const, refund: vi.fn(), release: vi.fn() })),
+    } as unknown as DraftBudget;
+    const triageMeter: AiMeter = {
+      admit: vi.fn(async () => 'res-triage'),
+      record: vi.fn(async () => undefined),
+      release: vi.fn(async () => undefined),
+    };
+    const triageRes = await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(triageReader, triageBudget),
+      {
+        query: vi.fn(async () => readinessOk),
+        execute: vi.fn(async () => dispatchOk),
+      } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'kiểm tra đơn nghỉ phép đang chờ duyệt',
+        month: '2026-06',
+        language: 'vi',
+        idempotencyKey: 'hr-vy-triage-month-rationale',
+      },
+      { actor, orgId },
+      { meter: triageMeter },
+    );
+    expect(triageRes.rationale).toBe('Valid triage rationale');
   });
 });
