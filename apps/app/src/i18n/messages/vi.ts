@@ -84114,7 +84114,7 @@ export const vi = {
         delete: 'Xóa',
         confirmDelete: 'Xác nhận xóa',
       },
-      startersHeading: '6 mẫu lịch chạy gợi ý (bật nhanh trong 30 giây)',
+      startersHeading: '{count} mẫu lịch chạy gợi ý (bật nhanh trong 30 giây)',
       startersHint: 'Kích hoạt 1 chạm với cấu hình mặc định giờ Việt Nam (Asia/Ho_Chi_Minh). Bạn có thể sửa lịch hoặc chạy thử ngay.',
       starterActivatedBadge: 'Đã bật',
       activateStarter: 'Bật trong 1 chạm',

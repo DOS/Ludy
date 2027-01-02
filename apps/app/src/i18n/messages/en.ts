@@ -84108,7 +84108,7 @@ export const en = {
         delete: 'Delete',
         confirmDelete: 'Confirm delete',
       },
-      startersHeading: '6 curated starter routines (zero setup)',
+      startersHeading: '{count} curated starter routines (zero setup)',
       startersHint: 'Activate in 1 click with Asia/Ho_Chi_Minh defaults. Customize the schedule or test-run immediately.',
       starterActivatedBadge: 'Enabled',
       activateStarter: 'Activate in 1 click',
