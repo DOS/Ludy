@@ -27377,6 +27377,7 @@ export const en = {
         draftReminder: 'Draft payment reminder',
         insertedIntoReply: 'Inserted payment reminder and link into the reply box. Review and press Send.',
         reminderDraftReady: 'Payment reminder draft with link is ready.',
+        reminderPaymentChanged: 'Order payment details changed. Refreshed the latest details; please draft the reminder again.',
         reminderAiUsed: 'Drafted by {sales} (review before sending)',
         reminderAiFallback: 'Standard payment reminder template (AI off)',
         copyReminder: 'Copy reminder',

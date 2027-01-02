@@ -147,6 +147,7 @@ const testState = vi.hoisted(() => ({
   paymentInfo: null as unknown as OrderPaymentInfo,
   draftImpl: null as null | (() => Promise<OrderPaymentReminderDraft>),
   draftCalls: 0,
+  createLinkCalls: 0,
   syncProposed: 0,
   allocatePaymentCodeOnCreateLink: null as string | null,
   paymentInfoImpl: null as null | (() => Promise<OrderPaymentInfo>),
@@ -188,6 +189,7 @@ vi.mock('../src/lib/api.ts', async () => {
       apply: async () => {
         const route = path.join('.');
         if (route === 'crm.salesOrders.createLink') {
+          testState.createLinkCalls += 1;
           const allocatedCode = testState.allocatePaymentCodeOnCreateLink ?? testState.paymentInfo.paymentCode ?? 'LDYDHABCD2345';
           if (testState.allocatePaymentCodeOnCreateLink) {
             testState.paymentInfo = basePaymentInfo({
@@ -277,6 +279,7 @@ describe('OrderPaymentPanel stale reminderDraft guards (#12425)', () => {
     testState.paymentInfo = basePaymentInfo();
     testState.draftImpl = null;
     testState.draftCalls = 0;
+    testState.createLinkCalls = 0;
     testState.syncProposed = 0;
     testState.allocatePaymentCodeOnCreateLink = null;
     testState.paymentInfoImpl = null;
@@ -680,5 +683,227 @@ describe('OrderPaymentPanel stale reminderDraft guards (#12425)', () => {
       await flushAsync();
     });
     expect(findByTestId(container, 'order-reminder-draft')).toBeNull();
+  });
+
+  it('refreshes paymentInfo and shows a retry note when a newer milestone draft mismatches cached paymentInfo with an active freshLink (#14447)', async () => {
+    testState.paymentInfo = milestonePaymentInfo();
+    let paymentInfoFetches = 0;
+    testState.paymentInfoImpl = async () => {
+      paymentInfoFetches += 1;
+      return testState.paymentInfo;
+    };
+    testState.draftImpl = async () =>
+      sampleDraft({
+        total: '500000',
+        paymentCode: 'LDYDHMS01AAAA',
+        milestonePosition: 1,
+      });
+
+    await renderPanel();
+    expect(paymentInfoFetches).toBe(1);
+
+    // First click creates and caches freshLink while displaying the initial 500,000 draft.
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-milestone-draft-reminder-1')!);
+      await flushAsync();
+    });
+    expect(testState.createLinkCalls).toBe(1);
+    expect(paymentInfoFetches).toBe(2);
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+    expect(replyInsertEvents).toHaveLength(1);
+
+    // Another user updates milestone #1 amount on the server while this panel keeps cached paymentInfo and freshLink.
+    testState.paymentInfo = milestonePaymentInfo({ amount: '600000' }, { version: 2 });
+    testState.draftImpl = async () =>
+      sampleDraft({
+        total: '600000',
+        paymentCode: 'LDYDHMS01AAAA',
+        milestonePosition: 1,
+        message: 'Nhắc thanh toán đợt 1 đơn DH-2027-0001 số tiền 600.000 đ.',
+      });
+    replyInsertEvents = [];
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-milestone-draft-reminder-1')!);
+      await flushAsync();
+      await flushAsync();
+    });
+
+    // Reused freshLink (no second createLink), dropped mismatched draft, cleared stale draft, refreshed once, showed status hint.
+    expect(testState.createLinkCalls).toBe(1);
+    expect(testState.draftCalls).toBe(2);
+    expect(paymentInfoFetches).toBe(3);
+    expect(findByTestId(container, 'order-reminder-draft')).toBeNull();
+    expect(replyInsertEvents).toHaveLength(0);
+    const statusNote = findByTestId(container, 'order-payment-status-note');
+    expect(statusNote).not.toBeNull();
+    expect(statusNote!.textContent).toContain('thay đổi');
+
+    // Retrying after refresh succeeds with the updated 600,000 milestone amount and triggers no further refresh.
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-milestone-draft-reminder-1')!);
+      await flushAsync();
+    });
+    expect(testState.draftCalls).toBe(3);
+    expect(paymentInfoFetches).toBe(3);
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+    expect(replyInsertEvents).toHaveLength(1);
+  });
+
+  it('drops and refreshes when a newer non-milestone draft mismatches cached amountDue with an active freshLink (#14447)', async () => {
+    let paymentInfoFetches = 0;
+    testState.paymentInfoImpl = async () => {
+      paymentInfoFetches += 1;
+      return testState.paymentInfo;
+    };
+
+    await renderPanel();
+    expect(paymentInfoFetches).toBe(1);
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-draft-reminder')!);
+      await flushAsync();
+    });
+    expect(testState.createLinkCalls).toBe(1);
+    expect(paymentInfoFetches).toBe(2);
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+
+    // Another user applies a partial gift card on the server, dropping amountDue to 600,000.
+    testState.paymentInfo = basePaymentInfo({
+      version: 2,
+      giftCardCode: 'GC-PARTIAL',
+      giftCardAppliedAmount: '400000',
+      amountDue: '600000',
+    });
+    testState.draftImpl = async () =>
+      sampleDraft({
+        total: '600000',
+        message: 'Nhắc thanh toán đơn DH-2027-0001 số tiền 600.000 đ.',
+      });
+    replyInsertEvents = [];
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-draft-reminder')!);
+      await flushAsync();
+      await flushAsync();
+    });
+
+    expect(testState.createLinkCalls).toBe(1);
+    expect(paymentInfoFetches).toBe(3);
+    expect(findByTestId(container, 'order-reminder-draft')).toBeNull();
+    expect(replyInsertEvents).toHaveLength(0);
+    expect(findByTestId(container, 'order-payment-status-note')?.textContent).toContain('thay đổi');
+
+    // Retrying after refresh succeeds cleanly with the new 600,000 amountDue.
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-draft-reminder')!);
+      await flushAsync();
+    });
+    expect(paymentInfoFetches).toBe(3);
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+    expect(replyInsertEvents).toHaveLength(1);
+  });
+
+  it('drops and refreshes when another user settles milestone #1 on a 50/50 split and the server drafts milestone #2 with the same amount (#14447)', async () => {
+    testState.paymentInfo = milestonePaymentInfo();
+    let paymentInfoFetches = 0;
+    testState.paymentInfoImpl = async () => {
+      paymentInfoFetches += 1;
+      return testState.paymentInfo;
+    };
+    testState.draftImpl = async () =>
+      sampleDraft({
+        total: '500000',
+        paymentCode: 'LDYDHMS01AAAA',
+        milestonePosition: 1,
+      });
+
+    await renderPanel();
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-draft-reminder')!);
+      await flushAsync();
+    });
+    expect(testState.createLinkCalls).toBe(1);
+    expect(paymentInfoFetches).toBe(2);
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+
+    // Server marks milestone #1 paid; next unpaid tranche is now #2 (same 500,000 amount, different position/code).
+    testState.paymentInfo = milestonePaymentInfo(
+      { status: 'paid', paidAt: '2027-01-02T03:00:00.000Z' },
+      {
+        version: 2,
+        milestoneSummary: {
+          count: 2,
+          paidCount: 1,
+          waivedCount: 0,
+          pendingCount: 1,
+          paidAmount: '500000',
+          waivedAmount: '0',
+          remainingAmount: '500000',
+          nextUnpaidPosition: 2,
+          overdueCount: 0,
+        },
+      },
+    );
+    testState.draftImpl = async () =>
+      sampleDraft({
+        total: '500000',
+        paymentCode: 'LDYDHMS02BBBB',
+        milestonePosition: 2,
+      });
+    replyInsertEvents = [];
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-draft-reminder')!);
+      await flushAsync();
+      await flushAsync();
+    });
+
+    expect(testState.createLinkCalls).toBe(1);
+    expect(paymentInfoFetches).toBe(3);
+    expect(findByTestId(container, 'order-reminder-draft')).toBeNull();
+    expect(replyInsertEvents).toHaveLength(0);
+    expect(findByTestId(container, 'order-payment-status-note')?.textContent).toContain('thay đổi');
+
+    // Retrying after refresh succeeds for milestone #2.
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-draft-reminder')!);
+      await flushAsync();
+    });
+    expect(paymentInfoFetches).toBe(3);
+    expect(findByTestId(container, 'order-reminder-draft')).not.toBeNull();
+    expect(replyInsertEvents).toHaveLength(1);
+  });
+
+  it('does not trigger refresh or show a retry note when a late mismatched draft belongs to a superseded sequence (#14447)', async () => {
+    let paymentInfoFetches = 0;
+    testState.paymentInfoImpl = async () => {
+      paymentInfoFetches += 1;
+      return testState.paymentInfo;
+    };
+    const pendingDraft = createDeferred<OrderPaymentReminderDraft>();
+    testState.draftImpl = () => pendingDraft.promise;
+
+    await renderPanel();
+    await act(async () => {
+      clickNode(findByTestId(container, 'order-draft-reminder')!);
+      await flushAsync();
+    });
+    expect(testState.draftCalls).toBe(1);
+
+    // Order becomes paid while draft is in flight, incrementing reminderSeqRef and disabling drafting.
+    await invalidatePaymentInfo(basePaymentInfo({ paymentStatus: 'paid', paymentPaidAt: '2027-01-02T03:00:00.000Z' }));
+    const fetchesAfterPaid = paymentInfoFetches;
+
+    await act(async () => {
+      pendingDraft.resolve(sampleDraft({ total: '600000' }));
+      await flushAsync();
+      await flushAsync();
+    });
+
+    expect(paymentInfoFetches).toBe(fetchesAfterPaid);
+    expect(findByTestId(container, 'order-reminder-draft')).toBeNull();
+    expect(findByTestId(container, 'order-payment-status-note')).toBeNull();
+    expect(replyInsertEvents).toHaveLength(0);
   });
 });
