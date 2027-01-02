@@ -3725,6 +3725,20 @@ zero_downtime_upstream_valid() {
     zero_downtime_upstream_includes_port "$upstream" "$r_num"
 }
 
+# Returns 0 when LUDY_UPSTREAM is empty or a single canonical IPv4 loopback token for primary_port (#14240).
+# Whitespace-only values are rejected because Compose `${LUDY_UPSTREAM:-...}` substitutes defaults only when unset/empty.
+single_primary_upstream_valid() {
+  local upstream="$1" primary_port="$2" tok=''
+  local -a toks=()
+  [ -n "$upstream" ] || return 0
+  [[ "$upstream" != *$'\n'* && "$upstream" != *$'\r'* ]] || return 1
+  valid_port "$primary_port" || return 1
+  read -ra toks <<<"$upstream"
+  ((${#toks[@]} == 1)) || return 1
+  tok="${toks[0]#http://}"
+  [ "$tok" = "127.0.0.1:$((10#$primary_port))" ]
+}
+
 LUDY_UPSTREAM_VALUE=''
 # Reads LUDY_UPSTREAM with shell-env precedence and full Compose dotenv parsing (multiline quotes, quoted '#',
 # variable interpolation, and preserved trailing newlines). Sets LUDY_UPSTREAM_VALUE and returns:
@@ -3748,12 +3762,14 @@ read_ludy_upstream() {
 }
 
 rolling_upstream_configured() {
-  local upstream='' tok=''
+  local upstream='' tok='' allowed_re=''
   local -a toks=()
+  allowed_re='^[A-Za-z0-9.:/_'$' \t''-]+$'
   read_ludy_upstream || return 0
   upstream="$LUDY_UPSTREAM_VALUE"
   [ -n "$upstream" ] || return 1
-  if [[ "$upstream" == *$'\n'* || "$upstream" == *$'\r'* ]]; then
+  # Reject control/Unicode whitespace (e.g. \n, \r, \v, \f, U+00A0) that Caddy splits on even when bash IFS does not (#14240).
+  if [[ "$upstream" == *[$'\n\r\v\f']* ]] || ! LC_ALL=C bash -c '[[ "$1" =~ $2 ]]' _ "$upstream" "$allowed_re"; then
     return 0
   fi
   read -ra toks <<<"$upstream"
@@ -3795,7 +3811,7 @@ standby_port_is_reserved() {
 # Verifies both primary and standby loopback ports are reserved against unprivileged host-local binds (#14147).
 # Fails closed on Linux when unreserved OR when net.ipv4.ip_unprivileged_port_start cannot be read.
 check_rolling_ports_reserved() {
-  local primary_port="$1" rolling_port="$2" p_num r_num need_start port rc label
+  local primary_port="$1" rolling_port="$2" p_num r_num max_port need_start port rc label
   valid_port "$primary_port" || {
     err 'PORT must be a port between 1 and 65535'
     return 1
@@ -3806,14 +3822,19 @@ check_rolling_ports_reserved() {
   }
   p_num=$((10#$primary_port))
   r_num=$((10#$rolling_port))
-  need_start=$((p_num > r_num ? p_num + 1 : r_num + 1))
+  max_port=$((p_num > r_num ? p_num : r_num))
+  need_start=$((max_port + 1))
   for label in "primary:$p_num" "standby:$r_num"; do
     port="${label#*:}"
     label="${label%%:*}"
     rc=0
     standby_port_is_reserved "$port" || rc=$?
     if ((rc == 1)); then
-      err "$label port 127.0.0.1:$port is not reserved against unprivileged host-local binds (net.ipv4.ip_unprivileged_port_start <= $port); reserve both ports with net.ipv4.ip_unprivileged_port_start=$need_start in /etc/sysctl.d/90-ludy-loopback.conf and run 'sudo sysctl --system'"
+      if ((max_port >= 65535)); then
+        err "$label port 127.0.0.1:$port is not reserved against unprivileged host-local binds (net.ipv4.ip_unprivileged_port_start <= $port); port 65535 cannot be reserved with net.ipv4.ip_unprivileged_port_start (max 65535), so choose PORT and API_ROLLING_PORT below 65535"
+      else
+        err "$label port 127.0.0.1:$port is not reserved against unprivileged host-local binds (net.ipv4.ip_unprivileged_port_start <= $port); reserve both ports with net.ipv4.ip_unprivileged_port_start=$need_start in /etc/sysctl.d/90-ludy-loopback.conf and run 'sudo sysctl --system'"
+      fi
       return 1
     elif ((rc == 2)) && [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
       err "cannot verify net.ipv4.ip_unprivileged_port_start for $label port 127.0.0.1:$port on Linux; failing closed until sysctl / procfs is readable"
@@ -4128,7 +4149,8 @@ roll_api_rolling() {
   fi
   upstream="$LUDY_UPSTREAM_VALUE"
   if ! zero_downtime_upstream_valid "$upstream" "$primary_port" "$rolling_port"; then
-    log "WARNING: LUDY_UPSTREAM does not list IPv4 loopback 127.0.0.1:$((10#$primary_port)) and 127.0.0.1:$((10#$rolling_port)) only; Caddy will not safely fail over until updated and recreated"
+    err "LUDY_UPSTREAM must contain only IPv4 loopback 127.0.0.1:$((10#$primary_port)) and 127.0.0.1:$((10#$rolling_port)); refusing zero-downtime reload"
+    return 1
   fi
   local rolling_url="http://127.0.0.1:$((10#$rolling_port))"
   local primary_url="http://127.0.0.1:$((10#$primary_port))"
@@ -4260,6 +4282,23 @@ roll_api() {
     fi
     z_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
     if ! zero_downtime_upstream_valid "$z_upstream" "$z_primary" "$z_rolling"; then
+      if [ "${ROLLING_RECOVERY:-0}" != 1 ]; then
+        if rolling_upstream_configured; then
+          valid_port "$z_primary" || { err 'PORT must be a port between 1 and 65535'; return 1; }
+          valid_port "$z_rolling" || { err 'API_ROLLING_PORT must be a port between 1 and 65535'; return 1; }
+          if ((10#$z_primary == 10#$z_rolling)); then
+            err 'API_ROLLING_PORT must differ from primary API PORT'
+            return 1
+          fi
+          err "refusing to restart api with invalid multi-upstream LUDY_UPSTREAM (must contain only IPv4 loopback 127.0.0.1:$((10#$z_primary)) and 127.0.0.1:$((10#$z_rolling)))"
+          return 1
+        fi
+        valid_port "$z_primary" || { err 'PORT must be a port between 1 and 65535'; return 1; }
+        if ! single_primary_upstream_valid "$z_upstream" "$z_primary"; then
+          err "refusing to restart api with unexpected LUDY_UPSTREAM (must be unset, 127.0.0.1:$((10#$z_primary)), or IPv4 loopback 127.0.0.1:$((10#$z_primary)) and API_ROLLING_PORT)"
+          return 1
+        fi
+      fi
       log 'zero-downtime requested, but LUDY_UPSTREAM does not match IPv4 loopback primary and standby ports only (127.0.0.1:<PORT> and 127.0.0.1:<API_ROLLING_PORT>); falling back to standard api restart (brief downtime)'
       up api
       return $?
@@ -4315,15 +4354,47 @@ roll_services() {
   local target_cfg=''
   load_services || return 1
   # Fail before starting auth, running auth-grants, removing sandboxes, or recreating Caddy if ports are unreserved (#14147).
-  if [ "${ROLLING_RECOVERY:-0}" != 1 ]; then
+  if [ "${ROLLING_RECOVERY:-0}" = 1 ]; then
+    # Resolve the restored release's config best-effort so roll_api reads target_primary_api_port instead of a stale/missing container port (#14240).
+    target_cfg="$(dc_rolling config 2>/dev/null || true)"
+  else
     if ! target_cfg="$(dc_rolling config 2>/dev/null)"; then
       err 'cannot resolve compose configuration (rolling profile) before rolling services'
       return 1
     fi
     if zero_downtime_enabled "$target_cfg" || rolling_upstream_configured; then
-      local pre_primary='' pre_rolling=''
+      local pre_primary='' pre_rolling='' pre_upstream=''
       pre_primary="$(target_primary_api_port "$target_cfg")"
       pre_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+      if ! read_ludy_upstream; then
+        err "cannot parse LUDY_UPSTREAM from $ENV_FILE (check quoting and interpolation)"
+        return 1
+      fi
+      pre_upstream="$LUDY_UPSTREAM_VALUE"
+      if rolling_upstream_configured; then
+        valid_port "$pre_primary" || {
+          err 'PORT must be a port between 1 and 65535'
+          return 1
+        }
+        valid_port "$pre_rolling" || {
+          err 'API_ROLLING_PORT must be a port between 1 and 65535'
+          return 1
+        }
+        if ((10#$pre_primary == 10#$pre_rolling)); then
+          err 'API_ROLLING_PORT must differ from primary API PORT'
+          return 1
+        fi
+        if ! zero_downtime_upstream_valid "$pre_upstream" "$pre_primary" "$pre_rolling"; then
+          err "refusing to roll services with invalid multi-upstream LUDY_UPSTREAM (must contain only IPv4 loopback 127.0.0.1:$((10#$pre_primary)) and 127.0.0.1:$((10#$pre_rolling)))"
+          return 1
+        fi
+      elif ! valid_port "$pre_primary"; then
+        err 'PORT must be a port between 1 and 65535'
+        return 1
+      elif ! single_primary_upstream_valid "$pre_upstream" "$pre_primary"; then
+        err "refusing to roll services with unexpected LUDY_UPSTREAM (must be unset, 127.0.0.1:$((10#$pre_primary)), or IPv4 loopback 127.0.0.1:$((10#$pre_primary)) and API_ROLLING_PORT)"
+        return 1
+      fi
       check_rolling_ports_reserved "$pre_primary" "$pre_rolling" || return 1
     fi
   fi
@@ -6870,6 +6941,23 @@ do_deploy() {
         record "deploy $name failed: invalid multi-upstream LUDY_UPSTREAM"
         die "$EXIT_USAGE" "deploy requires LUDY_UPSTREAM to contain only IPv4 loopback upstreams 127.0.0.1:$((10#$deploy_primary)) and 127.0.0.1:$((10#$deploy_rolling)) (IPv6 [::1] and localhost are rejected; update .env and recreate Caddy first); nothing running was changed"
       fi
+    else
+      if ! read_ludy_upstream; then
+        restore_pre_activate "$current"
+        record "deploy $name failed: unparseable LUDY_UPSTREAM"
+        die "$EXIT_USAGE" "cannot parse LUDY_UPSTREAM from $ENV_FILE (check quoting and interpolation); nothing running was changed"
+      fi
+      deploy_upstream="$LUDY_UPSTREAM_VALUE"
+      if ! valid_port "$deploy_primary"; then
+        restore_pre_activate "$current"
+        record "deploy $name failed: invalid PORT"
+        die "$EXIT_USAGE" 'PORT must be a port between 1 and 65535; nothing running was changed'
+      fi
+      if ! single_primary_upstream_valid "$deploy_upstream" "$deploy_primary"; then
+        restore_pre_activate "$current"
+        record "deploy $name failed: invalid LUDY_UPSTREAM"
+        die "$EXIT_USAGE" "deploy with LUDY_ZERO_DOWNTIME=1 requires LUDY_UPSTREAM to be unset, 127.0.0.1:$((10#$deploy_primary)), or only IPv4 loopback upstreams 127.0.0.1:$((10#$deploy_primary)) and API_ROLLING_PORT (update .env and recreate Caddy first); nothing running was changed"
+      fi
     fi
     if ! check_rolling_ports_reserved "$deploy_primary" "$deploy_rolling"; then
       restore_pre_activate "$current"
@@ -7209,6 +7297,26 @@ do_rollback() {
         abort_rollback_pre_services "$previous" "$current" \
           'invalid multi-upstream LUDY_UPSTREAM' \
           "rollback to $previous requires LUDY_UPSTREAM to contain only IPv4 loopback upstreams 127.0.0.1:$((10#$rb_primary)) and 127.0.0.1:$((10#$rb_rolling)) (IPv6 [::1] and localhost are rejected; update .env and recreate Caddy first); nothing running was changed" \
+          "$EXIT_USAGE"
+      fi
+    else
+      if ! read_ludy_upstream; then
+        abort_rollback_pre_services "$previous" "$current" \
+          'unparseable LUDY_UPSTREAM' \
+          "cannot parse LUDY_UPSTREAM from $ENV_FILE (check quoting and interpolation); nothing running was changed" \
+          "$EXIT_USAGE"
+      fi
+      rb_upstream="$LUDY_UPSTREAM_VALUE"
+      if ! valid_port "$rb_primary"; then
+        abort_rollback_pre_services "$previous" "$current" \
+          'invalid PORT' \
+          'PORT must be a port between 1 and 65535; nothing running was changed' \
+          "$EXIT_USAGE"
+      fi
+      if ! single_primary_upstream_valid "$rb_upstream" "$rb_primary"; then
+        abort_rollback_pre_services "$previous" "$current" \
+          'invalid LUDY_UPSTREAM' \
+          "rollback to $previous with LUDY_ZERO_DOWNTIME=1 requires LUDY_UPSTREAM to be unset, 127.0.0.1:$((10#$rb_primary)), or only IPv4 loopback upstreams 127.0.0.1:$((10#$rb_primary)) and API_ROLLING_PORT (update .env and recreate Caddy first); nothing running was changed" \
           "$EXIT_USAGE"
       fi
     fi
