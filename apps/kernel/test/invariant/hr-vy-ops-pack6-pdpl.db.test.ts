@@ -156,8 +156,15 @@ suite('invariant: Vy-to-HR Pack #6 payroll variance PDPL suppression and RBAC (#
       serializedForNumeric = JSON.stringify(clone);
     }
     for (const secret of secrets) {
-      const haystack = NUMERIC_SECRET_RE.test(secret) ? serializedForNumeric : serializedFull;
-      expect(haystack, `${label} leaked forbidden value: ${secret}`).not.toContain(secret);
+      if (NUMERIC_SECRET_RE.test(secret)) {
+        const escaped = secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const tokenRe = new RegExp(`(?<!\\d)${escaped}(?!\\d)`);
+        expect(tokenRe.test(serializedForNumeric), `${label} leaked forbidden value: ${secret}`).toBe(
+          false,
+        );
+      } else {
+        expect(serializedFull, `${label} leaked forbidden value: ${secret}`).not.toContain(secret);
+      }
     }
   }
 
@@ -547,6 +554,38 @@ suite('invariant: Vy-to-HR Pack #6 payroll variance PDPL suppression and RBAC (#
     expect(basePack.departments.every((d) => d.deltaNet === null)).toBe(true);
     expect(basePack.movers).toEqual([]);
     expect(basePack.suppressedMoverCount).toBe(0);
+    assertNoSecrets(
+      baselineOnlyRes,
+      [
+        orgName,
+        deptMultiName,
+        deptSingleName,
+        deptLeaverName,
+        nameM1,
+        nameM2,
+        nameSolo,
+        nameL3,
+        'ludy:s1:',
+        sealedSolo,
+        empM1,
+        empM2,
+        empSolo,
+        empL1,
+        empL2,
+        empL3,
+        deptMultiId,
+        deptSingleId,
+        deptLeaverId,
+        prevRunId,
+        '64000000',
+        '70000000',
+        '28000000',
+        '31000000',
+        '17000000',
+        '13000000',
+      ],
+      'Case 1 baselineOnly',
+    );
 
     const runBefore = (
       await adminPool.query(
@@ -881,6 +920,8 @@ suite('invariant: Vy-to-HR Pack #6 payroll variance PDPL suppression and RBAC (#
     // Employer cost has 2 changing contributors (empKeep +500000, empJoin +37700000).
     expect(pack.totals.employerCost.deltaAmount).toBe('38200000');
     expect(pack.movers).toEqual([]);
+    expect(pack.reasonCounts).toContainEqual({ reason: 'probation_end', count: 1 });
+    expect(pack.suppressedMoverCount).toBe(3);
     expect(res.summaryVi).toContain('PDPL');
     expect(res.summaryVi).not.toContain('quy mô 1 nhân sự');
     expect(res.summaryEn).toContain('PDPL');
@@ -1227,7 +1268,7 @@ suite('invariant: Vy-to-HR Pack #6 payroll variance PDPL suppression and RBAC (#
       [orgId, janRunId, entityId, febRunId, marRunId],
     );
 
-    // Jan net = 30M (15M + 15M); Feb net = 36M (18M + 18M); Mar net = 44M (22M + 22M).
+    // Jan net = 30M (15M + 15M, gross 36M); Feb net = 38M (19M + 19M, gross 44M); Mar net = 44M (22M + 22M, gross 52M).
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_line
          (org_id, id, legal_entity_id, run_id, employee_id, employment_id, kind, status,
@@ -1235,8 +1276,8 @@ suite('invariant: Vy-to-HR Pack #6 payroll variance PDPL suppression and RBAC (#
        VALUES
          ($1, $2, $3, $4, $5, $6, 'pay', 'calculated', 18000000, 1890000, 3870000, 360000, 16110000, 1110000, 15000000, 22230000),
          ($1, $7, $3, $4, $8, $9, 'pay', 'calculated', 18000000, 1890000, 3870000, 360000, 16110000, 1110000, 15000000, 22230000),
-         ($1, $10, $3, $11, $5, $6, 'pay', 'calculated', 21000000, 2100000, 4300000, 400000, 18900000, 900000, 18000000, 25700000),
-         ($1, $12, $3, $11, $8, $9, 'pay', 'calculated', 21000000, 2100000, 4300000, 400000, 18900000, 900000, 18000000, 25700000),
+         ($1, $10, $3, $11, $5, $6, 'pay', 'calculated', 22000000, 2100000, 4300000, 400000, 19900000, 900000, 19000000, 26700000),
+         ($1, $12, $3, $11, $8, $9, 'pay', 'calculated', 22000000, 2100000, 4300000, 400000, 19900000, 900000, 19000000, 26700000),
          ($1, $13, $3, $14, $5, $6, 'pay', 'calculated', 26000000, 2100000, 4300000, 400000, 23900000, 1900000, 22000000, 30700000),
          ($1, $15, $3, $14, $8, $9, 'pay', 'calculated', 26000000, 2100000, 4300000, 400000, 23900000, 1900000, 22000000, 30700000)`,
       [
@@ -1280,7 +1321,7 @@ suite('invariant: Vy-to-HR Pack #6 payroll variance PDPL suppression and RBAC (#
     expect(pack.totals.net.current).toBe('44000000');
     assertNoSecrets(
       res,
-      ['15000000', '18000000', '22000000', '36000000', '26000000', emp1, emp2, deptId, febRunId],
+      ['15000000', '19000000', '22000000', '38000000', '26700000', '26000000', emp1, emp2, deptId, febRunId],
       'Case 4 non-adjacent baseline',
     );
 
