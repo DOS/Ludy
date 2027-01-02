@@ -2,7 +2,12 @@
 // Browser tab unread badge, PWA App Badging API, and content-free background notifications (#14114).
 // Zero PII, message bodies, proposal titles, or amounts leave this module.
 import { isSafeWorkspaceRoute } from './desktop-bridge.ts';
-import { SW_SCOPE } from './push.ts';
+import {
+  SW_SCOPE,
+  deviceOf,
+  ensureNotificationServiceWorker,
+  notificationServiceWorkerSupported,
+} from './push.ts';
 
 export const UNREAD_TITLE_PREFIX_MAX = 99;
 export const BACKGROUND_NOTIFICATION_COOLDOWN_MS = 15_000;
@@ -67,6 +72,85 @@ export function subscribeBrowserNotificationsEnabled(listener: () => void): () =
       window.removeEventListener('storage', onStorage);
     }
   };
+}
+
+export type EnableBrowserNotificationsResult = 'enabled' | 'sw_failed' | 'unsupported';
+
+/** Returns true when the user agent identifies an Android device (Chrome Android requires SW notifications). */
+export function isAndroidBrowser(userAgent?: string): boolean {
+  const ua = userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  return deviceOf(ua).os === 'Android';
+}
+
+/**
+ * Returns true when this browser can show local notifications.
+ * Chrome Android throws on `new Notification()`, so Android requires Service Worker support.
+ */
+export function isLocalBrowserNotificationsSupported(options?: {
+  readonly hasNotification?: boolean;
+  readonly hasServiceWorker?: boolean;
+  readonly userAgent?: string;
+}): boolean {
+  const hasNotification = options?.hasNotification ?? typeof Notification !== 'undefined';
+  if (!hasNotification) return false;
+  if (isAndroidBrowser(options?.userAgent)) {
+    return options?.hasServiceWorker ?? notificationServiceWorkerSupported();
+  }
+  return true;
+}
+
+/**
+ * Persists local browser notifications after permission is granted, registering and awaiting the
+ * `/assets/` service worker independently of Web Push. On Android, refuses to persist enabled if
+ * SW registration is unsupported or fails to produce an active worker.
+ */
+export async function activateBrowserNotifications(options?: {
+  readonly hasNotification?: boolean;
+  readonly hasServiceWorker?: boolean;
+  readonly userAgent?: string;
+  readonly ensureServiceWorker?: () => Promise<{ readonly active?: unknown } | undefined>;
+  readonly shouldEnable?: () => boolean;
+  readonly storage?: Pick<Storage, 'setItem' | 'removeItem'>;
+}): Promise<EnableBrowserNotificationsResult> {
+  const canEnable = options?.shouldEnable ?? (() => true);
+  const hasNotification = options?.hasNotification ?? typeof Notification !== 'undefined';
+  if (!hasNotification) {
+    setBrowserNotificationsEnabled(false, options?.storage);
+    return 'unsupported';
+  }
+  const android = isAndroidBrowser(options?.userAgent);
+  const hasSw = options?.hasServiceWorker ?? notificationServiceWorkerSupported();
+  if (!hasSw) {
+    if (android) {
+      setBrowserNotificationsEnabled(false, options?.storage);
+      return 'unsupported';
+    }
+    if (canEnable()) setBrowserNotificationsEnabled(true, options?.storage);
+    return 'enabled';
+  }
+  const ensure = options?.ensureServiceWorker ?? ensureNotificationServiceWorker;
+  try {
+    const reg = await ensure();
+    if (!canEnable()) return 'enabled';
+    if (!reg || !reg.active) {
+      if (android) {
+        setBrowserNotificationsEnabled(false, options?.storage);
+        return 'sw_failed';
+      }
+      setBrowserNotificationsEnabled(true, options?.storage);
+      return 'enabled';
+    }
+    setBrowserNotificationsEnabled(true, options?.storage);
+    return 'enabled';
+  } catch {
+    if (!canEnable()) return 'enabled';
+    if (android) {
+      setBrowserNotificationsEnabled(false, options?.storage);
+      return 'sw_failed';
+    }
+    setBrowserNotificationsEnabled(true, options?.storage);
+    return 'enabled';
+  }
 }
 
 /** Persists the explicit per-device preference for background tab notifications. */
@@ -813,6 +897,7 @@ export interface BackgroundBrowserNotifierOptions {
   readonly getVisibilityState?: () => DocumentVisibilityState | string | undefined;
   readonly getNotificationApi?: () => BrowserNotificationConstructor | undefined;
   readonly getServiceWorkerContainer?: () => ServiceWorkerContainerLike | undefined;
+  readonly ensureServiceWorker?: () => Promise<ServiceWorkerRegistrationLike | undefined>;
   readonly focusWindow?: () => void;
   readonly onNavigate: (route: string) => void;
   readonly now?: () => number;
@@ -851,6 +936,11 @@ function defaultServiceWorkerContainer(): ServiceWorkerContainerLike | undefined
     : undefined;
 }
 
+async function defaultEnsureServiceWorker(): Promise<ServiceWorkerRegistrationLike | undefined> {
+  if (!notificationServiceWorkerSupported()) return undefined;
+  return (await ensureNotificationServiceWorker()) as unknown as ServiceWorkerRegistrationLike;
+}
+
 function defaultFocusWindow(): void {
   if (typeof window !== 'undefined' && typeof window.focus === 'function') {
     window.focus();
@@ -885,6 +975,9 @@ export function createBackgroundBrowserNotifier(
   const getVisibilityState = options.getVisibilityState ?? defaultVisibilityState;
   const getNotificationApi = options.getNotificationApi ?? defaultNotificationApi;
   const getServiceWorkerContainer = options.getServiceWorkerContainer ?? defaultServiceWorkerContainer;
+  const ensureServiceWorker =
+    options.ensureServiceWorker ??
+    (!options.getServiceWorkerContainer ? defaultEnsureServiceWorker : undefined);
   const focusWindow = options.focusWindow ?? defaultFocusWindow;
   const nowFn = options.now ?? (() => Date.now());
   const cooldownMs =
@@ -1072,7 +1165,7 @@ export function createBackgroundBrowserNotifier(
 
     let regPromise: Promise<ServiceWorkerRegistrationLike | undefined>;
     try {
-      regPromise = Promise.resolve(swContainer.getRegistration(SW_SCOPE));
+      regPromise = Promise.resolve(swContainer.getRegistration(SW_SCOPE)).catch(() => undefined);
     } catch {
       regPromise = Promise.resolve(undefined);
     }
@@ -1110,6 +1203,26 @@ export function createBackgroundBrowserNotifier(
           clearPendingTimer();
           return;
         }
+        let activeReg = reg;
+        if ((!activeReg || !activeReg.active) && ensureServiceWorker) {
+          try {
+            activeReg = await ensureServiceWorker();
+          } catch {
+            activeReg = reg;
+          }
+          if (seq !== swDispatchSeq || disposed || !hasBaseline) return;
+          if (isSuppressedByGuards() || !hasPendingBucketIncrease()) {
+            syncBaselineToObserved();
+            clearPendingTimer();
+            return;
+          }
+          const postRegisterApi = getNotificationApi();
+          if (!postRegisterApi || postRegisterApi.permission !== 'granted') {
+            syncBaselineToObserved();
+            clearPendingTimer();
+            return;
+          }
+        }
         const target = latestSwTarget ?? { orgSlug, locale };
         const latestSocialOnly =
           lastObservedSocialCount > baselineSocialCount && lastObservedWorkCount <= baselineWorkCount;
@@ -1119,8 +1232,8 @@ export function createBackgroundBrowserNotifier(
           clearPendingTimer();
           return;
         }
-        if (reg && reg.active && typeof reg.showNotification === 'function') {
-          const supportsClick = await verifySwNotificationsCapability(reg.active);
+        if (activeReg && activeReg.active && typeof activeReg.showNotification === 'function') {
+          const supportsClick = await verifySwNotificationsCapability(activeReg.active);
           if (seq !== swDispatchSeq || disposed || !hasBaseline) return;
           if (isSuppressedByGuards() || !hasPendingBucketIncrease()) {
             syncBaselineToObserved();
@@ -1128,9 +1241,9 @@ export function createBackgroundBrowserNotifier(
             return;
           }
           if (!supportsClick) {
-            if (typeof reg.update === 'function') {
+            if (typeof activeReg.update === 'function') {
               try {
-                void Promise.resolve(reg.update()).catch(() => undefined);
+                void Promise.resolve(activeReg.update()).catch(() => undefined);
               } catch {
                 // Ignore update failures; fall back to constructor now.
               }
@@ -1155,7 +1268,7 @@ export function createBackgroundBrowserNotifier(
           }
           const tag = `ludy-unread-${latestTarget.orgSlug}`;
           try {
-            await reg.showNotification(GENERIC_NOTIFICATION_TITLE, {
+            await activeReg.showNotification(GENERIC_NOTIFICATION_TITLE, {
               body: genericNotificationBody(latestTarget.locale),
               tag,
               icon: '/assets/icon-192.png',
@@ -1164,7 +1277,7 @@ export function createBackgroundBrowserNotifier(
             } as NotificationOptions);
             if (seq !== swDispatchSeq || disposed) {
               // Scope changed or notifier disposed while showNotification was resolving: close the stale alert.
-              closeSwNotificationsByTag(reg, tag);
+              closeSwNotificationsByTag(activeReg, tag);
               return;
             }
             clearPendingTimer();
@@ -1176,7 +1289,7 @@ export function createBackgroundBrowserNotifier(
               closeSwNotificationsByTag(prevSw.reg, prevSw.tag);
             }
             detachActiveNotification(true);
-            activeSwNotification = { reg, tag };
+            activeSwNotification = { reg: activeReg, tag };
             syncBaselineToObserved();
             lastNotifiedAt = nowFn();
             return;
