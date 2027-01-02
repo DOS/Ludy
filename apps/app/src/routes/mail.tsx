@@ -2724,9 +2724,20 @@ export function MailPage() {
     }
   }, [activeMailboxId, activeThreadId, applyAttachmentErrorStash, composerDraft, invalidateMailQueries, t]);
 
+  const bumpSessionUploadFailure = useCallback((sessionId: number, summary: string) => {
+    const prevEntry = uploadFailuresBySessionRef.current.get(sessionId);
+    uploadFailuresBySessionRef.current.set(sessionId, {
+      count: (prevEntry?.count ?? 0) + 1,
+      lastError: summary,
+    });
+    if (uploadFailuresBySessionRef.current.size > 64) {
+      const oldestKey = uploadFailuresBySessionRef.current.keys().next().value;
+      if (oldestKey !== undefined) uploadFailuresBySessionRef.current.delete(oldestKey);
+    }
+  }, []);
+
   const recordAttachmentError = useCallback(
     (sessionId: number, file: AttachmentFileIdentity, reason: string) => {
-      const prevEntry = uploadFailuresBySessionRef.current.get(sessionId);
       const isLive = sessionId === composerSessionIdRef.current;
       const nextState = isLive
         ? applyAttachmentErrorStash({
@@ -2736,28 +2747,16 @@ export function MailPage() {
             file,
             reason,
           }).active
-        : addSessionAttachmentFailure(
-            attachmentErrorStashRef.current.active,
-            sessionId,
-            file,
-            reason,
-          );
+        : addSessionAttachmentFailure(null, sessionId, file, reason);
       const summary =
         formatSessionAttachmentFailureSummary(
           nextState,
           sessionId,
           t('attachmentsDismissToSendHint'),
         ) ?? reason;
-      uploadFailuresBySessionRef.current.set(sessionId, {
-        count: (prevEntry?.count ?? 0) + 1,
-        lastError: summary,
-      });
-      if (uploadFailuresBySessionRef.current.size > 64) {
-        const oldestKey = uploadFailuresBySessionRef.current.keys().next().value;
-        if (oldestKey !== undefined) uploadFailuresBySessionRef.current.delete(oldestKey);
-      }
+      bumpSessionUploadFailure(sessionId, summary);
     },
-    [applyAttachmentErrorStash, t],
+    [applyAttachmentErrorStash, bumpSessionUploadFailure, t],
   );
 
   const clearAttachmentErrorForFile = useCallback(
@@ -2797,11 +2796,13 @@ export function MailPage() {
         composerSessionIdRef.current === startSessionId ||
         matchesParkedDraft ||
         inFlightFirstSaveBySessionRef.current.has(startSessionId);
-      applyAttachmentErrorStash({
+      const prevActive = attachmentErrorStashRef.current.active;
+      const activeSessionId = composerSessionIdRef.current;
+      const nextStash = applyAttachmentErrorStash({
         type: 'stashUnattached',
         files,
         startSessionId,
-        activeSessionId: composerSessionIdRef.current,
+        activeSessionId,
         activeDraftId: latestDraftRef.current?.draftId ?? null,
         activeChainToken: activeChainTokenRef.current,
         activeHasLiveDraft: latestDraftRef.current !== null,
@@ -2810,8 +2811,17 @@ export function MailPage() {
         allowMailboxStash,
         reason: t('attachmentsUploadError'),
       });
+      if (nextStash.active !== prevActive && nextStash.active?.sessionId === activeSessionId) {
+        const summary =
+          formatSessionAttachmentFailureSummary(
+            nextStash.active,
+            activeSessionId,
+            t('attachmentsDismissToSendHint'),
+          ) ?? t('attachmentsUploadError');
+        bumpSessionUploadFailure(activeSessionId, summary);
+      }
     },
-    [applyAttachmentErrorStash, t],
+    [applyAttachmentErrorStash, bumpSessionUploadFailure, t],
   );
 
   const uploadSingleAttachmentFile = useCallback(
@@ -3375,9 +3385,16 @@ export function MailPage() {
         pending.sessionId,
         pending.uploadFailuresBefore,
       );
-      if (pendingUploadFailure.failed) {
+      const livePendingError = formatSessionAttachmentFailureSummary(
+        attachmentErrorStashRef.current.active,
+        pending.sessionId,
+        t('attachmentsDismissToSendHint'),
+      );
+      if (pendingUploadFailure.failed || livePendingError) {
         setPendingSend(null);
-        setAttachmentError(pendingUploadFailure.lastError || t('attachmentsUploadError'));
+        setAttachmentError(
+          livePendingError || pendingUploadFailure.lastError || t('attachmentsUploadError'),
+        );
         return;
       }
       // Flush any earlier queued email before replacing the controller so nothing is ever dropped.

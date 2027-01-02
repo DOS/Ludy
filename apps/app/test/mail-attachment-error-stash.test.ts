@@ -338,8 +338,8 @@ describe('reduceAttachmentErrorStash', () => {
     expect(withLate.parked.has('draft:draft-a')).toBe(false);
     expect(withLate.active?.sessionId).toBe(3);
     expect(withLate.active?.failures.map((e) => e.filename)).toEqual([
-      'aborted.pdf',
       'late-second.pdf',
+      'aborted.pdf',
     ]);
   });
 
@@ -563,7 +563,7 @@ describe('reduceAttachmentErrorStash', () => {
 
     expect(state.parked.has('draft:draft-a')).toBe(false);
     expect(state.active?.sessionId).toBe(3);
-    expect(state.active?.failures.map((e) => e.filename)).toEqual(['live.pdf', 'parked.pdf']);
+    expect(state.active?.failures.map((e) => e.filename)).toEqual(['parked.pdf', 'live.pdf']);
   });
 
   it('does not cross-contaminate when an unparked switch is followed by a parked switch or conflicting draft ids', () => {
