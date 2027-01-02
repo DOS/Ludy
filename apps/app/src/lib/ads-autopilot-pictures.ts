@@ -34,10 +34,18 @@ export function pictureMatch(brief: string, asset: Pick<AdsCreativeAssetView, 'p
   return part >= MIN_SHARED_PART ? part : 0;
 }
 
+// "Add logo" (#14089) saves a copy with the same words, frame and description, named by watermarkName(). Once approved it stands in for the picture it was
+// made from: with both, the ad texts would test one picture against itself, and some ads would go out without the logo. The headline is left out:
+// approving a picture sets it to the text chosen on the card.
+const sameWords = (a: AdsCreativeAssetView): string => JSON.stringify([a.aspectRatio, a.promptSummary, a.copyVariants.map((v) => [v.headline, v.primaryText, v.callToAction])]);
+const isLogoCopy = (a: AdsCreativeAssetView): boolean => a.origin === 'upload' && /-logo\.(png|jpg)$/.test(a.filename);
+
 /** One picture id (or null) per ad text: only approved pictures that match the brief, the best first, taken in turn so the texts test different pictures. */
 export function picturesForBrief(brief: string, assets: readonly AdsCreativeAssetView[], count: number): (string | null)[] {
-  const ranked = assets
-    .filter((a) => a.status === 'approved')
+  const approved = assets.filter((a) => a.status === 'approved');
+  const withLogo = new Set(approved.filter(isLogoCopy).map(sameWords));
+  const ranked = approved
+    .filter((a) => a.origin === 'upload' || !withLogo.has(sameWords(a)))
     .map((a) => ({ id: a.id, score: pictureMatch(brief, a) }))
     .filter((a) => a.score > 0)
     .sort((a, b) => b.score - a.score);

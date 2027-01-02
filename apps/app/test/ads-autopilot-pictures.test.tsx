@@ -59,6 +59,19 @@ describe('picturesForBrief', () => {
     expect(picturesForBrief(BRIEF, [partly, picture(1)], 3)).toEqual([id(1), id(2), id(1)]);
   });
 
+  it('takes the approved logo copy in place of the picture it was made from, and only once it is approved (#14089)', () => {
+    const copyVariants: AdsCreativeAssetView['copyVariants'] = [{ headline: 'Cà phê mộc', primaryText: 'Rang mới mỗi ngày.', callToAction: 'learn_more' }];
+    const made = picture(1, { copyVariants });
+    // Approving with another text chosen changes the headline of the copy, not its list of texts.
+    const copy = picture(2, { copyVariants, origin: 'upload', filename: 'anh-1-logo.png', headline: 'Cà phê mộc' });
+    const other = picture(3, { copyVariants: [{ ...copyVariants[0]!, headline: 'Quán cà phê' }] });
+    expect(picturesForBrief(BRIEF, [made, copy], 2)).toEqual([id(2), id(2)]);
+    expect(picturesForBrief(BRIEF, [made, { ...copy, status: 'draft' }], 2)).toEqual([id(1), id(1)]);
+    // Another picture, or a library picture that is no logo copy, takes nothing out.
+    expect(picturesForBrief(BRIEF, [made, copy, other], 2)).toEqual([id(2), id(3)]);
+    expect(picturesForBrief(BRIEF, [made, { ...copy, filename: 'anh.png' }], 2)).toEqual([id(1), id(2)]);
+  });
+
   it('never takes an unapproved or archived picture', () => {
     expect(picturesForBrief(BRIEF, [picture(1, { status: 'draft' }), picture(2, { status: 'archived' })], 2)).toEqual([null, null]);
   });

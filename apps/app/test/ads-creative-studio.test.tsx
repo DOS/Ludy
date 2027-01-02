@@ -168,6 +168,46 @@ describe('AdsCreativeStudio', () => {
     client.current.removeQueries({ queryKey: key });
   });
 
+  it('offers the saved logo on made pictures only, says where to save one, and stays silent when it cannot be read (#14089)', () => {
+    client.current.setQueryData(orpc.ads.creativeRequests.queryOptions({ input: { limit: 10 } }).queryKey, []);
+    const assetsKey = orpc.ads.creativeAssets.queryOptions({ input: { includeArchived: false, limit: 24 } }).queryKey;
+    const key = orpc.social.watermark.get.queryOptions({ input: {} }).queryKey;
+    const seed = (data: unknown) => (client.current.setQueryData as (k: unknown, d: unknown) => void)(key, data);
+    const studio = <AdsCreativeStudio account={account} aiOn={false} onAttachToDraft={() => undefined} />;
+    client.current.setQueryData(assetsKey, sampleAssets);
+    const accessKey = orpc.social.channelAccess.mine.queryOptions({ input: {} }).queryKey;
+    const seedAccess = (data: unknown) => (client.current.setQueryData as (k: unknown, d: unknown) => void)(accessKey, data);
+    seedAccess({ limited: false, connectionIds: [] });
+
+    client.current.removeQueries({ queryKey: key });
+    const unread = render(studio);
+    expect(unread).not.toContain('creative-logo-note');
+    expect(unread).not.toContain('creative-logo-button');
+
+    seed(null);
+    const missing = render(studio);
+    expect(missing).toContain('mục “Logo đóng lên ảnh”');
+    expect(missing).not.toContain('creative-logo-button');
+
+    seed({ fileId: 'logo-1', mime: 'image/png', corner: 'bottom_right', scalePercent: 20, opacityPercent: 80, updatedAt: at });
+    const ready = render(studio);
+    expect(ready).toContain('creative-logo-button');
+    expect(ready).toContain('Đóng logo');
+    expect(render(studio, 'en')).toContain('Add logo');
+
+    // A member limited to some channels cannot add a picture, so nothing is offered.
+    seedAccess({ limited: true, connectionIds: ['c1'] });
+    const limited = render(studio);
+    expect(limited).not.toContain('creative-logo-button');
+    expect(limited).not.toContain('creative-logo-note');
+    seedAccess({ limited: false, connectionIds: [] });
+
+    client.current.setQueryData(assetsKey, [{ ...sampleAssets[0]!, origin: 'upload' as const }]);
+    expect(render(studio)).not.toContain('creative-logo-button');
+    client.current.removeQueries({ queryKey: key });
+    client.current.removeQueries({ queryKey: accessKey });
+  });
+
   it('seeds a campaign draft form from a creative asset and preserves per-variant creativeAssetId/mediaFileId round-trip', () => {
     const form = formFromCreative(sampleAssets[0]!, 1, 'traffic', 'sandbox_ads');
     expect(form.mediaFileId).toBe(FILE_ID);

@@ -27,10 +27,12 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
-import { errorMessage, fetchFile, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, fetchFile, orpc, queryClient } from '../lib/api.ts';
 import { keyFor, type KeyHolder } from '../lib/ads.ts';
+import { logoCopyInput, storeLogoCopy, takesLogo, type LogoCopy } from '../lib/ads-creative-logo.ts';
 import { callToActionText, cutAt, objectiveText } from '../lib/ads-campaigns.ts';
 import { signBrandAccentStyle } from '../lib/sign-branding.ts';
+import type { WatermarkSettings } from '../lib/social-watermark.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -180,7 +182,8 @@ export function CreativeFilePreview({
       data-aspect-ratio={aspectRatio ?? '1:1'}
     >
       {url ? (
-        <img src={url} alt={alt} className="h-full w-full object-cover" loading="lazy" />
+        // The whole picture: a frame capped at 240 px would crop a tall one, and with it the logo a person is asked to check (#14089).
+        <img src={url} alt={alt} className={cn('h-full w-full', compact ? 'object-cover' : 'object-contain')} loading="lazy" />
       ) : (
         <span className="px-2 text-center text-xs text-muted-foreground">
           {failed ? t('creative.previewUnavailable', { ratio: aspectRatio ?? '1:1' }) : t('creative.previewLoading')}
@@ -192,9 +195,11 @@ export function CreativeFilePreview({
 
 function CreativeAssetCard({
   asset,
+  logo,
   onAttach,
 }: {
   asset: AdsCreativeAssetView;
+  logo: WatermarkSettings | null;
   onAttach: (asset: AdsCreativeAssetView, variantIndex: number) => void;
 }) {
   const t = useTranslations('ads');
@@ -229,6 +234,28 @@ function CreativeAssetCard({
       },
     }),
   );
+
+  // The logo goes on a copy, which joins the gallery as a draft; this picture stays as it is (#14089).
+  const logoCopy = useRef<LogoCopy | null>(null);
+  const logoAttempt = useRef<KeyHolder | null>(null);
+  const addLogo = useMutation({
+    mutationFn: async (mark: WatermarkSettings) => {
+      const copy = await storeLogoCopy(asset, mark, logoCopy.current);
+      logoCopy.current = copy;
+      const input = logoCopyInput(asset, copy.fileId);
+      const key = keyFor(logoAttempt.current, JSON.stringify(input));
+      logoAttempt.current = key;
+      return client.ads.saveCreativeAsset({ ...input, idempotencyKey: key.key });
+    },
+    onSuccess: async () => {
+      logoCopy.current = null;
+      logoAttempt.current = null;
+      void queryClient.invalidateQueries({ queryKey: orpc.ads.creativeMediaLibrary.key() });
+      void queryClient.invalidateQueries({ queryKey: ['social-library'] });
+      await refreshCreatives();
+      toast(t('creative.logoAddedToast'));
+    },
+  });
 
   const onApprove = () => {
     const key = keyFor(approveAttempt.current, `approve:${asset.id}`);
@@ -310,6 +337,19 @@ function CreativeAssetCard({
               {t('creative.approveButton')}
             </Button>
           )}
+          {logo && takesLogo(asset) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={TOUCH_BUTTON}
+              data-testid="creative-logo-button"
+              loading={addLogo.isPending}
+              onClick={() => addLogo.mutate(logo)}
+            >
+              {t('creative.logoButton')}
+            </Button>
+          )}
           <ConfirmDialog
             destructive
             title={t('creative.archiveTitle')}
@@ -322,6 +362,7 @@ function CreativeAssetCard({
           </ConfirmDialog>
         </div>
         {(approve.error || archive.error) && <ErrorText>{errorMessage(approve.error ?? archive.error)}</ErrorText>}
+        {addLogo.error && <ErrorText>{errorMessage(addLogo.error)}</ErrorText>}
       </div>
     </Card>
   );
@@ -345,6 +386,18 @@ function BrandColorNote() {
       ) : (
         <span>{t('creative.brandColorMissing')}</span>
       )}
+    </p>
+  );
+}
+
+// Where the logo on a picture comes from (#14089): the one saved for Social posts. `logo` is undefined while it loads, when it cannot be read (a
+// server or an org without Social) and for a member limited to some channels, and then the studio says nothing about logos.
+function LogoNote({ logo }: { logo: WatermarkSettings | null | undefined }) {
+  const t = useTranslations('ads');
+  if (logo === undefined) return null;
+  return (
+    <p className="text-sm text-muted-foreground" data-testid="creative-logo-note">
+      {logo ? t('creative.logoReady') : t('creative.logoMissing')}
     </p>
   );
 }
@@ -392,6 +445,10 @@ export function AdsCreativeStudio({
     ...orpc.ads.creativeAssets.queryOptions({ input: { includeArchived: false, limit: 24 } }),
     refetchInterval: () => (pollingCreative(requests.data) ? REQUEST_POLL_MS : false),
   });
+  const savedLogo = useQuery({ ...orpc.social.watermark.get.queryOptions({ input: {} }), retry: false }).data;
+  // The server keeps a member limited to some channels (#1081) from adding pictures of their own, a copy with the logo included.
+  const channelAccess = useQuery({ ...orpc.social.channelAccess.mine.queryOptions({ input: {} }), staleTime: 60_000, retry: false });
+  const logo = channelAccess.data?.limited === false ? savedLogo : undefined;
   const mediaLibrary = useQuery({
     ...orpc.ads.creativeMediaLibrary.queryOptions({ input: { limit: 24 } }),
     enabled: tab === 'library',
@@ -580,6 +637,7 @@ export function AdsCreativeStudio({
               )}
             </Field>
             <BrandColorNote />
+            <LogoNote logo={logo} />
             <div className="flex flex-wrap items-center gap-3">
               <Button type="submit" size="lg" className={TOUCH_BUTTON} loading={requestGenerate.isPending} disabled={waiting} data-testid="creative-generate-submit">
                 {t('creative.generateButton')}
@@ -722,7 +780,7 @@ export function AdsCreativeStudio({
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3" data-testid="creative-assets-grid">
             {shownAssets.map((asset) => (
-              <CreativeAssetCard key={asset.id} asset={asset} onAttach={onAttachToDraft} />
+              <CreativeAssetCard key={asset.id} asset={asset} logo={logo ?? null} onAttach={onAttachToDraft} />
             ))}
           </div>
         )}
