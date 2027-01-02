@@ -20,6 +20,7 @@ export interface ExplorerScenario {
   readonly name: string;
   readonly area: ExplorerArea;
   readonly startRouteTemplate: string;
+  readonly allowedPathPrefixes?: readonly string[];
   readonly viewport: ViewportSpec;
   readonly theme: Theme;
   readonly allowSidebarCollapse?: boolean;
@@ -54,6 +55,7 @@ export const EXPLORER_SCENARIOS: readonly ExplorerScenario[] = [
     name: 'Workspace Shell & Calendar Navigation',
     area: 'shell',
     startRouteTemplate: '/{slug}/overview',
+    allowedPathPrefixes: ['/{slug}/overview', '/{slug}/calendar'],
     viewport: DEFAULT_DESKTOP_VIEWPORT,
     theme: 'light',
     goal:
@@ -92,6 +94,7 @@ export const EXPLORER_SCENARIOS: readonly ExplorerScenario[] = [
     name: 'Finance Invoice List & Approval Queue Inspection',
     area: 'finance',
     startRouteTemplate: '/{slug}/documents',
+    allowedPathPrefixes: ['/{slug}/documents', '/{slug}/sales-invoices', '/{slug}/inbox'],
     viewport: DEFAULT_DESKTOP_VIEWPORT,
     theme: 'light',
     goal:
@@ -131,6 +134,7 @@ export const EXPLORER_SCENARIOS: readonly ExplorerScenario[] = [
     name: 'CRM Pipeline & Deal Detail Inspection',
     area: 'crm',
     startRouteTemplate: '/{slug}/deals',
+    allowedPathPrefixes: ['/{slug}/deals'],
     viewport: DEFAULT_DESKTOP_VIEWPORT,
     theme: 'light',
     goal:

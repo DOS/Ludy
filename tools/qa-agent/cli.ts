@@ -781,6 +781,7 @@ export async function runExplorerPipeline(options: ExplorerPipelineOptions): Pro
             orgSlug: args.orgSlug,
             locale: args.locale,
             screenshotsDir,
+            allowDestructive: args.allowDestructive,
             ...(args.storageState !== undefined ? { storageState: args.storageState } : {}),
           });
         });
