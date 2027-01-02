@@ -930,11 +930,22 @@ suite('Ludy Flows Wave 53-2 finance.bank_feed.sync_attention (#14459)', () => {
         )
       ).rows[0]!.d,
     );
+    // Row synced at yesterday 12:00 VN minus 2 days: stale under end-of-yesterday cutoff
+    // (today 00:00 VN - 2d), NOT stale under start-of-yesterday cutoff (yesterday 00:00 VN - 2d).
     await seedBankFeedAccount({
       orgId: rolloverOrg,
       legalEntityId: rolloverEntity,
       connectionId: rolloverConn,
-      lastSyncedAtSql: `('${yesterdayIso} 12:00:00'::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh') - interval '3 days'`,
+      lastSyncedAtSql: `('${yesterdayIso} 12:00:00'::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh') - interval '2 days'`,
+      lastPullOutcome: 'ok',
+    });
+    // Row synced at today 00:00 VN minus 47 hours: NOT stale under end-of-yesterday cutoff
+    // (proves cutoff is capped at end of yesterday rather than live now() after 01:00 VN).
+    await seedBankFeedAccount({
+      orgId: rolloverOrg,
+      legalEntityId: rolloverEntity,
+      connectionId: rolloverConn,
+      lastSyncedAtSql: `('${todayIso} 00:00:00'::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh') - interval '47 hours'`,
       lastPullOutcome: 'ok',
     });
     const rolloverEval = await worker.query<FlowBankFeedSyncAttentionCandidate[]>(
