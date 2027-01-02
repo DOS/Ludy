@@ -1126,10 +1126,14 @@ export function HrSelfEmployeeDocumentsCard({
   const inferredGlobal = resolveSelfDocumentIsGlobal(isGlobalOrgProp, data?.mandatoryKinds);
   const documentKind = selectedDocumentKind ?? defaultSelfDocumentKind(inferredGlobal, data?.mandatoryKinds);
   const titlePlaceholder = inferredGlobal === false ? t('titlePlaceholder') : t('titlePlaceholderGlobal');
+  const lockDocumentKind = () => {
+    setSelectedDocumentKind((cur) => cur ?? documentKind);
+  };
 
   const handleFileChange = async (ev: ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
     if (!file) return;
+    lockDocumentKind();
     setUploadError(null);
     setUploading(true);
     try {
@@ -1248,7 +1252,10 @@ export function HrSelfEmployeeDocumentsCard({
               value={title}
               maxLength={HR_EMPLOYEE_DOCUMENT_TITLE_MAX}
               placeholder={titlePlaceholder}
-              onChange={(ev) => setTitle(ev.target.value)}
+              onChange={(ev) => {
+                lockDocumentKind();
+                setTitle(ev.target.value);
+              }}
               data-testid="hr-my-doc-title"
             />
           </div>
@@ -1272,7 +1279,10 @@ export function HrSelfEmployeeDocumentsCard({
               className={PHONE_TARGET}
               value={issuer}
               maxLength={HR_EMPLOYEE_DOCUMENT_ISSUER_MAX}
-              onChange={(ev) => setIssuer(ev.target.value)}
+              onChange={(ev) => {
+                lockDocumentKind();
+                setIssuer(ev.target.value);
+              }}
               data-testid="hr-my-doc-issuer"
             />
           </div>
@@ -1283,7 +1293,10 @@ export function HrSelfEmployeeDocumentsCard({
               type="date"
               className={PHONE_TARGET}
               value={issuedOn}
-              onChange={(ev) => setIssuedOn(ev.target.value)}
+              onChange={(ev) => {
+                lockDocumentKind();
+                setIssuedOn(ev.target.value);
+              }}
               data-testid="hr-my-doc-issued"
             />
           </div>
@@ -1294,7 +1307,10 @@ export function HrSelfEmployeeDocumentsCard({
               type="date"
               className={PHONE_TARGET}
               value={expiresOn}
-              onChange={(ev) => setExpiresOn(ev.target.value)}
+              onChange={(ev) => {
+                lockDocumentKind();
+                setExpiresOn(ev.target.value);
+              }}
               data-testid="hr-my-doc-expires"
             />
           </div>
@@ -1306,7 +1322,10 @@ export function HrSelfEmployeeDocumentsCard({
               rows={2}
               maxLength={HR_EMPLOYEE_DOCUMENT_NOTES_MAX}
               value={notes}
-              onChange={(ev) => setNotes(ev.target.value)}
+              onChange={(ev) => {
+                lockDocumentKind();
+                setNotes(ev.target.value);
+              }}
               data-testid="hr-my-doc-notes"
             />
           </div>

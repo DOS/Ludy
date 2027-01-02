@@ -370,11 +370,23 @@ describe('HR Stage 12A employee document vault UI (#6670)', () => {
       expect(globalHtml).toContain(`placeholder="${expectedGlobalPlaceholder}"`);
       expect(globalHtml).not.toContain('08/CK-TNCN"');
 
-      // Explicit global prop also works before list data loads (never flashes VN-only default/placeholder).
+      // Unresolved pack (no prop, empty cache) uses safe universal fallback and never flashes VN-only copy.
       cache.current.clear();
       const loadingHtml = wrap(<HrSelfEmployeeDocumentsCard initialUploadOpen={true} />, locale);
       expect(loadingHtml).toContain('value="degree_certificate" selected=""');
+      expect(loadingHtml).not.toContain('value="tax_commitment_08" selected=""');
       expect(loadingHtml).toContain(`placeholder="${expectedGlobalPlaceholder}"`);
+      expect(loadingHtml).not.toContain('08/CK-TNCN"');
+
+      // Explicit global prop also works before list data loads.
+      const explicitGlobalHtml = wrap(
+        <HrSelfEmployeeDocumentsCard isGlobalOrg={true} initialUploadOpen={true} />,
+        locale,
+      );
+      expect(explicitGlobalHtml).toContain('value="degree_certificate" selected=""');
+      expect(explicitGlobalHtml).not.toContain('value="tax_commitment_08" selected=""');
+      expect(explicitGlobalHtml).toContain(`placeholder="${expectedGlobalPlaceholder}"`);
+      expect(explicitGlobalHtml).not.toContain('08/CK-TNCN"');
 
       const vnHtml = wrap(
         <HrSelfEmployeeDocumentsCard isGlobalOrg={false} initialUploadOpen={true} />,
