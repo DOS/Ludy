@@ -138,6 +138,7 @@ describe('buildMinutesExport', () => {
       'Zalo.Me/g/abc',
       'meet.jit.si/PhongHop',
       'Meet.Jit.Si/PhongHop',
+      'ms.zoom.us/j/1',
       'files.example.com/api/meetings/x/audio?ticket=2',
       'files.example.museum/x',
       'example.zip?ticket=abc',

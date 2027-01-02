@@ -16,6 +16,7 @@ import {
   isExternalClipPause,
   nextPlayableIndex,
   reelTargetsOf,
+  shouldDisarmForReload,
   shouldPauseUnexpectedPlay,
   stepReelSelection,
   type ReelClip,
@@ -138,6 +139,12 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
       setFeedback('audioError');
       return;
     }
+    // A mid-clip reload (for example token expiry recovery) emits loading/ready/paused before play resumes:
+    // disarm while reloading so recovery re-arms cleanly instead of looking like an OS pause.
+    if (shouldDisarmForReload(snapshot.status)) {
+      armedKeyRef.current = null;
+      return;
+    }
     // Arm only once the player is inside this clip, so the previous clip's position never ends it.
     if (armedKeyRef.current !== playKey) {
       if (
@@ -179,7 +186,10 @@ export function HighlightReelModal(props: HighlightReelModalProps) {
       setWantsPlay(false);
       return;
     }
-    if (decision.action !== 'stop') return;
+    const atClipEnd =
+      decision.action === 'stop' ||
+      (snapshot.status === 'paused' && snapshot.currentSeconds >= clip.clipEndSeconds);
+    if (!atClipEnd) return;
     armedKeyRef.current = null;
     audio.pause();
     const next = nextPlayableIndex(clips, index, 1);

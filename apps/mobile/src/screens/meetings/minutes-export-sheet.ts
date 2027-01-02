@@ -123,7 +123,8 @@ function scrubKnownBareHosts(text: string): string {
       );
     const firstLabel = labels ? (labels.slice(0, -1).split('.')[0] ?? '').toLowerCase() : '';
     const isAbbrHost = firstLabel !== '' && tail === '' && ABBREVIATIONS.has(firstLabel);
-    if (gluedSuffix || hyphenPrefix || (abbrPrefix && host.toLowerCase() === 't.me') || isAbbrHost) {
+    const isAbbrTme = host.toLowerCase() === 't.me' && ((firstLabel !== '' && ABBREVIATIONS.has(firstLabel)) || abbrPrefix);
+    if (gluedSuffix || hyphenPrefix || isAbbrTme || isAbbrHost) {
       KNOWN_BARE_HOST_RE.lastIndex = match.index + link.length;
       continue;
     }

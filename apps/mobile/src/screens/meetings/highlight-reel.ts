@@ -129,7 +129,7 @@ export function isExternalClipPause(input: {
   wantsPlay: boolean;
   armedForKey: string | null;
   playKey: string | null;
-  snapshot: { status: string; meetingId: string | null; didJustFinish: boolean };
+  snapshot: { status: string; meetingId: string | null; currentSeconds: number; didJustFinish: boolean };
   clip: ReelClip | null;
   decisionAction: string;
 }): boolean {
@@ -137,7 +137,13 @@ export function isExternalClipPause(input: {
   if (input.armedForKey !== input.playKey) return false;
   if (input.snapshot.meetingId !== input.clip.meetingId) return false;
   if (input.snapshot.status !== 'paused' || input.snapshot.didJustFinish) return false;
+  if (input.snapshot.currentSeconds >= input.clip.clipEndSeconds) return false;
   return input.decisionAction !== 'stop';
+}
+
+/** True when a clip is reloading (for example on 401 token refresh) and must disarm until playing resumes. */
+export function shouldDisarmForReload(status: string): boolean {
+  return status === 'loading' || status === 'ready';
 }
 
 /** True when native audio resumes for the current clip while the reel UI is paused (`wantsPlay === false`). */

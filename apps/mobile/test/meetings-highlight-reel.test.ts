@@ -9,6 +9,7 @@ import {
   nextPlayableIndex,
   REEL_CAPTIONS_MAX,
   reelTargetsOf,
+  shouldDisarmForReload,
   shouldPauseUnexpectedPlay,
   stepReelSelection,
   type ReelClip,
@@ -179,18 +180,40 @@ describe('reel model', () => {
       wantsPlay: true,
       armedForKey: 'm:h',
       playKey: 'm:h',
-      snapshot: { status: 'paused', meetingId: 'm', didJustFinish: false },
+      snapshot: { status: 'paused', meetingId: 'm', currentSeconds: 4, didJustFinish: false },
       clip: clip(true),
       decisionAction: 'none',
     };
     expect(isExternalClipPause(base)).toBe(true);
     expect(isExternalClipPause({ ...base, decisionAction: 'stop' })).toBe(false);
+    expect(isExternalClipPause({ ...base, snapshot: { ...base.snapshot, currentSeconds: 9 } })).toBe(false);
+    expect(isExternalClipPause({ ...base, snapshot: { ...base.snapshot, currentSeconds: 12 } })).toBe(false);
     expect(isExternalClipPause({ ...base, snapshot: { ...base.snapshot, didJustFinish: true } })).toBe(false);
     expect(isExternalClipPause({ ...base, snapshot: { ...base.snapshot, status: 'playing' } })).toBe(false);
     expect(isExternalClipPause({ ...base, snapshot: { ...base.snapshot, meetingId: 'other' } })).toBe(false);
     expect(isExternalClipPause({ ...base, armedForKey: null })).toBe(false);
     expect(isExternalClipPause({ ...base, armedForKey: 'm:other' })).toBe(false);
     expect(isExternalClipPause({ ...base, wantsPlay: false })).toBe(false);
+  });
+
+  it('disarms during reload recovery so playing -> loading -> ready -> paused -> playing does not stop', () => {
+    const activeClip = clip(true);
+    expect(shouldDisarmForReload('loading')).toBe(true);
+    expect(shouldDisarmForReload('ready')).toBe(true);
+    expect(shouldDisarmForReload('paused')).toBe(false);
+    expect(shouldDisarmForReload('playing')).toBe(false);
+    // After loading/ready clears armedForKey to null, the intermediate paused tick is ignored.
+    const armedAfterReload = shouldDisarmForReload('loading') ? null : 'm:h';
+    expect(
+      isExternalClipPause({
+        wantsPlay: true,
+        armedForKey: armedAfterReload,
+        playKey: 'm:h',
+        snapshot: { status: 'paused', meetingId: 'm', currentSeconds: 4, didJustFinish: false },
+        clip: activeClip,
+        decisionAction: 'none',
+      }),
+    ).toBe(false);
   });
 
   it('suppresses native auto-resume after OS pause while wantsPlay is false', () => {
@@ -200,7 +223,7 @@ describe('reel model', () => {
       wantsPlay: true,
       armedForKey: 'm:h',
       playKey: 'm:h',
-      snapshot: { status: 'paused', meetingId: 'm', didJustFinish: false },
+      snapshot: { status: 'paused', meetingId: 'm', currentSeconds: 4, didJustFinish: false },
       clip: activeClip,
       decisionAction: 'none',
     });
