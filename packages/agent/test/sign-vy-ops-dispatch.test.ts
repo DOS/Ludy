@@ -990,6 +990,34 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Khóa API hết hạn và sắp hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'API keys expired or expiring soon',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Khóa API của tôi sắp hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'api_keys_templates_and_messaging_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra gia hạn hợp đồng và khóa API',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Kiểm tra playbook cho mẫu hợp đồng',
         language: 'vi',
       }),
