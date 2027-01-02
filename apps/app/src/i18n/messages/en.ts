@@ -31762,6 +31762,7 @@ export const en = {
         cancelledDepositsHeading: 'Cancelled with deposits',
         refundNeededBadge: 'Paid · Refund needed',
         depositHoldExpiredBadge: 'Cancelled · Deposit pending',
+        depositPaymentCode: 'Code: {code}',
       },
     },
     filters: {

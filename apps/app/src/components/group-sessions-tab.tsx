@@ -484,7 +484,7 @@ function WaitlistOfferDialog({
   );
 }
 
-function RosterSheet({
+export function RosterSheet({
   sessionId,
   zone,
   editor,
@@ -736,6 +736,14 @@ function RosterSheet({
                                 <p className="text-xs text-muted-foreground">
                                   {[reg.email, reg.phone].filter(Boolean).join(' · ')}
                                 </p>
+                                {reg.depositStatus !== 'none' && reg.depositPaymentCode && (
+                                  <p
+                                    className="font-mono text-xs text-muted-foreground tabular-nums"
+                                    data-testid="group-session-deposit-code"
+                                  >
+                                    {t('roster.depositPaymentCode', { code: reg.depositPaymentCode })}
+                                  </p>
+                                )}
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Badge
@@ -990,6 +998,14 @@ function RosterSheet({
                               <p className="text-xs text-muted-foreground">
                                 {[reg.email, reg.phone].filter(Boolean).join(' · ') || '-'}
                               </p>
+                              {reg.depositPaymentCode && (
+                                <p
+                                  className="font-mono text-xs text-muted-foreground tabular-nums"
+                                  data-testid="group-session-cancelled-deposit-code"
+                                >
+                                  {t('roster.depositPaymentCode', { code: reg.depositPaymentCode })}
+                                </p>
+                              )}
                             </div>
                             <Badge variant={reg.depositStatus === 'paid' ? 'warning' : 'outline'}>
                               {reg.depositStatus === 'paid'

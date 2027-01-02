@@ -31791,6 +31791,7 @@ export const vi = {
         cancelledDepositsHeading: 'Đã hủy có đặt cọc',
         refundNeededBadge: 'Đã cọc · Cần hoàn tiền',
         depositHoldExpiredBadge: 'Đã hủy · Chờ cọc',
+        depositPaymentCode: 'Mã CK: {code}',
       },
     },
     filters: {
