@@ -307,7 +307,10 @@ interface OrgSeed {
   readonly arDefaultPartyId: string;
   readonly arBranchPartyId?: string;
   readonly apDefault: SeededSupplierPayment;
+  readonly apDefaultSecond?: SeededSupplierPayment;
   readonly apBranch?: SeededSupplierPayment;
+  readonly defaultCanaries?: readonly string[];
+  readonly branchCanaries?: readonly string[];
 }
 
 suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and idempotency invariants (#14552)', () => {
@@ -336,8 +339,9 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
     mfaAt: Math.floor(Date.now() / 1000),
   });
 
+  let keySeq = 0;
   const mkKey = (tag: string, packNum = 0): string =>
-    `inv14552-p${packNum}-${tag}-${randomUUID().slice(0, 8)}`;
+    `inv14552-p${packNum}-${tag}-${String(++keySeq).padStart(4, '0')}`;
 
   async function expectDomainError(
     promise: Promise<unknown>,
@@ -355,16 +359,6 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       return de;
     }
     throw new Error(`Expected DomainError(${status}, ${code}) for ${label} but resolved`);
-  }
-
-  async function expectRejected(promise: Promise<unknown>, label: string): Promise<void> {
-    let failed = false;
-    try {
-      await promise;
-    } catch {
-      failed = true;
-    }
-    expect(failed, label).toBe(true);
   }
 
   async function unguarded<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
@@ -396,6 +390,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
     legalEntityId: string,
     name: string,
     amount: string,
+    invoiceNumber: string,
     invoiceDate = '2026-08-01',
   ): Promise<string> {
     const partyId = randomUUID();
@@ -407,12 +402,12 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       await client.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
          VALUES ($1, $2, 'organization', $3, $4)`,
-        [orgId, partyId, name, `ar-${partyId.slice(0, 8)}@example.test`],
+        [orgId, partyId, name, `ar-${invoiceNumber.toLowerCase()}@example.test`],
       );
       await client.query(
         `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
          VALUES ($1, $2, $3, 'C26TAA', $4, $5, 'VND', $6::numeric, 0, $6::numeric, 'sale', $7)`,
-        [orgId, docId, partyId, `AR-${docId.slice(0, 6)}`, invoiceDate, amount, legalEntityId],
+        [orgId, docId, partyId, invoiceNumber, invoiceDate, amount, legalEntityId],
       );
       await client.query(
         `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
@@ -440,6 +435,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
     ownerId: string;
     legalEntityId: string;
     supplierName: string;
+    invoiceNumber: string;
     amount: string;
     bankName: string;
     accountHolder: string;
@@ -468,7 +464,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       await client.query(
         `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, party_id, invoice_number, invoice_date, subtotal, vat_amount, total)
          VALUES ($1, $2, $3, $4, $5, '2026-10-05', $6::numeric, 0, $6::numeric)`,
-        [params.orgId, docId, params.legalEntityId, supplierId, `AP-${docId.slice(0, 6)}`, params.amount],
+        [params.orgId, docId, params.legalEntityId, supplierId, params.invoiceNumber, params.amount],
       );
       await client.query(
         `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
@@ -522,6 +518,153 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
     };
   }
 
+  // Seeds minimum entity-scoped rows for Packs #4-#14 (period 2026-09, asOf 2026-09-15)
+  // with free-text PII sentinels so every pack produces a real draft proposal and can be
+  // checked for zero PII/free-text/cross-entity leakage.
+  async function seedPackActivityAndCanaries(params: {
+    orgId: string;
+    ownerId: string;
+    legalEntityId: string;
+    tag: 'DEF' | 'BR';
+    bankCounterpartyDigits: string;
+  }): Promise<string[]> {
+    const { orgId, ownerId, legalEntityId, tag, bankCounterpartyDigits } = params;
+    const salePartyName = `CANARY_SEP_SALE_PARTY_${tag}`;
+    const purchPartyName = `CANARY_SEP_PURCH_PARTY_${tag}`;
+    const recurringLabel = `CANARY_RECURRING_LABEL_${tag}`;
+    const bankDesc = `CANARY_BANK_DESC_${tag}`;
+    const bankRef = `CANARY_BANK_REF_${tag}`;
+    const bcPartyName = `CANARY_BC_PARTY_${tag}`;
+    const bcResponder = `CANARY_BC_RESPONDER_${tag}`;
+    const bcDisputeNote = `CANARY_BC_DISPUTE_${tag}`;
+    const bcNote = `CANARY_BC_NOTE_${tag}`;
+    const docRecipName = `CANARY_DOC_RECIP_${tag}`;
+    const docRecipEmail = `canary-doc-${tag.toLowerCase()}@secret.test`;
+    const docNote = `CANARY_DOC_NOTE_${tag}`;
+
+    const salePartyId = randomUUID();
+    const saleDocId = randomUUID();
+    const saleEntryId = randomUUID();
+    const purchPartyId = randomUUID();
+    const purchDocId = randomUUID();
+    const purchEntryId = randomUUID();
+
+    const client = await adminPool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+         VALUES ($1, $2, 'organization', $3, $4),
+                ($1, $5, 'organization', $6, $7)`,
+        [
+          orgId,
+          salePartyId,
+          salePartyName,
+          `sep-sale-${tag.toLowerCase()}@secret.test`,
+          purchPartyId,
+          purchPartyName,
+          `sep-purch-${tag.toLowerCase()}@secret.test`,
+        ],
+      );
+      await client.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, 'C26TAA', $4, '2026-09-10', 'VND', 1000000::numeric, 100000::numeric, 1100000::numeric, 'sale', $5)`,
+        [orgId, saleDocId, salePartyId, `AR-SEP-${tag}-01`, legalEntityId],
+      );
+      await client.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-09-10', $3, 'finance.purchase_document', $4, $5)`,
+        [orgId, saleEntryId, `CANARY_SALE_JE_${tag}`, saleDocId, legalEntityId],
+      );
+      await client.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '131', 1100000::numeric, 0, $3, $4),
+                ($1, $2, 2, '511', 0, 1000000::numeric, NULL, $4),
+                ($1, $2, 3, '33311', 0, 100000::numeric, NULL, $4)`,
+        [orgId, saleEntryId, salePartyId, legalEntityId],
+      );
+
+      await client.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, 'C26TAA', $4, '2026-09-10', 'VND', 500000::numeric, 50000::numeric, 550000::numeric, 'purchase', $5)`,
+        [orgId, purchDocId, purchPartyId, `AP-SEP-${tag}-01`, legalEntityId],
+      );
+      await client.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-09-10', $3, 'finance.purchase_document', $4, $5)`,
+        [orgId, purchEntryId, `CANARY_PURCH_JE_${tag}`, purchDocId, legalEntityId],
+      );
+      await client.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 500000::numeric, 0, NULL, $3),
+                ($1, $2, 2, '1331', 50000::numeric, 0, NULL, $3),
+                ($1, $2, 3, '331', 0, 550000::numeric, $4, $3)`,
+        [orgId, purchEntryId, legalEntityId, purchPartyId],
+      );
+
+      // Pack #5: recurring expense template with canary label.
+      await client.query(
+        `INSERT INTO ludy_finance.recurring_expense_template
+           (org_id, legal_entity_id, label, category, voucher_type, amount, expense_account, cash_account, day_of_month, active)
+         VALUES ($1, $2, $3, 'rent', 'bank_debit', 5000000::numeric, '6422', '1121', 5, true)`,
+        [orgId, legalEntityId, recurringLabel],
+      );
+
+      // Pack #7: unmatched bank line with canary description, ref, and digits-only counterparty account.
+      await client.query(
+        `INSERT INTO ludy_finance.bank_line
+           (org_id, bank_account, import_id, position, value_date, description, bank_ref, counterparty_account, amount, legal_entity_id)
+         VALUES ($1, '1121', $2, 1, '2026-09-10'::date, $3, $4, $5, -55000::numeric, $6)`,
+        [orgId, randomUUID(), bankDesc, bankRef, bankCounterpartyDigits, legalEntityId],
+      );
+
+      // Pack #14: balance confirmation + document request with canary PII/free-text fields.
+      await client.query(
+        `INSERT INTO ludy_finance.balance_confirmation_request (
+           org_id, id, legal_entity_id, party_id, direction, from_date, as_of_date, currency,
+           entity_name, party_name, party_tax_code, status, triage_status,
+           responder_name, dispute_note, note, created_at
+         ) VALUES ($1, $2, $3, $4, '131', '2026-09-01', '2026-09-15', 'VND',
+           $5, $6, '0109998887', 'disputed', 'pending', $7, $8, $9, pg_catalog.now() - interval '10 days')`,
+        [orgId, randomUUID(), legalEntityId, salePartyId, `Entity ${tag}`, bcPartyName, bcResponder, bcDisputeNote, bcNote],
+      );
+      await client.query(
+        `INSERT INTO ludy_finance.document_request (
+           org_id, id, legal_entity_id, recipient_name, recipient_email, channel, status,
+           due_date, next_remind_at, note, created_by
+         ) VALUES ($1, $2, $3, $4, $5, 'email', 'partially_received',
+           '2026-09-12'::date, pg_catalog.now() - interval '1 hour', $6, $7)`,
+        [orgId, randomUUID(), legalEntityId, docRecipName, docRecipEmail, docNote, ownerId],
+      );
+
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    return [
+      salePartyName,
+      purchPartyName,
+      `AR-SEP-${tag}-01`,
+      `AP-SEP-${tag}-01`,
+      `CANARY_SALE_JE_${tag}`,
+      `CANARY_PURCH_JE_${tag}`,
+      recurringLabel,
+      bankDesc,
+      bankRef,
+      bankCounterpartyDigits,
+      bcPartyName,
+      bcResponder,
+      bcDisputeNote,
+      bcNote,
+      docRecipName,
+      docRecipEmail,
+      docNote,
+    ];
+  }
   let orgA: OrgSeed;
   let orgB: OrgSeed;
   let adminA: string;
@@ -604,18 +747,21 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       defaultEntityA,
       'KH Default Confidential Alpha',
       '1500000',
+      'AR-INV-DEF-01',
     );
     const arBranchPartyId = await seedOverdueCustomer(
       orgIdA,
       branchEntityA,
       'KH Branch Confidential Beta',
       '1750000',
+      'AR-INV-BR-01',
     );
     const arOrgBPartyId = await seedOverdueCustomer(
       orgIdB,
       defaultEntityB,
       'KH OrgB Isolated Gamma',
       '1900000',
+      'AR-INV-ORGB-01',
     );
 
     const apDefault = await seedApprovedSupplierPayment({
@@ -623,16 +769,29 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       ownerId: ownerA,
       legalEntityId: defaultEntityA,
       supplierName: 'NCC Default Secret Alpha',
+      invoiceNumber: 'AP-INV-DEF-01',
       amount: '2000000',
       bankName: 'Vietcombank SecretA',
       accountHolder: 'CONG TY NCC SECRET HOLDER 9817',
       accountNumber: '9988776655443322',
+    });
+    const apDefaultSecond = await seedApprovedSupplierPayment({
+      orgId: orgIdA,
+      ownerId: ownerA,
+      legalEntityId: defaultEntityA,
+      supplierName: 'NCC Default Second Zeta',
+      invoiceNumber: 'AP-INV-DEF-02',
+      amount: '2600000',
+      bankName: 'ACB SecretSecondA',
+      accountHolder: 'CONG TY NCC SECOND HOLDER 4416',
+      accountNumber: '9977665544332244',
     });
     const apBranch = await seedApprovedSupplierPayment({
       orgId: orgIdA,
       ownerId: ownerA,
       legalEntityId: branchEntityA,
       supplierName: 'NCC Branch Secret Beta',
+      invoiceNumber: 'AP-INV-BR-01',
       amount: '3100000',
       bankName: 'Techcombank BranchA',
       accountHolder: 'CONG TY NCC BRANCH HOLDER 5521',
@@ -643,10 +802,26 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       ownerId: ownerB,
       legalEntityId: defaultEntityB,
       supplierName: 'NCC OrgB Isolated Gamma',
+      invoiceNumber: 'AP-INV-ORGB-01',
       amount: '4200000',
       bankName: 'BIDV OrgB',
       accountHolder: 'CONG TY NCC ORGB HOLDER 7742',
       accountNumber: '7766554433221199',
+    });
+
+    const defaultCanaries = await seedPackActivityAndCanaries({
+      orgId: orgIdA,
+      ownerId: ownerA,
+      legalEntityId: defaultEntityA,
+      tag: 'DEF',
+      bankCounterpartyDigits: '6655448877990101',
+    });
+    const branchCanaries = await seedPackActivityAndCanaries({
+      orgId: orgIdA,
+      ownerId: ownerA,
+      legalEntityId: branchEntityA,
+      tag: 'BR',
+      bankCounterpartyDigits: '6655448877990202',
     });
 
     adminA = await person('admin-a');
@@ -676,7 +851,10 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       arDefaultPartyId,
       arBranchPartyId,
       apDefault,
+      apDefaultSecond,
       apBranch,
+      defaultCanaries,
+      branchCanaries,
     };
     orgB = {
       owner: ownerB,
@@ -772,7 +950,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
 
     // Malformed AR decimal strings rejected at schema boundary.
     for (const bad of ['-1500000', '1.5e6', '0', 'NaN', '1500000.12345']) {
-      await expectRejected(
+      await expectDomainError(
         rt.execute(
           VY_LY_DISPATCH_COMMAND,
           {
@@ -785,6 +963,8 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
           },
           { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
         ),
+        422,
+        'VALIDATION',
         `AR malformed expectedTotal=${bad}`,
       );
     }
@@ -913,7 +1093,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
 
     // Malformed AP decimal strings rejected at schema boundary.
     for (const bad of ['-2000000', '2e6', '0', '2000000.12345']) {
-      await expectRejected(
+      await expectDomainError(
         rt.execute(
           VY_LY_DISPATCH_COMMAND,
           {
@@ -925,6 +1105,8 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
           },
           { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
         ),
+        422,
+        'VALIDATION',
         `AP malformed expectedAmount=${bad}`,
       );
     }
@@ -969,10 +1151,11 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
           kind: 'ap_payout_batch_draft',
           legalEntityId: orgA.defaultEntity,
           asOfDate: AR_AP_AS_OF,
+          // Both payment and doc belong to defaultEntity so this exercises the pair-mismatch check itself.
           candidates: [
             {
               supplierPaymentId: orgA.apDefault.paymentId,
-              purchaseDocumentId: orgA.apBranch!.docId,
+              purchaseDocumentId: orgA.apDefaultSecond!.docId,
             },
           ],
           idempotencyKey: mkKey('ap-pair-mismatch', 3),
@@ -1007,6 +1190,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
   it('guarantees zero raw supplier_bank_account, cross-entity, and cross-org leaks across Packs #2-#14 payloads and redacts every non-admin surface', async () => {
     const defaultEntityProposals: string[] = [];
     const branchEntityProposals: string[] = [];
+    const proposalEntityMap = new Map<string, string>();
     let arDefaultId = '';
     let apDefaultId = '';
     let arBranchId = '';
@@ -1018,12 +1202,15 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
         pack.buildInput(orgA.defaultEntity, mkKey('sweep-def', pack.num)),
         { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
       );
+      expect(defRes.status, `Pack #${pack.num} (${pack.kind}) defaultEntity prepared`).toBe('prepared');
+      expect(defRes.createdProposalIds, `Pack #${pack.num} (${pack.kind}) defaultEntity proposal`).toHaveLength(1);
       expect(defRes.tainted).toBe(true);
       expect(defRes.postedEntriesCreated).toBe(0);
       expect(defRes.outboundSendsCreated).toBe(0);
       expect(defRes.bankTransfersCreated).toBe(0);
       for (const pid of defRes.createdProposalIds) {
         defaultEntityProposals.push(pid);
+        proposalEntityMap.set(pid, orgA.defaultEntity);
         if (pack.kind === 'ar_reminder_drafts') arDefaultId = pid;
         if (pack.kind === 'ap_payout_batch_draft') apDefaultId = pid;
       }
@@ -1033,27 +1220,33 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
         pack.buildInput(orgA.branchEntity!, mkKey('sweep-br', pack.num)),
         { actor: asUser(adminA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
       );
+      expect(brRes.status, `Pack #${pack.num} (${pack.kind}) branchEntity prepared`).toBe('prepared');
+      expect(brRes.createdProposalIds, `Pack #${pack.num} (${pack.kind}) branchEntity proposal`).toHaveLength(1);
       expect(brRes.tainted).toBe(true);
       expect(brRes.postedEntriesCreated).toBe(0);
       expect(brRes.outboundSendsCreated).toBe(0);
       expect(brRes.bankTransfersCreated).toBe(0);
       for (const pid of brRes.createdProposalIds) {
         branchEntityProposals.push(pid);
+        proposalEntityMap.set(pid, orgA.branchEntity!);
         if (pack.kind === 'ar_reminder_drafts') arBranchId = pid;
         if (pack.kind === 'ap_payout_batch_draft') apBranchId = pid;
       }
     }
 
+    expect(defaultEntityProposals).toHaveLength(PACKS_2_TO_14.length);
+    expect(branchEntityProposals).toHaveLength(PACKS_2_TO_14.length);
     expect(arDefaultId).not.toBe('');
     expect(apDefaultId).not.toBe('');
     expect(arBranchId).not.toBe('');
     expect(apBranchId).not.toBe('');
 
     const allOrgAProposals = [...defaultEntityProposals, ...branchEntityProposals];
-    const bankRecords = [orgA.apDefault, orgA.apBranch!, orgB.apDefault];
+    const bankRecords = [orgA.apDefault, orgA.apDefaultSecond!, orgA.apBranch!, orgB.apDefault];
 
     const bankSentinels = bankRecords.flatMap((b) => [b.accountNumber, b.accountHolder, b.bankName]);
     const last4Sentinels = bankRecords.map((b) => b.last4);
+    const freeTextCanaries = [...(orgA.defaultCanaries ?? []), ...(orgA.branchCanaries ?? [])];
     const orgBSentinels = [
       orgB.orgId,
       orgB.defaultEntity,
@@ -1068,6 +1261,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       orgA.apBranch!.supplierId,
       orgA.apBranch!.docId,
       orgA.apBranch!.paymentId,
+      ...(orgA.branchCanaries ?? []),
     ];
     const defaultSentinels = [
       orgA.defaultEntity,
@@ -1075,7 +1269,36 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       orgA.apDefault.supplierId,
       orgA.apDefault.docId,
       orgA.apDefault.paymentId,
+      orgA.apDefaultSecond!.supplierId,
+      orgA.apDefaultSecond!.docId,
+      orgA.apDefaultSecond!.paymentId,
+      ...(orgA.defaultCanaries ?? []),
     ];
+
+    const assertNoLeak = (
+      text: string,
+      nonIdText: string,
+      proposalId: string,
+      legalEntityId: string,
+      surface: string,
+    ): void => {
+      const lowerText = text.toLowerCase();
+      for (const s of [...bankSentinels, ...freeTextCanaries, ...orgBSentinels]) {
+        expect(lowerText, `${surface} sentinel leak (${s}) in ${proposalId}`).not.toContain(
+          s.toLowerCase(),
+        );
+      }
+      for (const l4 of last4Sentinels) {
+        expect(nonIdText, `${surface} bank last4 leak (${l4}) in ${proposalId}`).not.toContain(l4);
+      }
+      const oppositeEntitySentinels =
+        legalEntityId === orgA.defaultEntity ? branchSentinels : defaultSentinels;
+      for (const s of oppositeEntitySentinels) {
+        expect(lowerText, `${surface} cross-entity leak (${s}) in ${proposalId}`).not.toContain(
+          s.toLowerCase(),
+        );
+      }
+    };
 
     // 1. Inspect raw database proposal payloads, titles, and activity rows across ALL created drafts.
     const rows = (
@@ -1111,53 +1334,25 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       expect(collectForbiddenKeys(row.payload), `forbidden bank keys in ${row.id}`).toEqual([]);
 
       const rawPayload = JSON.stringify(row.payload);
-      const nonIdStrings = collectNonIdStrings(row.payload).join(' ');
-
-      for (const s of bankSentinels) {
-        expect(rawPayload, `bank sentinel leak in payload ${row.id}`).not.toContain(s);
-        expect(row.title, `bank sentinel leak in title ${row.id}`).not.toContain(s);
-      }
-      for (const l4 of last4Sentinels) {
-        expect(nonIdStrings, `bank last4 leak in payload ${row.id}`).not.toContain(l4);
-        expect(row.title, `bank last4 leak in title ${row.id}`).not.toContain(l4);
-      }
-      for (const s of orgBSentinels) {
-        expect(rawPayload.toLowerCase(), `cross-org leak in payload ${row.id}`).not.toContain(
-          s.toLowerCase(),
-        );
-        expect(row.title.toLowerCase(), `cross-org leak in title ${row.id}`).not.toContain(
-          s.toLowerCase(),
-        );
-      }
-
-      if (row.legal_entity_id === orgA.defaultEntity) {
-        for (const s of branchSentinels) {
-          expect(rawPayload.toLowerCase(), `branch leak in defaultEntity payload ${row.id}`).not.toContain(
-            s.toLowerCase(),
-          );
-        }
-      } else {
-        for (const s of defaultSentinels) {
-          expect(rawPayload.toLowerCase(), `defaultEntity leak in branch payload ${row.id}`).not.toContain(
-            s.toLowerCase(),
-          );
-        }
-      }
+      const nonIdPayload = collectNonIdStrings(row.payload).join(' ');
+      const nonIdTitle = row.title.replace(UUID_RE, '').replace(HEX64_RE, '');
+      assertNoLeak(rawPayload, nonIdPayload, row.id, row.legal_entity_id, 'payload');
+      assertNoLeak(row.title, nonIdTitle, row.id, row.legal_entity_id, 'title');
     }
 
     const activityRows = (
-      await adminPool.query<{ subject_id: string; summary: string }>(
-        `SELECT subject_id, summary FROM ludy_kernel.activity
-         WHERE org_id = $1 AND subject_type = 'kernel.proposal' AND subject_id = ANY($2::uuid[])`,
+      await adminPool.query<{ record_id: string; summary: string }>(
+        `SELECT record_id, summary FROM ludy_kernel.activity
+         WHERE org_id = $1 AND record_type = 'kernel.proposal' AND record_id = ANY($2::uuid[])`,
         [orgA.orgId, allOrgAProposals],
       )
     ).rows;
+    expect(activityRows.length).toBeGreaterThanOrEqual(allOrgAProposals.length);
     for (const a of activityRows) {
-      for (const s of [...bankSentinels, ...orgBSentinels]) {
-        expect(a.summary.toLowerCase(), `sentinel leak in activity for ${a.subject_id}`).not.toContain(
-          s.toLowerCase(),
-        );
-      }
+      const entityId = proposalEntityMap.get(a.record_id);
+      expect(entityId, `activity record_id ${a.record_id} mapped to entity`).toBeDefined();
+      const nonIdSummary = a.summary.replace(UUID_RE, '').replace(HEX64_RE, '');
+      assertNoLeak(a.summary, nonIdSummary, a.record_id, entityId!, 'activity.summary');
     }
 
     // 2. Non-admin surface masking for ALL created proposals in orgA (pending state).
@@ -1193,8 +1388,12 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
         expect(detail.issueDate, `${label} inbox.get issueDate ${pid}`).toBeNull();
         expect(detail.confidenceReasons ?? []).not.toContain('high_value_amount');
         const detailJson = JSON.stringify(detail);
-        for (const s of bankSentinels) {
+        const detailNonId = collectNonIdStrings(detail).join(' ');
+        for (const s of [...bankSentinels, ...freeTextCanaries]) {
           expect(detailJson).not.toContain(s);
+        }
+        for (const l4 of last4Sentinels) {
+          expect(detailNonId, `${label} inbox.get last4 leak ${l4}`).not.toContain(l4);
         }
       }
 
@@ -1216,8 +1415,9 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
         );
       }
       const vyLyActivity = profile.activity.filter(
-        (r) => r.subjectType === 'proposal' && proposalIdSet.has(r.subjectId),
+        (r) => r.subjectType === 'proposal' && r.subjectId !== null && proposalIdSet.has(r.subjectId),
       );
+      expect(vyLyActivity.length, `${label} profile.activity non-empty`).toBeGreaterThan(0);
       for (const act of vyLyActivity) {
         expect(act.summary, `${label} profile.activity ${act.subjectId}`).toBe(
           VY_LY_DRAFT_REDACTED_TITLE,
@@ -1285,16 +1485,20 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
     expect(
       acctOutputs.items.some((r) => r.proposalId !== null && defaultEntityProposalSet.has(r.proposalId)),
     ).toBe(false);
-    await expectRejected(
+    await expectDomainError(
       rt.query<InboxDetail>(
         'kernel.inbox.get',
         { id: arDefaultId },
         { actor: asUser(accountantA), orgId: orgA.orgId },
       ),
+      404,
+      'NOT_FOUND',
       'accountantA blocked from defaultEntity inbox.get',
     );
 
     // Owner/admin still see unredacted titles and structured preview, yet zero raw bank secrets.
+    // Note: parseVyLyDraft intentionally enriches AR draft partyName at read time for admins only.
+    const adminForbiddenCanaries = freeTextCanaries.filter((s) => !s.startsWith('CANARY_SEP_SALE_PARTY_'));
     for (const privId of [orgA.owner, adminA]) {
       for (const pid of [arDefaultId, apDefaultId, arBranchId, apBranchId]) {
         const detail = await rt.query<InboxDetail>(
@@ -1305,8 +1509,12 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
         expect(detail.vyLyDraft).not.toBeNull();
         expect(detail.title).not.toBe(VY_LY_DRAFT_REDACTED_TITLE);
         const detailJson = JSON.stringify(detail);
-        for (const s of bankSentinels) {
+        const detailNonId = collectNonIdStrings(detail).join(' ');
+        for (const s of [...bankSentinels, ...adminForbiddenCanaries]) {
           expect(detailJson).not.toContain(s);
+        }
+        for (const l4 of last4Sentinels) {
+          expect(detailNonId, `priv inbox.get last4 leak ${l4}`).not.toContain(l4);
         }
       }
     }
@@ -1424,7 +1632,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
     ].find((r) => r.id === apDefaultId);
     expect(adminProp).toBeDefined();
     expect(adminProp!.title).not.toBe(VY_LY_DRAFT_REDACTED_TITLE);
-    expect(adminProp!.total).toBe('2000000');
+    expect(adminProp!.total).toBe('4600000');
     expect(adminProp!.currency).toBe('VND');
     expect(adminProp!.issueDate).toBe(AR_AP_AS_OF);
 
@@ -1459,20 +1667,24 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
       { actor: asUser(orgB.owner), orgId: orgB.orgId },
     );
     expect(orgBInbox).toEqual([]);
-    await expectRejected(
+    await expectDomainError(
       rt.query<InboxDetail>(
         'kernel.inbox.get',
         { id: apDefaultId },
         { actor: asUser(orgB.owner), orgId: orgB.orgId },
       ),
+      404,
+      'NOT_FOUND',
       'ownerB blocked from orgA inbox.get',
     );
-    await expectRejected(
+    await expectDomainError(
       rt.query(
         'kernel.task.get',
         { id: linkedTask.taskId },
         { actor: asUser(orgB.owner), orgId: orgB.orgId },
       ),
+      404,
+      'TASK_NOT_FOUND',
       'ownerB blocked from orgA task.get',
     );
     const orgBActivity = await rt.query<VyActivityListResult>(
@@ -1490,7 +1702,7 @@ suite('finance.vy_ly.dispatch Packs #2-#14 confidentiality, tainted-input, and i
   });
 
   it('isolates idempotencyKey replays and dispatch_lookup across entities, users, and orgs', async () => {
-    const sharedKey = `inv14552-idem-${randomUUID().slice(0, 12)}`;
+    const sharedKey = 'inv14552-idem-shared-0001';
     const baseDefaultReq: VyLyDispatchInput = {
       kind: 'ar_reminder_drafts',
       legalEntityId: orgA.defaultEntity,
