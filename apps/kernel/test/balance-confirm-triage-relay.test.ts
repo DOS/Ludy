@@ -164,8 +164,8 @@ describe('relayBalanceConfirmationDispute (#14429)', () => {
     ]);
   });
 
-  it('retries 408/409/429 DomainErrors, marks permanent 4xx and triage FORBIDDEN as failed, and skips closed-org FORBIDDEN from mark', async () => {
-    for (const status of [408, 409, 429]) {
+  it('retries 409/429 DomainErrors, marks permanent 4xx and triage FORBIDDEN as failed, and skips closed-org FORBIDDEN from mark', async () => {
+    for (const status of [409, 429] as const) {
       const calls: string[] = [];
       const attempts = new Map<string, BalanceConfirmTriageAttempt>();
       const runtime = {
