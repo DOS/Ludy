@@ -7,7 +7,7 @@
 // - Presence booleans ONLY on sealed employee columns (`*_sealed IS NOT NULL`); strictly zero `ctx.openMany` unsealing.
 // - All money math via decimal.js (`@ludy/l10n-vn` `money` / `toMoney`).
 import {
-  HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS,
+  mandatoryOnboardingDocumentKindsForPack,
   vietnamToday,
   zHrSelfHubAiAuditCommandInput,
   zHrSelfHubAiStatusInput,
@@ -42,7 +42,7 @@ import {
   type QueryDef,
 } from '@ludy/kernel-runtime';
 import { DECLARATION_NOT_SENT } from './declarations.ts';
-import { buildMandatoryChecklistForEmployee } from './employee-documents.ts';
+import { buildMandatoryChecklistForEmployee, resolveTenantLocalizationPack } from './employee-documents.ts';
 import { userOf } from './employees.ts';
 import { parseInputs } from './payroll-run.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
@@ -351,6 +351,7 @@ export async function loadSelfHub(
   }
 
   const [
+    localizationPack,
     rawPayLines,
     receiptRows,
     pitItemRow,
@@ -360,6 +361,7 @@ export async function loadSelfHub(
     letterRows,
     pendingPolicyRows,
   ] = await Promise.all([
+    resolveTenantLocalizationPack(ctx),
     ctx.trx
       .selectFrom('ludy_hr.payroll_line')
       .select([
@@ -555,9 +557,11 @@ export async function loadSelfHub(
       }
     : null;
 
+  const mandatoryKinds = mandatoryOnboardingDocumentKindsForPack(localizationPack);
   const docChecklist = buildMandatoryChecklistForEmployee(
     docRows as Parameters<typeof buildMandatoryChecklistForEmployee>[0],
     asOf,
+    localizationPack,
   );
 
   const pendingProfileChangeCount = profileChangeRows.filter((r) => r.status === 'pending').length;
@@ -577,7 +581,7 @@ export async function loadSelfHub(
     hasBankAccount,
     latestOnboarding,
     mandatoryDocuments: {
-      totalRequired: HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS.length,
+      totalRequired: mandatoryKinds.length,
       verifiedCount: docChecklist.completedCount,
       pendingCount: docChecklist.pendingReviewKinds.length,
       expiredCount: docChecklist.expiredKinds.length,
@@ -599,7 +603,7 @@ export async function loadSelfHub(
     latestOnboarding.bankConfirmed &&
     latestOnboarding.handbookConfirmed;
 
-  const totalChecks = 7 + HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS.length;
+  const totalChecks = 7 + mandatoryKinds.length;
   let completedChecks = 0;
   if (hasNationalId) completedChecks += 1;
   if (hasTaxCode) completedChecks += 1;
