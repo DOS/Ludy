@@ -340,6 +340,20 @@ export {
   STOCK_COUNT_DRAFT_OVERDUE_BUCKET_KEYS,
   STOCK_COUNT_DRAFT_OVERDUE_MIN_DAYS,
 } from './stock-count-flow.ts';
+import {
+  disbursementBatchAttentionFlowQueries,
+} from './disbursement-batch-flow.ts';
+export type {
+  FlowDisbursementBatchAttentionCandidate,
+  FlowDisbursementBatchAttentionEntry,
+  DisbursementBatchAttentionBucketKey,
+} from './disbursement-batch-flow.ts';
+export {
+  compactDisbursementBatchAttentionRunKey,
+  DISBURSEMENT_BATCH_ATTENTION_BUCKET_KEYS,
+  DISBURSEMENT_BATCH_STUCK_SUBMITTING_MINUTES,
+  DISBURSEMENT_BATCH_STUCK_QUEUED_MINUTES,
+} from './disbursement-batch-flow.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
@@ -1176,6 +1190,7 @@ export const financeQueries: FinanceQueryList = [
   ...bankFeedSyncAttentionFlowQueries,
   ...einvoiceDraftHealthFlowQueries,
   ...stockCountDraftOverdueFlowQueries,
+  ...disbursementBatchAttentionFlowQueries,
   ...recurringSalesInvoiceQueries,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,
