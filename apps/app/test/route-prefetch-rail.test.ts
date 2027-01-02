@@ -179,14 +179,14 @@ function stubBrowserGlobals(
     hasWindow?: boolean;
     saveData?: boolean;
     effectiveType?: string | undefined;
-    visibilityState?: 'visible' | 'hidden';
+    visibilityState?: 'visible' | 'hidden' | undefined;
   } = {},
 ) {
   const {
     hasWindow = true,
     saveData = false,
     effectiveType = '4g',
-    visibilityState = 'visible',
+    visibilityState,
   } = options;
   if (hasWindow) {
     vi.stubGlobal('window', {
@@ -199,11 +199,11 @@ function stubBrowserGlobals(
   } else {
     vi.stubGlobal('window', undefined);
   }
-  vi.stubGlobal('document', {
-    visibilityState,
-    addEventListener() {},
-    removeEventListener() {},
-  });
+  if (visibilityState !== undefined) {
+    vi.stubGlobal('document', { visibilityState });
+  } else {
+    vi.stubGlobal('document', undefined);
+  }
   vi.stubGlobal('localStorage', memoryStorage);
   vi.stubGlobal('sessionStorage', memoryStorage);
   vi.stubGlobal('navigator', {
@@ -256,7 +256,7 @@ beforeEach(() => {
   state.modules = ['kernel', 'crm', 'finance', 'mail', 'hr', 'notes', 'projects', 'meetings'];
   state.calls = [];
   state.failRoutes.clear();
-  stubBrowserGlobals({ hasWindow: true, saveData: false });
+  stubBrowserGlobals({ hasWindow: true, saveData: false, effectiveType: '4g', visibilityState: 'visible' });
 });
 
 afterEach(() => {

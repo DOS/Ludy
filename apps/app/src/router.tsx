@@ -2504,22 +2504,18 @@ export const mailRoute = createRoute({
           ? activeMailboxId
           : null;
       const me = queryClient.getQueryData<{ userId?: string }>(orpc.me.get.queryKey());
-      const userId = typeof me?.userId === 'string' && me.userId.trim() ? me.userId.trim() : null;
+      const userId = typeof me?.userId === 'string' ? me.userId.trim() || null : null;
       if (threadId && resolvedMailboxId && userId) {
-        const originEpoch = getCacheEpoch(queryClient);
         void prefetchMailThread(
           {
             queryClient,
             orgSlug: params.slug,
             userId,
             mailboxId: resolvedMailboxId,
-            getCurrentOrg: () => getCurrentOrg(),
+            getCurrentOrg,
             getQueryOptions: (id) =>
               orpc.mail.threadGet.queryOptions({ input: defaultMailThreadGetInput(id) }),
-            isCancelled: () =>
-              getCurrentOrg() !== params.slug ||
-              getCacheEpoch(queryClient) !== originEpoch ||
-              !safeModuleInstalled('mail'),
+            isCancelled: () => !safeModuleInstalled('mail'),
             getEpoch: () => getCacheEpoch(queryClient),
           },
           {
