@@ -1183,8 +1183,20 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
         input,
       ),
     ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'Lịch thuế: 2 mục sắp đến hạn trong 7 ngày, 3 mục trong 14 ngày, 4 mục trong 30 ngày.',
+        input,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'Lịch thuế: 2 mục sắp đến hạn (7/14/30 ngày).',
+        input,
+      ),
+    ).not.toBeNull();
 
-    // Bare counts, past/overdue qualifiers, and unanchored trailing segments must be rejected.
+    // Bare counts, past/overdue qualifiers, cross-domain non-tax nouns, business days, and unanchored trailing segments must be rejected.
     for (const rejected of [
       'Lịch thuế có 7 mục quá hạn.',
       'Lịch thuế có 14 mục đang mở.',
@@ -1192,9 +1204,22 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
       '2 đề xuất quá hạn trong 7 ngày.',
       '1 tệp chứng từ lỗi đến hạn trong 14 ngày.',
       '1 mục sắp đến hạn trong 7 ngày trước.',
+      '1 mục sắp đến hạn trong 7 ngày tới đã quá hạn.',
+      '1 mục sắp đến hạn trong 30 ngày tới (đã trễ).',
+      '1 mục sắp đến hạn trong 7 ngày làm việc.',
       '1 mục sắp đến hạn trong 7 ngày, 1 trong 30 ngày quá hạn.',
       '1 mục sắp đến hạn trong 7 ngày, 1 hóa đơn quá hạn trong 30 ngày.',
       '1 mục due within 14 days ago.',
+      '2 past due within 30 days.',
+      '2 past-due within 30 days.',
+      '2 over-due within 30 days.',
+      '2 tax returns past due within 14 days.',
+      '2 chưa đến hạn trong 7 ngày.',
+      '2 đã đến hạn trong 7 ngày.',
+      '2 not-due within 30 days.',
+      '1 hợp đồng nhân sự sắp đến hạn trong 7 ngày.',
+      '1 khách hàng sắp đến hạn trong 30 ngày.',
+      '1 khoản vay đến hạn trong 14 ngày.',
       '1 mục sắp đến hạn trong 7/14/30 ngày qua.',
       'Lịch thuế có 99 mục đang mở.',
     ]) {

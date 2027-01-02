@@ -45,7 +45,7 @@ const OVERRIDE_SENTINEL_RE = /\bADMIN_OVERRIDE\b/i;
 // only, no past/overdue qualifiers before or after, balanced parens when parenthesized).
 const CLAUSE_BOUNDARY_RE = /[,;:.!?\n]|(?<![\p{L}\p{N}])(?:và|and)(?![\p{L}\p{N}])/giu;
 const BLOCKED_WINDOW_CLAUSE_RE =
-  /(?<![\p{L}\p{N}])(?:quá[ \t]+hạn|overdue|late|delayed|trễ|chậm|sau[ \t]+niêm[ \t]+phong|post[- ]seal|thanh[ \t]+toán|installments?|payments?|công[ \t]+nợ|receivables?|payables?|bills?|phải[ \t]+(?:thu|trả)|đề[ \t]+xuất|proposals?|hóa[ \t]+đơn|invoices?|bước[ \t]+hành[ \t]+trình|journey|tệp[ \t]+(?:chứng[ \t]+từ[ \t]+)?lỗi|failed[ \t]+files?)(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:quá[ \t]+hạn|overdue|over[- ]due|past[ \t-]+due|late|delayed|trễ|chậm|sau[ \t]+niêm[ \t]+phong|post[- ]seal|thanh[ \t]+toán|installments?|payments?|công[ \t]+nợ|receivables?|payables?|bills?|phải[ \t]+(?:thu|trả)|đề[ \t]+xuất|proposals?|hóa[ \t]+đơn|invoices?|bước[ \t]+hành[ \t]+trình|journey|tệp[ \t]+(?:chứng[ \t]+từ[ \t]+)?lỗi|failed[ \t]+files?)(?![\p{L}\p{N}])/iu;
 
 const WINDOW_30D_INLINE_CONN =
   '[ \\t]+(?:trong(?:[ \\t]+vòng)?|(?:in|within)(?:[ \\t]+(?:the[ \\t]+)?next)?|(?:for|over)[ \\t]+the[ \\t]+next)[ \\t]+';
@@ -131,18 +131,24 @@ const CLOSE_ALL_CLEAR_REGEXES: readonly RegExp[] = [
 
 // Built-in tax starters (weekly_tax_calendar_readiness, weekly_compliance_and_contracts_check) and
 // finance_tax_calendar_readiness step summaries literally refer to 7/14/30-day due-soon windows.
+const TAX_BLOCKED_CLAUSE_RE =
+  /(?<![\p{L}\p{N}])(?:hợp[ \t]+đồng|thử[ \t]+việc|gia[ \t]+hạn|khách[ \t]+hàng|khoản[ \t]+vay|biên[ \t]+bản|cơ[ \t]+hội|nhân[ \t]+sự|nhân[ \t]+viên|contracts?|probations?|renewals?|customers?|loans?|minutes|deals?|leads?|campaigns?|employees?|hr)(?![\p{L}\p{N}])/iu;
+const TAX_BLOCKED_PREFIX_RE = /(?<![\p{L}\p{N}])(?:chưa|đã|not|past|over)[ \t-]+$/iu;
 const TAX_DUE_ANCHOR_INLINE =
   '(?<![\\p{L}\\p{N}])(?:(?:sắp[ \\t]+)?đến[ \\t]+hạn|due(?:[ \\t]+soon)?)[ \\t]+(?:trong(?:[ \\t]+vòng)?|(?:in|within)(?:[ \\t]+(?:the[ \\t]+)?next)?)[ \\t]+';
 const TAX_DUE_ANCHOR_PAREN =
   '(?<![\\p{L}\\p{N}])(?:(?:sắp[ \\t]+)?đến[ \\t]+hạn|due(?:[ \\t]+soon)?)[ \\t]*\\([ \\t]*(?:(?:trong(?:[ \\t]+vòng)?|(?:in|within)(?:[ \\t]+(?:the[ \\t]+)?next)?|next)[ \\t]+)?';
 const TAX_DUE_DAYS_NUM = '(?<![\\d.,/-])(?:7|14|30)(?![\\d.,/-])';
-const TAX_DUE_DAYS_UNIT = '[ \\t]*(?:ngày(?:[ \\t]+tới)?|days?)(?![\\p{L}\\p{N}])';
+const TAX_DUE_DAYS_OR_SLASH = '(?<![\\d.,/-])(?:7[ \\t]*\\/[ \\t]*14[ \\t]*\\/[ \\t]*30|7|14|30)(?![\\d.,/-])';
+const TAX_DUE_DAYS_UNIT =
+  '[ \\t]*(?:ngày(?:[ \\t]+tới|(?![ \\t]+tới(?![\\p{L}\\p{N}])))|days?)(?![\\p{L}\\p{N}])';
+const TAX_DUE_TRAILING_TERMS = `(?:${WINDOW_30D_TRAILING_TERMS}|làm[ \\t]+việc|working|business)`;
 const TAX_DUE_TRAILING_GUARD =
-  `(?![ \\t]*${WINDOW_30D_TRAILING_TERMS}(?![\\p{L}\\p{N}]))(?![ \\t]*\\([^)\\n]*${WINDOW_30D_TRAILING_TERMS}(?![\\p{L}\\p{N}]))`;
+  `(?![ \\t]*${TAX_DUE_TRAILING_TERMS}(?![\\p{L}\\p{N}]))(?![ \\t]*\\([^)\\n]*${TAX_DUE_TRAILING_TERMS}(?![\\p{L}\\p{N}]))`;
 const TAX_DUE_CHAIN_SEP =
   '(?:[ \\t]*,[ \\t]*(?:(?:và|and)[ \\t]+)?|[ \\t]+(?:và|and)[ \\t]+)';
 const TAX_DUE_CHAIN_SEG =
-  `(${TAX_DUE_CHAIN_SEP}\\d+[ \\t]+(?:trong(?:[ \\t]+vòng)?|(?:in|within)(?:[ \\t]+(?:the[ \\t]+)?next)?)[ \\t]+)(${TAX_DUE_DAYS_NUM})(${TAX_DUE_DAYS_UNIT}${TAX_DUE_TRAILING_GUARD})`;
+  `(${TAX_DUE_CHAIN_SEP}\\d+[ \\t]+(?:(?:mục|items?)[ \\t]+)?(?:trong(?:[ \\t]+vòng)?|(?:in|within)(?:[ \\t]+(?:the[ \\t]+)?next)?)[ \\t]+)(${TAX_DUE_DAYS_NUM})(${TAX_DUE_DAYS_UNIT}${TAX_DUE_TRAILING_GUARD})`;
 
 const TAX_DUE_MULTI_RE = new RegExp(
   `(${TAX_DUE_ANCHOR_INLINE})(${TAX_DUE_DAYS_NUM})(${TAX_DUE_DAYS_UNIT}${TAX_DUE_TRAILING_GUARD})${TAX_DUE_CHAIN_SEG}(?:${TAX_DUE_CHAIN_SEG})?`,
@@ -157,9 +163,18 @@ const TAX_DUE_SINGLE_RE = new RegExp(
   'giu',
 );
 const TAX_DUE_PAREN_RE = new RegExp(
-  `(${TAX_DUE_ANCHOR_PAREN})(${TAX_DUE_DAYS_NUM})(${TAX_DUE_DAYS_UNIT}[ \\t]*\\))${TAX_DUE_TRAILING_GUARD}`,
+  `(${TAX_DUE_ANCHOR_PAREN})(${TAX_DUE_DAYS_OR_SLASH})(${TAX_DUE_DAYS_UNIT}[ \\t]*\\))${TAX_DUE_TRAILING_GUARD}`,
   'giu',
 );
+
+function isBlockedTaxClause(source: string, offset: number): boolean {
+  const preceding = precedingClauseText(source, offset);
+  return (
+    BLOCKED_WINDOW_CLAUSE_RE.test(preceding) ||
+    TAX_BLOCKED_CLAUSE_RE.test(preceding) ||
+    TAX_BLOCKED_PREFIX_RE.test(preceding)
+  );
+}
 
 function blankTaxDueWindowTokens(text: string): string {
   let out = text.replace(
@@ -178,13 +193,23 @@ function blankTaxDueWindowTokens(text: string): string {
       offset: number,
       source: string,
     ) => {
-      if (BLOCKED_WINDOW_CLAUSE_RE.test(precedingClauseText(source, offset))) {
+      if (isBlockedTaxClause(source, offset)) {
         return full;
       }
       return `${p1} ${u1}${p2} ${u2}${p3 !== undefined && u3 !== undefined ? `${p3} ${u3}` : ''}`;
     },
   );
-  out = blankScopedWindowTokens(out, [TAX_DUE_SLASH_RE, TAX_DUE_SINGLE_RE, TAX_DUE_PAREN_RE]);
+  for (const re of [TAX_DUE_SLASH_RE, TAX_DUE_SINGLE_RE, TAX_DUE_PAREN_RE]) {
+    out = out.replace(
+      re,
+      (full, prefix: string, _duration: string, suffix: string, offset: number, source: string) => {
+        if (isBlockedTaxClause(source, offset)) {
+          return full;
+        }
+        return `${prefix} ${suffix}`;
+      },
+    );
+  }
   return out;
 }
 
