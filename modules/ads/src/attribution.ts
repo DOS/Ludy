@@ -15,7 +15,7 @@ import type { MemberRole } from '@ludy/db';
 import {
   ADS_ATTRIBUTION_MAX_DAYS,
   ADS_ATTRIBUTION_UNLINKED_ADS_MAX,
-  isTimeZone,
+  canonicalIanaTimeZone,
   plainLine,
   vietnamToday,
   zAdsAttributionInput,
@@ -55,14 +55,9 @@ interface UnlinkedBucket {
   wonAmount: Decimal;
 }
 
-const NUMERIC_OFFSET_TZ_RE = /^(?:[+-]|(?:GMT|UTC)[+-])/i;
-
-function resolveAttributionTimeZone(accounts: ReadonlyArray<{ time_zone: string | null }>): string {
+export function resolveAttributionTimeZone(accounts: ReadonlyArray<{ time_zone: string | null }>): string {
   const zones = new Set(
-    accounts.map((a) => {
-      const tz = a.time_zone?.trim() ?? '';
-      return tz && isTimeZone(tz) && !NUMERIC_OFFSET_TZ_RE.test(tz) ? tz : DEFAULT_ATTRIBUTION_TIME_ZONE;
-    }),
+    accounts.map((a) => canonicalIanaTimeZone(a.time_zone?.trim() ?? '') ?? DEFAULT_ATTRIBUTION_TIME_ZONE),
   );
   if (zones.size === 1) {
     const [only] = zones;
@@ -92,7 +87,8 @@ export function resolveAttributionRange(
   now: Date = new Date(),
   timeZone: string = DEFAULT_ATTRIBUTION_TIME_ZONE,
 ): { from: string; to: string } {
-  const to = input.to ?? (timeZone === DEFAULT_ATTRIBUTION_TIME_ZONE ? vietnamToday(now) : todayIn(timeZone, now));
+  const resolvedTimeZone = canonicalIanaTimeZone(timeZone.trim()) ?? DEFAULT_ATTRIBUTION_TIME_ZONE;
+  const to = input.to ?? (resolvedTimeZone === DEFAULT_ATTRIBUTION_TIME_ZONE ? vietnamToday(now) : todayIn(resolvedTimeZone, now));
   const from = input.from ?? addDays(to, -29);
   if (from > to || (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 >= ADS_ATTRIBUTION_MAX_DAYS) {
     throw new DomainError('ADS_RANGE_INVALID', 422, `Chỉ xem được tối đa ${ADS_ATTRIBUTION_MAX_DAYS} ngày một lần`);

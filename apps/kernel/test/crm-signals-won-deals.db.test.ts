@@ -163,6 +163,40 @@ suite('crm.signals.won_deals on PostgreSQL (#2967)', () => {
     await expect(
       rt.query('crm.signals.won_deals', { timeZone: 'UTC+07:00' }, { actor: asUser(o.owner), orgId: o.orgId }),
     ).rejects.toMatchObject({ status: 422 });
+    // Reject ambiguous abbreviations and legacy/POSIX zones where JS and PostgreSQL disagree (#14406).
+    for (const bad of ['CST', 'EST', 'PST', 'MST', 'CST6CDT', 'PST8PDT', 'GMT', 'Etc/GMT+7', 'SystemV/CST6']) {
+      await expect(
+        rt.query('crm.signals.won_deals', { timeZone: bad }, { actor: asUser(o.owner), orgId: o.orgId }),
+        bad,
+      ).rejects.toMatchObject({ status: 422 });
+    }
+    // Verify canonical IANA zones agree across DST July (UTC-5) and standard January (UTC-6) in America/Chicago.
+    await o.wonAt(won.id, '2026-07-15T05:30:00Z');
+    const julyChicago = await rt.query<CrmWonDealSignal[]>(
+      'crm.signals.won_deals',
+      { timeZone: 'America/Chicago' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(julyChicago[0]?.wonOn).toBe('2026-07-15');
+    const julyAlias = await rt.query<CrmWonDealSignal[]>(
+      'crm.signals.won_deals',
+      { timeZone: 'US/Central' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(julyAlias[0]?.wonOn).toBe('2026-07-15');
+    await o.wonAt(won.id, '2026-01-15T05:30:00Z');
+    const janChicago = await rt.query<CrmWonDealSignal[]>(
+      'crm.signals.won_deals',
+      { timeZone: 'America/Chicago' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(janChicago[0]?.wonOn).toBe('2026-01-14');
+    const janUtc = await rt.query<CrmWonDealSignal[]>(
+      'crm.signals.won_deals',
+      { timeZone: 'UTC' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(janUtc[0]?.wonOn).toBe('2026-01-15');
   });
 
   it('shows one org only its own deals', async () => {
