@@ -25,7 +25,6 @@ interface HomeBridge {
   homeRefreshAgenda(): Promise<unknown>;
   homeRefreshRecent?: () => Promise<unknown>;
   homeRecordEvent(eventId: string): Promise<boolean>;
-  homeOpenPrepMeeting?(meetingId: string): Promise<boolean>;
   homeOpenRecentMeeting(meetingId: string): Promise<boolean>;
   homeRefreshPermissions(): Promise<unknown>;
   homeRequestMacMic(): Promise<boolean>;
@@ -2674,9 +2673,6 @@ export function bootHomeUi(): void {
       },
       onRecordEvent: (eventId) => {
         runGuardedIpc(`record-event:${eventId}`, () => invokeBridge('homeRecordEvent', eventId));
-      },
-      onOpenPrepMeeting: (meetingId) => {
-        runGuardedIpc(`open-prep:${meetingId}`, () => invokeBridge('homeOpenPrepMeeting', meetingId));
       },
       onOpenRecentMeeting: (meetingId) => {
         runGuardedIpc(`open-recent:${meetingId}`, () => invokeBridge('homeOpenRecentMeeting', meetingId));

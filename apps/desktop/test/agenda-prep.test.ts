@@ -281,10 +281,11 @@ describe('Desktop Home prep card view model and DOM rendering (#8914)', () => {
     expect(opened).toEqual([PREV_MEETING_ID]);
   });
 
-  it('keeps dead homeAgendaPrep and prep-meeting IPC wiring removed from main.ts and preload.cjs (#13317)', () => {
+  it('keeps dead homeAgendaPrep and prep-meeting IPC wiring removed from main.ts, preload.cjs, and home-ui.ts (#13317, #14507)', () => {
     const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8');
     const preloadSrc = readFileSync(fileURLToPath(new URL('../src/capture/preload.cjs', import.meta.url)), 'utf8');
     const workspacePreloadSrc = readFileSync(fileURLToPath(new URL('../src/workspace-preload.cjs', import.meta.url)), 'utf8');
+    const homeUiSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-ui.ts', import.meta.url)), 'utf8');
 
     expect(mainSrc).not.toContain('homeAgendaPrep');
     expect(mainSrc).not.toContain('fetchAgendaPrep');
@@ -295,5 +296,6 @@ describe('Desktop Home prep card view model and DOM rendering (#8914)', () => {
     expect(preloadSrc).not.toContain('desktop:home-open-prep-meeting');
     expect(workspacePreloadSrc).not.toContain('homeOpenPrepMeeting');
     expect(workspacePreloadSrc).not.toContain('desktop:home-open-prep-meeting');
+    expect(homeUiSrc).not.toContain('homeOpenPrepMeeting');
   });
 });
