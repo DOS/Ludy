@@ -692,7 +692,11 @@ describe('VyWorkspacePage', () => {
     // Desktop Left Sidebar has no collapse toggle and exposes a bounded resize handle (#14472).
     expect(sidebar.querySelector('[data-testid="vy-left-sidebar-collapse"]')).toBeNull();
     expect(container.querySelector('[data-testid="vy-left-sidebar-expand"]')).toBeNull();
-    expect(sidebar.querySelector('[data-testid="sidebar-resize-handle-vy-threads"]')).not.toBeNull();
+    const vyResizeHandle = sidebar.querySelector('[data-testid="sidebar-resize-handle-vy-threads"]');
+    expect(vyResizeHandle).not.toBeNull();
+    expect(vyResizeHandle?.getAttribute('role')).toBe('separator');
+    expect(vyResizeHandle?.getAttribute('aria-valuemin')).toBe('200');
+    expect(Number(vyResizeHandle?.getAttribute('aria-valuemax'))).toBeLessThanOrEqual(360);
 
     // User's persisted expanded brief choice survives remount even when active threads exist.
     await act(async () => {

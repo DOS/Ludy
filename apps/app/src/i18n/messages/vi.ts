@@ -446,7 +446,7 @@ export const vi = {
       groupActions: 'Thao tác nhanh',
       commandPalette: 'Mở bảng lệnh & tìm kiếm',
       toggleVy: 'Mở hoặc đóng ngăn {name}',
-      toggleSidebar: 'Ẩn hoặc hiện danh sách kênh (Tin nhắn)',
+      toggleSidebar: 'Ẩn hoặc hiện danh sách chat (Tin nhắn)',
       toggleDialog: 'Mở hoặc đóng bảng phím tắt này',
       quickCapture: 'Thêm nhanh việc cần làm',
     },

@@ -297,56 +297,56 @@ export function MessengerChannelSidebar({
         </DropdownMenu>
 
         <div className="flex shrink-0 items-center gap-0.5">
-        {canCreateChannel ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger
+          {canCreateChannel ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                type="button"
+                data-testid="messenger-new-chat-btn"
+                aria-label={t('newChatMenu')}
+                className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:min-w-8"
+              >
+                <NavIcon name="add" className="size-4" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                sideOffset={6}
+                className="w-52 rounded-xl p-1.5 shadow-md"
+                data-testid="messenger-new-chat-menu"
+              >
+                <DropdownMenuItem
+                  data-testid="messenger-create-channel-btn"
+                  onClick={onOpenCreateChannel}
+                  className="rounded-lg px-2.5"
+                >
+                  <ProjectIcon name="users" className="size-4 text-muted-foreground" />
+                  <span>{t('createGroupChannel')}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="messenger-start-dm-btn"
+                  onClick={onOpenStartDm}
+                  className="rounded-lg px-2.5"
+                >
+                  <ProjectIcon name="user" className="size-4 text-muted-foreground" />
+                  <span>{t('startDm')}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+          {onCollapseDesktop ? (
+            <Button
+              ref={collapseButtonRef}
               type="button"
-              data-testid="messenger-new-chat-btn"
-              aria-label={t('newChatMenu')}
-              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:min-w-8"
+              variant="ghost"
+              size="icon-sm"
+              onClick={onCollapseDesktop}
+              aria-label={t('collapseSidebar')}
+              aria-expanded="true"
+              data-testid="messenger-sidebar-collapse"
+              className="hidden size-8 shrink-0 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground lg:inline-flex"
             >
-              <NavIcon name="add" className="size-4" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              sideOffset={6}
-              className="w-52 rounded-xl p-1.5 shadow-md"
-              data-testid="messenger-new-chat-menu"
-            >
-              <DropdownMenuItem
-                data-testid="messenger-create-channel-btn"
-                onClick={onOpenCreateChannel}
-                className="rounded-lg px-2.5"
-              >
-                <ProjectIcon name="users" className="size-4 text-muted-foreground" />
-                <span>{t('createGroupChannel')}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                data-testid="messenger-start-dm-btn"
-                onClick={onOpenStartDm}
-                className="rounded-lg px-2.5"
-              >
-                <ProjectIcon name="user" className="size-4 text-muted-foreground" />
-                <span>{t('startDm')}</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
-        {onCollapseDesktop ? (
-          <Button
-            ref={collapseButtonRef}
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={onCollapseDesktop}
-            aria-label={t('collapseSidebar')}
-            aria-expanded="true"
-            data-testid="messenger-sidebar-collapse"
-            className="hidden size-8 shrink-0 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground lg:inline-flex"
-          >
-            <NavIcon name="sidebarCollapse" className="size-4" />
-          </Button>
-        ) : null}
+              <NavIcon name="sidebarCollapse" className="size-4" />
+            </Button>
+          ) : null}
         </div>
       </div>
 

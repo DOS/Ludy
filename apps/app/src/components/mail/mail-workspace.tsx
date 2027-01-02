@@ -13,6 +13,8 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Switch } from '@ludy/ui/components/switch';
 import { cn } from '@ludy/ui/lib/utils';
 import { hasOpenModalDialog } from '../../lib/quick-add.ts';
+import { useResizableSidebar } from '../../lib/resizable-sidebar.ts';
+import { SidebarResizeHandle } from '../sidebar-resize-handle.tsx';
 import type { MailComposerLabels } from './mail-composer.tsx';
 import { MailFolderRail } from './mail-folder-rail.tsx';
 import type { MailContactSuggestion } from './mail-contact-suggestions.ts';
@@ -69,6 +71,7 @@ export interface MailWorkspaceProps {
   aiSummarizeLabel?: string | undefined;
   aiSummarizeRefreshLabel?: string | undefined;
   aiDraftLabel?: string | undefined;
+  resizeFoldersLabel?: string | undefined;
   syncStatus?: MailSyncStatus | undefined;
   signatures?: MailSignatureOption[] | undefined;
   contactSuggestions?: readonly MailContactSuggestion[] | undefined;
@@ -277,6 +280,7 @@ export function MailWorkspace({
   aiSummarizeLabel,
   aiSummarizeRefreshLabel,
   aiDraftLabel,
+  resizeFoldersLabel = 'Resize mail folders',
   syncStatus,
   signatures = [],
   contactSuggestions = [],
@@ -1029,7 +1033,7 @@ export function MailWorkspace({
         />
         <SidebarResizeHandle
           controller={foldersResize}
-          label="Đổi độ rộng thư mục thư"
+          label={resizeFoldersLabel}
           breakpoint="lg"
         />
       </div>

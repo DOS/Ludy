@@ -98,6 +98,12 @@ export const VY_DESKTOP_COMPACT_MIN_PX = 1024;
 // AppRail occupies 56px collapsed or 200px expanded; xl Left Sidebar (244px) + Right Rail (352px) + 520px min center = 1116px.
 const APP_RAIL_COLLAPSED_WIDTH_PX = 56;
 const APP_RAIL_EXPANDED_WIDTH_PX = 200;
+const VY_RIGHT_RAIL_WIDTH_PX = 352;
+const VY_CENTER_MIN_WIDTH_PX = 520;
+const VY_LEFT_SIDEBAR_MIN_WIDTH_PX = 200;
+const VY_LEFT_SIDEBAR_DEFAULT_WIDTH_PX = 244;
+const VY_LEFT_SIDEBAR_MAX_WIDTH_PX = 360;
+const VY_WIDE_AVAILABLE_MIN_PX = VY_LEFT_SIDEBAR_DEFAULT_WIDTH_PX + VY_RIGHT_RAIL_WIDTH_PX + VY_CENTER_MIN_WIDTH_PX;
 
 export interface VyWorkspaceLayoutInput {
   viewportWidth: number;
@@ -109,8 +115,6 @@ export interface VyWorkspaceLayoutInput {
   appRailCollapsed?: boolean | undefined;
   /** Expanded desktop AppRail width in px when `appRailCollapsed` is false; defaults to 200. */
   appRailExpandedWidth?: number | undefined;
-  /** Desktop left sidebar width in px; defaults to 244. */
-  leftSidebarWidth?: number | undefined;
 }
 
 export interface VyWorkspaceLayoutState {
@@ -135,7 +139,6 @@ export function resolveVyWorkspaceLayout(input: VyWorkspaceLayoutInput): VyWorks
     compactPreferredSide,
     appRailCollapsed = true,
     appRailExpandedWidth = APP_RAIL_EXPANDED_WIDTH_PX,
-    leftSidebarWidth = 244,
   } = input;
   if (viewportWidth < VY_DESKTOP_COMPACT_MIN_PX) {
     return {
@@ -145,8 +148,7 @@ export function resolveVyWorkspaceLayout(input: VyWorkspaceLayoutInput): VyWorks
     };
   }
   const availableWidth = viewportWidth - (appRailCollapsed ? APP_RAIL_COLLAPSED_WIDTH_PX : appRailExpandedWidth);
-  const wideMinAvailable = leftSidebarWidth + 352 + 520;
-  if (viewportWidth < VY_DESKTOP_WIDE_MIN_PX || availableWidth < wideMinAvailable) {
+  if (viewportWidth < VY_DESKTOP_WIDE_MIN_PX || availableWidth < VY_WIDE_AVAILABLE_MIN_PX) {
     if (compactPreferredSide === null) {
       return {
         mode: 'compact-desktop',
@@ -260,16 +262,28 @@ export function VyWorkspacePage() {
   const viewportWidth = useViewportWidth();
   const [appRailCollapsed] = useAppRailCollapsed();
   const [appRailExpandedWidth] = useAppRailWidth();
-  const vySidebarResize = useResizableSidebar({
-    id: 'vy-threads',
-    minWidth: 200,
-    defaultWidth: 244,
-    maxWidth: 360,
-  });
   const [rightPrefOpen, setRightPrefOpen] = useVyRightPanelOpen();
   const [compactPreferredSide, setCompactPreferredSide] = useState<'left' | 'right' | null>('right');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
+  const availableAfterRail = viewportWidth - (appRailCollapsed ? APP_RAIL_COLLAPSED_WIDTH_PX : appRailExpandedWidth);
+  const isWideViewport =
+    viewportWidth >= VY_DESKTOP_WIDE_MIN_PX && availableAfterRail >= VY_WIDE_AVAILABLE_MIN_PX;
+  // Cap left sidebar drag width when right rail is open in wide mode so resizing never flips
+  // into compact-desktop and unmounts the sidebar mid-drag (#14472).
+  const vyLeftMaxWidth =
+    isWideViewport && rightPrefOpen
+      ? Math.max(
+          VY_LEFT_SIDEBAR_MIN_WIDTH_PX,
+          Math.min(VY_LEFT_SIDEBAR_MAX_WIDTH_PX, availableAfterRail - VY_RIGHT_RAIL_WIDTH_PX - VY_CENTER_MIN_WIDTH_PX),
+        )
+      : VY_LEFT_SIDEBAR_MAX_WIDTH_PX;
+  const vySidebarResize = useResizableSidebar({
+    id: 'vy-threads',
+    minWidth: VY_LEFT_SIDEBAR_MIN_WIDTH_PX,
+    defaultWidth: VY_LEFT_SIDEBAR_DEFAULT_WIDTH_PX,
+    maxWidth: vyLeftMaxWidth,
+  });
 
   const readCachedThreadsOrUndefined = (targetOrgId: string): readonly CoworkerThreadView[] | undefined => {
     if (!targetOrgId) return undefined;
@@ -386,7 +400,6 @@ export function VyWorkspacePage() {
     compactPreferredSide,
     appRailCollapsed,
     appRailExpandedWidth,
-    leftSidebarWidth: vySidebarResize.width,
   });
 
   // Dismiss mobile slide-over Sheets when viewport grows into desktop so modal overlay/focus trap cannot lock desktop.

@@ -417,7 +417,7 @@ export const en = {
       groupActions: 'Quick actions',
       commandPalette: 'Open command palette & search',
       toggleVy: 'Toggle {name} drawer',
-      toggleSidebar: 'Toggle chat sidebar (Messenger)',
+      toggleSidebar: 'Toggle chat list (Messenger)',
       toggleDialog: 'Toggle this shortcuts list',
       quickCapture: 'Quick capture a to-do',
     },

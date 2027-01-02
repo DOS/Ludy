@@ -169,3 +169,155 @@ describe('SidebarResizeHandle SSR & accessibility (#14472)', () => {
     expect(html).toContain('cursor-col-resize');
   });
 });
+
+describe('messenger desktop collapse state & storage sync (#14472)', () => {
+  it('persists Messenger desktop collapsed state independently, syncs cross-tab, and handles storage failures', async () => {
+    const store = new MemoryStorage();
+    const listeners = new Map<string, Set<(event: Event) => void>>();
+    vi.stubGlobal('window', {
+      localStorage: store,
+      addEventListener: (type: string, fn: (event: Event) => void) => {
+        let set = listeners.get(type);
+        if (!set) listeners.set(type, (set = new Set()));
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: (event: Event) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+    vi.resetModules();
+    const rail = await import('../src/lib/sidebar-rail.ts');
+
+    expect(rail.isMessengerPath('/acme/messenger')).toBe(true);
+    expect(rail.isMessengerPath('/o/acme/messenger/ch-1')).toBe(true);
+    expect(rail.isMessengerPath('/acme/mail')).toBe(false);
+
+    expect(rail.readMessengerSidebarCollapsed()).toBe(false);
+    rail.setMessengerSidebarCollapsed(true);
+    expect(store.getItem(rail.MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY)).toBe('1');
+    expect(rail.readSidebarCollapsed()).toBe(false);
+
+    let fired = 0;
+    const stop = rail.subscribeMessengerSidebarCollapsed(() => {
+      fired += 1;
+    });
+    store.removeItem(rail.MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY);
+    for (const fn of listeners.get('storage') ?? []) {
+      fn({ key: rail.MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY, newValue: null, storageArea: store } as unknown as Event);
+    }
+    expect(fired).toBe(1);
+    expect(rail.readMessengerSidebarCollapsed()).toBe(false);
+    stop();
+  });
+
+  it('syncs resizable sidebar widths across tabs and respects pointer/Escape/blur guards', async () => {
+    const store = new MemoryStorage();
+    const listeners = new Map<string, Set<(event: Event) => void>>();
+    const bodyStyle = { cursor: '', userSelect: '' };
+    vi.stubGlobal('document', { body: { style: bodyStyle } });
+    vi.stubGlobal('window', {
+      localStorage: store,
+      addEventListener: (type: string, fn: (event: Event) => void) => {
+        let set = listeners.get(type);
+        if (!set) listeners.set(type, (set = new Set()));
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: (event: Event) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+
+    const { renderToString } = await import('react-dom/server');
+    const mod = await import('../src/lib/resizable-sidebar.ts');
+    let captured: ReturnType<typeof mod.useResizableSidebar> | null = null;
+    function Capture() {
+      captured = mod.useResizableSidebar({
+        id: 'messenger-channels',
+        minWidth: 180,
+        defaultWidth: 224,
+        maxWidth: 320,
+      });
+      return null;
+    }
+    renderToString(createElement(Capture));
+    expect(captured).not.toBeNull();
+
+    // Multi-touch non-primary pointer is ignored.
+    const setPointerCapture = vi.fn();
+    const releasePointerCapture = vi.fn();
+    captured!.onPointerDown({
+      button: 0,
+      isPrimary: false,
+      pointerId: 2,
+      clientX: 224,
+      preventDefault: vi.fn(),
+      currentTarget: { setPointerCapture, releasePointerCapture },
+    } as unknown as import('react').PointerEvent<HTMLElement>);
+    expect(setPointerCapture).not.toHaveBeenCalled();
+
+    // Primary drag updates in-memory during move and persists once on pointerup.
+    const setItemSpy = vi.spyOn(store, 'setItem');
+    captured!.onPointerDown({
+      button: 0,
+      isPrimary: true,
+      pointerId: 1,
+      clientX: 224,
+      preventDefault: vi.fn(),
+      currentTarget: { setPointerCapture, releasePointerCapture, hasPointerCapture: () => true },
+    } as unknown as import('react').PointerEvent<HTMLElement>);
+    expect(setPointerCapture).toHaveBeenCalledWith(1);
+    expect(bodyStyle.cursor).toBe('col-resize');
+    expect(bodyStyle.userSelect).toBe('none');
+
+    const emit = (type: string, event: Event) => {
+      for (const fn of Array.from(listeners.get(type) ?? [])) fn(event);
+    };
+
+    // Wrong pointerId is ignored.
+    emit('pointermove', { pointerId: 99, clientX: 500 } as unknown as Event);
+    expect(mod.readStoredSidebarWidth('messenger-channels', { minWidth: 180, defaultWidth: 224, maxWidth: 320 })).toBe(224);
+
+    // Real move updates memory only (no sync localStorage churn during move).
+    emit('pointermove', { pointerId: 1, clientX: 290 } as unknown as Event);
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(mod.readStoredSidebarWidth('messenger-channels', { minWidth: 180, defaultWidth: 224, maxWidth: 320 })).toBe(290);
+
+    // pointerup commits once and restores body style.
+    emit('pointerup', { pointerId: 1, clientX: 290 } as unknown as Event);
+    expect(setItemSpy).toHaveBeenCalledTimes(1);
+    expect(store.getItem(mod.sidebarWidthStorageKey('messenger-channels'))).toBe('290');
+    expect(releasePointerCapture).toHaveBeenCalledWith(1);
+    expect(bodyStyle.cursor).toBe('');
+    expect(bodyStyle.userSelect).toBe('');
+
+    // Starting another drag and pressing Escape stops propagation and reverts width.
+    captured!.onPointerDown({
+      button: 0,
+      isPrimary: true,
+      pointerId: 3,
+      clientX: 290,
+      preventDefault: vi.fn(),
+      currentTarget: { setPointerCapture, releasePointerCapture, hasPointerCapture: () => true },
+    } as unknown as import('react').PointerEvent<HTMLElement>);
+    emit('pointermove', { pointerId: 3, clientX: 340 } as unknown as Event);
+    const stopPropagation = vi.fn();
+    emit('keydown', { key: 'Escape', preventDefault: vi.fn(), stopPropagation } as unknown as Event);
+    expect(stopPropagation).toHaveBeenCalledTimes(1);
+    expect(store.getItem(mod.sidebarWidthStorageKey('messenger-channels'))).toBe('290');
+    expect(bodyStyle.cursor).toBe('');
+
+    // Losing window focus cancels an active drag cleanly.
+    captured!.onPointerDown({
+      button: 0,
+      isPrimary: true,
+      pointerId: 4,
+      clientX: 290,
+      preventDefault: vi.fn(),
+      currentTarget: { setPointerCapture, releasePointerCapture, hasPointerCapture: () => true },
+    } as unknown as import('react').PointerEvent<HTMLElement>);
+    emit('pointermove', { pointerId: 4, clientX: 330 } as unknown as Event);
+    emit('blur', {} as Event);
+    expect(store.getItem(mod.sidebarWidthStorageKey('messenger-channels'))).toBe('290');
+    expect(bodyStyle.cursor).toBe('');
+  });
+});

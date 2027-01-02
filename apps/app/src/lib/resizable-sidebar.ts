@@ -330,6 +330,7 @@ export function useResizableSidebar(options: UseResizableSidebarOptions): Resiza
   const getServerSnapshot = useCallback(() => defaultWidth, [defaultWidth]);
 
   const width = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const clampedWidth = clampSidebarWidth(width, minWidth, maxWidth, defaultWidth);
 
   const subscribeDrag = useCallback((listener: () => void) => subscribeDragging(id, listener), [id]);
   const getDragSnapshot = useCallback(() => readDragging(id), [id]);
@@ -356,14 +357,20 @@ export function useResizableSidebar(options: UseResizableSidebarOptions): Resiza
 
   const onPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || event.isPrimary === false) return;
       event.preventDefault();
       cleanupRef.current?.();
 
       const target = event.currentTarget;
       const pointerId = event.pointerId;
       const startX = event.clientX;
-      const startWidth = readStoredSidebarWidth(id, boundsRef.current);
+      const startWidth = clampSidebarWidth(
+        readStoredSidebarWidth(id, boundsRef.current),
+        boundsRef.current.minWidth,
+        boundsRef.current.maxWidth,
+        boundsRef.current.defaultWidth,
+      );
+      let latestWidth = startWidth;
       const dir = side === 'left' ? 1 : -1;
 
       if (typeof target.setPointerCapture === 'function') {
@@ -383,11 +390,27 @@ export function useResizableSidebar(options: UseResizableSidebarOptions): Resiza
       }
       setDragging(id, true);
 
+      const entry = getEntry(id);
+      const setMemoryWidth = (next: number) => {
+        const clamped = clampSidebarWidth(
+          next,
+          boundsRef.current.minWidth,
+          boundsRef.current.maxWidth,
+          boundsRef.current.defaultWidth,
+        );
+        if (clamped === latestWidth) return;
+        latestWidth = clamped;
+        entry.memoryWidth = clamped;
+        entry.storageWriteFailed = true;
+        notifyEntry(id);
+      };
+
       const cleanup = () => {
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
         window.removeEventListener('pointercancel', onPointerCancel);
-        window.removeEventListener('keydown', onEscapeKey);
+        window.removeEventListener('blur', onWindowBlur);
+        window.removeEventListener('keydown', onEscapeKey, true);
         if (typeof target.releasePointerCapture === 'function') {
           try {
             if (!target.hasPointerCapture || target.hasPointerCapture(pointerId)) {
@@ -407,37 +430,50 @@ export function useResizableSidebar(options: UseResizableSidebarOptions): Resiza
         if (cleanupRef.current === cleanup) cleanupRef.current = null;
       };
 
-      const commitFromClientX = (clientX: number) => {
+      const commitClientXInMemory = (clientX: number) => {
         const delta = (clientX - startX) * dir;
-        writeStoredSidebarWidth(id, startWidth + delta, boundsRef.current);
+        setMemoryWidth(startWidth + delta);
+      };
+
+      const restoreStartWidth = () => {
+        writeStoredSidebarWidth(id, startWidth, boundsRef.current);
+        cleanup();
       };
 
       const onPointerMove = (moveEvent: PointerEvent) => {
-        commitFromClientX(moveEvent.clientX);
+        if (moveEvent.pointerId !== pointerId) return;
+        commitClientXInMemory(moveEvent.clientX);
       };
 
       const onPointerUp = (upEvent: PointerEvent) => {
-        commitFromClientX(upEvent.clientX);
+        if (upEvent.pointerId !== pointerId) return;
+        const delta = (upEvent.clientX - startX) * dir;
+        writeStoredSidebarWidth(id, startWidth + delta, boundsRef.current);
         cleanup();
       };
 
-      const onPointerCancel = () => {
-        writeStoredSidebarWidth(id, startWidth, boundsRef.current);
-        cleanup();
+      const onPointerCancel = (cancelEvent: PointerEvent) => {
+        if (cancelEvent.pointerId !== pointerId) return;
+        restoreStartWidth();
+      };
+
+      const onWindowBlur = () => {
+        restoreStartWidth();
       };
 
       const onEscapeKey = (keyEvent: globalThis.KeyboardEvent) => {
         if (keyEvent.key !== 'Escape') return;
         keyEvent.preventDefault();
-        writeStoredSidebarWidth(id, startWidth, boundsRef.current);
-        cleanup();
+        keyEvent.stopPropagation();
+        restoreStartWidth();
       };
 
       cleanupRef.current = cleanup;
       window.addEventListener('pointermove', onPointerMove);
       window.addEventListener('pointerup', onPointerUp);
       window.addEventListener('pointercancel', onPointerCancel);
-      window.addEventListener('keydown', onEscapeKey);
+      window.addEventListener('blur', onWindowBlur);
+      window.addEventListener('keydown', onEscapeKey, true);
     },
     [id, side],
   );
@@ -457,11 +493,11 @@ export function useResizableSidebar(options: UseResizableSidebarOptions): Resiza
     [id, side],
   );
 
-  const cssVarStyle = { '--ludy-sidebar-w': `${width}px` } as CSSProperties;
+  const cssVarStyle = { '--ludy-sidebar-w': `${clampedWidth}px` } as CSSProperties;
 
   return {
     id,
-    width,
+    width: clampedWidth,
     minWidth,
     defaultWidth,
     maxWidth,

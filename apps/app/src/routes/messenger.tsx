@@ -122,6 +122,16 @@ export function MessengerPage() {
     maxWidth: 360,
   });
 
+  const expandDesktopSidebar = useCallback(() => {
+    setDesktopSidebarCollapsed(false);
+    requestAnimationFrame(() => collapseSidebarBtnRef.current?.focus({ preventScroll: true }));
+  }, [setDesktopSidebarCollapsed]);
+
+  const collapseDesktopSidebar = useCallback(() => {
+    setDesktopSidebarCollapsed(true);
+    requestAnimationFrame(() => expandSidebarBtnRef.current?.focus({ preventScroll: true }));
+  }, [setDesktopSidebarCollapsed]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const doc = typeof document !== 'undefined' ? document : null;
@@ -1542,10 +1552,7 @@ export function MessengerPage() {
             onOpenStartDm={() => setStartDmOpen(true)}
             canCreateChannel={canCreateChannel}
             isPending={channelsQuery.isPending}
-            onCollapseDesktop={() => {
-              setDesktopSidebarCollapsed(true);
-              requestAnimationFrame(() => expandSidebarBtnRef.current?.focus({ preventScroll: true }));
-            }}
+            onCollapseDesktop={collapseDesktopSidebar}
             collapseButtonRef={collapseSidebarBtnRef}
           />
           {!desktopSidebarCollapsed ? (
@@ -1579,7 +1586,7 @@ export function MessengerPage() {
                       type="button"
                       variant="ghost"
                       size="icon-sm"
-                      onClick={() => setDesktopSidebarCollapsed(false)}
+                      onClick={expandDesktopSidebar}
                       aria-label={t('sidebar.expandSidebar')}
                       aria-expanded="false"
                       data-testid="messenger-sidebar-expand"
@@ -2008,13 +2015,13 @@ export function MessengerPage() {
           ) : (
             <div className="relative flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
               {desktopSidebarCollapsed ? (
-                <div className="hidden lg:flex lg:items-center lg:self-start lg:absolute lg:top-2 lg:left-3">
+                <div className="hidden lg:absolute lg:top-2 lg:left-3 lg:flex lg:items-center">
                   <Button
                     ref={expandSidebarBtnRef}
                     type="button"
                     variant="ghost"
                     size="icon-sm"
-                    onClick={() => setDesktopSidebarCollapsed(false)}
+                    onClick={expandDesktopSidebar}
                     aria-label={t('sidebar.expandSidebar')}
                     aria-expanded="false"
                     data-testid="messenger-sidebar-expand"
