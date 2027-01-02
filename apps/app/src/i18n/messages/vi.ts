@@ -44099,7 +44099,7 @@ export const vi = {
       sign_pipeline_pulse_brief: 'Tóm tắt tỷ lệ ký kết và các hợp đồng đã xem quá 48 giờ chưa ký bằng Vy',
       sign_installment_extract: 'Trích xuất lịch thanh toán nhiều đợt từ nội dung hợp đồng bằng Vy',
       sign_installment_reminder_draft: 'Soạn lời nhắc thanh toán đợt lịch sự bằng Vy',
-      sign_vy_ops_dispatch: 'Phân loại và tổng hợp 9 gói vận hành ký kết không mật chỉ từ số liệu ẩn danh',
+      sign_vy_ops_dispatch: 'Phân loại và tổng hợp 10 gói vận hành ký kết không mật chỉ từ số liệu ẩn danh',
       kernel_unattributed: 'Chưa gán tính năng (trước khi có đồng hồ)',
       projects_portal_cash_csat_draft: 'Soạn bản nháp nhắc thanh toán cột mốc, phản hồi khắc phục CSAT và xin trích dẫn đánh giá bằng {gm}',
       projects_portal_notification_draft: 'Soạn bản nháp nhắc duyệt và cập nhật cổng khách hàng qua Email hoặc Zalo thủ công bằng {gm}',
@@ -63818,7 +63818,7 @@ export const vi = {
       SIGN_INVALID_SIGNER: 'Thiết lập người nhận không hợp lệ với vai trò đã chọn',
       SIGN_INVALID_SOURCE: 'Nguồn liên kết không khớp với loại nguồn của hồ sơ ký',
       SIGN_CONFIDENTIAL_FLOW_BLOCKED: 'Không được dùng hợp đồng lao động, biên bản họp hoặc hồ sơ riêng tư trong đề xuất tạo nháp từ luồng tự động',
-      SIGN_VY_OPS_NO_MATCH: 'Chưa khớp 9 gói eSign: gia hạn, bàn giao, kẹt ký, nghĩa vụ, VietQR, kiểm toán/Playbook, duyệt/KYC, CA/webhook, kho HĐ/niêm phong.',
+      SIGN_VY_OPS_NO_MATCH: 'Chưa khớp 10 gói eSign: gia hạn, bàn giao, kẹt ký, nghĩa vụ, VietQR, kiểm toán, duyệt/KYC, CA/webhook, kho HĐ, API/mẫu/ZNS.',
       SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE: 'Hồ sơ gốc có nhiều tài liệu cần chọn mẫu hợp đồng để không bị thiếu tài liệu khi gia hạn',
       SIGN_RECIPIENT_MAPPING_AMBIGUOUS: 'Không thể tự ánh xạ người ký vào đúng vai trò trong mẫu hợp đồng, hãy chỉ định người nhận rõ ràng',
       SIGN_INVALID_SOURCE_FILE: 'Tệp này không được tải lên cho mục đích ký hoặc thiếu phiên bản lưu trữ',
@@ -70197,7 +70197,7 @@ export const vi = {
         post_seal_source: 'Đọc tổng giá trị hợp đồng đã niêm phong, đối tác và tiền cọc để Vy gợi ý nội dung hóa đơn',
       },
       vy_ops: {
-        dispatch: 'Điều phối một trong 9 gói vận hành ký kết không mật (không tự gửi/ký)',
+        dispatch: 'Điều phối một trong 10 gói vận hành ký kết không mật (không tự gửi/ký)',
         readiness: 'Kiểm tra trạng thái sẵn sàng và hạn mức AI cho điều phối vận hành ký kết',
       },
       ai_analysis: {
@@ -83887,7 +83887,7 @@ export const vi = {
     },
     signOpsDispatch: {
       heading: 'Điều phối vận hành Ký kết (không mật)',
-      subtitle: 'Tổng hợp 9 gói số liệu eSign ẩn danh ngay tại đây. Loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.',
+      subtitle: 'Tổng hợp 10 gói số liệu eSign ẩn danh ngay tại đây. Loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.',
       nonConfidentialBadge: 'Chỉ hồ sơ không mật',
       adminOnlyBadge: 'Chỉ chủ sở hữu / quản trị viên (toàn công ty)',
       loadingReadiness: 'Đang tải trạng thái sẵn sàng...',
@@ -83941,6 +83941,10 @@ export const vi = {
         vault_seal_and_scheduled_send_health_pack: {
           title: 'Kho HĐ, niêm phong & hẹn giờ',
           hint: 'Tổng quan kho HĐ không mật, hạn chứng thư BYO & lịch gửi bị lỡ',
+        },
+        api_keys_templates_and_messaging_health_pack: {
+          title: 'Khóa API, mẫu & nhắn tin',
+          hint: 'Khóa API sắp hết hạn/bỏ không, mẫu & danh mục, tổng ZNS/SMS',
         },
       },
       aiStates: {
@@ -84026,6 +84030,18 @@ export const vi = {
         scheduled_send_missed: 'Lịch gửi bị bỏ lỡ',
         scheduled_send_failed: 'Lịch gửi thất bại khác',
         scheduled_send_due_now: 'Lịch gửi đến hạn ngay',
+      },
+      apiKeysTemplatesMessagingHealthFlags: {
+        api_key_expired_not_revoked: 'Khóa API hết hạn chưa thu hồi',
+        api_key_expiring_30d: 'Khóa API sắp hết hạn <=30 ngày',
+        api_key_stale_unused_90d: 'Khóa API bỏ không >90 ngày',
+        template_failed_inspect: 'Mẫu lỗi kiểm tra PDF',
+        template_pending_inspect: 'Mẫu chờ kiểm tra PDF',
+        template_catalog_missing_credential: 'Nguồn danh mục thiếu khóa',
+        messaging_zns_enabled: 'Zalo ZNS đang bật',
+        messaging_sms_enabled: 'SMS đang bật',
+        messaging_delivery_failed: 'Có lượt gửi tin thất bại',
+        messaging_delivery_unknown: 'Có lượt gửi tin chưa rõ trạng thái',
       },
     },
     routines: {

@@ -50,6 +50,7 @@ export const SIGN_VY_OPS_AGENT_DISPATCH_KINDS = [
   'approvals_redlines_and_kyc_pack',
   'ca_webhooks_and_turnaround_health_pack',
   'vault_seal_and_scheduled_send_health_pack',
+  'api_keys_templates_and_messaging_health_pack',
 ] as const;
 export type SignVyOpsAgentDispatchKind = (typeof SIGN_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
@@ -64,7 +65,7 @@ const LONG_ID_RE = /\b\d{7,12}\b/g;
 const AMOUNT_RE =
   /\b\d{1,3}(?:[.,\s]\d{3})+(?:\s*(?:vnđ|vnd|đồng|dong|đ|tr|triệu|trieu|tỷ|ty|k|m))?(?![\p{L}\p{N}])|\b\d+(?:[.,]\d+)?\s*(?:vnđ|vnd|đồng|dong|đ|tr|triệu|trieu|tỷ|ty|k|m)(?![\p{L}\p{N}])/giu;
 const CONFIDENTIAL_HINT_RE =
-  /\b(?:hr_contract|meeting_minutes|retained_org_visible|cccd|cmnd|so\s*can\s*cuoc|id_number|bank_account|so\s*tai\s*khoan|signing_token|access_token|webhook_secret|ca_secret|secret_envelope|cert_serial|credential_ciphertext|csc_api_secret|pkcs12_passphrase|p12_passphrase)\b/giu;
+  /\b(?:hr_contract|meeting_minutes|retained_org_visible|cccd|cmnd|so\s*can\s*cuoc|id_number|bank_account|so\s*tai\s*khoan|signing_token|access_token|webhook_secret|ca_secret|secret_envelope|cert_serial|credential_ciphertext|csc_api_secret|pkcs12_passphrase|p12_passphrase|api_key_sha256|key_sha256|provider_msg_id|sms_webhook_url)\b/giu;
 const AUTONOMOUS_SIGN_CLAIM_RE =
   /(?<![\p{L}])(?:auto[-_ ]?(?:send(?:ing)?|sign(?:ed|ing)?|mint(?:ed|ing)?)|automatically\s+(?:sent|signed|sealed|minted|reminded|emailed|voided|send|sign|seal|mint|remind|email|void)|already\s+(?:automatically\s+)?(?:sent|signed|sealed|minted|reminded|emailed|voided)|will\s+(?:automatically\s+|auto[-_ ]?)?(?:send|sign|seal|mint|remind|email|void)|tu\s+dong\s+(?:gui|ky|niem\s+phong|tao\s+link|nhac|huy)|da\s+(?:tu\s+dong\s+)?(?:gui|ky|niem\s+phong|tao\s+link|nhac)|se\s+(?:tu\s+dong\s+)?(?:gui|ky|niem\s+phong|tao\s+link))(?![\p{L}])/iu;
 
@@ -102,6 +103,10 @@ const SEAL_CERT_PHRASE_RE =
   /(?:cau\s+hinh|trang\s+thai|che\s+do)\s+niem\s+phong(?:\s+pdf)?|(?:chung\s+thu|chung\s+chi)\s+niem\s+phong|\b(?:expiring|expired)\s+(?:byo\s+)?(?:seal|sealing)\s+(?:certs?|certificates?)\b|\b(?:byo\s+)?(?:seal|sealing)\s+(?:certs?|certificates?|config|mode|status|health|expiry|expiring|expired|renewal?)\b/g;
 const SEAL_CERT_EXPIRY_OVERLAP_RE =
   /(?:(?:het\s+han|sap\s+het\s+han|gia\s+han)(?:\s+cua)?\s+(?:chung\s+thu|chung\s+chi)(?:\s+niem\s+phong)?|(?:chung\s+thu|chung\s+chi)(?:\s+niem\s+phong)?(?:\s+(?:pdf|byo|pkcs#?12|csc|aatl|cua|da|sap|khi|nao|bao|nhieu|ngay|nua|gio|con|hieu|luc|hay|se|bi|co|chua)){0,6}\s+(?:het\s+han|sap\s+het\s+han|gia\s+han)|\b(?:expir(?:y|ing|ed)|renew(?:al)?)\s+(?:of\s+)?(?:(?:my|our|the)\s+)?(?:byo\s+)?(?:pdf\s+)?(?:seal(?:ing)?\s+)?(?:certs?|certificates?)\b|\b(?:seal(?:ing)?\s+)?(?:certs?|certificates?)(?:\s+(?:is|has|are|will|be|going|to|about|of|the|our|my|for|pdf|byo|pkcs#?12|csc|aatl|document|signing)){0,4}\s+(?:expir(?:y|ing|ed)|renew(?:al)?)\b|\b(?:byo\s+)?seal(?:ing)?\s+(?:expir(?:y|ing|ed)|renew(?:al)?)\b)/g;
+const API_KEYS_TEMPLATES_MESSAGING_RE =
+  /(?:\bapi[- ]?keys?\b|\bkhoa\s+api\b|\bludy_sk_|\btemplate\s+(?:health|status|catalog|sources?|inspect(?:ion)?|direct[- ]?links?)\b|\btemplates?\s+(?:health|status|catalog|pending\s+inspect(?:ion)?|failed\s+inspect(?:ion)?|direct[- ]?links?)\b|\bdirect[- ]?links?\s+(?:health|enabled|count|templates?)\b|\bmau\s+(?:hop\s+dong|tai\s+lieu|ky)(?:\s+(?:loi|cho\s+kiem\s+tra|kiem\s+tra|trang\s+thai|suc\s+khoe|danh\s+muc|lien\s+ket\s+truc\s+tiep))?\b|\b(?:nguon\s+)?danh\s+muc\s+mau\b|\blien\s+ket\s+(?:ky\s+)?truc\s+tiep\b|\b(?:zalo\s+)?zns\b|\bsms\s+(?:otp|deliver(?:y|ies)|health|status|settings?|cap|quota|cost|chi\s+phi|loi|thong\s+bao|gui|nhan\s+tin)\b|\b(?:nhan\s+tin|thong\s+bao)\s+(?:zns|sms)\b|\bmessaging\s+(?:health|status|deliver(?:y|ies)|settings?|cost)\b|\bzns\s*\/\s*sms\b)/;
+const API_KEY_EXPIRY_OVERLAP_RE =
+  /(?:(?:het\s+han|sap\s+het\s+han|gia\s+han)(?:\s+cua)?\s+(?:khoa\s+api|api[- ]?keys?)|(?:khoa\s+api|api[- ]?keys?)(?:\s+(?:esign|cua|da|sap|khi|nao|bao|nhieu|ngay|nua|con|hieu|luc|hay|se|bi|co|chua)){0,6}\s+(?:het\s+han|sap\s+het\s+han|gia\s+han)|\b(?:expir(?:y|ing|ed)|renew(?:al)?)\s+(?:of\s+)?(?:(?:my|our|the)\s+)?(?:esign\s+)?api[- ]?keys?\b|\bapi[- ]?keys?(?:\s+(?:is|has|are|will|be|going|to|about|of|the|our|my|for|esign|within|in|30|90|days?|d)){0,5}\s+(?:expir(?:y|ing|ed)|renew(?:al)?)\b)/g;
 
 export const zSignVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(SIGN_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -236,9 +241,13 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   const text = normalizeTextForMatch(sanitized);
   const matchedTopics: SignVyOpsAgentDispatchKind[] = [];
   const matchedVaultSealPack = VAULT_SEAL_SCHEDULED_RE.test(text);
-  const textForRenewal = matchedVaultSealPack
+  const matchedApiKeysTemplatesMessagingPack = API_KEYS_TEMPLATES_MESSAGING_RE.test(text);
+  let textForRenewal = matchedVaultSealPack
     ? text.replace(SEAL_CERT_EXPIRY_OVERLAP_RE, ' ').replace(SEAL_CERT_PHRASE_RE, ' ')
     : text;
+  if (matchedApiKeysTemplatesMessagingPack) {
+    textForRenewal = textForRenewal.replace(API_KEY_EXPIRY_OVERLAP_RE, ' ');
+  }
   const textForPostSeal = matchedVaultSealPack ? text.replace(SEAL_CERT_PHRASE_RE, ' ') : text;
   if (RENEWAL_EXPIRY_RE.test(textForRenewal)) matchedTopics.push('renewal_and_expiry_pack');
   if (POST_SEAL_RE.test(textForPostSeal)) matchedTopics.push('post_seal_handoff_pack');
@@ -294,6 +303,9 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   } else if (matchedTopics.length === 0 && VAULT_PORTFOLIO_WEAK_RE.test(text)) {
     // Treat bare "kho hop dong" as a weak signal so existing renewal/other prompts stay unambiguous.
     matchedTopics.push('vault_seal_and_scheduled_send_health_pack');
+  }
+  if (matchedApiKeysTemplatesMessagingPack) {
+    matchedTopics.push('api_keys_templates_and_messaging_health_pack');
   }
 
   const hasWindowOnlyPack =
@@ -362,7 +374,7 @@ export function hasSingleSignVyOpsTopic(taskText: string): boolean {
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME eSign operational prompts
- * into the 9 non-confidential aggregate packs.
+ * into the 10 non-confidential aggregate packs.
  */
 export function deterministicSignVyOpsPlanFallback(
   facts: SignVyOpsPlanFacts,
@@ -377,7 +389,7 @@ export function deterministicSignVyOpsPlanFallback(
       horizonDays: 30,
       rationale: isEn
         ? 'No supported non-confidential eSign operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 9 gói tổng hợp vận hành ký kết không mật.',
+        : 'Yêu cầu chưa khớp với 10 gói tổng hợp vận hành ký kết không mật.',
     };
   }
 
@@ -485,6 +497,17 @@ export function deterministicSignVyOpsPlanFallback(
       rationale: isEn
         ? 'Prepare non-confidential Vault portfolio summary, BYO PDF seal certificate expiry status, and scheduled-send queue counts; no certificate serials, credentials, envelope IDs, or confidential envelopes are exposed.'
         : 'Tổng hợp kho hợp đồng không mật, hạn chứng thư niêm phong PDF BYO và hàng đợi hẹn giờ gửi; ẩn số sê-ri, thông tin xác thực, mã hồ sơ và loại trừ hồ sơ mật.',
+    };
+  }
+
+  if (kind === 'api_keys_templates_and_messaging_health_pack') {
+    return {
+      kind,
+      windowDays: 30,
+      horizonDays: 30,
+      rationale: isEn
+        ? 'Prepare aggregate API key hygiene, template/catalog inspection health, and non-confidential ZNS/SMS delivery totals; no key prefixes, hashes, URLs, phones, or ciphertext are exposed and nothing is revoked or sent.'
+        : 'Tổng hợp tình trạng khóa API, sức khỏe mẫu/danh mục và sản lượng ZNS/SMS không mật; ẩn tiền tố khóa, mã băm, URL, số điện thoại và không tự thu hồi hoặc gửi.',
     };
   }
 

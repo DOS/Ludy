@@ -5,7 +5,7 @@
 // - No separate eSign chat drawer or "Hoi ..." buttons exist anywhere.
 // - Strictly whole-org owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed,
 //   and branch_scope_sealed_closed enforced).
-// - All 9 operational packs expose ONLY non-confidential aggregate counts, closed enums, currency-grouped
+// - All 10 operational packs expose ONLY non-confidential aggregate counts, closed enums, currency-grouped
 //   decimal totals, ephemeral aliases (S1..Sn), and day buckets. Excludes hr_contract, meeting_minutes,
 //   and retained_org_visible = false everywhere. Zero envelope IDs, titles, signer names, emails, or clauses.
 // - Zero auto-send, zero auto-sign, zero signing-token minting.
@@ -25,6 +25,7 @@ export const SIGN_VY_OPS_DISPATCH_KINDS = [
   'approvals_redlines_and_kyc_pack',
   'ca_webhooks_and_turnaround_health_pack',
   'vault_seal_and_scheduled_send_health_pack',
+  'api_keys_templates_and_messaging_health_pack',
 ] as const;
 export type SignVyOpsDispatchKind = (typeof SIGN_VY_OPS_DISPATCH_KINDS)[number];
 export const zSignVyOpsDispatchKind = z.enum(SIGN_VY_OPS_DISPATCH_KINDS);
@@ -68,7 +69,7 @@ export const zSignVyOpsReadinessResult = z.strictObject({
   appEnabled: z.boolean(),
   aiStopped: z.boolean(),
   aiBudgetSpent: z.boolean(),
-  supportedPacks: z.array(zSignVyOpsDispatchKind).min(1).max(9),
+  supportedPacks: z.array(zSignVyOpsDispatchKind).min(1).max(10),
   actionHintVi: z.string().min(1).max(300),
   actionHintEn: z.string().min(1).max(300),
 });
@@ -556,6 +557,85 @@ export type SignVyOpsVaultSealAndScheduledSendHealthPack = z.infer<
   typeof zSignVyOpsVaultSealAndScheduledSendHealthPack
 >;
 
+export const SIGN_VY_OPS_API_KEYS_TEMPLATES_MESSAGING_HEALTH_FLAGS = [
+  'api_key_expired_not_revoked',
+  'api_key_expiring_30d',
+  'api_key_stale_unused_90d',
+  'template_failed_inspect',
+  'template_pending_inspect',
+  'template_catalog_missing_credential',
+  'messaging_zns_enabled',
+  'messaging_sms_enabled',
+  'messaging_delivery_failed',
+  'messaging_delivery_unknown',
+] as const;
+export type SignVyOpsApiKeysTemplatesMessagingHealthFlag =
+  (typeof SIGN_VY_OPS_API_KEYS_TEMPLATES_MESSAGING_HEALTH_FLAGS)[number];
+
+export const zSignVyOpsMessagingChannelStatusCounts = z.strictObject({
+  queued: z.number().int().nonnegative(),
+  claimed: z.number().int().nonnegative(),
+  sent: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  unknown: z.number().int().nonnegative(),
+});
+export type SignVyOpsMessagingChannelStatusCounts = z.infer<
+  typeof zSignVyOpsMessagingChannelStatusCounts
+>;
+
+export const zSignVyOpsMessagingChannelSummary = z.strictObject({
+  totalCount: z.number().int().nonnegative(),
+  statusCounts: zSignVyOpsMessagingChannelStatusCounts,
+  totalCostVnd: zDecimalStr,
+  spentCostVnd: zDecimalStr,
+});
+export type SignVyOpsMessagingChannelSummary = z.infer<
+  typeof zSignVyOpsMessagingChannelSummary
+>;
+
+export const zSignVyOpsApiKeysTemplatesAndMessagingHealthPack = z.strictObject({
+  kind: z.literal('api_keys_templates_and_messaging_health_pack'),
+  apiKeys: z.strictObject({
+    activeCount: z.number().int().nonnegative(),
+    expiringWithin30dCount: z.number().int().nonnegative(),
+    expiredNotRevokedCount: z.number().int().nonnegative(),
+    staleUnused90dCount: z.number().int().nonnegative(),
+    revokedCount: z.number().int().nonnegative(),
+    draftScopeEnabledCount: z.number().int().nonnegative(),
+  }),
+  templates: z.strictObject({
+    activeCount: z.number().int().nonnegative(),
+    draftCount: z.number().int().nonnegative(),
+    archivedCount: z.number().int().nonnegative(),
+    pendingInspectCount: z.number().int().nonnegative(),
+    failedInspectCount: z.number().int().nonnegative(),
+    directLinkEnabledCount: z.number().int().nonnegative(),
+  }),
+  templateCatalog: z.strictObject({
+    totalCount: z.number().int().nonnegative(),
+    enabledCount: z.number().int().nonnegative(),
+    disabledCount: z.number().int().nonnegative(),
+    missingCredentialCount: z.number().int().nonnegative(),
+  }),
+  messaging: z.strictObject({
+    monthKey: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+    znsEnabled: z.boolean(),
+    smsEnabled: z.boolean(),
+    znsMonthlyCapVnd: zDecimalStr,
+    smsMonthlyCap: z.number().int().nonnegative(),
+    totalDeliveriesCount: z.number().int().nonnegative(),
+    totalCostVnd: zDecimalStr,
+    spentCostVnd: zDecimalStr,
+    zns: zSignVyOpsMessagingChannelSummary,
+    sms: zSignVyOpsMessagingChannelSummary,
+  }),
+  healthFlags: z.array(z.enum(SIGN_VY_OPS_API_KEYS_TEMPLATES_MESSAGING_HEALTH_FLAGS)).max(10),
+  truncated: z.boolean(),
+});
+export type SignVyOpsApiKeysTemplatesAndMessagingHealthPack = z.infer<
+  typeof zSignVyOpsApiKeysTemplatesAndMessagingHealthPack
+>;
+
 export const zSignVyOpsPackPayload = z.discriminatedUnion('kind', [
   zSignVyOpsRenewalExpiryPack,
   zSignVyOpsPostSealHandoffPack,
@@ -566,6 +646,7 @@ export const zSignVyOpsPackPayload = z.discriminatedUnion('kind', [
   zSignVyOpsApprovalsRedlinesAndKycPack,
   zSignVyOpsCaWebhooksAndTurnaroundHealthPack,
   zSignVyOpsVaultSealAndScheduledSendHealthPack,
+  zSignVyOpsApiKeysTemplatesAndMessagingHealthPack,
 ]);
 export type SignVyOpsPackPayload = z.infer<typeof zSignVyOpsPackPayload>;
 

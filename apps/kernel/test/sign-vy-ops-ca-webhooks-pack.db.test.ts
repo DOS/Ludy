@@ -510,7 +510,7 @@ suite('sign.vy_ops.dispatch ca_webhooks_and_turnaround_health_pack DB integratio
       {},
       { actor: browser(ownerA), orgId: orgA },
     );
-    expect(readiness.supportedPacks).toHaveLength(9);
+    expect(readiness.supportedPacks).toHaveLength(10);
     expect(readiness.supportedPacks).toContain('ca_webhooks_and_turnaround_health_pack');
 
     // Omitted windowDays defaults to 30 for Pack #8.

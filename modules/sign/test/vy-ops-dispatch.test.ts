@@ -2307,4 +2307,252 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('aggregates api_keys_templates_and_messaging_health_pack with decimal.js cost_vnd strings and zero secret/PII leaks (#14434)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2027-01-02T05:00:00.000Z'));
+    try {
+      const { trx, queries } = createFakeTrx((compiled) => {
+        const s = compiled.sql.toLowerCase();
+        if (s.includes('ctx_le_scope')) return { rows: [{ whole_org: true }] };
+        if (s.includes('api_key_list')) {
+          return {
+            rows: [
+              // Active fresh key with sign:draft
+              {
+                has_draft_scope: true,
+                expires_at: '2027-06-01T00:00:00.000Z',
+                revoked_at: null,
+                last_used_at: '2027-01-01T00:00:00.000Z',
+                created_at: '2026-12-01T00:00:00.000Z',
+              },
+              // Active expiring within 30d + unused >90d (read-only)
+              {
+                has_draft_scope: false,
+                expires_at: '2027-01-15T00:00:00.000Z',
+                revoked_at: null,
+                last_used_at: null,
+                created_at: '2026-09-01T00:00:00.000Z',
+              },
+              // Expired not revoked (must NOT count in activeCount or draftScopeEnabledCount)
+              {
+                has_draft_scope: true,
+                expires_at: '2026-12-31T00:00:00.000Z',
+                revoked_at: null,
+                last_used_at: '2026-12-20T00:00:00.000Z',
+                created_at: '2026-06-01T00:00:00.000Z',
+              },
+              // Revoked key
+              {
+                has_draft_scope: true,
+                expires_at: '2027-06-01T00:00:00.000Z',
+                revoked_at: '2026-12-10T00:00:00.000Z',
+                last_used_at: '2026-12-05T00:00:00.000Z',
+                created_at: '2026-05-01T00:00:00.000Z',
+              },
+            ],
+          };
+        }
+        if (s.includes('template_direct_link_enabled')) {
+          return {
+            rows: [
+              {
+                active_count: 2,
+                draft_count: 1,
+                archived_count: 3,
+                pending_inspect_count: 1,
+                failed_inspect_count: 1,
+                direct_link_enabled_count: 1,
+              },
+            ],
+          };
+        }
+        if (s.includes('template_catalog_source')) {
+          return {
+            rows: [
+              {
+                total_count: 3,
+                enabled_count: 2,
+                disabled_count: 1,
+                missing_credential_count: 1,
+              },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."messaging_settings"')) {
+          return {
+            rows: [
+              {
+                zns_enabled: true,
+                sms_enabled: true,
+                zns_monthly_cap_vnd: '500000.0000',
+                sms_monthly_cap: 100,
+              },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."messaging_delivery"')) {
+          return {
+            rows: [
+              // Decimal precision check (0.1 + 0.2 = 0.3000 exact via decimal.js)
+              {
+                channel: 'zns',
+                status: 'sent',
+                source_kind: 'standalone',
+                retained_org_visible: null,
+                cnt: '1',
+                cost_sum: '0.1000',
+              },
+              {
+                channel: 'zns',
+                status: 'sent',
+                source_kind: 'crm_quote',
+                retained_org_visible: null,
+                cnt: '1',
+                cost_sum: '0.2000',
+              },
+              {
+                channel: 'zns',
+                status: 'failed',
+                source_kind: 'standalone',
+                retained_org_visible: null,
+                cnt: '1',
+                cost_sum: '250.0000',
+              },
+              {
+                channel: 'sms',
+                status: 'unknown',
+                source_kind: 'standalone',
+                retained_org_visible: null,
+                cnt: '2',
+                cost_sum: '700.5000',
+              },
+              // Defense-in-depth confidential rows MUST be ignored in JS too.
+              {
+                channel: 'zns',
+                status: 'sent',
+                source_kind: 'hr_contract',
+                retained_org_visible: null,
+                cnt: '9',
+                cost_sum: '99999.0000',
+              },
+              {
+                channel: 'sms',
+                status: 'failed',
+                source_kind: 'meeting_minutes',
+                retained_org_visible: false,
+                cnt: '7',
+                cost_sum: '77777.0000',
+              },
+              {
+                channel: 'zns',
+                status: 'unknown',
+                source_kind: 'standalone',
+                retained_org_visible: false,
+                cnt: '5',
+                cost_sum: '55555.0000',
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      });
+
+      const res = await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+        kind: 'api_keys_templates_and_messaging_health_pack',
+        windowDays: 30,
+        horizonDays: 30,
+        stageTasks: false,
+        language: 'en',
+        taintedAiInput: false,
+      });
+
+      // Verify zero secret/PII columns queried on api_key_list, template_catalog_source, messaging_settings, messaging_delivery.
+      const keySql = queries.find((q) => q.sql.toLowerCase().includes('api_key_list'))!.sql.toLowerCase();
+      for (const forbidden of ['keyprefix', 'key_prefix', 'key_sha256', 'createdby', 'created_by', "'name'", "'id'"]) {
+        expect(keySql).not.toContain(forbidden);
+      }
+      const catalogSql = queries.find((q) => q.sql.toLowerCase().includes('template_catalog_source'))!.sql.toLowerCase();
+      for (const forbidden of ['base_url', 'credential_hint', 'select "name"', '"name",']) {
+        expect(catalogSql).not.toContain(forbidden);
+      }
+      const deliverySql = queries.find((q) => q.sql.toLowerCase().includes('messaging_delivery'))!.sql.toLowerCase();
+      for (const forbidden of ['provider_msg_id', 'error_code', 'phone', 'otp_id', 'signer_id']) {
+        expect(deliverySql).not.toContain(forbidden);
+      }
+      expect(deliverySql).toContain('inner join "ludy_sign"."envelope"');
+      expect(deliverySql).toContain('retained_org_visible is distinct from false');
+
+      expect(res.pack.kind).toBe('api_keys_templates_and_messaging_health_pack');
+      if (res.pack.kind === 'api_keys_templates_and_messaging_health_pack') {
+        expect(res.pack.apiKeys).toEqual({
+          activeCount: 2,
+          expiringWithin30dCount: 1,
+          expiredNotRevokedCount: 1,
+          staleUnused90dCount: 1,
+          revokedCount: 1,
+          draftScopeEnabledCount: 1,
+        });
+        expect(res.pack.templates).toEqual({
+          activeCount: 2,
+          draftCount: 1,
+          archivedCount: 3,
+          pendingInspectCount: 1,
+          failedInspectCount: 1,
+          directLinkEnabledCount: 1,
+        });
+        expect(res.pack.templateCatalog).toEqual({
+          totalCount: 3,
+          enabledCount: 2,
+          disabledCount: 1,
+          missingCredentialCount: 1,
+        });
+        expect(res.pack.messaging).toEqual({
+          monthKey: '2027-01',
+          znsEnabled: true,
+          smsEnabled: true,
+          znsMonthlyCapVnd: '500000.0000',
+          smsMonthlyCap: 100,
+          totalDeliveriesCount: 5,
+          totalCostVnd: '950.8000',
+          spentCostVnd: '700.8000',
+          zns: {
+            totalCount: 3,
+            statusCounts: { queued: 0, claimed: 0, sent: 2, failed: 1, unknown: 0 },
+            totalCostVnd: '250.3000',
+            spentCostVnd: '0.3000',
+          },
+          sms: {
+            totalCount: 2,
+            statusCounts: { queued: 0, claimed: 0, sent: 0, failed: 0, unknown: 2 },
+            totalCostVnd: '700.5000',
+            spentCostVnd: '700.5000',
+          },
+        });
+        expect(res.pack.healthFlags).toEqual([
+          'api_key_expired_not_revoked',
+          'api_key_expiring_30d',
+          'api_key_stale_unused_90d',
+          'template_failed_inspect',
+          'template_pending_inspect',
+          'template_catalog_missing_credential',
+          'messaging_zns_enabled',
+          'messaging_sms_enabled',
+          'messaging_delivery_failed',
+          'messaging_delivery_unknown',
+        ]);
+      }
+
+      expect(res.draftTasks.map((t) => t.key)).toEqual([
+        'sign.api_keys_hygiene_review',
+        'sign.templates_catalog_review',
+        'sign.messaging_delivery_review',
+      ]);
+      expect(res.autoSent).toBe(0);
+      expect(res.autoSigned).toBe(0);
+      expect(res.tokensMinted).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

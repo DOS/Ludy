@@ -32,6 +32,8 @@ import {
   type SignPlaybookSeverityContract,
   type SignSealMode,
   type SignVyOpsAlertKind,
+  type SignVyOpsApiKeysTemplatesAndMessagingHealthPack,
+  type SignVyOpsApiKeysTemplatesMessagingHealthFlag,
   type SignVyOpsApprovalsRedlinesAndKycPack,
   type SignVyOpsBulkVelocityAndDepositHealthPack,
   type SignVyOpsCaWebhookHealthFlag,
@@ -91,6 +93,7 @@ import {
   computeTurnaroundMetrics,
 } from './pulse.ts';
 import { isScheduleMissed } from './scheduled-send.ts';
+import { signMessagingMonthKey } from './messaging.ts';
 import { classifySealCertExpiry } from './seal-config.ts';
 import { buildVaultPortfolioSummary } from './vault.ts';
 import type { SignCommandList, SignQueryList } from './shared.ts';
@@ -128,9 +131,9 @@ const SCHEDULED_SEND_SCAN_LIMIT = 500;
 const CURRENCY_TOTALS_MAX = 8;
 
 const SIGN_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 9 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
+  'Vy sẵn sàng tổng hợp 10 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
 const SIGN_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 9 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
+  'Vy is ready to prepare 10 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
 const SIGN_READINESS_HINT_OFF_VI =
   'Ứng dụng Ký kết (eSign) hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const SIGN_READINESS_HINT_OFF_EN =
@@ -3571,6 +3574,293 @@ async function buildVaultSealAndScheduledSendHealthPack(
   };
 }
 
+function formatVnd4NonNeg(dec: DecimalInstance): string {
+  const safe = dec.isFinite() && !dec.isNegative() ? dec : money('0');
+  return safe.toDecimalPlaces(4).toFixed(4);
+}
+
+function parseFiniteTimestampMs(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const ms = new Date(raw).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+async function buildApiKeysTemplatesAndMessagingHealthPack(
+  ctx: CommandContext,
+  now: Date,
+): Promise<SignVyOpsApiKeysTemplatesAndMessagingHealthPack> {
+  const nowMs = now.getTime();
+  const d30Ms = nowMs + 30 * 86_400_000;
+  const staleCutoffMs = nowMs - 90 * 86_400_000;
+  const monthKey = signMessagingMonthKey(now);
+
+  // Run queries sequentially on the shared transaction connection to avoid concurrent ctx.trx access.
+  // 1. Project strictly non-identifying scalars from ludy_sign.api_key_list() in SQL so key IDs,
+  //    names, prefixes, hashes, and creator UUIDs never enter JS memory.
+  const apiKeyRowsResult = await sql<{
+    has_draft_scope: boolean | null;
+    expires_at: string | null;
+    revoked_at: string | null;
+    last_used_at: string | null;
+    created_at: string | null;
+  }>`
+    SELECT
+      CASE
+        WHEN pg_catalog.jsonb_typeof(k -> 'scopes') = 'array'
+          THEN (k -> 'scopes') ? 'sign:draft'
+        ELSE false
+      END AS has_draft_scope,
+      (k ->> 'expiresAt') AS expires_at,
+      (k ->> 'revokedAt') AS revoked_at,
+      (k ->> 'lastUsedAt') AS last_used_at,
+      (k ->> 'createdAt') AS created_at
+    FROM pg_catalog.jsonb_array_elements(
+      COALESCE(ludy_sign.api_key_list(), '[]'::jsonb)
+    ) AS k
+  `.execute(ctx.trx);
+
+  // 2. Aggregate template status/inspect counts and direct-link readiness in SQL.
+  //    Zero titles, links, file IDs, or template UUIDs leave Postgres.
+  const templateAggResult = await sql<{
+    active_count: number;
+    draft_count: number;
+    archived_count: number;
+    pending_inspect_count: number;
+    failed_inspect_count: number;
+    direct_link_enabled_count: number;
+  }>`
+    SELECT
+      pg_catalog.count(*) FILTER (WHERE t.status = 'active')::int AS active_count,
+      pg_catalog.count(*) FILTER (WHERE t.status = 'draft')::int AS draft_count,
+      pg_catalog.count(*) FILTER (WHERE t.status = 'archived')::int AS archived_count,
+      pg_catalog.count(*) FILTER (
+        WHERE t.status IN ('draft', 'active') AND t.inspect_status = 'pending'
+      )::int AS pending_inspect_count,
+      pg_catalog.count(*) FILTER (
+        WHERE t.status IN ('draft', 'active') AND t.inspect_status = 'failed'
+      )::int AS failed_inspect_count,
+      pg_catalog.count(*) FILTER (
+        WHERE CASE
+          WHEN t.status = 'active' THEN ludy_sign.template_direct_link_enabled(t.id)
+          ELSE false
+        END
+      )::int AS direct_link_enabled_count
+    FROM ludy_sign.template AS t
+    WHERE t.org_id = ${ctx.orgId}::uuid
+      AND ludy_kernel.org_app_on(t.org_id, 'sign')
+  `.execute(ctx.trx);
+
+  // 3. Aggregate external template catalog source counts in SQL.
+  //    Zero names, base URLs, credential hints, key IDs, or ciphertexts are selected.
+  const catalogAggResult = await sql<{
+    total_count: number;
+    enabled_count: number;
+    disabled_count: number;
+    missing_credential_count: number;
+  }>`
+    SELECT
+      pg_catalog.count(*)::int AS total_count,
+      pg_catalog.count(*) FILTER (WHERE s.enabled = true)::int AS enabled_count,
+      pg_catalog.count(*) FILTER (WHERE s.enabled = false)::int AS disabled_count,
+      pg_catalog.count(*) FILTER (
+        WHERE s.credential_key_id IS NULL OR s.credential_ciphertext IS NULL
+      )::int AS missing_credential_count
+    FROM ludy_sign.template_catalog_source AS s
+    WHERE s.org_id = ${ctx.orgId}::uuid
+      AND ludy_kernel.org_app_on(s.org_id, 'sign')
+  `.execute(ctx.trx);
+
+  // 4. Select strictly non-secret messaging settings scalars (no webhook URL, templates, hints, or ciphertext).
+  const msgSettingsRow = await ctx.trx
+    .selectFrom('ludy_sign.messaging_settings')
+    .select(['zns_enabled', 'sms_enabled', 'zns_monthly_cap_vnd', 'sms_monthly_cap'])
+    .where('org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(org_id, 'sign')`)
+    .executeTakeFirst();
+
+  // 5. Aggregate messaging deliveries strictly joined to non-confidential envelopes
+  //    (hr_contract, meeting_minutes, and retained_org_visible = false excluded in SQL and JS;
+  //    normal non-confidential envelopes have retained_org_visible IS NULL).
+  //    Zero phone numbers, provider_msg_id, error_code, envelope IDs, or signer IDs are selected.
+  const msgDeliveryRows = await ctx.trx
+    .selectFrom('ludy_sign.messaging_delivery as md')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'md.org_id').onRef('e.id', '=', 'md.envelope_id'),
+    )
+    .select([
+      'md.channel',
+      'md.status',
+      'e.source_kind',
+      'e.retained_org_visible',
+      sql<string>`pg_catalog.count(*)::text`.as('cnt'),
+      sql<string>`COALESCE(pg_catalog.sum(CASE WHEN md.cost_vnd >= 0 THEN md.cost_vnd ELSE 0 END), 0)::text`.as('cost_sum'),
+    ])
+    .where('md.org_id', '=', ctx.orgId)
+    .where('md.month_key', '=', monthKey)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .groupBy(['md.channel', 'md.status', 'e.source_kind', 'e.retained_org_visible'])
+    .execute();
+
+  let activeCount = 0;
+  let expiringWithin30dCount = 0;
+  let expiredNotRevokedCount = 0;
+  let staleUnused90dCount = 0;
+  let revokedCount = 0;
+  let draftScopeEnabledCount = 0;
+
+  for (const row of apiKeyRowsResult.rows) {
+    if (row.revoked_at !== null) {
+      revokedCount += 1;
+      continue;
+    }
+    const expiresMs = parseFiniteTimestampMs(row.expires_at);
+    if (expiresMs !== null && expiresMs <= nowMs) {
+      expiredNotRevokedCount += 1;
+      continue;
+    }
+    activeCount += 1;
+    if (expiresMs !== null && expiresMs <= d30Ms) {
+      expiringWithin30dCount += 1;
+    }
+    const refMs =
+      parseFiniteTimestampMs(row.last_used_at) ?? parseFiniteTimestampMs(row.created_at);
+    if (refMs !== null && refMs <= staleCutoffMs) {
+      staleUnused90dCount += 1;
+    }
+    if (row.has_draft_scope === true) {
+      draftScopeEnabledCount += 1;
+    }
+  }
+
+  const tmpl = templateAggResult.rows[0];
+  const templates = {
+    activeCount: Number(tmpl?.active_count ?? 0),
+    draftCount: Number(tmpl?.draft_count ?? 0),
+    archivedCount: Number(tmpl?.archived_count ?? 0),
+    pendingInspectCount: Number(tmpl?.pending_inspect_count ?? 0),
+    failedInspectCount: Number(tmpl?.failed_inspect_count ?? 0),
+    directLinkEnabledCount: Number(tmpl?.direct_link_enabled_count ?? 0),
+  };
+
+  const cat = catalogAggResult.rows[0];
+  const templateCatalog = {
+    totalCount: Number(cat?.total_count ?? 0),
+    enabledCount: Number(cat?.enabled_count ?? 0),
+    disabledCount: Number(cat?.disabled_count ?? 0),
+    missingCredentialCount: Number(cat?.missing_credential_count ?? 0),
+  };
+
+  const makeChannelAcc = () => ({
+    totalCount: 0,
+    statusCounts: {
+      queued: 0,
+      claimed: 0,
+      sent: 0,
+      failed: 0,
+      unknown: 0,
+    },
+    totalCost: money('0'),
+    spentCost: money('0'),
+  });
+  const znsAcc = makeChannelAcc();
+  const smsAcc = makeChannelAcc();
+
+  for (const row of msgDeliveryRows) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    const acc = row.channel === 'zns' ? znsAcc : row.channel === 'sms' ? smsAcc : null;
+    if (!acc) continue;
+    const cnt = Number(row.cnt ?? 0);
+    if (!Number.isFinite(cnt) || cnt < 0) continue;
+    const status = row.status;
+    if (
+      status !== 'queued' &&
+      status !== 'claimed' &&
+      status !== 'sent' &&
+      status !== 'failed' &&
+      status !== 'unknown'
+    ) {
+      continue;
+    }
+    const costDec = safeNonNegativeDecimal(row.cost_sum) ?? money('0');
+    acc.totalCount += cnt;
+    acc.statusCounts[status] += cnt;
+    acc.totalCost = acc.totalCost.plus(costDec);
+    if (status === 'queued' || status === 'claimed' || status === 'sent' || status === 'unknown') {
+      acc.spentCost = acc.spentCost.plus(costDec);
+    }
+  }
+
+  const znsEnabled = msgSettingsRow?.zns_enabled === true;
+  const smsEnabled = msgSettingsRow?.sms_enabled === true;
+  const znsMonthlyCapVnd = formatVnd4NonNeg(
+    safeNonNegativeDecimal(msgSettingsRow?.zns_monthly_cap_vnd) ?? money('0'),
+  );
+  const smsMonthlyCap = Math.max(0, Math.floor(Number(msgSettingsRow?.sms_monthly_cap ?? 0) || 0));
+  const totalDeliveriesCount = znsAcc.totalCount + smsAcc.totalCount;
+  const totalCostVnd = formatVnd4NonNeg(znsAcc.totalCost.plus(smsAcc.totalCost));
+  const spentCostVnd = formatVnd4NonNeg(znsAcc.spentCost.plus(smsAcc.spentCost));
+
+  const apiKeys = {
+    activeCount,
+    expiringWithin30dCount,
+    expiredNotRevokedCount,
+    staleUnused90dCount,
+    revokedCount,
+    draftScopeEnabledCount,
+  };
+
+  const healthFlags: SignVyOpsApiKeysTemplatesMessagingHealthFlag[] = [];
+  if (apiKeys.expiredNotRevokedCount > 0) healthFlags.push('api_key_expired_not_revoked');
+  if (apiKeys.expiringWithin30dCount > 0) healthFlags.push('api_key_expiring_30d');
+  if (apiKeys.staleUnused90dCount > 0) healthFlags.push('api_key_stale_unused_90d');
+  if (templates.failedInspectCount > 0) healthFlags.push('template_failed_inspect');
+  if (templates.pendingInspectCount > 0) healthFlags.push('template_pending_inspect');
+  if (templateCatalog.missingCredentialCount > 0) {
+    healthFlags.push('template_catalog_missing_credential');
+  }
+  if (znsEnabled) healthFlags.push('messaging_zns_enabled');
+  if (smsEnabled) healthFlags.push('messaging_sms_enabled');
+  if (znsAcc.statusCounts.failed + smsAcc.statusCounts.failed > 0) {
+    healthFlags.push('messaging_delivery_failed');
+  }
+  if (znsAcc.statusCounts.unknown + smsAcc.statusCounts.unknown > 0) {
+    healthFlags.push('messaging_delivery_unknown');
+  }
+
+  return {
+    kind: 'api_keys_templates_and_messaging_health_pack',
+    apiKeys,
+    templates,
+    templateCatalog,
+    messaging: {
+      monthKey,
+      znsEnabled,
+      smsEnabled,
+      znsMonthlyCapVnd,
+      smsMonthlyCap,
+      totalDeliveriesCount,
+      totalCostVnd,
+      spentCostVnd,
+      zns: {
+        totalCount: znsAcc.totalCount,
+        statusCounts: znsAcc.statusCounts,
+        totalCostVnd: formatVnd4NonNeg(znsAcc.totalCost),
+        spentCostVnd: formatVnd4NonNeg(znsAcc.spentCost),
+      },
+      sms: {
+        totalCount: smsAcc.totalCount,
+        statusCounts: smsAcc.statusCounts,
+        totalCostVnd: formatVnd4NonNeg(smsAcc.totalCost),
+        spentCostVnd: formatVnd4NonNeg(smsAcc.spentCost),
+      },
+    },
+    healthFlags,
+    truncated: false,
+  };
+}
+
 function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'renewal_and_expiry_pack': {
@@ -3863,6 +4153,48 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
       }
       return tasks;
     }
+    case 'api_keys_templates_and_messaging_health_pack': {
+      const tasks: SignVyOpsDraftTaskSpec[] = [];
+      const keyIssueCount =
+        pack.apiKeys.expiredNotRevokedCount +
+        pack.apiKeys.expiringWithin30dCount +
+        pack.apiKeys.staleUnused90dCount;
+      if (keyIssueCount > 0) {
+        tasks.push({
+          key: 'sign.api_keys_hygiene_review',
+          titleVi: `Rà soát khóa API eSign (${pack.apiKeys.expiredNotRevokedCount} hết hạn chưa thu hồi, ${pack.apiKeys.expiringWithin30dCount} sắp hết hạn 30n, ${pack.apiKeys.staleUnused90dCount} bỏ không >90n)`,
+          titleEn: `Review eSign API key hygiene (${pack.apiKeys.expiredNotRevokedCount} expired not revoked, ${pack.apiKeys.expiringWithin30dCount} expiring <=30d, ${pack.apiKeys.staleUnused90dCount} unused >90d)`,
+          priority: pack.apiKeys.expiredNotRevokedCount > 0 ? 'high' : 'medium',
+          count: keyIssueCount,
+        });
+      }
+      const tmplIssueCount =
+        pack.templates.failedInspectCount +
+        pack.templates.pendingInspectCount +
+        pack.templateCatalog.missingCredentialCount;
+      if (tmplIssueCount > 0) {
+        tasks.push({
+          key: 'sign.templates_catalog_review',
+          titleVi: `Kiểm tra mẫu & nguồn danh mục (${pack.templates.failedInspectCount} lỗi kiểm tra, ${pack.templates.pendingInspectCount} chờ kiểm tra, ${pack.templateCatalog.missingCredentialCount} nguồn thiếu khóa)`,
+          titleEn: `Review templates & catalog sources (${pack.templates.failedInspectCount} failed inspect, ${pack.templates.pendingInspectCount} pending inspect, ${pack.templateCatalog.missingCredentialCount} missing credential)`,
+          priority: pack.templates.failedInspectCount > 0 ? 'high' : 'medium',
+          count: tmplIssueCount,
+        });
+      }
+      const failedMsgCount = pack.messaging.zns.statusCounts.failed + pack.messaging.sms.statusCounts.failed;
+      const unknownMsgCount = pack.messaging.zns.statusCounts.unknown + pack.messaging.sms.statusCounts.unknown;
+      const msgIssueCount = failedMsgCount + unknownMsgCount;
+      if (msgIssueCount > 0) {
+        tasks.push({
+          key: 'sign.messaging_delivery_review',
+          titleVi: `Kiểm tra giao nhận ZNS/SMS tháng ${pack.messaging.monthKey} (${failedMsgCount} lỗi, ${unknownMsgCount} chưa rõ)`,
+          titleEn: `Review ZNS/SMS deliveries for ${pack.messaging.monthKey} (${failedMsgCount} failed, ${unknownMsgCount} unknown)`,
+          priority: unknownMsgCount > 0 ? 'high' : 'medium',
+          count: msgIssueCount,
+        });
+      }
+      return tasks;
+    }
   }
 }
 
@@ -3963,6 +4295,20 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
         summaryEn: `Vault, seal & scheduled send: ${v.totalEnvelopes} envelopes (${v.statusCounts.activeCount} active, ${v.statusCounts.completedCount} completed; overdue ${v.expiring.overdueExpired.count}, 30d ${v.expiring.within30Days.count}, Playbook risks ${v.risks.playbookOpenRiskEnvelopes}, KYC mismatch ${v.risks.kycMismatchCount}); Seal: ${sealEn}; Scheduled send: ${q.totalScheduledCount} tracked (${q.missedCount} missed, ${q.dueNowCount} due now, ${q.upcomingCount} upcoming; ${q.failedOtherCount} other failed).`,
       };
     }
+    case 'api_keys_templates_and_messaging_health_pack': {
+      const k = pack.apiKeys;
+      const t = pack.templates;
+      const c = pack.templateCatalog;
+      const m = pack.messaging;
+      const znsStateVi = m.znsEnabled ? 'bật' : 'tắt';
+      const smsStateVi = m.smsEnabled ? 'bật' : 'tắt';
+      const znsStateEn = m.znsEnabled ? 'on' : 'off';
+      const smsStateEn = m.smsEnabled ? 'on' : 'off';
+      return {
+        summaryVi: `API key, mẫu & nhắn tin (${m.monthKey}): ${k.activeCount} khóa hoạt động (${k.expiringWithin30dCount} sắp hết hạn 30n, ${k.expiredNotRevokedCount} hết hạn chưa thu hồi, ${k.staleUnused90dCount} bỏ không >90n, ${k.draftScopeEnabledCount} có sign:draft); Mẫu ${t.activeCount} hoạt động/${t.draftCount} nháp/${t.archivedCount} lưu trữ (${t.pendingInspectCount} chờ KT, ${t.failedInspectCount} lỗi KT, ${t.directLinkEnabledCount} link trực tiếp), nguồn danh mục ${c.enabledCount}/${c.totalCount} bật (${c.missingCredentialCount} thiếu khóa); ZNS ${znsStateVi}/SMS ${smsStateVi}: ${m.totalDeliveriesCount} lượt (chi ${m.spentCostVnd} VND, tổng ${m.totalCostVnd} VND).`,
+        summaryEn: `API keys, templates & messaging (${m.monthKey}): ${k.activeCount} active keys (${k.expiringWithin30dCount} expiring <=30d, ${k.expiredNotRevokedCount} expired not revoked, ${k.staleUnused90dCount} unused >90d, ${k.draftScopeEnabledCount} with sign:draft); Templates ${t.activeCount} active/${t.draftCount} draft/${t.archivedCount} archived (${t.pendingInspectCount} pending inspect, ${t.failedInspectCount} failed inspect, ${t.directLinkEnabledCount} direct link), catalog ${c.enabledCount}/${c.totalCount} enabled (${c.missingCredentialCount} missing credential); ZNS ${znsStateEn}/SMS ${smsStateEn}: ${m.totalDeliveriesCount} deliveries (spent ${m.spentCostVnd} VND, total ${m.totalCostVnd} VND).`,
+      };
+    }
   }
 }
 
@@ -4041,6 +4387,9 @@ export const signVyOpsDispatch = defineCommand({
         break;
       case 'vault_seal_and_scheduled_send_health_pack':
         pack = await buildVaultSealAndScheduledSendHealthPack(ctx, asOf, now);
+        break;
+      case 'api_keys_templates_and_messaging_health_pack':
+        pack = await buildApiKeysTemplatesAndMessagingHealthPack(ctx, now);
         break;
     }
 
