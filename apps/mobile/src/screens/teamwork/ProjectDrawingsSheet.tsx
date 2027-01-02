@@ -86,6 +86,7 @@ import {
   formatDrawingOutcomeError,
   getDrawingOnServer,
   hasDrawingPendingNewerRevision,
+  hasExactPendingReviewCount,
   hasImmutableDrawingRevisions,
   isDrawingIfcReady,
   isDrawingsProjectAccessRevokedKind,
@@ -406,6 +407,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   const pendingReviewCountByDrawingRef = useRef<
     Map<string, { updatedAt: string; count: number }>
   >(new Map());
+  const reconciledAmbiguousMergeKeysRef = useRef<Set<string>>(new Set());
   const snapshotRef = useRef<CachedProjectDrawingsSnapshot | null>(null);
   const reloadListRef = useRef<((opts?: { isRefresh?: boolean }) => Promise<void>) | null>(null);
   const listStateRef = useRef<{ projectId: string | null; source: 'none' | 'cache' | 'live' }>({
@@ -449,6 +451,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     detailStateRef.current = { drawingId: null, source: 'none' };
     freshestLiveDetailsRef.current.clear();
     pendingReviewCountByDrawingRef.current.clear();
+    reconciledAmbiguousMergeKeysRef.current.clear();
     serverRegisterTruncatedRef.current = false;
     lastServerQueryRef.current = null;
     queueAuthPausedRef.current = false;
@@ -488,6 +491,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     detailStateRef.current = { drawingId: null, source: 'none' };
     freshestLiveDetailsRef.current.clear();
     pendingReviewCountByDrawingRef.current.clear();
+    reconciledAmbiguousMergeKeysRef.current.clear();
     snapshotRef.current = null;
     serverRegisterTruncatedRef.current = false;
     lastServerQueryRef.current = null;
@@ -581,14 +585,41 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           savedAt: Date.now(),
           ...(isTruncated ? { truncated: true } : {}),
         };
-        const nextSnap = mergeNewerDrawingsIntoSnapshot(rawSnap, freshestLiveDetailsRef.current);
+        const nextSnap = mergeNewerDrawingsIntoSnapshot(
+          rawSnap,
+          freshestLiveDetailsRef.current,
+          pendingReviewCountByDrawingRef.current,
+        );
+        let ambiguousMergedKey: string | null = null;
+        for (const candidate of rawSnap.items) {
+          const fresher = freshestLiveDetailsRef.current.get(candidate.id);
+          if (!fresher) continue;
+          const fresherMs = Date.parse(fresher.updatedAt);
+          const candidateMs = Date.parse(candidate.updatedAt);
+          if (
+            Number.isFinite(fresherMs) &&
+            Number.isFinite(candidateMs) &&
+            fresherMs > candidateMs &&
+            !hasExactPendingReviewCount(candidate)
+          ) {
+            const key = `${fresher.id}:${fresher.updatedAt}`;
+            if (!reconciledAmbiguousMergeKeysRef.current.has(key)) {
+              ambiguousMergedKey = key;
+              break;
+            }
+          }
+        }
         listStateRef.current = { projectId, source: 'live' };
         snapshotRef.current = nextSnap;
         setSnapshot(nextSnap);
         setListSource('live');
         setNeedsMfa(false);
-        if (queueScope && !isFilteredServerQuery) {
+        if (queueScope && !isFilteredServerQuery && !ambiguousMergedKey) {
           void cache.saveProject(queueScope, nextSnap, { expectedEpoch: startEpoch }).catch(() => undefined);
+        }
+        if (ambiguousMergedKey && reloadListRef.current) {
+          reconciledAmbiguousMergeKeysRef.current.add(ambiguousMergedKey);
+          void reloadListRef.current({ isRefresh: true });
         }
       } else {
         if (outcome.kind === 'mfa') {
@@ -694,8 +725,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         if (
           !prevPendingEntry ||
           !Number.isFinite(prevPendingMs) ||
-          !Number.isFinite(incomingMs) ||
-          incomingMs >= prevPendingMs
+          (Number.isFinite(incomingMs) && incomingMs >= prevPendingMs)
         ) {
           pendingReviewCountByDrawingRef.current.set(nextDetail.drawing.id, {
             updatedAt: nextDetail.drawing.updatedAt,
@@ -706,6 +736,12 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           prevItem && prevPendingEntry && prevPendingEntry.updatedAt === prevItem.updatedAt
             ? prevPendingEntry.count
             : undefined;
+        const hadUnknownPendingChange = Boolean(
+          prevItem &&
+            prevPendingCount === undefined &&
+            prevItem.updatedAt !== nextDetail.drawing.updatedAt &&
+            (prevItem.revisionCount >= 2 || nextDetail.drawing.revisionCount >= 2),
+        );
         const itemChanged = Boolean(
           prevItem &&
             ((prevItem.currentRevision?.id ?? null) !==
@@ -717,7 +753,8 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
               prevItem.revisionCount !== nextDetail.drawing.revisionCount ||
               prevItem.status !== nextDetail.drawing.status ||
               prevItem.portalVisible !== nextDetail.drawing.portalVisible ||
-              (prevPendingCount !== undefined && prevPendingCount !== nextPendingReviewCount)),
+              (prevPendingCount !== undefined && prevPendingCount !== nextPendingReviewCount) ||
+              hadUnknownPendingChange),
         );
         detailStateRef.current = { drawingId, source: 'live' };
         setDetail(nextDetail);

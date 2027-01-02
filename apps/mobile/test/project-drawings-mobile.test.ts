@@ -37,6 +37,7 @@ import {
   filterDrawings,
   flushDrawingsQueue,
   formatDrawingOutcomeError,
+  hasExactPendingReviewCount,
   isDrawingsProjectAccessRevokedKind,
   isQueuedDrawingIdempotencyExpired,
   isQueuedDrawingOpAutoRetryEligible,
@@ -3486,6 +3487,43 @@ describe('Round 10 reliability & security regressions (atomic chunk writes, revo
       ]),
     );
     expect(merged.summary.pendingReviewRevisions).toBe(0);
+
+    // mergeNewerDrawingsIntoSnapshot uses exact fresherPendingReviewCounts when timestamps match
+    const revCDraft = makeRevision({
+      id: revCId,
+      revisionCode: 'REV-C',
+      status: 'draft',
+      isCurrent: false,
+    });
+    const fresherThreeRevs = makeDrawing({
+      id: DRAWING_ID_1,
+      revisionCount: 3,
+      currentRevision: revAApproved,
+      latestRevision: revCDraft,
+      updatedAt: '2026-12-20T10:00:00.000Z',
+    });
+    const mergedWithExact = mergeNewerDrawingsIntoSnapshot(
+      s1,
+      new Map([[DRAWING_ID_1, fresherThreeRevs]]),
+      new Map([[DRAWING_ID_1, { updatedAt: '2026-12-20T10:00:00.000Z', count: 0 }]]),
+    );
+    expect(mergedWithExact.summary.pendingReviewRevisions).toBe(0);
+    expect(mergedWithExact.summary.totalRevisions).toBe(3);
+
+    // Mismatched updatedAt entry in fresherPendingReviewCounts is ignored
+    const mergedWithStaleMeta = mergeNewerDrawingsIntoSnapshot(
+      s1,
+      new Map([[DRAWING_ID_1, fresherThreeRevs]]),
+      new Map([[DRAWING_ID_1, { updatedAt: '2026-12-20T09:30:00.000Z', count: 0 }]]),
+    );
+    expect(mergedWithStaleMeta.summary.pendingReviewRevisions).toBe(1);
+
+    // hasExactPendingReviewCount identifies whether DrawingView alone pins the count
+    expect(hasExactPendingReviewCount(makeDrawing({ revisionCount: 0, currentRevision: null, latestRevision: null }))).toBe(true);
+    expect(hasExactPendingReviewCount(makeDrawing({ revisionCount: 1, currentRevision: null, latestRevision: revAInReview }))).toBe(true);
+    expect(hasExactPendingReviewCount(makeDrawing({ revisionCount: 2, currentRevision: revAApproved, latestRevision: revBInReview }))).toBe(true);
+    expect(hasExactPendingReviewCount(makeDrawing({ revisionCount: 2, currentRevision: null, latestRevision: revBInReview }))).toBe(false);
+    expect(hasExactPendingReviewCount(fresherThreeRevs)).toBe(false);
 
     // Preserves other drawings' pending counts and clamps to [0, totalRevisions]
     const multiDrawingSnap = {

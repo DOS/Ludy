@@ -1547,6 +1547,10 @@ function exactPendingReviewCountFromDrawing(drawing: DrawingView): number | null
   return null;
 }
 
+export function hasExactPendingReviewCount(drawing: DrawingView): boolean {
+  return exactPendingReviewCountFromDrawing(drawing) !== null;
+}
+
 function computePendingReviewDelta(
   existing: DrawingView,
   updated: DrawingView,
@@ -1583,6 +1587,8 @@ function computePendingReviewDelta(
   }
 
   // Head revision changed because the head revision was removed.
+  // Non-head deletions cannot be observed from DrawingView alone without exact counts;
+  // ProjectDrawingsSheet reconciles those via list reload when revisionCount changes.
   if (updated.revisionCount < existing.revisionCount) {
     return -prevLatestPending;
   }
@@ -1664,6 +1670,7 @@ export function syncDrawingInSnapshot(
 export function mergeNewerDrawingsIntoSnapshot(
   incoming: CachedProjectDrawingsSnapshot,
   fresherByDrawingId: ReadonlyMap<string, DrawingView>,
+  fresherPendingReviewCounts?: ReadonlyMap<string, { updatedAt: string; count: number }>,
 ): CachedProjectDrawingsSnapshot {
   let merged = incoming;
   for (const fresher of fresherByDrawingId.values()) {
@@ -1674,7 +1681,17 @@ export function mergeNewerDrawingsIntoSnapshot(
     const fresherMs = Date.parse(fresher.updatedAt);
     const candidateMs = Date.parse(candidate.updatedAt);
     if (Number.isFinite(fresherMs) && Number.isFinite(candidateMs) && fresherMs > candidateMs) {
-      merged = syncDrawingInSnapshot(merged, fresher) ?? merged;
+      const pendingEntry = fresherPendingReviewCounts?.get(fresher.id);
+      const updatedPendingReviewCount =
+        pendingEntry && pendingEntry.updatedAt === fresher.updatedAt
+          ? pendingEntry.count
+          : undefined;
+      merged =
+        syncDrawingInSnapshot(
+          merged,
+          fresher,
+          updatedPendingReviewCount !== undefined ? { updatedPendingReviewCount } : undefined,
+        ) ?? merged;
     }
   }
   return merged;
