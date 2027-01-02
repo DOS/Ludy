@@ -81,12 +81,12 @@ import {
   emptyDrawingsQueueState,
   fetchDrawingRevisionFileOnServer,
   filterDrawings,
+  findAmbiguousMergedDrawingKey,
   flushDrawingsQueue,
   formatDrawingByteSize,
   formatDrawingOutcomeError,
   getDrawingOnServer,
   hasDrawingPendingNewerRevision,
-  hasExactPendingReviewCount,
   hasImmutableDrawingRevisions,
   isDrawingIfcReady,
   isDrawingsProjectAccessRevokedKind,
@@ -99,6 +99,7 @@ import {
   resolveOfflinePreviewState,
   shouldApplyCachedDrawingDetail,
   shouldApplyCachedProjectList,
+  shouldReloadListAfterDrawingDetail,
   sortDrawingRevisionsNewestFirst,
   suggestNextDrawingRevisionCode,
   syncDrawingInSnapshot,
@@ -409,7 +410,9 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   >(new Map());
   const reconciledAmbiguousMergeKeysRef = useRef<Set<string>>(new Set());
   const snapshotRef = useRef<CachedProjectDrawingsSnapshot | null>(null);
-  const reloadListRef = useRef<((opts?: { isRefresh?: boolean }) => Promise<void>) | null>(null);
+  const reloadListRef = useRef<
+    ((opts?: { isRefresh?: boolean; reconcileKey?: string }) => Promise<void>) | null
+  >(null);
   const listStateRef = useRef<{ projectId: string | null; source: 'none' | 'cache' | 'live' }>({
     projectId: null,
     source: 'none',
@@ -513,6 +516,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   const loadProjectList = useCallback(
     async (opts?: {
       isRefresh?: boolean;
+      reconcileKey?: string;
       search?: string;
       status?: DrawingStatus;
       discipline?: DrawingDiscipline;
@@ -590,38 +594,30 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           freshestLiveDetailsRef.current,
           pendingReviewCountByDrawingRef.current,
         );
-        let ambiguousMergedKey: string | null = null;
-        for (const candidate of rawSnap.items) {
-          const fresher = freshestLiveDetailsRef.current.get(candidate.id);
-          if (!fresher) continue;
-          const fresherMs = Date.parse(fresher.updatedAt);
-          const candidateMs = Date.parse(candidate.updatedAt);
-          if (
-            Number.isFinite(fresherMs) &&
-            Number.isFinite(candidateMs) &&
-            fresherMs > candidateMs &&
-            !hasExactPendingReviewCount(candidate)
-          ) {
-            const key = `${fresher.id}:${fresher.updatedAt}`;
-            if (!reconciledAmbiguousMergeKeysRef.current.has(key)) {
-              ambiguousMergedKey = key;
-              break;
-            }
-          }
+        if (opts?.reconcileKey) {
+          reconciledAmbiguousMergeKeysRef.current.add(opts.reconcileKey);
         }
+        const ambiguousMergedKey = findAmbiguousMergedDrawingKey(
+          rawSnap.items,
+          freshestLiveDetailsRef.current,
+          reconciledAmbiguousMergeKeysRef.current,
+        );
         listStateRef.current = { projectId, source: 'live' };
         snapshotRef.current = nextSnap;
         setSnapshot(nextSnap);
         setListSource('live');
         setNeedsMfa(false);
-        if (queueScope && !isFilteredServerQuery && !ambiguousMergedKey) {
+        if (queueScope && !isFilteredServerQuery) {
           void cache.saveProject(queueScope, nextSnap, { expectedEpoch: startEpoch }).catch(() => undefined);
         }
         if (ambiguousMergedKey && reloadListRef.current) {
           reconciledAmbiguousMergeKeysRef.current.add(ambiguousMergedKey);
-          void reloadListRef.current({ isRefresh: true });
+          void reloadListRef.current({ isRefresh: true, reconcileKey: ambiguousMergedKey });
         }
       } else {
+        if (opts?.reconcileKey) {
+          reconciledAmbiguousMergeKeysRef.current.delete(opts.reconcileKey);
+        }
         if (outcome.kind === 'mfa') {
           setNeedsMfa(true);
         } else if (isDrawingsProjectAccessRevokedKind(outcome.kind)) {
@@ -736,25 +732,11 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           prevItem && prevPendingEntry && prevPendingEntry.updatedAt === prevItem.updatedAt
             ? prevPendingEntry.count
             : undefined;
-        const hadUnknownPendingChange = Boolean(
-          prevItem &&
-            prevPendingCount === undefined &&
-            prevItem.updatedAt !== nextDetail.drawing.updatedAt &&
-            (prevItem.revisionCount >= 2 || nextDetail.drawing.revisionCount >= 2),
-        );
-        const itemChanged = Boolean(
-          prevItem &&
-            ((prevItem.currentRevision?.id ?? null) !==
-              (nextDetail.drawing.currentRevision?.id ?? null) ||
-              (prevItem.latestRevision?.id ?? null) !==
-                (nextDetail.drawing.latestRevision?.id ?? null) ||
-              (prevItem.latestRevision?.status ?? null) !==
-                (nextDetail.drawing.latestRevision?.status ?? null) ||
-              prevItem.revisionCount !== nextDetail.drawing.revisionCount ||
-              prevItem.status !== nextDetail.drawing.status ||
-              prevItem.portalVisible !== nextDetail.drawing.portalVisible ||
-              (prevPendingCount !== undefined && prevPendingCount !== nextPendingReviewCount) ||
-              hadUnknownPendingChange),
+        const itemChanged = shouldReloadListAfterDrawingDetail(
+          prevItem,
+          nextDetail.drawing,
+          prevPendingCount,
+          nextPendingReviewCount,
         );
         detailStateRef.current = { drawingId, source: 'live' };
         setDetail(nextDetail);

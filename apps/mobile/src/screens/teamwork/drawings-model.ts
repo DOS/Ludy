@@ -1551,6 +1551,65 @@ export function hasExactPendingReviewCount(drawing: DrawingView): boolean {
   return exactPendingReviewCountFromDrawing(drawing) !== null;
 }
 
+/**
+ * Returns a single `${drawingId}:${updatedAt}` reconciliation key when an older list response
+ * is merged with a fresher detail and the older list item has hidden non-head revisions whose
+ * `in_review` count cannot be proven from `DrawingView` alone.
+ */
+export function findAmbiguousMergedDrawingKey(
+  rawItems: readonly DrawingView[],
+  fresherByDrawingId: ReadonlyMap<string, DrawingView>,
+  alreadyReconciledKeys: ReadonlySet<string>,
+): string | null {
+  for (const candidate of rawItems) {
+    const fresher = fresherByDrawingId.get(candidate.id);
+    if (!fresher) continue;
+    const fresherMs = Date.parse(fresher.updatedAt);
+    const candidateMs = Date.parse(candidate.updatedAt);
+    if (
+      Number.isFinite(fresherMs) &&
+      Number.isFinite(candidateMs) &&
+      fresherMs > candidateMs &&
+      !hasExactPendingReviewCount(candidate)
+    ) {
+      const key = `${fresher.id}:${fresher.updatedAt}`;
+      if (!alreadyReconciledKeys.has(key)) return key;
+    }
+  }
+  return null;
+}
+
+/**
+ * Determines whether opening/refreshing a drawing detail should trigger a background list reload
+ * so register badges and the authoritative server `pendingReviewRevisions` summary stay current.
+ */
+export function shouldReloadListAfterDrawingDetail(
+  prevItem: DrawingView | undefined,
+  nextDrawing: DrawingView,
+  prevPendingCount: number | undefined,
+  nextPendingCount: number,
+): boolean {
+  if (!prevItem) return false;
+  if (
+    (prevItem.currentRevision?.id ?? null) !== (nextDrawing.currentRevision?.id ?? null) ||
+    (prevItem.latestRevision?.id ?? null) !== (nextDrawing.latestRevision?.id ?? null) ||
+    (prevItem.latestRevision?.status ?? null) !== (nextDrawing.latestRevision?.status ?? null) ||
+    prevItem.revisionCount !== nextDrawing.revisionCount ||
+    prevItem.status !== nextDrawing.status ||
+    prevItem.portalVisible !== nextDrawing.portalVisible
+  ) {
+    return true;
+  }
+  if (prevPendingCount !== undefined && prevPendingCount !== nextPendingCount) {
+    return true;
+  }
+  return (
+    prevPendingCount === undefined &&
+    prevItem.updatedAt !== nextDrawing.updatedAt &&
+    (prevItem.revisionCount >= 2 || nextDrawing.revisionCount >= 2)
+  );
+}
+
 function computePendingReviewDelta(
   existing: DrawingView,
   updated: DrawingView,

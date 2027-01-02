@@ -35,6 +35,7 @@ import {
   effectiveCanManageDrawings,
   fetchDrawingRevisionFileOnServer,
   filterDrawings,
+  findAmbiguousMergedDrawingKey,
   flushDrawingsQueue,
   formatDrawingOutcomeError,
   hasExactPendingReviewCount,
@@ -52,6 +53,7 @@ import {
   runDrawingAdvisorOnServer,
   shouldApplyCachedDrawingDetail,
   shouldApplyCachedProjectList,
+  shouldReloadListAfterDrawingDetail,
   sortDrawingRevisionsNewestFirst,
   suggestNextDrawingRevisionCode,
   syncDrawingInSnapshot,
@@ -3524,6 +3526,60 @@ describe('Round 10 reliability & security regressions (atomic chunk writes, revo
     expect(hasExactPendingReviewCount(makeDrawing({ revisionCount: 2, currentRevision: revAApproved, latestRevision: revBInReview }))).toBe(true);
     expect(hasExactPendingReviewCount(makeDrawing({ revisionCount: 2, currentRevision: null, latestRevision: revBInReview }))).toBe(false);
     expect(hasExactPendingReviewCount(fresherThreeRevs)).toBe(false);
+
+    // findAmbiguousMergedDrawingKey fires once per id:updatedAt only for non-exact candidates
+    const olderThreeRevs = makeDrawing({
+      id: DRAWING_ID_1,
+      revisionCount: 3,
+      currentRevision: revAApproved,
+      latestRevision: revCDraft,
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    });
+    const reconciled = new Set<string>();
+    const ambKey = findAmbiguousMergedDrawingKey(
+      [olderThreeRevs],
+      new Map([[DRAWING_ID_1, fresherThreeRevs]]),
+      reconciled,
+    );
+    expect(ambKey).toBe(`${DRAWING_ID_1}:2026-12-20T10:00:00.000Z`);
+    reconciled.add(ambKey!);
+    expect(
+      findAmbiguousMergedDrawingKey(
+        [olderThreeRevs],
+        new Map([[DRAWING_ID_1, fresherThreeRevs]]),
+        reconciled,
+      ),
+    ).toBeNull();
+    // Exact candidate (1 revision) never requires a follow-up reload
+    expect(
+      findAmbiguousMergedDrawingKey(
+        s1.items,
+        new Map([[DRAWING_ID_1, fresherThreeRevs]]),
+        new Set(),
+      ),
+    ).toBeNull();
+
+    // shouldReloadListAfterDrawingDetail reloads on unknown prior count with >= 2 revisions,
+    // and skips redundant reloads for metadata-only edits when count is unchanged/known
+    expect(
+      shouldReloadListAfterDrawingDetail(olderThreeRevs, fresherThreeRevs, undefined, 0),
+    ).toBe(true);
+    expect(shouldReloadListAfterDrawingDetail(olderThreeRevs, fresherThreeRevs, 1, 1)).toBe(false);
+    expect(shouldReloadListAfterDrawingDetail(olderThreeRevs, fresherThreeRevs, 1, 0)).toBe(true);
+    expect(
+      shouldReloadListAfterDrawingDetail(
+        s1.items[0],
+        makeDrawing({
+          id: DRAWING_ID_1,
+          revisionCount: 1,
+          currentRevision: null,
+          latestRevision: revAInReview,
+          updatedAt: '2026-12-20T10:00:00.000Z',
+        }),
+        undefined,
+        1,
+      ),
+    ).toBe(false);
 
     // Preserves other drawings' pending counts and clamps to [0, totalRevisions]
     const multiDrawingSnap = {
