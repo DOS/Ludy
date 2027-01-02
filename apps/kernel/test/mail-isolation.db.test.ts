@@ -1987,6 +1987,125 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect((await mark(sender.id, secret.threadId, true)).isImportant).toBe(true);
   });
 
+  it('batches rfcMessageId duplicate checks with exact intra-batch, move, case, and tenancy semantics (#14179)', async () => {
+    const owner = await newUser('owner-rfc-batch');
+    const otherOwner = await newUser('other-owner-rfc-batch');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'RFC Batch Org');
+    const { orgId: otherOrgId } = await createOrg(api, asUser(otherOwner.id), 'Other RFC Batch Org');
+
+    const mailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const otherMailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'billing@example.com', displayName: 'Billing' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const otherOrgMailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@other.example.com', displayName: 'Other Sales' },
+      { actor: asUser(otherOwner.id), orgId: otherOrgId },
+    );
+
+    const makeMsg = (
+      key: string,
+      threadKey: string,
+      over: { direction?: 'inbound' | 'outbound'; isImportant?: boolean; rfcMessageId?: string } = {},
+    ) => ({
+      providerMessageId: key,
+      providerThreadId: threadKey,
+      providerFolderIds: ['INBOX'],
+      direction: over.direction ?? 'inbound',
+      fromAddress: 'an@minhphat.test',
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      subject: threadKey,
+      isImportant: over.isImportant ?? false,
+      ...(over.rfcMessageId ? { rfcMessageId: over.rfcMessageId } : {}),
+      sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+    });
+    const syncBatch = (
+      targetOrgId: string,
+      targetMailboxId: string,
+      messages: ReturnType<typeof makeMsg>[],
+    ) =>
+      worker.execute<{ upserted: number }>(
+        'mail.sync.apply',
+        {
+          mailboxId: targetMailboxId,
+          folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 }],
+          messages,
+        },
+        { actor: { type: 'system', component: 'mail.sync' }, orgId: targetOrgId },
+      );
+
+    await syncBatch(orgId, mailbox.id, [
+      makeMsg('pre-1', 't-pre', { isImportant: true, rfcMessageId: '<pre@example.test>' }),
+      makeMsg('eb-0', 't-existing-batch', { rfcMessageId: '<eb-0@example.test>' }),
+      makeMsg('oi-0', 't-out-in', { isImportant: true, rfcMessageId: '<oi-0@example.test>' }),
+      makeMsg('cs-1', 't-case', { rfcMessageId: '<CaseId@example.test>' }),
+      makeMsg('mv-1', 't-move-from', { rfcMessageId: '<move@example.test>' }),
+      makeMsg('mv-0', 't-move-to', { rfcMessageId: '<mv-0@example.test>' }),
+      makeMsg('cm-0', 't-cross-mb', { rfcMessageId: '<cm-0@example.test>' }),
+      makeMsg('co-0', 't-cross-org', { rfcMessageId: '<co-0@example.test>' }),
+    ]);
+    await syncBatch(orgId, otherMailbox.id, [
+      makeMsg('omb-1', 't-cross-mb', { rfcMessageId: '<cross-mb@example.test>' }),
+    ]);
+    await syncBatch(otherOrgId, otherOrgMailbox.id, [
+      makeMsg('oo-1', 't-cross-org', { rfcMessageId: '<cross-org@example.test>' }),
+    ]);
+
+    const allBefore = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: mailbox.id },
+      { actor: asUser(owner.id), orgId },
+    );
+    const idOf = (subject: string) => allBefore.items.find((item) => item.subject === subject)!.id;
+    await api.execute('mail.thread.set_important', { threadId: idOf('t-pre'), important: false }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.thread.set_important', { threadId: idOf('t-out-in'), important: false }, { actor: asUser(owner.id), orgId });
+
+    const res = await syncBatch(orgId, mailbox.id, [
+      makeMsg('pre-moved', 't-pre', { isImportant: true, rfcMessageId: '<pre@example.test>' }),
+      makeMsg('eb-1', 't-existing-batch', { isImportant: false, rfcMessageId: '<eb-dup@example.test>' }),
+      makeMsg('eb-2', 't-existing-batch', { isImportant: true, rfcMessageId: '<eb-dup@example.test>' }),
+      makeMsg('nb-1', 't-new-batch', { isImportant: false, rfcMessageId: '<nb-dup@example.test>' }),
+      makeMsg('nb-2', 't-new-batch', { isImportant: true, rfcMessageId: '<nb-dup@example.test>' }),
+      makeMsg('oi-out', 't-out-in', { direction: 'outbound', isImportant: false, rfcMessageId: '<oi-dup@example.test>' }),
+      makeMsg('oi-in', 't-out-in', { direction: 'inbound', isImportant: true, rfcMessageId: '<oi-dup@example.test>' }),
+      makeMsg('cs-2', 't-case', { isImportant: true, rfcMessageId: '<caseid@example.test>' }),
+      makeMsg('mv-1', 't-move-to', { isImportant: false, rfcMessageId: '<move@example.test>' }),
+      makeMsg('mv-in-from', 't-move-from', { isImportant: true, rfcMessageId: '<move@example.test>' }),
+      makeMsg('mv-in-to', 't-move-to', { isImportant: true, rfcMessageId: '<move@example.test>' }),
+      makeMsg('cm-1', 't-cross-mb', { isImportant: true, rfcMessageId: '<cross-mb@example.test>' }),
+      makeMsg('co-1', 't-cross-org', { isImportant: true, rfcMessageId: '<cross-org@example.test>' }),
+    ]);
+    expect(res.upserted).toBe(13);
+
+    const important = (
+      await api.query<MailThreadListResult>(
+        'mail.thread.list',
+        { mailboxId: mailbox.id, importantOnly: true },
+        { actor: asUser(owner.id), orgId },
+      )
+    ).items
+      .map((item) => item.subject)
+      .sort();
+    expect(important).toEqual(['t-case', 't-cross-mb', 't-cross-org', 't-move-from']);
+
+    const clearedRows = await withAdmin((c) =>
+      c.query<{ id: string; is_important_cleared_at: Date | null }>(
+        `SELECT id, is_important_cleared_at FROM ludy_mail.thread WHERE org_id = $1 AND mailbox_id = $2 AND id = ANY($3::uuid[])`,
+        [orgId, mailbox.id, [idOf('t-pre'), idOf('t-out-in')]],
+      ),
+    );
+    expect(clearedRows.rows).toHaveLength(2);
+    for (const row of clearedRows.rows) {
+      expect(row.is_important_cleared_at).not.toBeNull();
+    }
+  });
+
   it('filters threads strictly by sender via mail.thread.list without matching To/Cc/body (#13864)', async () => {
     const owner = await newUser('owner-sender');
     const peer = await newUser('peer-sender');
@@ -5654,5 +5773,323 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(afterState.thr.pending_move_folder_id).toBeNull();
     expect(afterState.thr.pending_flag).toBeNull();
     expect(afterState.thr.pending_read).toBe(false);
+  });
+
+  it('clears writeback_lease_until on stale ack without advancing cursor, skips unchanged batch flag updates, locks threads deterministically, and clears leases on needs_reauth (#14339)', async () => {
+    const owner = await newUser('owner-mail-14339');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail 14339 Org');
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      {
+        provider: 'sandbox',
+        emailAddress: 'm14339@example.com',
+        displayName: 'Mail 14339 Box',
+      },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
+          { providerFolderId: 'ARCHIVE', name: 'Archive', kind: 'archive', sortOrder: 40 },
+          { providerFolderId: 'TRASH', name: 'Trash', kind: 'trash', sortOrder: 60 },
+        ],
+        messages: [
+          {
+            providerMessageId: 'p14339-msg-1',
+            providerThreadId: 'p14339-thr-1',
+            providerFolderIds: ['INBOX'],
+            providerUid: 101,
+            direction: 'inbound',
+            fromAddress: 'sender@example.com',
+            fromName: 'Sender',
+            toAddresses: [{ email: 'm14339@example.com', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            replyToAddresses: [],
+            subject: 'Thread 1',
+            bodyText: 'Body 1',
+            isRead: true,
+            isFlagged: true,
+            labels: ['vip'],
+            sentAt: new Date(Date.UTC(2026, 11, 23, 9, 0, 0)).toISOString(),
+            attachments: [],
+          },
+          {
+            providerMessageId: 'p14339-msg-2',
+            providerThreadId: 'p14339-thr-2',
+            providerFolderIds: ['INBOX'],
+            providerUid: 102,
+            direction: 'inbound',
+            fromAddress: 'sender@example.com',
+            fromName: 'Sender',
+            toAddresses: [{ email: 'm14339@example.com', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            replyToAddresses: [],
+            subject: 'Thread 2',
+            bodyText: 'Body 2',
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date(Date.UTC(2026, 11, 23, 9, 5, 0)).toISOString(),
+            attachments: [],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const { thread1Id, thread2Id, msg1Id, msg2CreatedAt } = await withAdmin(async (c) => {
+      const m1 = (
+        await c.query<{ id: string; thread_id: string }>(
+          `SELECT id, thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'p14339-msg-1'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      const m2 = (
+        await c.query<{ thread_id: string; created_at: Date }>(
+          `SELECT thread_id, created_at FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'p14339-msg-2'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      return {
+        thread1Id: m1.thread_id,
+        thread2Id: m2.thread_id,
+        msg1Id: m1.id,
+        msg2CreatedAt: m2.created_at,
+      };
+    });
+
+    // (c) Unchanged flags are skipped in batch sync without redundant writes or thread recomputes.
+    const sentinelTs = new Date('2026-01-01T00:00:00.000Z');
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_mail.message SET updated_at = $3 WHERE org_id = $1 AND mailbox_id = $2`,
+        [orgId, box.id, sentinelTs],
+      );
+      await c.query(
+        `UPDATE ludy_mail.thread SET updated_at = $3 WHERE org_id = $1 AND mailbox_id = $2`,
+        [orgId, box.id, sentinelTs],
+      );
+    });
+
+    const noopSync = await worker.execute<{ flagUpdated: number }>(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        flagUpdates: [
+          { providerMessageId: 'p14339-msg-1', isRead: true, isFlagged: true, labels: ['vip'] },
+          { providerFolderId: 'INBOX', providerUid: 102, isRead: false, isFlagged: false, labels: [] },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    expect(noopSync.flagUpdated).toBe(0);
+
+    const afterNoop = await withAdmin(async (c) => {
+      const msgTs = (
+        await c.query<{ updated_at: Date }>(
+          `SELECT updated_at FROM ludy_mail.message WHERE org_id = $1 AND mailbox_id = $2 ORDER BY provider_uid`,
+          [orgId, box.id],
+        )
+      ).rows.map((r) => r.updated_at.toISOString());
+      const thrTs = (
+        await c.query<{ updated_at: Date }>(
+          `SELECT updated_at FROM ludy_mail.thread WHERE org_id = $1 AND mailbox_id = $2 ORDER BY provider_thread_id`,
+          [orgId, box.id],
+        )
+      ).rows.map((r) => r.updated_at.toISOString());
+      return { msgTs, thrTs };
+    });
+    expect(afterNoop.msgTs).toEqual([sentinelTs.toISOString(), sentinelTs.toISOString()]);
+    expect(afterNoop.thrTs).toEqual([sentinelTs.toISOString(), sentinelTs.toISOString()]);
+
+    // Mixed batch: only msg 2 changes; msg 1 stays untouched.
+    const mixedSync = await worker.execute<{ flagUpdated: number }>(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        flagUpdates: [
+          { providerMessageId: 'p14339-msg-1', isRead: true, isFlagged: true, labels: ['vip'] },
+          { providerFolderId: 'INBOX', providerUid: 102, isRead: true },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    expect(mixedSync.flagUpdated).toBe(1);
+
+    const afterMixed = await withAdmin(async (c) => {
+      const m1 = (
+        await c.query<{ updated_at: Date }>(
+          `SELECT updated_at FROM ludy_mail.message WHERE org_id = $1 AND id = $2`,
+          [orgId, msg1Id],
+        )
+      ).rows[0]!;
+      const t2 = (
+        await c.query<{ unread_count: number }>(
+          `SELECT unread_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, thread2Id],
+        )
+      ).rows[0]!;
+      return { m1UpdatedAt: m1.updated_at.toISOString(), t2Unread: t2.unread_count };
+    });
+    expect(afterMixed.m1UpdatedAt).toBe(sentinelTs.toISOString());
+    expect(afterMixed.t2Unread).toBe(0);
+
+    // (a) Stale ack after a newer queued op clears writeback_lease_until without advancing cursor.
+    await api.execute('mail.thread.move', { threadId: thread1Id, targetFolderKind: 'archive' }, { actor: asUser(owner.id), orgId });
+    const claim1 = await worker.execute<{
+      items: Array<{
+        threadId: string;
+        writebackGen: number;
+        claimedLeaseUntil?: string | null;
+        pendingMoveGen: number | null;
+      }>;
+    }>('mail.sync.writeback_claim', { mailboxId: box.id }, { actor: sysActor, orgId });
+    expect(claim1.items).toHaveLength(1);
+    const firstItem = claim1.items[0]!;
+    expect(firstItem.claimedLeaseUntil).toBeTruthy();
+
+    // Queue a newer move on the same thread while writeback 1 is in flight (supersedes gen & pendingMoveGen).
+    await api.execute('mail.thread.move', { threadId: thread1Id, targetFolderKind: 'trash' }, { actor: asUser(owner.id), orgId });
+
+    // Ack with the stale gen, matching claimedLeaseUntil, and a cursor patch:
+    // lease MUST clear (no second worker claimed yet), cursor MUST stay null, newer move MUST remain pending.
+    const staleAck = await worker.execute<{
+      clearedMove: boolean;
+      clearedRead: boolean;
+      clearedFlag: boolean;
+    }>(
+      'mail.sync.writeback_ack',
+      {
+        mailboxId: box.id,
+        threadId: thread1Id,
+        expectedWritebackGen: firstItem.writebackGen,
+        claimedLeaseUntil: firstItem.claimedLeaseUntil,
+        appliedMoveGen: firstItem.pendingMoveGen,
+        nextMessageCursor: { createdAt: msg2CreatedAt.toISOString(), id: msg1Id },
+      },
+      { actor: sysActor, orgId },
+    );
+    expect(staleAck.clearedMove).toBe(false);
+    expect(staleAck.clearedRead).toBe(false);
+    expect(staleAck.clearedFlag).toBe(false);
+
+    const afterStaleAck = await withAdmin(async (c) => {
+      return (
+        await c.query<{
+          writeback_lease_until: Date | null;
+          writeback_cursor_at: Date | null;
+          writeback_cursor_id: string | null;
+          pending_move_folder_id: string | null;
+        }>(
+          `SELECT writeback_lease_until, writeback_cursor_at, writeback_cursor_id, pending_move_folder_id
+           FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, thread1Id],
+        )
+      ).rows[0]!;
+    });
+    expect(afterStaleAck.writeback_lease_until).toBeNull();
+    expect(afterStaleAck.writeback_cursor_at).toBeNull();
+    expect(afterStaleAck.writeback_cursor_id).toBeNull();
+    expect(afterStaleAck.pending_move_folder_id).not.toBeNull();
+
+    // Immediate re-claim succeeds without waiting for the 300s lease expiry.
+    const claim2 = await worker.execute<{
+      items: Array<{ threadId: string; targetFolderKind: string | null; claimedLeaseUntil?: string | null }>;
+    }>('mail.sync.writeback_claim', { mailboxId: box.id }, { actor: sysActor, orgId });
+    expect(claim2.items).toHaveLength(1);
+    expect(claim2.items[0]!.targetFolderKind).toBe('trash');
+    const secondLeaseUntil = claim2.items[0]!.claimedLeaseUntil!;
+
+    // A late ack or fail carrying worker 1's superseded claimedLeaseUntil MUST NOT clear worker 2's live lease.
+    await worker.execute(
+      'mail.sync.writeback_ack',
+      {
+        mailboxId: box.id,
+        threadId: thread1Id,
+        expectedWritebackGen: firstItem.writebackGen,
+        claimedLeaseUntil: firstItem.claimedLeaseUntil,
+        appliedMoveGen: firstItem.pendingMoveGen,
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.writeback_fail',
+      {
+        mailboxId: box.id,
+        threadId: thread1Id,
+        claimedLeaseUntil: firstItem.claimedLeaseUntil,
+        errorCode: 'HTTP_503',
+        appliedMoveGen: firstItem.pendingMoveGen,
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterLateFromFirst = await withAdmin(async (c) => {
+      return (
+        await c.query<{ writeback_lease_until: Date | null; writeback_attempts: number }>(
+          `SELECT writeback_lease_until, writeback_attempts
+           FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, thread1Id],
+        )
+      ).rows[0]!;
+    });
+    expect(afterLateFromFirst.writeback_lease_until?.toISOString()).toBe(secondLeaseUntil);
+    expect(afterLateFromFirst.writeback_attempts).toBe(0);
+
+    // (b) Concurrent mark_read and reverse-ordered batch flagUpdates complete without deadlock.
+    await Promise.all([
+      api.execute('mail.thread.mark_read', { threadId: thread1Id, read: false }, { actor: asUser(owner.id), orgId }),
+      api.execute('mail.thread.mark_read', { threadId: thread2Id, read: false }, { actor: asUser(owner.id), orgId }),
+      worker.execute(
+        'mail.sync.apply',
+        {
+          mailboxId: box.id,
+          flagUpdates: [
+            { providerMessageId: 'p14339-msg-2', isRead: true },
+            { providerMessageId: 'p14339-msg-1', isRead: true },
+          ],
+        },
+        { actor: sysActor, orgId },
+      ),
+    ]);
+
+    // (d) Transitioning mailbox status to needs_reauth clears held writeback_lease_until while keeping pending ops.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        mailboxStatus: 'needs_reauth',
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const afterReauth = await withAdmin(async (c) => {
+      const mbox = (
+        await c.query<{ status: string }>(
+          `SELECT status FROM ludy_mail.mailbox_account WHERE org_id = $1 AND id = $2`,
+          [orgId, box.id],
+        )
+      ).rows[0]!;
+      const thr = (
+        await c.query<{
+          writeback_lease_until: Date | null;
+          pending_move_folder_id: string | null;
+        }>(
+          `SELECT writeback_lease_until, pending_move_folder_id
+           FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, thread1Id],
+        )
+      ).rows[0]!;
+      return { mbox, thr };
+    });
+    expect(afterReauth.mbox.status).toBe('needs_reauth');
+    expect(afterReauth.thr.writeback_lease_until).toBeNull();
+    expect(afterReauth.thr.pending_move_folder_id).not.toBeNull();
   });
 });

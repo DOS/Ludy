@@ -1378,6 +1378,14 @@ export const projectPunchItemPhotoAttach = defineCommand({
       throw error;
     }
 
+    const insertedSizeBytes = row.size_bytes === null ? 0 : Number(row.size_bytes);
+    if (input.storageReservationId !== undefined && insertedSizeBytes > 0) {
+      await ctx.run('kernel.file.upload.release_reservation', {
+        reservationId: input.storageReservationId.toLowerCase(),
+        sizeBytes: insertedSizeBytes,
+      });
+    }
+
     await ctx.trx
       .updateTable('ludy_projects.project_punch_items')
       .set({ updated_at: nextMonotonicTimestamp(ctx.now, punchItem.updated_at) })

@@ -85,3 +85,86 @@ test('the sitemap lists one address per page and the pages declare no /en altern
     expect(await page.locator('link[rel="canonical"]').getAttribute('href'), path).toMatch(new RegExp(`https://ludy\\.vn${path === '/' ? '/?' : path}$`));
   }
 });
+
+test('unknown addresses return HTTP 404, stay noindex, match the visitor language and link home, pricing and sign-in', async ({ browser, request }) => {
+  for (const [locale, expectedLang, heading] of [
+    ['vi-VN', 'vi', 'Không tìm thấy trang'],
+    ['en-US', 'en', 'Page not found'],
+  ] as const) {
+    const context = await browser.newContext({ locale });
+    const page = await context.newPage();
+    const response = await page.goto('/khong-ton-tai');
+    expect(response?.status(), locale).toBe(404);
+    expect(await lang(page), locale).toBe(expectedLang);
+    expect(await page.locator('meta[name="robots"]').getAttribute('content'), locale).toMatch(/noindex/i);
+    expect(await page.locator('link[rel="canonical"]').count(), locale).toBe(0);
+    await expect(page.getByRole('heading', { level: 1 }), locale).toHaveText(heading);
+    await expect(page.locator('main a[href="/"]'), locale).toBeVisible();
+    await expect(page.locator('main a[href="/#bang-gia"]'), locale).toBeVisible();
+    await expect(page.locator('main a[href$="/login?auto=1"]'), locale).toBeVisible();
+    await context.close();
+  }
+
+  // Raw SSR HTML must already contain the matching <html lang>, localized <h1>, and noindex (no empty error shell).
+  for (const [path, acceptLanguage, expectedLang, heading] of [
+    ['/khong-ton-tai', 'vi-VN,vi;q=0.9', 'vi', 'Không tìm thấy trang'],
+    ['/khong-ton-tai', 'en-US,en;q=0.9', 'en', 'Page not found'],
+    ['/khong-ton-tai', '', 'vi', 'Không tìm thấy trang'],
+    ['/missing.html', 'en-US,en;q=0.9', 'en', 'Page not found'],
+  ] as const) {
+    const raw = await request.get(path, { headers: { 'Accept-Language': acceptLanguage } });
+    expect(raw.status(), `${path} (${acceptLanguage || 'none'})`).toBe(404);
+    const html = await raw.text();
+    expect(html, `${path} (${acceptLanguage || 'none'}) lang`).toMatch(new RegExp(`<html lang="${expectedLang}"`));
+    expect(html, `${path} (${acceptLanguage || 'none'}) h1`).toContain(heading);
+    expect(html, `${path} (${acceptLanguage || 'none'}) noindex`).toMatch(/<meta[^>]*name="robots"[^>]*content="[^"]*noindex/i);
+    expect(html, `${path} (${acceptLanguage || 'none'}) canonical`).not.toMatch(/<link[^>]*rel="canonical"/i);
+  }
+
+  // Language toggle works on 404 pages too and keeps the HTTP 404 status.
+  const context = await browser.newContext({ locale: 'vi-VN' });
+  const page = await context.newPage();
+  expect((await page.goto('/khong-ton-tai'))?.status()).toBe(404);
+  expect(await lang(page)).toBe('vi');
+  const [toggleResponse] = await Promise.all([
+    page.waitForResponse((res) => new URL(res.url()).pathname === '/khong-ton-tai' && !new URL(res.url()).search),
+    page.getByRole('banner').getByRole('link', { name: /English|tiếng Anh/i }).click(),
+  ]);
+  expect(toggleResponse.status()).toBe(404);
+  await expect(page).toHaveURL(/\/khong-ton-tai$/);
+  expect(await lang(page)).toBe('en');
+  await context.close();
+
+  // Extension 404 URLs handle ?lang=vi|en toggle in both directions while keeping HTTP 404 (#14363).
+  const extContext = await browser.newContext({ locale: 'vi-VN' });
+  const extPage = await extContext.newPage();
+  expect((await extPage.goto('/missing.html'))?.status()).toBe(404);
+  expect(await lang(extPage)).toBe('vi');
+  const [extToEn] = await Promise.all([
+    extPage.waitForResponse((res) => new URL(res.url()).pathname === '/missing.html' && !new URL(res.url()).search),
+    extPage.getByRole('banner').getByRole('link', { name: /English|tiếng Anh/i }).click(),
+  ]);
+  expect(extToEn.status()).toBe(404);
+  await expect(extPage).toHaveURL(/\/missing\.html$/);
+  await expect(extPage.locator('html')).toHaveAttribute('lang', 'en');
+  expect((await extContext.cookies()).find((cookie) => cookie.name === 'ludy-lang')?.value).toBe('en');
+  const [extToVi] = await Promise.all([
+    extPage.waitForResponse((res) => new URL(res.url()).pathname === '/missing.html' && !new URL(res.url()).search),
+    extPage.getByRole('banner').getByRole('link', { name: /Vietnamese|tiếng Việt/i }).click(),
+  ]);
+  expect(extToVi.status()).toBe(404);
+  await expect(extPage).toHaveURL(/\/missing\.html$/);
+  await expect(extPage.locator('html')).toHaveAttribute('lang', 'vi');
+  expect((await extContext.cookies()).find((cookie) => cookie.name === 'ludy-lang')?.value).toBe('vi');
+  await extContext.close();
+
+  // Static assets without ?lang=vi|en and extension URLs with unsupported ?lang= values bypass proxy.ts.
+  const robots = await request.get('/robots.txt', { maxRedirects: 0 });
+  expect(robots.status()).toBe(200);
+  expect(robots.headers()['set-cookie']).toBeUndefined();
+  expect(robots.headers()['vary'] ?? '').not.toMatch(/cookie/i);
+  const badLang = await request.get('/missing.html?lang=fr', { maxRedirects: 0 });
+  expect(badLang.status()).toBe(404);
+  expect(badLang.headers()['set-cookie']).toBeUndefined();
+  expect(badLang.headers()['vary'] ?? '').not.toMatch(/cookie/i);
+});

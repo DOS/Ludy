@@ -1384,6 +1384,7 @@ export const en = {
       sign_envelope_attention_needed: 'eSign envelope declined, change request open, or viewed 48h+ without signing (scheduled)',
       sign_obligation_renewal_due: 'Signed contract renewal due (30/14/7d)',
       sign_installment_due: 'eSign installment due / overdue (scheduled)',
+      sign_seal_cert_expiring_soon: 'BYO PDF seal certificate expiring soon or expired (scheduled)',
       finance_payment_collection_received: 'Payment received',
       finance_voucher_recorded: 'Cash/bank voucher recorded',
       finance_bank_imported: 'Bank statement imported for review',
@@ -43497,7 +43498,6 @@ export const en = {
   orgApps: {
     title: 'Apps & Modules',
     hint: 'Choose which modules your company uses, grouped under their apps. Any module turned off disappears from the menu, from Today and from what Vy mentions. Its data is kept as it is until the retention period you set ends (the nightly clean-up still runs), and turning it back on brings everything back that is still kept.',
-    readOnly: 'Only an owner or an admin can change this.',
     switchLabel: 'Use {app}',
     // One signal per row (ST-2): the checked switch says an app is in use, so only a row that is off or not in the plan carries a badge.
     status: { off: 'Off', notInPlan: 'Not in your plan' },
@@ -61812,6 +61812,7 @@ export const en = {
       PROJECT_DRAWING_REVISION_LIMIT: 'This drawing has reached the maximum of 100 revisions.',
       PROJECT_DRAWING_REVISION_NOT_FOUND: 'This drawing revision was not found.',
       PROJECT_DRAWING_REVISION_STALE: 'This drawing revision was updated concurrently; please reload and try again.',
+      PROJECT_DRAWING_REVISION_UPLOAD_TOKEN_TAKEN: 'This drawing revision upload token has already been used.',
       PROJECT_DRAWING_STALE: 'This drawing was updated concurrently; please reload and try again.',
       PROJECT_RFI_SUBMITTAL_ALREADY_DECIDED: 'A client portal decision has already been recorded for this RFI or submittal.',
       PROJECT_RFI_SUBMITTAL_CODE_TAKEN: 'An RFI or submittal with this code already exists in the project.',
@@ -68086,6 +68087,7 @@ export const en = {
           admit: "Check an upload against the organization's daily upload limit",
           begin: 'Start a file upload',
           claim: 'Complete a file upload',
+          release_reservation: 'Release a temporary storage quota reservation when an attachment is committed',
         },
       },
       files: {
@@ -69552,6 +69554,7 @@ export const en = {
         create: 'Upload a new drawing revision file',
         delete: 'Delete a draft or in-review drawing revision',
         download_meta: 'Read download metadata for a project drawing revision file',
+        find_by_upload_token: 'Look up an uploaded drawing revision by client upload token for idempotent retry',
         list: 'List revisions of a project drawing',
         supersede: 'Mark a drawing revision as superseded',
       },
@@ -70347,6 +70350,7 @@ export const en = {
       },
       flow: {
         propose_draft: 'Prepare a draft eSign contract proposal from an automation flow',
+        seal_cert_expiring_eval: 'Evaluate BYO PDF seal certificate expiry metadata for an automation flow (read-only system query)',
       },
       folder: {
         create: 'Create a custom eSign folder',
@@ -83707,6 +83711,7 @@ export const en = {
         costTotalsSuppressed: 'Department cost totals suppressed (PDPL)',
         offersSuppressed: 'Committed offers suppressed (PDPL)',
         statusBadge: 'Budget: {status}',
+        statusSuppressed: 'Budget: suppressed (PDPL)',
         varianceBadge: 'Variance: {amount} {currency}',
         cashCliffBadge: '60d cash cliffs: {count}',
         cashCliffSuppressed: '60d cash cliffs: suppressed (PDPL)',
@@ -84141,6 +84146,12 @@ export const en = {
           description: '{gm} coordinates {finance} to review cash low-point, overdraft days, unposted bank lines, and approved/FX payouts (read-only, no transfers).',
           instruction: 'Review cash low-point, overdraft days, unposted bank lines, and approved/FX payouts waiting. Read-only, never transfers or posts.',
           scheduleLabel: 'Tuesday, 08:00',
+        },
+        morning_ops_executive_digest: {
+          name: 'Morning executive ops digest',
+          description: '{gm} combines finance overview, private HR counts, and non-confidential eSign counts every weekday morning. Read-only.',
+          instruction: 'Summarize finance, anonymized HR counts, and non-confidential eSign counts (no HR contracts or minutes). Read-only.',
+          scheduleLabel: 'Mon - Fri, 08:00',
         },
       },
       runStatuses: {
@@ -87191,6 +87202,8 @@ export const en = {
     printDialogReplyToLabel: 'Reply-To',
     printDialogAttachmentsLabel: 'Attachments',
     printDialogDraftBadge: 'Draft',
+    printDialogQueuedBadge: 'Queued',
+    printDialogSendingBadge: 'Sending',
     printDialogFailedBadge: 'Failed',
     printDialogAmbiguousBadge: 'Status unknown',
     exportEmlBtn: 'Export .eml',

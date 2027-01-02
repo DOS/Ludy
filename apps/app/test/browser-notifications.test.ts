@@ -8,12 +8,15 @@ import {
   SW_CAPABILITY_PING_MESSAGE,
   SW_NOTIFICATION_CLICK_MESSAGE,
   SW_NOTIFICATION_PING_MESSAGE,
+  activateBrowserNotifications,
   createAppBadgeCoordinator,
   createBackgroundBrowserNotifier,
   createTabTitleBadgeController,
   createTabVisibilityTracker,
   formatUnreadTabTitle,
+  isAndroidBrowser,
   isBrowserNotificationsEnabled,
+  isLocalBrowserNotificationsSupported,
   setBrowserNotificationsEnabled,
   stripUnreadTitlePrefix,
   subscribeBrowserNotificationsEnabled,
@@ -175,6 +178,99 @@ describe('browser notification preference', () => {
     unsubscribe();
     setBrowserNotificationsEnabled(true, storage);
     expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it('requires service worker support on Android and registers/awaits SW independently of Web Push', async () => {
+    const androidUa =
+      'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36';
+    const desktopUa =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
+
+    expect(isAndroidBrowser(androidUa)).toBe(true);
+    expect(isAndroidBrowser(desktopUa)).toBe(false);
+    expect(isLocalBrowserNotificationsSupported({ hasNotification: false, hasServiceWorker: true, userAgent: desktopUa })).toBe(false);
+    expect(isLocalBrowserNotificationsSupported({ hasNotification: true, hasServiceWorker: false, userAgent: androidUa })).toBe(false);
+    expect(isLocalBrowserNotificationsSupported({ hasNotification: true, hasServiceWorker: true, userAgent: androidUa })).toBe(true);
+    expect(isLocalBrowserNotificationsSupported({ hasNotification: true, hasServiceWorker: false, userAgent: desktopUa })).toBe(true);
+
+    const storage = createMemoryStorage();
+    // Android without SW stays disabled.
+    expect(
+      await activateBrowserNotifications({
+        hasNotification: true,
+        hasServiceWorker: false,
+        userAgent: androidUa,
+        storage,
+      }),
+    ).toBe('unsupported');
+    expect(isBrowserNotificationsEnabled(storage)).toBe(false);
+
+    // Android SW failure stays disabled.
+    expect(
+      await activateBrowserNotifications({
+        hasNotification: true,
+        hasServiceWorker: true,
+        userAgent: androidUa,
+        ensureServiceWorker: async () => {
+          throw new Error('sw failed');
+        },
+        storage,
+      }),
+    ).toBe('sw_failed');
+    expect(isBrowserNotificationsEnabled(storage)).toBe(false);
+
+    // Android registration without active worker stays disabled.
+    expect(
+      await activateBrowserNotifications({
+        hasNotification: true,
+        hasServiceWorker: true,
+        userAgent: androidUa,
+        ensureServiceWorker: async () => ({ active: null }),
+        storage,
+      }),
+    ).toBe('sw_failed');
+    expect(isBrowserNotificationsEnabled(storage)).toBe(false);
+
+    // Android active SW enables cleanly.
+    const ensureAndroid = vi.fn(async () => ({ active: {} }));
+    expect(
+      await activateBrowserNotifications({
+        hasNotification: true,
+        hasServiceWorker: true,
+        userAgent: androidUa,
+        ensureServiceWorker: ensureAndroid,
+        storage,
+      }),
+    ).toBe('enabled');
+    expect(ensureAndroid).toHaveBeenCalledTimes(1);
+    expect(isBrowserNotificationsEnabled(storage)).toBe(true);
+
+    // Desktop falls back to enabled if SW registration fails.
+    setBrowserNotificationsEnabled(false, storage);
+    expect(
+      await activateBrowserNotifications({
+        hasNotification: true,
+        hasServiceWorker: true,
+        userAgent: desktopUa,
+        ensureServiceWorker: async () => {
+          throw new Error('sw offline');
+        },
+        storage,
+      }),
+    ).toBe('enabled');
+    expect(isBrowserNotificationsEnabled(storage)).toBe(true);
+
+    // Cancelled attempt (shouldEnable returns false) does not overwrite preference.
+    setBrowserNotificationsEnabled(false, storage);
+    await activateBrowserNotifications({
+      hasNotification: true,
+      hasServiceWorker: true,
+      userAgent: androidUa,
+      ensureServiceWorker: async () => ({ active: {} }),
+      shouldEnable: () => false,
+      storage,
+    });
+    expect(isBrowserNotificationsEnabled(storage)).toBe(false);
   });
 });
 
@@ -1701,5 +1797,393 @@ describe('createBackgroundBrowserNotifier', () => {
 
     notifier.dispose();
     expect(swListeners.size).toBe(0);
+  });
+
+  it('registers and awaits an active SW when missing before dispatching (Chrome Android without new Notification)', async () => {
+    const showNotification = vi.fn(() => Promise.resolve());
+    const capableWorker = {
+      postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+        if (msg.type === SW_CAPABILITY_PING_MESSAGE) {
+          const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+          port?.postMessage?.({ version: 2, notifications: true });
+        }
+      },
+    };
+    const ensureServiceWorker = vi.fn(async () => ({ active: capableWorker, showNotification }));
+    const getRegistration = vi.fn(async () => undefined);
+
+    class ThrowingNotification {
+      static permission: NotificationPermission = 'granted';
+      onclick: (() => unknown) | null = null;
+      constructor() {
+        throw new TypeError('Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead.');
+      }
+    }
+
+    const notifier = createBackgroundBrowserNotifier({
+      isDesktop: () => false,
+      isEnabled: () => true,
+      getVisibilityState: () => 'hidden',
+      getNotificationApi: () => ThrowingNotification,
+      getServiceWorkerContainer: () => ({ getRegistration }),
+      ensureServiceWorker,
+      onNavigate: vi.fn(),
+      now: () => 1_000,
+    });
+
+    notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'vi', settled: true });
+    notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 2, locale: 'vi', settled: true });
+
+    await vi.waitFor(() => {
+      expect(showNotification).toHaveBeenCalledTimes(1);
+    });
+    expect(getRegistration).toHaveBeenCalledWith('/assets/');
+    expect(ensureServiceWorker).toHaveBeenCalledTimes(1);
+    expect(showNotification).toHaveBeenCalledWith('Ludy', {
+      body: 'Bạn có thông báo mới trong Ludy',
+      tag: 'ludy-unread-acme',
+      icon: '/assets/icon-192.png',
+      renotify: true,
+      data: { path: '/acme/notifications' },
+    });
+    notifier.dispose();
+  });
+
+  it('skips ensureServiceWorker when an active SW is already registered', async () => {
+    const showNotification = vi.fn(() => Promise.resolve());
+    const capableWorker = {
+      postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+        if (msg.type === SW_CAPABILITY_PING_MESSAGE) {
+          const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+          port?.postMessage?.({ version: 2, notifications: true });
+        }
+      },
+    };
+    const ensureServiceWorker = vi.fn(async () => ({ active: capableWorker, showNotification }));
+    const { Api } = createFakeNotificationApi('granted');
+
+    const notifier = createBackgroundBrowserNotifier({
+      isDesktop: () => false,
+      isEnabled: () => true,
+      getVisibilityState: () => 'hidden',
+      getNotificationApi: () => Api,
+      getServiceWorkerContainer: () => ({
+        getRegistration: vi.fn(async () => ({ active: capableWorker, showNotification })),
+      }),
+      ensureServiceWorker,
+      onNavigate: vi.fn(),
+      now: () => 1_000,
+    });
+
+    notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'en', settled: true });
+    notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
+    await vi.waitFor(() => {
+      expect(showNotification).toHaveBeenCalledTimes(1);
+    });
+    expect(ensureServiceWorker).not.toHaveBeenCalled();
+    notifier.dispose();
+  });
+
+  it('falls back to new Notification if ensureServiceWorker rejects and cancels if disposed while registering', async () => {
+    const { Api, created } = createFakeNotificationApi('granted');
+    const failingEnsure = vi.fn(async () => {
+      throw new Error('register failed');
+    });
+    const notifierFallback = createBackgroundBrowserNotifier({
+      isDesktop: () => false,
+      isEnabled: () => true,
+      getVisibilityState: () => 'hidden',
+      getNotificationApi: () => Api,
+      getServiceWorkerContainer: () => ({ getRegistration: async () => { throw new Error('getRegistration failed'); } }),
+      ensureServiceWorker: failingEnsure,
+      onNavigate: vi.fn(),
+      now: () => 1_000,
+    });
+
+    notifierFallback.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'en', settled: true });
+    notifierFallback.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
+    await vi.waitFor(() => {
+      expect(created).toHaveLength(1);
+    });
+    expect(failingEnsure).toHaveBeenCalledTimes(1);
+    notifierFallback.dispose();
+
+    let markEnsureStarted!: () => void;
+    const ensureStarted = new Promise<void>((resolve) => {
+      markEnsureStarted = resolve;
+    });
+    let resolveEnsure!: (reg: { active: object; showNotification: () => Promise<void> } | undefined) => void;
+    const showNotification = vi.fn(() => Promise.resolve());
+    const notifierDisposed = createBackgroundBrowserNotifier({
+      isDesktop: () => false,
+      isEnabled: () => true,
+      getVisibilityState: () => 'hidden',
+      getNotificationApi: () => Api,
+      getServiceWorkerContainer: () => ({ getRegistration: async () => undefined }),
+      ensureServiceWorker: () => {
+        markEnsureStarted();
+        return new Promise((resolve) => {
+          resolveEnsure = resolve;
+        });
+      },
+      onNavigate: vi.fn(),
+      now: () => 2_000,
+    });
+
+    notifierDisposed.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'en', settled: true });
+    notifierDisposed.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
+    await ensureStarted;
+    notifierDisposed.dispose();
+    resolveEnsure({ active: {}, showNotification });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(showNotification).not.toHaveBeenCalled();
+    expect(created).toHaveLength(1);
+  });
+
+  it('waits past 200ms for a cold-starting Android SW capability ping instead of dropping on new Notification()', async () => {
+    vi.useFakeTimers();
+    try {
+      const showNotification = vi.fn(() => Promise.resolve());
+      const slowWorker = {
+        postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+          if (msg.type === SW_CAPABILITY_PING_MESSAGE) {
+            const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+            setTimeout(() => {
+              port?.postMessage?.({ version: 2, notifications: true });
+            }, 600);
+          }
+        },
+      };
+
+      class ThrowingNotification {
+        static permission: NotificationPermission = 'granted';
+        onclick: (() => unknown) | null = null;
+        constructor() {
+          throw new TypeError('Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead.');
+        }
+      }
+
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        isAndroid: () => true,
+        isEnabled: () => true,
+        getVisibilityState: () => 'hidden',
+        getNotificationApi: () => ThrowingNotification,
+        getServiceWorkerContainer: () => ({
+          getRegistration: async () => ({ active: slowWorker, showNotification }),
+        }),
+        onNavigate: vi.fn(),
+        now: () => 1_000,
+      });
+
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'vi', settled: true });
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'vi', settled: true });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(showNotification).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(400);
+      expect(showNotification).toHaveBeenCalledTimes(1);
+      notifier.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('awaits SW update and retries showNotification on Android when the active worker is outdated', async () => {
+    vi.useFakeTimers();
+    try {
+      const oldShowNotification = vi.fn(() => Promise.resolve());
+      const newShowNotification = vi.fn(() => Promise.resolve());
+      const oldWorker = { postMessage: vi.fn() };
+      const newWorker = {
+        postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+          if (msg.type === SW_CAPABILITY_PING_MESSAGE) {
+            const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+            port?.postMessage?.({ version: 2, notifications: true });
+          }
+        },
+      };
+      let updated = false;
+      const update = vi.fn(async () => {
+        updated = true;
+      });
+      const ensureServiceWorker = vi.fn(async () => ({
+        active: updated ? newWorker : oldWorker,
+        showNotification: updated ? newShowNotification : oldShowNotification,
+        update,
+      }));
+
+      class ThrowingNotification {
+        static permission: NotificationPermission = 'granted';
+        onclick: (() => unknown) | null = null;
+        constructor() {
+          throw new TypeError('Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead.');
+        }
+      }
+
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        isAndroid: () => true,
+        isEnabled: () => true,
+        getVisibilityState: () => 'hidden',
+        getNotificationApi: () => ThrowingNotification,
+        getServiceWorkerContainer: () => ({
+          getRegistration: async () => ({ active: oldWorker, showNotification: oldShowNotification, update }),
+        }),
+        ensureServiceWorker,
+        onNavigate: vi.fn(),
+        now: () => 1_000,
+      });
+
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'en', settled: true });
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
+      await vi.advanceTimersByTimeAsync(4_100);
+
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(ensureServiceWorker).toHaveBeenCalledTimes(1);
+      expect(oldShowNotification).not.toHaveBeenCalled();
+      expect(newShowNotification).toHaveBeenCalledTimes(1);
+      expect(newShowNotification).toHaveBeenCalledWith('Ludy', {
+        body: 'You have new notifications waiting in Ludy',
+        tag: 'ludy-unread-acme',
+        icon: '/assets/icon-192.png',
+        renotify: true,
+        data: { path: '/acme/notifications' },
+      });
+      notifier.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for an installing replacement worker after reg.update() even while oldWorker is still active', async () => {
+    vi.useFakeTimers();
+    try {
+      const listeners = new Set<() => void>();
+      const oldWorker = { postMessage: vi.fn() };
+      const newWorker = {
+        state: 'installing',
+        addEventListener: (_type: string, cb: () => void) => listeners.add(cb),
+        removeEventListener: (_type: string, cb: () => void) => listeners.delete(cb),
+        postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+          if (msg.type === SW_CAPABILITY_PING_MESSAGE) {
+            const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+            port?.postMessage?.({ version: 2, notifications: true });
+          }
+        },
+      };
+      const showNotification = vi.fn(() => Promise.resolve());
+      const reg: {
+        active: object;
+        installing: typeof newWorker | null;
+        waiting: null;
+        showNotification: typeof showNotification;
+        update: () => Promise<void>;
+      } = {
+        active: oldWorker,
+        installing: null,
+        waiting: null,
+        showNotification,
+        update: vi.fn(async () => {
+          // Simulates real browser timing: update() resolves while newWorker is still installing
+          // and oldWorker remains in reg.active.
+          reg.installing = newWorker;
+          setTimeout(() => {
+            newWorker.state = 'activated';
+            reg.active = newWorker;
+            reg.installing = null;
+            for (const cb of Array.from(listeners)) cb();
+          }, 500);
+        }),
+      };
+
+      class ThrowingNotification {
+        static permission: NotificationPermission = 'granted';
+        onclick: (() => unknown) | null = null;
+        constructor() {
+          throw new TypeError('Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead.');
+        }
+      }
+
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        isAndroid: () => true,
+        isEnabled: () => true,
+        getVisibilityState: () => 'hidden',
+        getNotificationApi: () => ThrowingNotification,
+        getServiceWorkerContainer: () => ({ getRegistration: async () => reg }),
+        ensureServiceWorker: async () => reg,
+        onNavigate: vi.fn(),
+        now: () => 1_000,
+      });
+
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'vi', settled: true });
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'vi', settled: true });
+
+      // Old worker ping times out at 4000ms, update() kicks off install, activation lands 500ms later.
+      await vi.advanceTimersByTimeAsync(4_100);
+      expect(reg.update).toHaveBeenCalledTimes(1);
+      expect(showNotification).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(showNotification).toHaveBeenCalledTimes(1);
+      expect(listeners.size).toBe(0);
+      notifier.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-pings the same Android active worker once after update() when the first ping times out', async () => {
+    vi.useFakeTimers();
+    try {
+      let pingAttempt = 0;
+      const worker = {
+        postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+          if (msg.type !== SW_CAPABILITY_PING_MESSAGE) return;
+          pingAttempt += 1;
+          if (pingAttempt === 2) {
+            const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+            port?.postMessage?.({ version: 2, notifications: true });
+          }
+        },
+      };
+      const showNotification = vi.fn(() => Promise.resolve());
+      const update = vi.fn(() => Promise.resolve());
+      const reg = { active: worker, showNotification, update };
+
+      class ThrowingNotification {
+        static permission: NotificationPermission = 'granted';
+        onclick: (() => unknown) | null = null;
+        constructor() {
+          throw new TypeError('Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead.');
+        }
+      }
+
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        isAndroid: () => true,
+        isEnabled: () => true,
+        getVisibilityState: () => 'hidden',
+        getNotificationApi: () => ThrowingNotification,
+        getServiceWorkerContainer: () => ({ getRegistration: async () => reg }),
+        ensureServiceWorker: async () => reg,
+        onNavigate: vi.fn(),
+        now: () => 1_000,
+      });
+
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'en', settled: true });
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
+      await vi.advanceTimersByTimeAsync(4_100);
+
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(pingAttempt).toBe(2);
+      expect(showNotification).toHaveBeenCalledTimes(1);
+      notifier.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

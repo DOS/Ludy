@@ -87,6 +87,7 @@ import {
   EQUIPMENT_PHOTOS_MAX_PER_CHECKOUT,
   EQUIPMENT_PHOTO_CAPTION_MAX,
   EQUIPMENT_PHOTO_KINDS,
+  EQUIPMENT_QUEUE_BUSY_RETRY_MS,
   EQUIPMENT_RETURN_OUTCOMES,
   EQUIPMENT_SEARCH_MAX,
   MAX_EQUIPMENT_PHOTO_PREVIEW_CACHE,
@@ -109,6 +110,7 @@ import {
   canUseEquipmentAdvisor,
   cancelEquipmentCheckoutOnServer,
   computeElapsedRentalDaysClient,
+  computeEquipmentQueueRetrySchedule,
   computeRentalTotalPreview,
   createEquipmentActionLock,
   createEquipmentAssetOnServer,
@@ -136,8 +138,6 @@ import {
   getEquipmentCheckoutOnServer,
   isEquipmentQueueIdempotencyExpired,
   isPostReturnAssetStatusAllowed,
-  isQueuedEquipmentMutationAutoRetryEligible,
-  isQueuedEquipmentPhotoAutoRetryEligible,
   listEquipmentAssetsOnServer,
   listEquipmentCheckoutsOnServer,
   loadEquipmentProjectContextOnServer,
@@ -371,6 +371,8 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
   const [syncingQueue, setSyncingQueue] = useState<boolean>(false);
   const [queueAutoPaused, setQueueAutoPaused] = useState<boolean>(false);
   const queueCooldownUntilRef = useRef<number>(0);
+  const pendingForceRetryRef = useRef<boolean>(false);
+  const busyBannerActiveRef = useRef<boolean>(false);
 
   // Condition photo upload & authenticated preview state
   const [uploadPhotoKind, setUploadPhotoKind] = useState<EquipmentPhotoKind>('checkout');
@@ -893,6 +895,7 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
     async (forceRetry: boolean) => {
       if (!queueScope || isOfflineOrReadOnly || syncingQueue) return;
       if (forceRetry) {
+        pendingForceRetryRef.current = false;
         setQueueAutoPaused(false);
         queueCooldownUntilRef.current = 0;
       }
@@ -912,6 +915,25 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
           onKernelError: (err) => onKernelErrorRef.current?.(err),
         });
         if (!canStillApply()) return;
+
+        if (res.stoppedReason === 'busy') {
+          if (forceRetry) {
+            pendingForceRetryRef.current = true;
+            busyBannerActiveRef.current = true;
+            setFeedback({ tone: 'info', text: t('teamwork.equipment.queue.syncing') });
+          }
+          queueCooldownUntilRef.current = Math.max(
+            queueCooldownUntilRef.current,
+            Date.now() + EQUIPMENT_QUEUE_BUSY_RETRY_MS,
+          );
+          return;
+        }
+
+        if (busyBannerActiveRef.current) {
+          busyBannerActiveRef.current = false;
+          const busyText = t('teamwork.equipment.queue.syncing');
+          setFeedback((prev) => (prev?.text === busyText ? null : prev));
+        }
 
         const projCheckouts = res.state.checkouts.filter((c) => c.projectId === projectId);
         const projReturns = res.state.returns.filter((r) => r.projectId === projectId);
@@ -1026,30 +1048,39 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
 
   // Scheduled auto-retry for eligible queued items when online
   useEffect(() => {
-    if (isOfflineOrReadOnly || !queueScope || syncingQueue || queueAutoPaused) return;
-    const nowMs = Date.now();
-    let earliest: number | null = null;
-    for (const c of queuedCheckouts) {
-      if (equipmentQueue.isEditing(c.id)) continue;
-      if (!isQueuedEquipmentMutationAutoRetryEligible(c, nowMs)) continue;
-      const due = c.nextRetryAt ?? nowMs;
-      earliest = earliest === null ? due : Math.min(earliest, due);
+    if (isOfflineOrReadOnly || !queueScope || queueAutoPaused) {
+      pendingForceRetryRef.current = false;
+      if (busyBannerActiveRef.current) {
+        busyBannerActiveRef.current = false;
+        const busyText = t('teamwork.equipment.queue.syncing');
+        setFeedback((prev) => (prev?.text === busyText ? null : prev));
+      }
+      return;
     }
-    for (const r of queuedReturns) {
-      if (!isQueuedEquipmentMutationAutoRetryEligible(r, nowMs)) continue;
-      const due = r.nextRetryAt ?? nowMs;
-      earliest = earliest === null ? due : Math.min(earliest, due);
+    if (syncingQueue) return;
+    const schedule = computeEquipmentQueueRetrySchedule({
+      checkouts: queuedCheckouts,
+      returns: queuedReturns,
+      photos: queuedPhotos,
+      isEditing: (id) => equipmentQueue.isEditing(id),
+      nowMs: Date.now(),
+      cooldownUntilMs: queueCooldownUntilRef.current,
+      pendingForceRetry: pendingForceRetryRef.current,
+    });
+    if (!schedule.keepPendingForceRetry) {
+      pendingForceRetryRef.current = false;
     }
-    for (const p of queuedPhotos) {
-      if (!isQueuedEquipmentPhotoAutoRetryEligible(p)) continue;
-      const due = p.nextRetryAt ?? nowMs;
-      earliest = earliest === null ? due : Math.min(earliest, due);
+    if (schedule.clearBusyBanner && busyBannerActiveRef.current) {
+      busyBannerActiveRef.current = false;
+      const busyText = t('teamwork.equipment.queue.syncing');
+      setFeedback((prev) => (prev?.text === busyText ? null : prev));
     }
-    if (earliest === null) return;
-    const delayMs = Math.max(0, Math.max(earliest, queueCooldownUntilRef.current) - nowMs);
+    if (schedule.delayMs === null) return;
     const timer = setTimeout(() => {
-      void handleSyncQueue(false);
-    }, delayMs);
+      const retryForce = pendingForceRetryRef.current;
+      pendingForceRetryRef.current = false;
+      void handleSyncQueue(retryForce);
+    }, schedule.delayMs);
     return () => clearTimeout(timer);
   }, [
     equipmentQueue,

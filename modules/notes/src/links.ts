@@ -31,6 +31,18 @@ type LinkParent = { kind: 'note'; id: string } | { kind: 'todo'; id: string };
 /** Whether the caller can open the linked target record in this org. */
 export async function canOpen(ctx: QueryContext, targetType: NoteLinkTarget, targetId: string): Promise<boolean> {
   if (targetType in KERNEL_TABLES) {
+    if (targetType === 'kernel.file') {
+      // User avatar rows are ephemeral and reclaimed on replace/clear (#13919); refuse linking them
+      // so link_file_fk (ON DELETE CASCADE) never silently drops a note/to-do link.
+      const found = await ctx.trx
+        .selectFrom('ludy_kernel.file')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', targetId)
+        .where('source', '<>', 'user_avatar')
+        .executeTakeFirst();
+      return found !== undefined;
+    }
     const table = KERNEL_TABLES[targetType as keyof typeof KERNEL_TABLES];
     const found = await ctx.trx.selectFrom(table).select('id').where('org_id', '=', ctx.orgId).where('id', '=', targetId).executeTakeFirst();
     return found !== undefined;

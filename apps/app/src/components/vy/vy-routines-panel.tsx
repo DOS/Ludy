@@ -205,6 +205,13 @@ function resolveStarterCopy(
         instruction: t('starters.weekly_cash_risk_check.instruction'),
         scheduleLabel: t('starters.weekly_cash_risk_check.scheduleLabel'),
       };
+    case 'morning_ops_executive_digest':
+      return {
+        name: t('starters.morning_ops_executive_digest.name'),
+        description: t('starters.morning_ops_executive_digest.description'),
+        instruction: t('starters.morning_ops_executive_digest.instruction'),
+        scheduleLabel: t('starters.morning_ops_executive_digest.scheduleLabel'),
+      };
   }
 }
 

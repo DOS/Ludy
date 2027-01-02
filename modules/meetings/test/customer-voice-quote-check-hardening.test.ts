@@ -23,6 +23,7 @@ import {
   CUSTOMER_VOICE_FACTS_PER_MEETING_MAX,
   QUOTE_CHECK_CUT_MAX,
   QUOTE_CHECK_DECISIONS_MAX,
+  QUOTE_CHECK_ITEMS_MAX,
   type Quote,
 } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext, type Lookup, type QueryContext } from '@ludy/kernel-runtime';
@@ -107,6 +108,8 @@ interface MockState {
   qcCandidates?: QuoteCheckCandidateRow[];
   qcResults?: Array<{ meeting_id: string; decisions: unknown }>;
   qcActionItems?: QuoteCheckActionItemRow[];
+  qcOverflowPages?: QuoteCheckActionItemRow[][];
+  qcOverflowCount?: number;
   quote?: Quote;
   autoDraft?: boolean;
   // shared Vy gate state
@@ -184,6 +187,7 @@ function createHarness(
   let maxInFlight = 0;
   let cvPageReturned = false;
   let qcPageReturned = false;
+  let qcOverflowPageIdx = 0;
 
   const conn: DatabaseConnection = {
     executeQuery: async <R>(compiled: CompiledQuery): Promise<QueryResult<R>> => {
@@ -248,10 +252,21 @@ function createHarness(
           return { rows: (state.qcResults ?? []) as R[] };
         }
 
+        if (normalized.includes('pg_catalog.count(*)::int as n')) {
+          events.push('qc_action_item_count');
+          return { rows: [{ n: state.qcOverflowCount ?? 0 }] as R[] };
+        }
+
         if (normalized.includes('from ludy_meetings.action_item ai')) {
           if (normalized.includes('a.who_drafted')) {
             events.push('qc_action_items');
             return { rows: (state.qcActionItems ?? []) as R[] };
+          }
+          if (normalized.includes('ai.who_drafted')) {
+            events.push('qc_action_items_overflow');
+            const page = state.qcOverflowPages?.[qcOverflowPageIdx] ?? [];
+            qcOverflowPageIdx += 1;
+            return { rows: page as R[] };
           }
           events.push('cv_action_items');
           return { rows: (state.cvActionItems ?? []) as R[] };
@@ -655,6 +670,85 @@ describe('quote-check.ts hardening (#11589)', () => {
     });
     const facts4 = await quoteCheckFacts.handler(h4.queryCtx, { quoteId: QUOTE_ID_LOWER });
     expect(facts4.cut).toBe(QUOTE_CHECK_CUT_MAX);
+  });
+
+  it('counts uninspected rows past the 4,200-row page cap when guards hold surviving items below QUOTE_CHECK_ITEMS_MAX (#13353)', async () => {
+    const makeRow = (n: number): QuoteCheckActionItemRow => {
+      const id = `20000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+      const isClean = n === 1 || n === 4200;
+      return {
+        meeting_id: MEETING_ID_1,
+        id,
+        title: isClean ? (n === 1 ? 'Giao hang dot mot' : 'Xac nhan nghiem thu') : `CANARY_OVERFLOW_CONTACT_${n} 0912345678`,
+        who_drafted: 'Lan',
+        when_drafted: 'tuan sau',
+        sort_seconds: n,
+        created_at_raw: '2026-12-19 04:00:00+00',
+      };
+    };
+
+    // Initial LATERAL read returns 201 rows (200 kept + 1 sentinel triggering overflow pagination).
+    const initialRows = Array.from({ length: 201 }, (_, idx) => makeRow(idx + 1));
+    // 20 overflow pages of 200 rows cover rows 201..4200, setting hitPageCap = true with lastItem at row 4200.
+    const overflowPages = Array.from({ length: 20 }, (_, page) =>
+      Array.from({ length: 200 }, (_, offset) => makeRow(201 + page * 200 + offset)),
+    );
+    const lastId = `20000000-0000-4000-8000-${String(4200).padStart(12, '0')}`;
+
+    // Subcase A: 2 surviving items (< QUOTE_CHECK_ITEMS_MAX), 0 decisions cut, 37 rows past row 4200.
+    const hA = createHarness({
+      hasDealLink: true,
+      qcCandidates: [{ id: MEETING_ID_1, language: 'vi', held_on: '2026-12-19', held_at_raw: '2026-12-19 04:00:00+00' }],
+      qcResults: [{ meeting_id: MEETING_ID_1, decisions: [] }],
+      qcActionItems: initialRows,
+      qcOverflowPages: overflowPages,
+      qcOverflowCount: 37,
+    });
+    const factsA = await quoteCheckFacts.handler(hA.queryCtx, { quoteId: QUOTE_ID_LOWER });
+    expect(factsA.meetings).toHaveLength(1);
+    expect(factsA.meetings[0]?.items).toHaveLength(2);
+    expect(factsA.meetings[0]?.items.length).toBeLessThan(QUOTE_CHECK_ITEMS_MAX);
+    expect(factsA.meetings[0]?.items.map((i) => i.title)).toEqual(['Giao hang dot mot', 'Xac nhan nghiem thu']);
+    expect(factsA.cut).toBe(37);
+    expect(JSON.stringify(factsA)).not.toContain('CANARY_OVERFLOW_CONTACT_');
+    expect(hA.events.filter((e) => e === 'qc_action_items_overflow')).toHaveLength(20);
+    expect(hA.events.filter((e) => e === 'qc_action_item_count')).toHaveLength(1);
+    const countQueryA = hA.queries.find((q) => q.sql.toLowerCase().includes('pg_catalog.count(*)::int'));
+    expect(countQueryA?.parameters).toContain(ORG_ID_LOWER);
+    expect(countQueryA?.parameters).toContain(MEETING_ID_1);
+    expect(countQueryA?.parameters).toContain(4200);
+    expect(countQueryA?.parameters).toContain(lastId);
+    expect(countQueryA?.parameters[countQueryA.parameters.length - 1]).toBe(QUOTE_CHECK_CUT_MAX);
+    expect(hA.getMaxInFlight()).toBe(1);
+    assertNoRowLockingSql(hA.queries);
+
+    // Subcase B: 2 surviving items (< QUOTE_CHECK_ITEMS_MAX) + 5 decisions cut -> LIMIT is QUOTE_CHECK_CUT_MAX - 5.
+    const hB = createHarness({
+      hasDealLink: true,
+      qcCandidates: [{ id: MEETING_ID_1, language: 'vi', held_on: '2026-12-19', held_at_raw: '2026-12-19 04:00:00+00' }],
+      qcResults: [{ meeting_id: MEETING_ID_1, decisions: Array.from({ length: QUOTE_CHECK_DECISIONS_MAX + 5 }, (_, i) => `Quyet dinh ${i + 1}`) }],
+      qcActionItems: initialRows,
+      qcOverflowPages: overflowPages,
+      qcOverflowCount: 12,
+    });
+    const factsB = await quoteCheckFacts.handler(hB.queryCtx, { quoteId: QUOTE_ID_LOWER });
+    expect(factsB.meetings[0]?.items.length).toBe(2);
+    expect(factsB.cut).toBe(5 + 12);
+    const countQueryB = hB.queries.find((q) => q.sql.toLowerCase().includes('pg_catalog.count(*)::int'));
+    expect(countQueryB?.parameters[countQueryB.parameters.length - 1]).toBe(QUOTE_CHECK_CUT_MAX - 5);
+
+    // Subcase C: meetingCut already at QUOTE_CHECK_CUT_MAX skips the bounded count query.
+    const hC = createHarness({
+      hasDealLink: true,
+      qcCandidates: [{ id: MEETING_ID_1, language: 'vi', held_on: '2026-12-19', held_at_raw: '2026-12-19 04:00:00+00' }],
+      qcResults: [{ meeting_id: MEETING_ID_1, decisions: Array.from({ length: QUOTE_CHECK_DECISIONS_SCAN_MAX + QUOTE_CHECK_CUT_MAX }, () => 'Quyet dinh lap') }],
+      qcActionItems: initialRows,
+      qcOverflowPages: overflowPages,
+      qcOverflowCount: 99,
+    });
+    const factsC = await quoteCheckFacts.handler(hC.queryCtx, { quoteId: QUOTE_ID_LOWER });
+    expect(factsC.cut).toBe(QUOTE_CHECK_CUT_MAX);
+    expect(hC.events.filter((e) => e === 'qc_action_item_count')).toHaveLength(0);
   });
 
   it('normalizes quoteId to lowercase across target, lock key, lookup, audit, and response in status/facts/start', async () => {

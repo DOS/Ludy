@@ -113,7 +113,7 @@ export function ProductsMenu({
         aria-expanded={open}
         aria-controls={panelId}
         onClick={handleTriggerClick}
-        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
           open ? 'bg-accent-soft text-fg' : 'text-muted hover:text-fg hover:bg-surface-2'
         }`}
       >

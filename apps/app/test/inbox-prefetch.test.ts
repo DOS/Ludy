@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { createLudyClient } from '@ludy/client';
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { QueryClient, QueryObserver, onlineManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   INBOX_IDLE_WARM_FALLBACK_MS,
@@ -146,6 +146,7 @@ describe('createHoverPrefetchScheduler (#14226)', () => {
 
 describe('prefetchInboxDetail (#14226)', () => {
   afterEach(() => {
+    onlineManager.setOnline(true);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -661,6 +662,105 @@ describe('prefetchInboxDetail (#14226)', () => {
         ITEM_A,
       ),
     ).resolves.toBeUndefined();
+  });
+
+  it('tracks mid-flight invalidation and restores prior invalidation when an invalidated query starts paused offline (#14339)', async () => {
+    stubBrowserEnv();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.mount();
+    try {
+      const key = inboxQueryKey(ITEM_A);
+      qc.setQueryData(key, { id: ITEM_A, title: 'Initial' });
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(false);
+      let fetchCalls = 0;
+      const pending = prefetchInboxDetail(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => 1,
+          getQueryOptions: (id) => ({
+            queryKey: inboxQueryKey(id),
+            queryFn: async () => {
+              fetchCalls += 1;
+              return { id, title: 'Refreshed' };
+            },
+          }),
+        },
+        ITEM_A,
+      );
+
+      expect(qc.getQueryState(key)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(true);
+      await pending;
+      expect(fetchCalls).toBe(1);
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      const keyCancel = inboxQueryKey(ITEM_B);
+      qc.setQueryData(keyCancel, { id: ITEM_B, title: 'Initial B' });
+      await qc.invalidateQueries({ queryKey: keyCancel, exact: true });
+      onlineManager.setOnline(false);
+      const cancelledPending = prefetchInboxDetail(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => 1,
+          getQueryOptions: (id) => ({
+            queryKey: inboxQueryKey(id),
+            queryFn: async () => ({ id, title: 'Never' }),
+          }),
+        },
+        ITEM_B,
+      );
+      expect(qc.getQueryState(keyCancel)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(false);
+      await qc.cancelQueries({ queryKey: keyCancel, exact: true }, { revert: false });
+      await cancelledPending;
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(true);
+
+      // Directly exercise the dataUpdateCount > dataUpdateCountBefore guard and restore branch
+      // when prefetchQuery settles with status 'success', isInvalidated false, and unchanged dataUpdateCount.
+      onlineManager.setOnline(true);
+      const keyNoOp = inboxQueryKey(ITEM_C);
+      qc.setQueryData(keyNoOp, { id: ITEM_C, title: 'Initial C' });
+      await qc.invalidateQueries({ queryKey: keyNoOp, exact: true });
+      const dataUpdateCountBefore = qc.getQueryState(keyNoOp)?.dataUpdateCount ?? 0;
+      const prefetchSpy = vi.spyOn(qc, 'prefetchQuery').mockImplementationOnce(async () => {
+        qc.getQueryCache().find({ queryKey: keyNoOp, exact: true })?.setState({ isInvalidated: false });
+      });
+      try {
+        await prefetchInboxDetail(
+          {
+            queryClient: qc,
+            orgSlug: 'acme',
+            getCurrentOrg: () => 'acme',
+            getEpoch: () => 1,
+            getQueryOptions: (id) => ({
+              queryKey: inboxQueryKey(id),
+              queryFn: async () => ({ id, title: 'Never' }),
+            }),
+          },
+          ITEM_C,
+        );
+      } finally {
+        prefetchSpy.mockRestore();
+      }
+      expect(qc.getQueryState(keyNoOp)?.status).toBe('success');
+      expect(qc.getQueryState(keyNoOp)?.dataUpdateCount).toBe(dataUpdateCountBefore);
+      expect(qc.getQueryState(keyNoOp)?.isInvalidated).toBe(true);
+    } finally {
+      onlineManager.setOnline(true);
+      qc.unmount();
+    }
   });
 });
 

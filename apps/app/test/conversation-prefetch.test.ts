@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Social Inbox hover-intent conversation prefetch and idle warming (#14123).
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver, onlineManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createHoverPrefetchScheduler,
@@ -104,6 +104,7 @@ describe('createHoverPrefetchScheduler re-export (#14123)', () => {
 
 describe('prefetchSocialConversation (#14123)', () => {
   afterEach(() => {
+    onlineManager.setOnline(true);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -456,5 +457,150 @@ describe('prefetchSocialConversation (#14123)', () => {
         'conv-err-2',
       ),
     ).resolves.toBeUndefined();
+  });
+
+  it('tracks mid-flight invalidation and restores prior invalidation when an invalidated query starts paused offline (#14339)', async () => {
+    stubBrowserEnv();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.mount();
+    try {
+      const key = conversationQueryKey('conv-offline-1');
+      qc.setQueryData(key, { id: 'conv-offline-1', status: 'open' });
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(false);
+      let fetchCalls = 0;
+      const pending = prefetchSocialConversation(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => 1,
+          getQueryOptions: (id) => ({
+            queryKey: conversationQueryKey(id),
+            queryFn: async () => {
+              fetchCalls += 1;
+              return { id, status: 'refreshed' };
+            },
+          }),
+        },
+        'conv-offline-1',
+      );
+
+      expect(qc.getQueryState(key)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(true);
+      await pending;
+      expect(fetchCalls).toBe(1);
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      const keyCancel = conversationQueryKey('conv-offline-cancel');
+      qc.setQueryData(keyCancel, { id: 'conv-offline-cancel', status: 'open' });
+      await qc.invalidateQueries({ queryKey: keyCancel, exact: true });
+      onlineManager.setOnline(false);
+      const cancelledPending = prefetchSocialConversation(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => 1,
+          getQueryOptions: (id) => ({
+            queryKey: conversationQueryKey(id),
+            queryFn: async () => ({ id, status: 'never' }),
+          }),
+        },
+        'conv-offline-cancel',
+      );
+      expect(qc.getQueryState(keyCancel)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(false);
+      await qc.cancelQueries({ queryKey: keyCancel, exact: true }, { revert: false });
+      await cancelledPending;
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(true);
+
+      // Directly exercise the dataUpdateCount > dataUpdateCountBefore guard and restore branch
+      // when prefetchQuery settles with status 'success', isInvalidated false, and unchanged dataUpdateCount.
+      onlineManager.setOnline(true);
+      const keyNoOp = conversationQueryKey('conv-offline-noop');
+      qc.setQueryData(keyNoOp, { id: 'conv-offline-noop', status: 'open' });
+      await qc.invalidateQueries({ queryKey: keyNoOp, exact: true });
+      const dataUpdateCountBefore = qc.getQueryState(keyNoOp)?.dataUpdateCount ?? 0;
+      const prefetchSpy = vi.spyOn(qc, 'prefetchQuery').mockImplementationOnce(async () => {
+        qc.getQueryCache().find({ queryKey: keyNoOp, exact: true })?.setState({ isInvalidated: false });
+      });
+      try {
+        await prefetchSocialConversation(
+          {
+            queryClient: qc,
+            orgSlug: 'acme',
+            getCurrentOrg: () => 'acme',
+            getEpoch: () => 1,
+            getQueryOptions: (id) => ({
+              queryKey: conversationQueryKey(id),
+              queryFn: async () => ({ id, status: 'never' }),
+            }),
+          },
+          'conv-offline-noop',
+        );
+      } finally {
+        prefetchSpy.mockRestore();
+      }
+      expect(qc.getQueryState(keyNoOp)?.status).toBe('success');
+      expect(qc.getQueryState(keyNoOp)?.dataUpdateCount).toBe(dataUpdateCountBefore);
+      expect(qc.getQueryState(keyNoOp)?.isInvalidated).toBe(true);
+
+      // Default revert cancel (revert: true) with an active observer must preserve isInvalidated
+      // without triggering an extra active refetch.
+      onlineManager.setOnline(true);
+      const keyRevert = conversationQueryKey('conv-offline-revert');
+      qc.setQueryData(keyRevert, { id: 'conv-offline-revert', status: 'open' });
+      await qc.invalidateQueries({ queryKey: keyRevert, exact: true });
+      let revertFetchCalls = 0;
+      let resolveRevert: ((value: { id: string; status: string }) => void) | undefined;
+      const revertPending = prefetchSocialConversation(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => 1,
+          getQueryOptions: (id) => ({
+            queryKey: conversationQueryKey(id),
+            queryFn: () => {
+              revertFetchCalls += 1;
+              return new Promise<{ id: string; status: string }>((resolve) => {
+                resolveRevert = resolve;
+              });
+            },
+          }),
+        },
+        'conv-offline-revert',
+      );
+      expect(qc.getQueryState(keyRevert)?.fetchStatus).toBe('fetching');
+      const observerQueryFn = vi.fn(async () => ({ id: 'conv-offline-revert', status: 'observer' }));
+      const observer = new QueryObserver(qc, {
+        queryKey: keyRevert,
+        queryFn: observerQueryFn,
+        staleTime: Infinity,
+        refetchOnMount: false,
+      });
+      const unsubObserver = observer.subscribe(() => undefined);
+      try {
+        await qc.cancelQueries({ queryKey: keyRevert, exact: true });
+        await revertPending;
+        expect(qc.getQueryState(keyRevert)?.isInvalidated).toBe(true);
+        expect(revertFetchCalls).toBe(1);
+        expect(observerQueryFn).not.toHaveBeenCalled();
+      } finally {
+        resolveRevert?.({ id: 'conv-offline-revert', status: 'cancelled' });
+        unsubObserver();
+      }
+    } finally {
+      onlineManager.setOnline(true);
+      qc.unmount();
+    }
   });
 });

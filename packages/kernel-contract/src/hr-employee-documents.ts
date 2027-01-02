@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // HR Stage 12A (#6670, S12-1): Employee document vault & onboarding mandatory file checklist schemas.
 import { z } from 'zod';
-import { zId, zLocalDate } from './schemas.ts';
+import { zId, zLocalDate, type LocalizationPack } from './schemas.ts';
 
 export const HR_EMPLOYEE_DOCUMENT_KINDS = [
   'cccd_id',
@@ -20,6 +20,22 @@ export const HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS = [
   'tax_commitment_08',
 ] as const;
 export type HrMandatoryOnboardingDocumentKind = (typeof HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS)[number];
+
+export const HR_GLOBAL_MANDATORY_ONBOARDING_DOCUMENT_KINDS = [
+  'degree_certificate',
+  'health_check',
+] as const;
+export type HrGlobalMandatoryOnboardingDocumentKind =
+  (typeof HR_GLOBAL_MANDATORY_ONBOARDING_DOCUMENT_KINDS)[number];
+
+/** Returns mandatory onboarding document kinds for the tenant localization pack. */
+export function mandatoryOnboardingDocumentKindsForPack(
+  localizationPack: LocalizationPack | null | undefined,
+): readonly HrMandatoryOnboardingDocumentKind[] {
+  return localizationPack === 'global'
+    ? HR_GLOBAL_MANDATORY_ONBOARDING_DOCUMENT_KINDS
+    : HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS;
+}
 
 export const HR_TODAY_MANDATORY_DOCUMENT_KINDS = [
   'tax_commitment_08',

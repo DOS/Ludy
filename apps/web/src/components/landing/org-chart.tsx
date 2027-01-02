@@ -29,7 +29,7 @@ function NodeCard({ node, selected, onSelect, a }: { node: OrgNode; selected: bo
       // Opaque and stacked over the connector lines behind it; test/a11y.spec.ts reads this name (#1657).
       data-org-node=""
       data-org-node-id={node.id}
-      className={`relative z-10 mx-auto flex w-full max-w-[210px] min-w-0 flex-col gap-2 rounded-lg border bg-surface p-2.5 text-left transition-colors sm:p-3 lg:p-2 ${
+      className={`relative z-10 mx-auto flex w-full max-w-[210px] min-w-0 flex-col gap-2 rounded-lg border bg-surface p-2 text-left transition-colors sm:p-3 lg:p-2 ${
         isAgent ? 'border-dashed border-accent/70' : 'border-line-strong/50'
       } ${selected ? 'outline-2 outline-offset-2 outline-accent' : 'hover:bg-surface-2'}`}
     >
@@ -74,9 +74,9 @@ function NodeCard({ node, selected, onSelect, a }: { node: OrgNode; selected: bo
         </span>
       ) : null}
       {node.chip ? (
-        <Chip tone={toneOf(node.chip.tone)} wrap className="self-start text-[11px] leading-snug hyphens-auto [overflow-wrap:anywhere] sm:text-xs">
-          {node.chip.tone === 'ok' ? <Check className="size-3 shrink-0" strokeWidth={3} aria-hidden="true" /> : null}
-          {node.chip.label}
+        <Chip tone={toneOf(node.chip.tone)} wrap compact className="self-start leading-snug [overflow-wrap:break-word]">
+          {node.chip.tone === 'ok' ? <Check className="size-2.5 shrink-0 sm:size-3" strokeWidth={3} aria-hidden="true" /> : null}
+          <span className="min-w-0">{node.chip.label}</span>
         </Chip>
       ) : null}
       <span className="sr-only">{a.hint}</span>
@@ -238,9 +238,9 @@ export function OrgChart({ dict }: { dict: Dictionary }) {
         </div>
         {/* Text on the dot grid sits on the card's own surface (#1657): a dot never falls behind a letter, so the
             contrast is text-subtle on surface, as everywhere else on the card. */}
-        <div className="canvas-dots flex flex-1 flex-col justify-center px-2 py-6 sm:px-6 sm:py-8 lg:py-3.5">
+        <div className="canvas-dots flex flex-1 flex-col justify-center px-1.5 py-6 sm:px-6 sm:py-8 lg:py-3.5">
           <p className="mx-auto mb-5 w-fit bg-surface px-2 text-center text-xs text-subtle lg:mb-2">{a.hint}</p>
-          <div className="grid grid-cols-3 gap-x-2 sm:gap-x-4">
+          <div className="grid grid-cols-3 gap-x-1.5 sm:gap-x-4">
             <div className="col-span-3">{node('tuan')}</div>
             {/* Director to the two managers */}
             <div className="relative col-span-3 h-8 lg:h-5" aria-hidden="true">
@@ -277,7 +277,7 @@ export function OrgChart({ dict }: { dict: Dictionary }) {
               ) : null}
               <span className="absolute top-1/2 left-1/2 hidden -translate-x-1/2 -translate-y-1/2 bg-surface px-1.5 text-[11px] whitespace-nowrap text-subtle sm:block">{a.edgeLabel}</span>
             </div>
-            <div className="relative col-span-3 grid grid-cols-3 gap-x-2 sm:gap-x-4">
+            <div className="relative col-span-3 grid grid-cols-3 gap-x-1.5 sm:gap-x-4">
               <span
                 className={`absolute top-1/2 right-[16.667%] left-[16.667%] border-t border-dashed transition-colors ${flow.tasksLine ? 'border-accent' : 'border-line-strong'}`}
                 aria-hidden="true"

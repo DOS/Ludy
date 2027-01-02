@@ -136,8 +136,10 @@ export async function prefetchSocialConversation<
   const queryBefore =
     cache && typeof cache.get === 'function' ? cache.get(targetHash) : undefined;
   const wasInvalidated = Boolean(queryBefore?.state.isInvalidated);
+  const dataUpdateCountBefore = queryBefore?.state.dataUpdateCount ?? 0;
   let invalidatedDuringFetch = false;
   let fetchSucceeded = false;
+  let queryAfterIsInvalidated = false;
 
   const unsubscribe =
     cache && typeof cache.subscribe === 'function'
@@ -159,12 +161,14 @@ export async function prefetchSocialConversation<
       retry: false,
     });
     // In query-core, Query.invalidate() is a no-op when state.isInvalidated is already true.
-    // Clear the flag immediately once our fetch starts so any mid-flight SSE hint still dispatches.
+    // Clear the flag immediately once our fetch starts or pauses offline so any mid-flight
+    // SSE hint still dispatches.
     const activeQuery =
       cache && typeof cache.get === 'function' ? cache.get(targetHash) : undefined;
     if (
       activeQuery &&
-      activeQuery.state.fetchStatus === 'fetching' &&
+      (activeQuery.state.fetchStatus === 'fetching' ||
+        activeQuery.state.fetchStatus === 'paused') &&
       activeQuery.state.isInvalidated &&
       typeof activeQuery.setState === 'function'
     ) {
@@ -173,7 +177,12 @@ export async function prefetchSocialConversation<
     await prefetchPromise;
     const queryAfter =
       cache && typeof cache.get === 'function' ? cache.get(targetHash) : undefined;
-    fetchSucceeded = queryAfter ? queryAfter.state.status === 'success' : true;
+    fetchSucceeded = queryAfter
+      ? queryAfter.state.status === 'success' &&
+        (typeof queryAfter.state.dataUpdateCount !== 'number' ||
+          queryAfter.state.dataUpdateCount > dataUpdateCountBefore)
+      : true;
+    queryAfterIsInvalidated = Boolean(queryAfter?.state.isInvalidated);
   } catch {
     // Opportunistic prefetch must never break navigation or surface unhandled rejections.
   } finally {
@@ -182,9 +191,14 @@ export async function prefetchSocialConversation<
 
   const sameOrg = orgSlug === deps.getCurrentOrg();
   const sameEpoch = originEpoch === undefined || !deps.getEpoch || deps.getEpoch() === originEpoch;
-  if (sameOrg && sameEpoch && (invalidatedDuringFetch || (wasInvalidated && !fetchSucceeded))) {
+  if (sameOrg && sameEpoch) {
     try {
-      await deps.queryClient.invalidateQueries({ queryKey, exact: true });
+      if (invalidatedDuringFetch) {
+        await deps.queryClient.invalidateQueries({ queryKey, exact: true });
+      } else if (wasInvalidated && !fetchSucceeded && !queryAfterIsInvalidated) {
+        // Restore prior invalidation mark without triggering an immediate active refetch on failure.
+        await deps.queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
+      }
     } catch {
       // Opportunistic prefetch must never break navigation or surface unhandled rejections.
     }

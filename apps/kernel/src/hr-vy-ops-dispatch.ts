@@ -97,6 +97,7 @@ export async function runHrVyOpsDispatchRpc(
   let selectedKind = input.kind ?? null;
   let selectedMonth: string | undefined =
     input.month ?? (selectedKind === 'pit_annual_reconcile_pack' ? undefined : defaultMonth);
+  let selectedBaselineMonth: string | undefined = input.baselineMonth;
   let selectedHorizon = input.horizonDays ?? 30;
   let selectedJourneyFilter: 'all' | 'onboarding' | 'exit' = input.journeyFilter ?? 'all';
   let rationale: string | null = null;
@@ -243,9 +244,21 @@ export async function runHrVyOpsDispatchRpc(
       input.month ??
       planned.plan.month ??
       (selectedKind === 'pit_annual_reconcile_pack' ? undefined : defaultMonth);
+    const planBaseline =
+      selectedKind === 'payroll_variance_review_pack' &&
+      (input.month === undefined || planned.plan.month === input.month)
+        ? (planned.plan.baselineMonth ?? undefined)
+        : undefined;
+    selectedBaselineMonth = input.baselineMonth ?? planBaseline;
     selectedHorizon = input.horizonDays ?? planned.plan.horizonDays;
     selectedJourneyFilter = input.journeyFilter ?? planned.plan.journeyFilter;
-    rationale = planned.plan.rationale;
+    const periodOverridden =
+      (input.month !== undefined &&
+        planned.plan.month !== null &&
+        input.month !== planned.plan.month) ||
+      (input.baselineMonth !== undefined &&
+        input.baselineMonth !== (planned.plan.baselineMonth ?? undefined));
+    rationale = periodOverridden ? null : planned.plan.rationale;
     if (aiState !== 'busy') aiState = planned.ai;
     fallback = planned.fallback;
     tainted = planned.tainted;
@@ -260,6 +273,7 @@ export async function runHrVyOpsDispatchRpc(
       kind: selectedKind,
       ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
       ...(selectedMonth !== undefined ? { month: selectedMonth } : {}),
+      ...(selectedBaselineMonth !== undefined ? { baselineMonth: selectedBaselineMonth } : {}),
       horizonDays: selectedHorizon,
       journeyFilter: selectedJourneyFilter,
       stageTasks: input.stageTasks ?? false,

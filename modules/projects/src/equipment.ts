@@ -2329,6 +2329,13 @@ export const projectEquipmentPhotoAttach = defineCommand({
       throw error;
     }
 
+    if (input.storageReservationId !== undefined) {
+      await ctx.run('kernel.file.upload.release_reservation', {
+        reservationId: input.storageReservationId.toLowerCase(),
+        sizeBytes: Number(row.byte_size),
+      });
+    }
+
     await ctx.trx
       .updateTable('ludy_projects.project_equipment_checkouts')
       .set({ updated_at: nextMonotonicTimestamp(ctx.now, checkout.updated_at) })

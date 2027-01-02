@@ -337,6 +337,8 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
       reviewNote?: string;
       declaredType?: string;
       slug?: string;
+      clientUploadToken?: string;
+      extraHeaders?: Record<string, string>;
     },
   ) {
     const form = new FormData();
@@ -349,10 +351,14 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
     if (opts.status !== undefined) form.append('status', opts.status);
     if (opts.changeSummary !== undefined) form.append('changeSummary', opts.changeSummary);
     if (opts.reviewNote !== undefined) form.append('reviewNote', opts.reviewNote);
+    if (opts.clientUploadToken !== undefined) form.append('clientUploadToken', opts.clientUploadToken);
     const res = await app.request(`/api/projects/${targetProjectId}/drawings/${drawingId}/revisions`, {
       method: 'POST',
       body: form,
-      headers: await authHeaders(who, opts.slug ?? orgSlug),
+      headers: {
+        ...(await authHeaders(who, opts.slug ?? orgSlug)),
+        ...opts.extraHeaders,
+      },
     });
     const body = (await res.json().catch(() => null)) as
       | { revision?: ProjectDrawingRevisionItem; code?: string; message?: string }
@@ -1091,6 +1097,597 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
     expect(okDl.headers.get('referrer-policy')).toBe('no-referrer');
     expect(okDl.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     expect(new Uint8Array(await okDl.arrayBuffer())).toEqual(PDF_BYTES_R2);
+  });
+
+  it('rejects invalid drawingNumber and revisionCode with 422 VALIDATION and filters IFC server-side above 200 active drawings (#13099)', async () => {
+    const hasIfcProjId = (
+      await exec<{ projectId: string }>(
+        otherOrgOwner,
+        'projects.project.create',
+        { name: 'Du an Quy mo lon IFC', visibility: 'org' },
+        otherOrgId,
+      )
+    ).projectId;
+
+    const missingIfcProjId = (
+      await exec<{ projectId: string }>(
+        otherOrgOwner,
+        'projects.project.create',
+        { name: 'Du an Quy mo lon Thieu IFC', visibility: 'org' },
+        otherOrgId,
+      )
+    ).projectId;
+
+    const validDrawing = zProjectDrawingMutateResult.parse(
+      await exec<ProjectDrawingMutateResult>(
+        otherOrgOwner,
+        'projects.drawing.create',
+        {
+          projectId: hasIfcProjId,
+          drawingNumber: 'Z-206',
+          title: 'Active drawing past 200 with IFC',
+          discipline: 'architectural',
+        },
+        otherOrgId,
+      ),
+    ).drawing;
+
+    // Invalid/space-containing/non-ASCII drawingNumber on create & update returns 422 (never 500)
+    for (const badCode of ['ARC 101', 'Bản-vẽ-1', '_ARC-101']) {
+      await expect(
+        exec(
+          otherOrgOwner,
+          'projects.drawing.create',
+          {
+            projectId: hasIfcProjId,
+            drawingNumber: badCode,
+            title: 'Invalid code drawing',
+          },
+          otherOrgId,
+        ),
+      ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+      await expect(
+        exec(
+          otherOrgOwner,
+          'projects.drawing.update',
+          {
+            projectId: hasIfcProjId,
+            drawingId: validDrawing.id,
+            drawingNumber: badCode,
+          },
+          otherOrgId,
+        ),
+      ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    }
+
+    // Invalid revisionCode on direct command & HTTP multipart upload returns 422 with zero orphan blobs
+    const blobCountBefore = store.blobs.size;
+    for (const badRevCode of ['Rev 1', 'Phiên-bản-1', '_R1']) {
+      const badRevId = randomUUID();
+      await expect(
+        exec(
+          otherOrgOwner,
+          'projects.drawing_revision.create',
+          {
+            projectId: hasIfcProjId,
+            drawingId: validDrawing.id,
+            revisionId: badRevId,
+            revisionCode: badRevCode,
+            status: 'draft',
+            storageKey: `projects/${otherOrgId}/${badRevId}`,
+            filename: 'bad.pdf',
+            mimeType: 'application/pdf',
+            byteSize: 1024,
+            sha256: 'a'.repeat(64),
+          },
+          otherOrgId,
+        ),
+      ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+      const badUp = await uploadRevision(
+        otherOrgOwner,
+        hasIfcProjId,
+        validDrawing.id,
+        PDF_BYTES_R1,
+        'bad.pdf',
+        { revisionCode: badRevCode, declaredType: 'application/pdf', slug: otherOrgSlug },
+      );
+      expect(badUp.status).toBe(422);
+      expect(badUp.body?.code).toBe('VALIDATION');
+      expect(store.blobs.size).toBe(blobCountBefore);
+    }
+
+    // Give Z-206 a current approved_ifc revision and seed 205 active drawings sorting before it (A-001..A-205),
+    // plus one archived drawing with IFC (Z-207) and one archived drawing without IFC (Z-208).
+    const z206Rev = (
+      await uploadRevision(
+        otherOrgOwner,
+        hasIfcProjId,
+        validDrawing.id,
+        PDF_BYTES_R1,
+        'z206.pdf',
+        { revisionCode: 'R1', declaredType: 'application/pdf', slug: otherOrgSlug },
+      )
+    ).body!.revision!;
+    await exec(
+      otherOrgOwner,
+      'projects.drawing_revision.approve_ifc',
+      {
+        projectId: hasIfcProjId,
+        drawingId: validDrawing.id,
+        revisionId: z206Rev.id,
+      },
+      otherOrgId,
+    );
+
+    const archivedIfcDrawingId = randomUUID();
+    const archivedIfcRevId = randomUUID();
+    const missingPastCapId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_projects.project_drawings
+           (org_id, id, project_id, drawing_number, title, discipline, status, portal_visible, created_by)
+         SELECT
+           $1::uuid,
+           pg_catalog.gen_random_uuid(),
+           $2::uuid,
+           'A-' || pg_catalog.lpad(g::text, 3, '0'),
+           'Drawing ' || g::text,
+           'architectural',
+           'active',
+           false,
+           $3::uuid
+         FROM pg_catalog.generate_series(1, 205) AS g`,
+        [otherOrgId, hasIfcProjId, otherOrgOwner.id],
+      );
+      await c.query(
+        `INSERT INTO ludy_projects.project_drawings
+           (org_id, id, project_id, drawing_number, title, discipline, status, portal_visible, created_by)
+         VALUES
+           ($1::uuid, $2::uuid, $3::uuid, 'Z-207', 'Archived with IFC', 'architectural', 'archived', false, $4::uuid),
+           ($1::uuid, pg_catalog.gen_random_uuid(), $3::uuid, 'Z-208', 'Archived without IFC', 'architectural', 'archived', false, $4::uuid)`,
+        [otherOrgId, archivedIfcDrawingId, hasIfcProjId, otherOrgOwner.id],
+      );
+      await c.query(
+        `INSERT INTO ludy_projects.project_drawing_revisions
+           (org_id, id, project_id, drawing_id, revision_code, status, is_current,
+            storage_key, filename, mime_type, byte_size, sha256,
+            approved_by, approved_at, created_by)
+         VALUES
+           ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'R1', 'approved_ifc', true,
+            $5::text, 'z207.pdf', 'application/pdf', 1024, $6::text,
+            $7::uuid, pg_catalog.now(), $7::uuid)`,
+        [
+          otherOrgId,
+          archivedIfcRevId,
+          hasIfcProjId,
+          archivedIfcDrawingId,
+          `projects/${otherOrgId}/${archivedIfcRevId}`,
+          'a'.repeat(64),
+          otherOrgOwner.id,
+        ],
+      );
+
+      // Second scale project: 205 active drawings with IFC (M-001..M-205) + 1 active drawing past 200 without IFC (Z-206)
+      await c.query(
+        `INSERT INTO ludy_projects.project_drawings
+           (org_id, id, project_id, drawing_number, title, discipline, status, portal_visible, created_by)
+         SELECT
+           $1::uuid,
+           pg_catalog.gen_random_uuid(),
+           $2::uuid,
+           'M-' || pg_catalog.lpad(g::text, 3, '0'),
+           'IFC Drawing ' || g::text,
+           'structural',
+           'active',
+           false,
+           $3::uuid
+         FROM pg_catalog.generate_series(1, 205) AS g`,
+        [otherOrgId, missingIfcProjId, otherOrgOwner.id],
+      );
+      await c.query(
+        `INSERT INTO ludy_projects.project_drawings
+           (org_id, id, project_id, drawing_number, title, discipline, status, portal_visible, created_by)
+         VALUES
+           ($1::uuid, $2::uuid, $3::uuid, 'Z-206', 'Active missing IFC past 200', 'structural', 'active', false, $4::uuid)`,
+        [otherOrgId, missingPastCapId, missingIfcProjId, otherOrgOwner.id],
+      );
+      await c.query(
+        `WITH rev AS (
+           SELECT
+             d.org_id,
+             pg_catalog.gen_random_uuid() AS rev_id,
+             d.project_id,
+             d.id AS drawing_id
+           FROM ludy_projects.project_drawings d
+           WHERE d.org_id = $1::uuid
+             AND d.project_id = $2::uuid
+             AND d.drawing_number <> 'Z-206'
+         )
+         INSERT INTO ludy_projects.project_drawing_revisions
+           (org_id, id, project_id, drawing_id, revision_code, status, is_current,
+            storage_key, filename, mime_type, byte_size, sha256,
+            approved_by, approved_at, created_by)
+         SELECT
+           org_id,
+           rev_id,
+           project_id,
+           drawing_id,
+           'R1',
+           'approved_ifc',
+           true,
+           'projects/' || org_id::text || '/' || rev_id::text,
+           'sheet.pdf',
+           'application/pdf',
+           1024,
+           $3::text,
+           $4::uuid,
+           pg_catalog.now(),
+           $4::uuid
+         FROM rev`,
+        [otherOrgId, missingIfcProjId, 'a'.repeat(64), otherOrgOwner.id],
+      );
+    });
+
+    // Server-side has_ifc filter finds Z-206 past the 200-item limit
+    const activeHasIfc = zProjectDrawingListResult.parse(
+      await query<ProjectDrawingListResult>(
+        otherOrgOwner,
+        'projects.drawing.list',
+        {
+          projectId: hasIfcProjId,
+          status: 'active',
+          ifcFilter: 'has_ifc',
+          limit: 200,
+        },
+        otherOrgId,
+      ),
+    );
+    expect(activeHasIfc.items.map((d) => d.drawingNumber)).toEqual(['Z-206']);
+    expect(activeHasIfc.summary.activeDrawings).toBe(206);
+    expect(activeHasIfc.summary.withCurrentIfc).toBe(1);
+
+    // Without status filter, has_ifc includes archived drawings that have current IFC (matching matchesDrawingIfcFilter)
+    const allHasIfc = zProjectDrawingListResult.parse(
+      await query<ProjectDrawingListResult>(
+        otherOrgOwner,
+        'projects.drawing.list',
+        {
+          projectId: hasIfcProjId,
+          ifcFilter: 'has_ifc',
+          limit: 200,
+        },
+        otherOrgId,
+      ),
+    );
+    expect(allHasIfc.items.map((d) => d.drawingNumber)).toEqual(['Z-206', 'Z-207']);
+
+    // Archived drawings without IFC are excluded from missing_ifc
+    const archivedMissingIfc = zProjectDrawingListResult.parse(
+      await query<ProjectDrawingListResult>(
+        otherOrgOwner,
+        'projects.drawing.list',
+        {
+          projectId: hasIfcProjId,
+          status: 'archived',
+          ifcFilter: 'missing_ifc',
+          limit: 200,
+        },
+        otherOrgId,
+      ),
+    );
+    expect(archivedMissingIfc.items).toEqual([]);
+
+    // Server-side missing_ifc filter finds Z-206 past the 200-item limit
+    const activeMissingIfc = zProjectDrawingListResult.parse(
+      await query<ProjectDrawingListResult>(
+        otherOrgOwner,
+        'projects.drawing.list',
+        {
+          projectId: missingIfcProjId,
+          status: 'active',
+          ifcFilter: 'missing_ifc',
+          limit: 200,
+        },
+        otherOrgId,
+      ),
+    );
+    expect(activeMissingIfc.items.map((d) => d.drawingNumber)).toEqual(['Z-206']);
+    expect(activeMissingIfc.summary.activeDrawings).toBe(206);
+    expect(activeMissingIfc.summary.withCurrentIfc).toBe(205);
+    expect(activeMissingIfc.summary.missingIfc).toBe(1);
+
+    // Unfiltered list still caps at 200 and omits Z-206
+    const unfiltered = zProjectDrawingListResult.parse(
+      await query<ProjectDrawingListResult>(
+        otherOrgOwner,
+        'projects.drawing.list',
+        {
+          projectId: missingIfcProjId,
+          ifcFilter: 'all',
+          limit: 200,
+        },
+        otherOrgId,
+      ),
+    );
+    expect(unfiltered.items).toHaveLength(200);
+    expect(unfiltered.items.some((d) => d.drawingNumber === 'Z-206')).toBe(false);
+  });
+
+  it('matches current approved_ifc and latest revision codes in projectDrawingList search (#13152)', async () => {
+    const d = zProjectDrawingMutateResult.parse(
+      await exec<ProjectDrawingMutateResult>(owner, 'projects.drawing.create', {
+        projectId,
+        drawingNumber: 'SRCH-13152',
+        title: 'Search Parity Plan',
+        discipline: 'architectural',
+      }),
+    ).drawing;
+
+    const rOld = (
+      await uploadRevision(owner, projectId, d.id, PDF_BYTES_R1, 'srch-old.pdf', {
+        revisionCode: 'REV-OLDSUP-13152',
+        status: 'in_review',
+        declaredType: 'application/pdf',
+      })
+    ).body!.revision!;
+    await exec(owner, 'projects.drawing_revision.approve_ifc', {
+      projectId,
+      drawingId: d.id,
+      revisionId: rOld.id,
+    });
+
+    const rIfc = (
+      await uploadRevision(owner, projectId, d.id, PDF_BYTES_R2, 'srch-ifc.pdf', {
+        revisionCode: 'REV-IFCCUR-13152',
+        status: 'in_review',
+        declaredType: 'application/pdf',
+      })
+    ).body!.revision!;
+    await exec(owner, 'projects.drawing_revision.approve_ifc', {
+      projectId,
+      drawingId: d.id,
+      revisionId: rIfc.id,
+    });
+
+    await uploadRevision(owner, projectId, d.id, PNG_BYTES, 'srch-latest.png', {
+      revisionCode: 'REV-LATEST-13152',
+      status: 'draft',
+      declaredType: 'image/png',
+    });
+
+    const byIfc = await query<ProjectDrawingListResult>(owner, 'projects.drawing.list', {
+      projectId,
+      search: 'ifccur-13152',
+    });
+    expect(byIfc.items.map((x) => x.id)).toContain(d.id);
+
+    const byLatest = await query<ProjectDrawingListResult>(owner, 'projects.drawing.list', {
+      projectId,
+      search: 'LATEST-13152',
+    });
+    expect(byLatest.items.map((x) => x.id)).toContain(d.id);
+
+    // Superseded non-current, non-latest revision code stays excluded to match mobile filterDrawings()
+    const byOldSup = await query<ProjectDrawingListResult>(owner, 'projects.drawing.list', {
+      projectId,
+      search: 'OLDSUP-13152',
+    });
+    expect(byOldSup.items.map((x) => x.id)).not.toContain(d.id);
+  });
+
+  it('reconciles EXIF-stripped photo upload via clientUploadToken even after mid-flight approval, reviewNote edit, or drawing archive (#13152)', async () => {
+    const d = zProjectDrawingMutateResult.parse(
+      await exec<ProjectDrawingMutateResult>(owner, 'projects.drawing.create', {
+        projectId,
+        drawingNumber: 'IDEM-13152',
+        title: 'Upload Token Reconcile Sheet',
+        discipline: 'structural',
+      }),
+    ).drawing;
+
+    const uploadToken = randomUUID();
+    const first = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        status: 'draft',
+        changeSummary: 'Initial field photo',
+        reviewNote: '',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(first.status).toBe(201);
+    expect(first.headers.get('x-drawing-upload-token-supported')).toBe('1');
+    const createdRev = first.body!.revision!;
+    expect(createdRev.revisionCode).toBe('REV-T1');
+    const storedBlobCountBefore = store.blobs.size;
+
+    // Another manager approves the revision and edits reviewNote before the client retries
+    await exec(adminUser, 'projects.drawing_revision.approve_ifc', {
+      projectId,
+      drawingId: d.id,
+      revisionId: createdRev.id,
+      reviewNote: 'Approved by PM before retry',
+    });
+
+    // Retry with same clientUploadToken returns 200 OK with the approved revision and no extra blob
+    const replay = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        status: 'draft',
+        changeSummary: 'Initial field photo',
+        reviewNote: '',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(replay.status).toBe(200);
+    expect(replay.headers.get('x-drawing-upload-token-supported')).toBe('1');
+    expect(replay.body!.revision!.id).toBe(createdRev.id);
+    expect(replay.body!.revision!.status).toBe('approved_ifc');
+    expect(replay.body!.revision!.reviewNote).toBe('Approved by PM before retry');
+    expect(store.blobs.size).toBe(storedBlobCountBefore);
+
+    // Mismatched header vs form revisionCode or clientUploadToken is rejected (even when header matches DB)
+    const headerFormCodeMismatch = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T2',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(headerFormCodeMismatch.status).toBe(422);
+
+    const headerFormTokenMismatch = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        declaredType: 'image/jpeg',
+        clientUploadToken: randomUUID(),
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(headerFormTokenMismatch.status).toBe(422);
+
+    // Different manager cannot replay owner's upload token
+    const foreignReplay = await uploadRevision(
+      adminUser,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(foreignReplay.status).toBe(409);
+
+    // Reusing the same token for a different revisionCode is rejected
+    const mismatchReplay = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T2',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T2',
+        },
+      },
+    );
+    expect(mismatchReplay.status).toBe(422);
+
+    // Malformed token is rejected
+    const badToken = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T3',
+        declaredType: 'image/jpeg',
+        extraHeaders: { 'x-drawing-upload-token': 'not-a-uuid' },
+      },
+    );
+    expect(badToken.status).toBe(422);
+
+    // Even if the drawing is archived after upload commit, both header and form-only replays reconcile cleanly
+    await exec(owner, 'projects.drawing.archive', {
+      projectId,
+      drawingId: d.id,
+      status: 'archived',
+    });
+    const archivedReplay = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        declaredType: 'image/jpeg',
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(archivedReplay.status).toBe(200);
+    expect(archivedReplay.body!.revision!.id).toBe(createdRev.id);
+
+    const archivedFormOnlyReplay = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+      },
+    );
+    expect(archivedFormOnlyReplay.status).toBe(200);
+    expect(archivedFormOnlyReplay.body!.revision!.id).toBe(createdRev.id);
+
+    // Immutability trigger rejects changing client_upload_token on approved_ifc revision
+    await admin(async (c) => {
+      await expect(
+        c.query(
+          `UPDATE ludy_projects.project_drawing_revisions
+              SET status = 'superseded', is_current = false, superseded_at = now(), client_upload_token = $3
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, createdRev.id, randomUUID()],
+        ),
+      ).rejects.toThrow(/PROJECT_DRAWING_REVISION_IMMUTABLE/);
+    });
   });
 
   it('redacts mutable PII in PDPL erasure without failing on immutable IFC/superseded revisions and cleans up all rows and blobs on org_purge', async () => {

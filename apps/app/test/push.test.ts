@@ -47,6 +47,128 @@ describe('the ludy-sw Trusted Types policy', () => {
     expect(Object.keys(created[0]?.rules ?? {})).toEqual(['createScriptURL']);
     expect(registered).toEqual(['/assets/sw.js', '/assets/sw.js']);
   });
+
+  it('shares ensureNotificationServiceWorker across local notifications and Web Push, awaiting activation and handling redundant/already-settled states', async () => {
+    const created: string[] = [];
+    vi.stubGlobal('trustedTypes', {
+      createPolicy: (name: string, rules: Record<string, unknown>) => {
+        if (created.includes(name)) throw new TypeError('duplicate policy');
+        created.push(name);
+        return { createScriptURL: (u: string) => (rules.createScriptURL as (s: string) => string)(u) };
+      },
+    });
+    const listeners = new Set<() => void>();
+    const installingWorker = {
+      state: 'installing',
+      addEventListener: (_type: string, cb: () => void) => listeners.add(cb),
+      removeEventListener: (_type: string, cb: () => void) => listeners.delete(cb),
+    };
+    const reg: { active: object | null; installing: typeof installingWorker | null; waiting: null; pushManager: object } = {
+      active: null,
+      installing: installingWorker,
+      waiting: null,
+      pushManager: {
+        getSubscription: async () => null,
+        subscribe: async () => ({
+          endpoint: 'https://push.example/2',
+          options: { applicationServerKey: null },
+          toJSON: () => ({ endpoint: 'https://push.example/2', keys: { p256dh: 'p', auth: 'a' } }),
+          unsubscribe: async () => true,
+        }),
+      },
+    };
+    const register = vi.fn(async () => reg);
+    vi.stubGlobal('Notification', { requestPermission: async () => 'granted', permission: 'granted' });
+    vi.stubGlobal('window', { isSecureContext: true });
+    vi.stubGlobal('navigator', { serviceWorker: { register, getRegistration: async () => reg } });
+
+    const push = await import('../src/lib/push.ts');
+    expect(push.notificationServiceWorkerSupported()).toBe(true);
+
+    let settled = false;
+    const ensurePromise = push.ensureNotificationServiceWorker().then((result) => {
+      settled = true;
+      return result;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(register).toHaveBeenCalledWith('/assets/sw.js', { scope: '/assets/' });
+
+    installingWorker.state = 'activated';
+    reg.active = installingWorker;
+    reg.installing = null;
+    for (const cb of Array.from(listeners)) cb();
+    expect(await ensurePromise).toBe(reg);
+    expect(listeners.size).toBe(0);
+
+    // Calling enablePush afterwards reuses the same ludy-sw policy without throwing duplicate policy error.
+    await push.enablePush('BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8');
+    expect(created).toEqual(['ludy-sw']);
+
+    // Already-redundant worker rejects immediately.
+    const redundantWorker = { state: 'redundant', addEventListener: vi.fn(), removeEventListener: vi.fn() };
+    register.mockResolvedValueOnce({ active: null, installing: redundantWorker, waiting: null, pushManager: {} });
+    await expect(push.ensureNotificationServiceWorker()).rejects.toThrow('service worker not installed');
+
+    // installing -> redundant transition rejects and cleans up listener.
+    const redundantListeners = new Set<() => void>();
+    const failingWorker = {
+      state: 'installing',
+      addEventListener: (_type: string, cb: () => void) => redundantListeners.add(cb),
+      removeEventListener: (_type: string, cb: () => void) => redundantListeners.delete(cb),
+    };
+    register.mockResolvedValueOnce({ active: null, installing: failingWorker, waiting: null, pushManager: {} });
+    const failingPromise = push.ensureNotificationServiceWorker();
+    await Promise.resolve();
+    failingWorker.state = 'redundant';
+    for (const cb of Array.from(redundantListeners)) cb();
+    await expect(failingPromise).rejects.toThrow('service worker not installed');
+    expect(redundantListeners.size).toBe(0);
+
+    // active worker still in 'activating' state waits for 'activated'.
+    const activatingListeners = new Set<() => void>();
+    const activatingWorker = {
+      state: 'activating',
+      addEventListener: (_type: string, cb: () => void) => activatingListeners.add(cb),
+      removeEventListener: (_type: string, cb: () => void) => activatingListeners.delete(cb),
+    };
+    const activatingReg = { active: activatingWorker, installing: null, waiting: null, pushManager: {} };
+    register.mockResolvedValueOnce(activatingReg);
+    let activatingSettled = false;
+    const activatingPromise = push.ensureNotificationServiceWorker().then((result) => {
+      activatingSettled = true;
+      return result;
+    });
+    await Promise.resolve();
+    expect(activatingSettled).toBe(false);
+    activatingWorker.state = 'activated';
+    for (const cb of Array.from(activatingListeners)) cb();
+    expect(await activatingPromise).toBe(activatingReg);
+    expect(activatingListeners.size).toBe(0);
+
+    // Stalled activation times out cleanly and removes its listener.
+    vi.useFakeTimers();
+    try {
+      const stalledListeners = new Set<() => void>();
+      const stalledWorker = {
+        state: 'installing',
+        addEventListener: (_type: string, cb: () => void) => stalledListeners.add(cb),
+        removeEventListener: (_type: string, cb: () => void) => stalledListeners.delete(cb),
+      };
+      register.mockResolvedValueOnce({ active: null, installing: stalledWorker, waiting: null, pushManager: {} });
+      const stalledPromise = push.ensureNotificationServiceWorker();
+      const rejection = expect(stalledPromise).rejects.toThrow('service worker activation timed out');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await rejection;
+      expect(stalledListeners.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Non-secure context reports unsupported.
+    vi.stubGlobal('window', { isSecureContext: false });
+    expect(push.notificationServiceWorkerSupported()).toBe(false);
+  });
 });
 
 describe('forgetting this device on sign-out', () => {

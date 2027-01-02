@@ -31,6 +31,19 @@ describe('Ads default dates use Vietnam calendar day and month (#8208)', () => {
     expect(() => resolveAttributionRange({ from: '2026-12-14', to: '2026-12-13' }, VN_SIX_AM)).toThrow(/Chỉ xem được tối đa/);
   });
 
+  it('defaults Ads attribution report range to the requested non-ICT ad account time zone', () => {
+    // 2026-12-12T23:00:00Z is 2026-12-13 06:00 in Vietnam (UTC+7) and 2026-12-12 18:00 in New York (EST, UTC-5).
+    expect(resolveAttributionRange({}, VN_SIX_AM, 'America/New_York')).toEqual({
+      from: '2026-11-13',
+      to: '2026-12-12',
+    });
+    // 2026-12-12T04:59:59Z is 2026-12-11 23:59:59 in New York.
+    expect(resolveAttributionRange({}, new Date('2026-12-12T04:59:59Z'), 'America/New_York')).toEqual({
+      from: '2026-11-12',
+      to: '2026-12-11',
+    });
+  });
+
   it('defaults Ads MCP spend summary range to today in Vietnam at 06:00 Vietnam time', () => {
     expect(resolveMcpAdsSpendRange({}, VN_SIX_AM)).toEqual({
       from: '2026-11-14',

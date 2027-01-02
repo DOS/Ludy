@@ -17,9 +17,13 @@ import {
 } from '@ludy/kernel';
 import {
   localDateInTimeZone,
+  resolveOrgTimezone,
   type FlowDryRunResult,
   type FlowView,
+  type HrEmployeeDocumentChecklistResult,
   type HrFlowComplianceDocExpiring,
+  type HrSelfEmployeeDocumentListResult,
+  type HrSelfHubReadResult,
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
@@ -583,5 +587,408 @@ suite('Ludy Flows Wave 47-4 compliance doc renewal suppression (#14293 item 1)',
       expiringDocCount: 0,
       missingMandatoryDocCount: 0,
     });
+  });
+
+  it('excludes VN-only cccd_id and tax_commitment_08 for global pack across checklist, self-hub, snapshot, and dryRun (#14293 item 2)', async () => {
+    const { orgId: orgGlobal } = await createOrg(
+      appRt,
+      asUser(owner),
+      'Compliance Doc Global Pack 14293',
+    );
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant SET localization_pack = 'global', country_code = 'US', base_currency = 'USD' WHERE org_id = $1`,
+      [orgGlobal],
+    );
+    const { orgId: orgVn } = await createOrg(
+      appRt,
+      asUser(owner),
+      'Compliance Doc VN Pack 14293',
+    );
+
+    const globalDefaultEnt = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+      [orgGlobal],
+    );
+    const globalLeEmpty = globalDefaultEnt.rows[0]!.id;
+    const globalLeFull = randomUUID();
+    const globalLeVoluntary = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default, created_by)
+       VALUES
+         ($1, $2, 'Global Complete Entity', 'branch', false, $4),
+         ($1, $3, 'Global Voluntary Doc Entity', 'branch', false, $4)`,
+      [orgGlobal, globalLeFull, globalLeVoluntary, owner],
+    );
+
+    const vnDefaultEnt = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+      [orgVn],
+    );
+    const vnLe = vnDefaultEnt.rows[0]!.id;
+
+    const seedEmployee = async (orgId: string, leId: string, name: string, userId?: string) => {
+      const id = randomUUID();
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, user_id, created_by)
+         VALUES ($1, $2, $3, $4, 'active', $5, $6)`,
+        [orgId, id, leId, name, userId ?? null, owner],
+      );
+      return id;
+    };
+
+    const seedDoc = async (args: {
+      orgId: string;
+      leId: string;
+      employeeId: string;
+      kind: 'cccd_id' | 'degree_certificate' | 'health_check' | 'tax_commitment_08';
+      title: string;
+      issuedOn?: string | null;
+      expiresOn?: string | null;
+      status?: 'valid' | 'expired';
+    }) => {
+      await adminPool.query(
+        `INSERT INTO ludy_hr.employee_document (
+           org_id, id, legal_entity_id, employee_id, uploaded_by,
+           document_kind, title, issued_on, expires_on, status
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10)`,
+        [
+          args.orgId,
+          randomUUID(),
+          args.leId,
+          args.employeeId,
+          owner,
+          args.kind,
+          args.title,
+          args.issuedOn ?? null,
+          args.expiresOn ?? null,
+          args.status ?? 'valid',
+        ],
+      );
+    };
+
+    const usToday = localDateInTimeZone(
+      new Date(),
+      resolveOrgTimezone({ localizationPack: 'global', countryCode: 'US' }),
+    );
+    const vnToday = localDateInTimeZone(new Date(), 'Asia/Ho_Chi_Minh');
+
+    // Global empty employee: missing 2 mandatory docs (degree_certificate, health_check).
+    const globalEmpEmpty = await seedEmployee(orgGlobal, globalLeEmpty, 'Global Empty', owner);
+    // Global complete employee: only degree_certificate + health_check -> complete, 0 missing.
+    const globalEmpFull = await seedEmployee(orgGlobal, globalLeFull, 'Global Full');
+    await seedDoc({
+      orgId: orgGlobal,
+      leId: globalLeFull,
+      employeeId: globalEmpFull,
+      kind: 'degree_certificate',
+      title: 'Global Degree',
+    });
+    await seedDoc({
+      orgId: orgGlobal,
+      leId: globalLeFull,
+      employeeId: globalEmpFull,
+      kind: 'health_check',
+      title: 'Global Health Check',
+    });
+    // Global employee with voluntary expired cccd_id + renewed cccd_id (not mandatory on global, so expired row is not suppressed)
+    // and mandatory expired health_check + valid renewed health_check in horizon (suppressed -> expiring_soon).
+    const globalEmpVol = await seedEmployee(orgGlobal, globalLeVoluntary, 'Global Voluntary');
+    await seedDoc({
+      orgId: orgGlobal,
+      leId: globalLeVoluntary,
+      employeeId: globalEmpVol,
+      kind: 'degree_certificate',
+      title: 'Global Vol Degree',
+    });
+    await seedDoc({
+      orgId: orgGlobal,
+      leId: globalLeVoluntary,
+      employeeId: globalEmpVol,
+      kind: 'health_check',
+      title: 'Global Vol Old Health',
+      expiresOn: addDaysIso(usToday, -40),
+      status: 'expired',
+    });
+    await seedDoc({
+      orgId: orgGlobal,
+      leId: globalLeVoluntary,
+      employeeId: globalEmpVol,
+      kind: 'health_check',
+      title: 'Global Vol Renewed Health',
+      issuedOn: addDaysIso(usToday, -20),
+      expiresOn: addDaysIso(usToday, 10),
+      status: 'valid',
+    });
+    await seedDoc({
+      orgId: orgGlobal,
+      leId: globalLeVoluntary,
+      employeeId: globalEmpVol,
+      kind: 'cccd_id',
+      title: 'Global Vol Old CCCD',
+      expiresOn: addDaysIso(usToday, -40),
+      status: 'expired',
+    });
+    await seedDoc({
+      orgId: orgGlobal,
+      leId: globalLeVoluntary,
+      employeeId: globalEmpVol,
+      kind: 'cccd_id',
+      title: 'Global Vol Renewed CCCD',
+      issuedOn: addDaysIso(usToday, -20),
+      expiresOn: addDaysIso(usToday, 120),
+      status: 'valid',
+    });
+
+    // VN employee with degree_certificate + health_check only -> still missing 2 (cccd_id, tax_commitment_08).
+    const vnEmp = await seedEmployee(orgVn, vnLe, 'VN Partial', owner);
+    await seedDoc({
+      orgId: orgVn,
+      leId: vnLe,
+      employeeId: vnEmp,
+      kind: 'degree_certificate',
+      title: 'VN Degree',
+    });
+    await seedDoc({
+      orgId: orgVn,
+      leId: vnLe,
+      employeeId: vnEmp,
+      kind: 'health_check',
+      title: 'VN Health Check',
+    });
+
+    // 1. Flow snapshot eval: global vs vn
+    const globalEval = await workerRt.query<HrFlowComplianceDocExpiring[]>(
+      'hr.flow.compliance_doc_expiring_eval',
+      { asOfDate: usToday, horizonDays: 30 },
+      { actor: SYSTEM_ACTOR, orgId: orgGlobal },
+    );
+    const globalByLe = new Map(globalEval.map((r) => [r.legalEntityId, r]));
+    expect(globalByLe.get(globalLeEmpty)).toMatchObject({
+      expiredDocCount: 0,
+      expiringDocCount: 0,
+      missingMandatoryDocCount: 2,
+      bucket: 'missing_mandatory',
+    });
+    expect(globalByLe.has(globalLeFull)).toBe(false);
+    expect(globalByLe.get(globalLeVoluntary)).toMatchObject({
+      expiredDocCount: 1,
+      expiringDocCount: 1,
+      missingMandatoryDocCount: 0,
+      bucket: 'expired',
+    });
+
+    const vnEval = await workerRt.query<HrFlowComplianceDocExpiring[]>(
+      'hr.flow.compliance_doc_expiring_eval',
+      { asOfDate: vnToday, horizonDays: 30 },
+      { actor: SYSTEM_ACTOR, orgId: orgVn },
+    );
+    expect(vnEval).toHaveLength(1);
+    expect(vnEval[0]).toMatchObject({
+      legalEntityId: vnLe,
+      expiredDocCount: 0,
+      expiringDocCount: 0,
+      missingMandatoryDocCount: 2,
+      bucket: 'missing_mandatory',
+    });
+
+    // 2. dryRun parity: global empty, global voluntary, and vn partial
+    const globalEmptyFlow = await appRt.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Global Empty Compliance Dry Run',
+        triggerType: 'schedule',
+        triggerEvent: 'hr.compliance_doc.expiring_soon',
+        triggerConfig: { horizonDays: 30 },
+        legalEntityId: globalLeEmpty,
+        steps: [
+          {
+            id: 'notify',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { actor: asUser(owner), orgId: orgGlobal },
+    );
+    const globalVolFlow = await appRt.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Global Voluntary Compliance Dry Run',
+        triggerType: 'schedule',
+        triggerEvent: 'hr.compliance_doc.expiring_soon',
+        triggerConfig: { horizonDays: 30 },
+        legalEntityId: globalLeVoluntary,
+        steps: [
+          {
+            id: 'notify',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { actor: asUser(owner), orgId: orgGlobal },
+    );
+    const vnFlow = await appRt.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'VN Partial Compliance Dry Run',
+        triggerType: 'schedule',
+        triggerEvent: 'hr.compliance_doc.expiring_soon',
+        triggerConfig: { horizonDays: 30 },
+        legalEntityId: vnLe,
+        steps: [
+          {
+            id: 'notify',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { actor: asUser(owner), orgId: orgVn },
+    );
+
+    const globalEmptyDryRun = await appRt.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { flowId: globalEmptyFlow.id, limit: 10 },
+      { actor: asUser(owner), orgId: orgGlobal },
+    );
+    expect(globalEmptyDryRun.samples[0]?.summary).toEqual({
+      bucket: 'missing_mandatory',
+      expiredCertCount: 0,
+      expiringCertCount: 0,
+      expiredDocCount: 0,
+      expiringDocCount: 0,
+      missingMandatoryDocCount: 2,
+    });
+
+    const globalVolDryRun = await appRt.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { flowId: globalVolFlow.id, limit: 10 },
+      { actor: asUser(owner), orgId: orgGlobal },
+    );
+    expect(globalVolDryRun.samples[0]?.summary).toEqual({
+      bucket: 'expired',
+      expiredCertCount: 0,
+      expiringCertCount: 0,
+      expiredDocCount: 1,
+      expiringDocCount: 1,
+      missingMandatoryDocCount: 0,
+    });
+
+    const vnDryRun = await appRt.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { flowId: vnFlow.id, limit: 10 },
+      { actor: asUser(owner), orgId: orgVn },
+    );
+    expect(vnDryRun.samples[0]?.summary).toEqual({
+      bucket: 'missing_mandatory',
+      expiredCertCount: 0,
+      expiringCertCount: 0,
+      expiredDocCount: 0,
+      expiringDocCount: 0,
+      missingMandatoryDocCount: 2,
+    });
+
+    // 3. hr.employee_document.checklist: global vs vn
+    const globalChecklist = await appRt.query<HrEmployeeDocumentChecklistResult>(
+      'hr.employee_document.checklist',
+      {},
+      { actor: asUser(owner), orgId: orgGlobal },
+    );
+    expect(globalChecklist.mandatoryKinds).toEqual(['degree_certificate', 'health_check']);
+    expect(globalChecklist.counts.missingCccdCount).toBe(0);
+    expect(globalChecklist.counts.missingTax08Count).toBe(0);
+    expect(globalChecklist.counts.completeEmployees).toBe(2);
+    expect(globalChecklist.counts.missingAnyEmployees).toBe(1);
+    expect(
+      globalChecklist.employees.find((e) => e.employeeId === globalEmpEmpty),
+    ).toMatchObject({
+      completedCount: 0,
+      totalMandatory: 2,
+      missingKinds: ['degree_certificate', 'health_check'],
+    });
+    expect(
+      globalChecklist.employees.find((e) => e.employeeId === globalEmpFull),
+    ).toMatchObject({
+      completedCount: 2,
+      totalMandatory: 2,
+      missingKinds: [],
+    });
+
+    const vnChecklist = await appRt.query<HrEmployeeDocumentChecklistResult>(
+      'hr.employee_document.checklist',
+      {},
+      { actor: asUser(owner), orgId: orgVn },
+    );
+    expect(vnChecklist.mandatoryKinds).toEqual([
+      'cccd_id',
+      'degree_certificate',
+      'health_check',
+      'tax_commitment_08',
+    ]);
+    expect(vnChecklist.counts.missingCccdCount).toBe(1);
+    expect(vnChecklist.counts.missingTax08Count).toBe(1);
+    expect(vnChecklist.counts.completeEmployees).toBe(0);
+    expect(vnChecklist.counts.missingAnyEmployees).toBe(1);
+    expect(vnChecklist.employees.find((e) => e.employeeId === vnEmp)).toMatchObject({
+      completedCount: 2,
+      totalMandatory: 4,
+      missingKinds: ['cccd_id', 'tax_commitment_08'],
+    });
+
+    // 4. hr.self.employee_document.list & hr.self.hub.read: global vs vn
+    const globalSelfDocs = await appRt.query<HrSelfEmployeeDocumentListResult>(
+      'hr.self.employee_document.list',
+      {},
+      { actor: asUser(owner), orgId: orgGlobal },
+    );
+    expect(globalSelfDocs.mandatoryKinds).toEqual(['degree_certificate', 'health_check']);
+    expect(globalSelfDocs.checklist.map((i) => i.documentKind)).toEqual([
+      'degree_certificate',
+      'health_check',
+    ]);
+
+    const globalSelfHub = await appRt.query<HrSelfHubReadResult>(
+      'hr.self.hub.read',
+      {},
+      { actor: asUser(owner), orgId: orgGlobal },
+    );
+    expect(globalSelfHub.onboardingProfile?.mandatoryDocuments).toMatchObject({
+      totalRequired: 2,
+      verifiedCount: 0,
+      missingKinds: ['degree_certificate', 'health_check'],
+    });
+    // 0 sealed + 0 onboarding + 0 docs + 1 no pending policies + 1 no unconfirmed/disputed payslips = 2 / (7 + 2)
+    expect(globalSelfHub.readiness.scorePct).toBe(Math.round((2 / 9) * 100));
+
+    const vnSelfDocs = await appRt.query<HrSelfEmployeeDocumentListResult>(
+      'hr.self.employee_document.list',
+      {},
+      { actor: asUser(owner), orgId: orgVn },
+    );
+    expect(vnSelfDocs.mandatoryKinds).toEqual([
+      'cccd_id',
+      'degree_certificate',
+      'health_check',
+      'tax_commitment_08',
+    ]);
+    expect(vnSelfDocs.checklist).toHaveLength(4);
+
+    const vnSelfHub = await appRt.query<HrSelfHubReadResult>(
+      'hr.self.hub.read',
+      {},
+      { actor: asUser(owner), orgId: orgVn },
+    );
+    expect(vnSelfHub.onboardingProfile?.mandatoryDocuments).toMatchObject({
+      totalRequired: 4,
+      verifiedCount: 2,
+      missingKinds: ['cccd_id', 'tax_commitment_08'],
+    });
+    // 0 sealed + 0 onboarding + 2 docs + 1 no pending policies + 1 no unconfirmed/disputed payslips = 4 / (7 + 4)
+    expect(vnSelfHub.readiness.scorePct).toBe(Math.round((4 / 11) * 100));
   });
 });

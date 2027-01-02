@@ -188,6 +188,13 @@ describe('proxy', () => {
     const toVietnamese = proxy(visit('/?lang=vi&utm=x', { 'accept-language': 'en' }));
     expect(toVietnamese.headers.get('location')).toBe('https://ludy.vn/?utm=x');
     expect(toVietnamese.cookies.get('ludy-lang')?.value).toBe('vi');
+    // Extension 404 URLs with `?lang=vi|en` also set the cookie and redirect back without the parameter (#14363).
+    const extToEnglish = proxy(visit('/missing.html?lang=en&utm=x'));
+    expect(extToEnglish.status).toBe(302);
+    expect(extToEnglish.headers.get('location')).toBe('https://ludy.vn/missing.html?utm=x');
+    expect(extToEnglish.cookies.get('ludy-lang')?.value).toBe('en');
+    expect(extToEnglish.headers.get('cache-control')).toBe('no-store');
+    expect(extToEnglish.headers.get('vary')).toMatch(/cookie/i);
   });
 
   it('never redirects a redirect: the answer for the address it sends back to is a page, not another redirect', () => {
@@ -211,7 +218,9 @@ describe('proxy', () => {
 
 describe('proxy matcher', () => {
   // The pattern is a regular expression anchored at the start of the path, as Next.js reads it.
-  const matcher = new RegExp(`^${config.matcher[0]}$`);
+  const firstMatcher = config.matcher[0];
+  if (typeof firstMatcher !== 'string') throw new Error('expected config.matcher[0] to be a string');
+  const matcher = new RegExp(`^${firstMatcher}$`);
   const matches = (path: string) => matcher.test(path);
 
   it('runs on pages and on the social preview routes', () => {
@@ -220,5 +229,24 @@ describe('proxy matcher', () => {
 
   it('skips Next.js internals and every file with an extension', () => {
     for (const path of ['/_next/static/chunks/main.js', '/_next/image', '/robots.txt', '/sitemap.xml', '/favicon.svg', '/brand/favicon-32.png']) expect(matches(path), path).toBe(false);
+  });
+
+  it('adds a second matcher for extension paths only when ?lang=vi|en is present (#14363)', () => {
+    const extMatcher = config.matcher[1];
+    if (typeof extMatcher === 'string') throw new Error('expected config.matcher[1] to be a matcher object');
+    const extSource = new RegExp(`^${extMatcher.source}$`);
+    for (const path of ['/missing.html', '/dir/missing.html', '/robots.txt', '/favicon.svg']) {
+      expect(extSource.test(path), path).toBe(true);
+    }
+    for (const path of ['/_next/static/chunks/main.js', '/_next/image']) {
+      expect(extSource.test(path), path).toBe(false);
+    }
+    expect(extMatcher.has).toEqual([{ type: 'query', key: 'lang', value: '(?:vi|en)' }]);
+    const langPattern = new RegExp(`^${extMatcher.has[0].value}$`);
+    expect(langPattern.test('vi')).toBe(true);
+    expect(langPattern.test('en')).toBe(true);
+    for (const bad of ['', 'fr', 'vi2', 'english', 'VI', 'EN']) {
+      expect(langPattern.test(bad), bad).toBe(false);
+    }
   });
 });

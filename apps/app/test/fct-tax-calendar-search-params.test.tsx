@@ -13,6 +13,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  useLocation,
 } from '@tanstack/react-router';
 import { act } from 'react';
 import { renderToString } from 'react-dom/server';
@@ -110,12 +111,14 @@ const { FctPage } = await import('../src/routes/fct.tsx');
 const { TaxCalendarPage } = await import('../src/routes/tax-calendar.tsx');
 const { VyLyDraftProposalCard } = await import('../src/components/vy-ly-draft-proposal-card.tsx');
 const {
+  FCT_TABS,
   defaultFctPeriod,
   fctSearch,
   formatFctPeriodKey,
   parseFctPeriodKey,
   parseFctSearch,
 } = await import('../src/lib/fct.ts');
+const { useUrlTab } = await import('../src/lib/finance-nav-prefs.ts');
 const {
   parseTaxCalendarPeriodYear,
   parseTaxCalendarSearch,
@@ -475,6 +478,104 @@ describe('FctPage and TaxCalendarPage search param handling (#14316)', () => {
       await router.navigate({ to: '/$slug/accounting/fct', params: { slug: 'acme' }, search: {} });
     });
     expect(state.fctQueries.some((q) => q.period === defKey)).toBe(true);
+
+    // SPA navigation carrying both ?tab=filing and ?legalEntityId= preserves incoming ?tab= synchronously (#14339).
+    await act(async () => {
+      await router.navigate({
+        to: '/$slug/accounting/fct',
+        params: { slug: 'acme' },
+        search: { period: '2026-Q4', tab: 'filing', legalEntityId: ENTITY_B },
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(router.state.location.search).toEqual({ period: '2026-Q4', tab: 'filing' });
+
+    // Reverse SPA navigation omitting ?tab= while carrying ?legalEntityId= must not resurrect stale tab=filing (#14339).
+    await act(async () => {
+      await router.navigate({
+        to: '/$slug/accounting/fct',
+        params: { slug: 'acme' },
+        search: { period: '2026-Q4', legalEntityId: ENTITY_A },
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(router.state.location.search).toEqual({ period: '2026-Q4' });
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('syncs active tab on FctPage across initial ?tab=, pushState navigations, and history back/forward (#14339)', async () => {
+    state.qc.setQueryData(
+      ['financeTax', 'fctPeriod', { period: '2026-Q4', legalEntityId: ENTITY_A }],
+      makeFctReport('2026-Q4', ENTITY_A),
+    );
+    // Initial SSR render honors router ?tab=filing even when window.location.search is empty.
+    const filingHtml = await renderSsr('/acme/accounting/fct?period=2026-Q4&tab=filing');
+    expect(filingHtml).toContain('data-testid="fct-export-strip"');
+    const assessmentsHtml = await renderSsr('/acme/accounting/fct?period=2026-Q4');
+    expect(assessmentsHtml).not.toContain('data-testid="fct-export-strip"');
+
+    const body = dom.installScopedDom();
+    function FctTabProbe() {
+      const location = useLocation();
+      const [tab] = useUrlTab(FCT_TABS, 'assessments', 'tab', location);
+      return <div data-testid="probe-fct-tab">{tab}</div>;
+    }
+
+    const rootRoute = createRootRoute();
+    const probeRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/$slug/accounting/fct',
+      validateSearch: parseFctSearch,
+      component: FctTabProbe,
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([probeRoute]),
+      history: createMemoryHistory({ initialEntries: ['/acme/accounting/fct?tab=filing'] }),
+    });
+    await router.load();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      root.render(<RouterProvider router={router} />);
+    });
+    const activeTab = () => container.querySelector('[data-testid="probe-fct-tab"]')?.textContent ?? null;
+    expect(activeTab()).toBe('filing');
+
+    // pushState navigation removing ?tab= resets active tab to assessments.
+    await act(async () => {
+      await router.navigate({ to: '/$slug/accounting/fct', params: { slug: 'acme' }, search: {} });
+    });
+    expect(activeTab()).toBe('assessments');
+
+    // pushState navigation setting ?tab=filing updates active tab immediately.
+    await act(async () => {
+      await router.navigate({ to: '/$slug/accounting/fct', params: { slug: 'acme' }, search: { tab: 'filing' } });
+    });
+    expect(activeTab()).toBe('filing');
+
+    // Back and forward history navigations keep active tab in sync with router location.
+    await act(async () => {
+      router.history.back();
+      await router.load();
+    });
+    expect(activeTab()).toBe('assessments');
+
+    await act(async () => {
+      router.history.forward();
+      await router.load();
+    });
+    expect(activeTab()).toBe('filing');
 
     await act(async () => {
       root.unmount();

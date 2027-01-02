@@ -5,7 +5,7 @@ import '../app/globals.css';
 import { bodyFont, codeFont } from '../app/fonts';
 import { GoogleAnalytics } from './google-analytics';
 
-export { appPageMetadata, landingMetadata, legalPageMetadata } from '../lib/metadata';
+export { appPageMetadata, landingMetadata, legalPageMetadata, notFoundMetadata } from '../lib/metadata';
 
 // Applies a theme the visitor picked earlier before the first paint; without one the page is light.
 const THEME_SCRIPT = `try{var t=localStorage.getItem('ludy-theme');if(t===null){var l=localStorage.getItem('crove-theme');if(l==='light'||l==='dark'){t=l;try{localStorage.setItem('ludy-theme',l);localStorage.removeItem('crove-theme')}catch(e){}}}if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}catch(e){}`;

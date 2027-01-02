@@ -134,4 +134,29 @@ describe('ProductsMenu, MobileMenu, and 9 core apps grid (#8826, #13230)', () =>
       expect(src, file).toContain("'pointerdown'");
     }
   });
+
+  it('switches header nav and mobile menu at lg (1024px) with nowrap labels and dynamic footer year (#14092)', () => {
+    const header = readFileSync(join(LANDING, 'site-header.tsx'), 'utf8');
+    const mobile = readFileSync(join(LANDING, 'mobile-menu.tsx'), 'utf8');
+    const products = readFileSync(join(LANDING, 'products-menu.tsx'), 'utf8');
+    const footer = readFileSync(join(LANDING, 'site-footer.tsx'), 'utf8');
+
+    expect(header).toContain('hidden items-center gap-1 lg:flex');
+    expect(header).not.toContain('md:flex');
+    expect(header).toContain('mobileOnly: true');
+    expect(mobile).toContain('className="lg:hidden"');
+    expect(mobile).not.toContain('md:hidden');
+    expect(mobile).toContain("link.mobileOnly ? 'sm:hidden' : undefined");
+    expect(products).toContain('whitespace-nowrap');
+
+    // Every visible header text link (logo, section links, language toggle, sign in, sign up) prevents wrapping.
+    const headerLinks = [...header.matchAll(/<a\b[\s\S]*?className="([^"]*)"/g)].map((m) => m[1] ?? '').filter((cls) => !cls.includes('sr-only'));
+    expect(headerLinks.length).toBe(5);
+    for (const className of headerLinks) {
+      expect(className).toContain('whitespace-nowrap');
+    }
+
+    expect(footer).toContain('new Date().getUTCFullYear()');
+    expect(footer).not.toContain('2026');
+  });
 });

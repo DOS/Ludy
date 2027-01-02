@@ -801,6 +801,7 @@ export const zHrVyOpsDispatchInput = z.strictObject({
   kind: zHrVyOpsDispatchKind,
   legalEntityId: zId.optional(),
   month: zHrMonth.optional(),
+  baselineMonth: zHrMonth.optional(),
   horizonDays: z.number().int().min(1).max(HR_VY_OPS_HORIZON_MAX).default(HR_VY_OPS_HORIZON_DEFAULT),
   journeyFilter: z.enum(['all', 'onboarding', 'exit']).default('all'),
   stageTasks: z.boolean().default(false),
@@ -816,6 +817,7 @@ export const zHrVyOpsDispatchRpcInput = z.strictObject({
   taskText: z.string().max(HR_VY_OPS_TASK_MAX_CHARS).optional(),
   legalEntityId: zId.optional(),
   month: zHrMonth.optional(),
+  baselineMonth: zHrMonth.optional(),
   // Keep optional without defaults so natural-language routing preserves extracted horizon/filter.
   horizonDays: z.number().int().min(1).max(HR_VY_OPS_HORIZON_MAX).optional(),
   journeyFilter: z.enum(['all', 'onboarding', 'exit']).optional(),

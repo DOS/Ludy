@@ -32,6 +32,9 @@ describe('factsHeldBack: honest Vietnamese sentences, keeps, and linearity (#913
     expect(factsHeldBack(['Chốt giá xong.', ' Co giãn tiến độ thêm 2 ngày.'])).toEqual([false, false]);
     // Sentence boundaries remain unglued even after an intervening held fact is removed.
     expect(factsHeldBack(['Đã chốt xong.', ' Gọi 0901234567.', ' Ai phụ trách?'])).toEqual([false, true, false]);
+    // Sentence boundaries also remain unglued when the union of runs drops middle facts and triggers post-union raw/trimmed/spaced passes (#13349), with or without a leading space.
+    expect(factsHeldBack(['Đã chốt xong.', ' Gọi 090-', '123-', '456 xem congty.', 'vn/gia', ' Ai phụ trách?'])).toEqual([false, true, true, true, true, false]);
+    expect(factsHeldBack(['Đã chốt xong.', 'Gọi 090-', '123-', '456 xem congty.', 'vn/gia', 'Ai phụ trách?'])).toEqual([false, true, true, true, true, false]);
   });
 
   it('keeps ordinary lists as they were, 4 to 6 facts long', () => {

@@ -84,6 +84,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('@tanstack/react-router', () => ({
+  useLocation: () => ({ pathname: `/${state.slug}/accounting/fct`, searchStr: '', hash: '' }),
   useParams: () => ({ slug: state.slug }),
   useSearch: () => ({}),
   useNavigate: () => () => Promise.resolve(),

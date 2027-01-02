@@ -821,6 +821,7 @@ export type MailSyncWritebackMessageItem = z.infer<typeof zMailSyncWritebackMess
 export const zMailSyncWritebackItem = z.strictObject({
   threadId: zId,
   writebackGen: z.number().int().min(0).default(0),
+  claimedLeaseUntil: z.iso.datetime().nullable().optional(),
   providerThreadId: z.string().min(1).max(256),
   pendingMoveFolderId: zId.nullable(),
   pendingMoveGen: z.number().int().positive().nullable(),
@@ -866,6 +867,7 @@ export const zMailSyncWritebackAckInput = z.strictObject({
   appliedReadGen: z.number().int().positive().nullable().optional(),
   appliedFlagGen: z.number().int().positive().nullable().optional(),
   expectedWritebackGen: z.number().int().min(0).nullable().optional(),
+  claimedLeaseUntil: z.iso.datetime().nullable().optional(),
   nextMessageCursor: z
     .strictObject({
       createdAt: z.iso.datetime(),
@@ -896,6 +898,7 @@ export const zMailSyncWritebackFailInput = z.strictObject({
   appliedReadGen: z.number().int().positive().nullable().optional(),
   appliedFlagGen: z.number().int().positive().nullable().optional(),
   expectedWritebackGen: z.number().int().min(0).nullable().optional(),
+  claimedLeaseUntil: z.iso.datetime().nullable().optional(),
   nextMessageCursor: z
     .strictObject({
       createdAt: z.iso.datetime(),

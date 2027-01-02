@@ -1890,7 +1890,7 @@ export function validateVyLyDispatchPlanOutput(
         month = taskPeriod.period;
         finalRationale = citExpenseRationale(taskPeriod.period);
       }
-    } else if (month !== null && !isPeriodEnded(month, currentMonth)) {
+    } else if (month !== lastEndedMonth) {
       month = lastEndedMonth;
       finalRationale = citExpenseRationale(lastEndedMonth);
     }

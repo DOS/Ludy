@@ -12,7 +12,7 @@ const STRUCTURE_RULES = ['landmark-one-main', 'region', 'landmark-unique', 'page
 
 // The home page and every app page (content/site.ts APP_PAGES), each in both languages at the same address (#2360):
 // the English visit is one whose cookie says so, what the header toggle sets.
-const PAGES = ['/', '/cong-tac', '/ke-toan', '/crm', '/marketing', '/nhan-su', '/esign', '/privacy', '/terms', '/support'].flatMap((path) => [
+const PAGES = ['/', '/cong-tac', '/ke-toan', '/crm', '/marketing', '/nhan-su', '/esign', '/privacy', '/terms', '/support', '/khong-ton-tai'].flatMap((path) => [
   { path, lang: 'vi' as const },
   { path, lang: 'en' as const },
 ]);
@@ -254,5 +254,69 @@ for (const path of PAGES.filter((page) => page.lang === 'en').map((page) => page
       return found;
     });
     expect(vietnameseLeft(texts.join('\n'))).toEqual([]);
+  });
+}
+
+// Header wrapping, sideways overflow, keyboard/pointer menu activation, and current footer year at tablet widths (#14092).
+const TABLET_WIDTHS = [768, 820, 834, 900, 1024] as const;
+
+for (const lang of ['vi', 'en'] as const) {
+  test(`header stays on one line without overflow or broken menu at tablet widths in ${lang === 'vi' ? 'Vietnamese' : 'English'} (#14092)`, async ({ page }) => {
+    await chooseLanguage(page, lang);
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    await expect(page.locator('html')).toHaveAttribute('lang', lang);
+    await expect(page.getByRole('contentinfo')).toContainText(`© ${new Date().getUTCFullYear()} Ludy`);
+
+    for (const width of TABLET_WIDTHS) {
+      await page.setViewportSize({ width, height: 1024 });
+      const issues = await page.evaluate(() => {
+        const problems: string[] = [];
+        const doc = document.documentElement;
+        if (doc.scrollWidth > doc.clientWidth) problems.push(`scrolls sideways (${doc.scrollWidth}px in ${doc.clientWidth}px)`);
+        const header = document.querySelector('header');
+        if (!header) return ['missing header'];
+        if (header.scrollWidth > header.clientWidth) problems.push(`header overflows (${header.scrollWidth}px in ${header.clientWidth}px)`);
+        for (const el of header.querySelectorAll('a, button')) {
+          if (el.closest('[hidden], .sr-only')) continue;
+          const box = el.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) continue;
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          const tops: number[] = [];
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const text = (node.textContent ?? '').trim();
+            if (!text || node.parentElement?.closest('.sr-only')) continue;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            for (const rect of range.getClientRects()) {
+              if (rect.width > 0 && rect.height > 0) tops.push(rect.top);
+            }
+          }
+          if (tops.length > 1 && Math.max(...tops) - Math.min(...tops) > 4) {
+            problems.push(`wraps onto multiple lines: "${(el.textContent ?? '').trim()}"`);
+          }
+        }
+        return problems;
+      });
+      expect(issues, `${lang} at ${width}px`).toEqual([]);
+
+      for (const menu of await page.getByRole('banner').locator('button[aria-controls]').all()) {
+        if (!(await menu.isVisible())) continue;
+        const panel = page.locator(`[id="${await menu.getAttribute('aria-controls')}"]`);
+        await menu.focus();
+        await page.keyboard.press('Enter');
+        await expect(panel, `${lang} keyboard open at ${width}px`).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(panel, `${lang} Escape close at ${width}px`).toBeHidden();
+        await expect(menu, `${lang} focus return at ${width}px`).toBeFocused();
+
+        await menu.click();
+        await expect(panel, `${lang} click open at ${width}px`).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(panel, `${lang} click close at ${width}px`).toBeHidden();
+        await expect(menu, `${lang} click focus return at ${width}px`).toBeFocused();
+      }
+      await page.mouse.move(0, 0);
+    }
   });
 }

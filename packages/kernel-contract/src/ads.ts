@@ -736,6 +736,7 @@ export interface AdsAttributionReport {
   from: string;
   to: string;
   crmAvailable: boolean;
+  wonAmountCurrency: string;
   campaigns: AdsAttributionCampaign[];
   truncated: boolean;
   unlinkedAds: AdsAttributionUnlinkedAd[];

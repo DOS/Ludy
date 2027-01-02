@@ -60,7 +60,14 @@ export function proxy(request: NextRequest): NextResponse {
   return varied(NextResponse.rewrite(target));
 }
 
-// Pages only: no Next.js internals and no file with an extension (fonts, favicon.svg, sitemap.xml, robots.txt).
+// Pages only: no Next.js internals and no file with an extension (fonts, favicon.svg, sitemap.xml, robots.txt),
+// except extension paths carrying `?lang=vi|en` so the language toggle works on 404 URLs like `/missing.html` (#14363).
 export const config = {
-  matcher: ['/((?!_next/|.*\\.[a-zA-Z0-9]+$).*)'],
+  matcher: [
+    '/((?!_next/|.*\\.[a-zA-Z0-9]+$).*)',
+    {
+      source: '/((?!_next/).*\\.[a-zA-Z0-9]+)',
+      has: [{ type: 'query', key: 'lang', value: '(?:vi|en)' }],
+    },
+  ],
 };

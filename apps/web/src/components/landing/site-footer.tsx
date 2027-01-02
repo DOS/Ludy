@@ -6,6 +6,7 @@ import { LudyMark } from './ui';
 export function SiteFooter({ dict, edition = 'vn' }: { dict: Dictionary; edition?: Edition }) {
   const { footer, nav } = dict;
   const { signInUrl } = appUrlsForEdition(edition);
+  const copyright = footer.copyright.replace(/\b\d{4}\b/, String(new Date().getUTCFullYear()));
   return (
     <footer className="border-t border-line pt-12 pb-[max(3rem,env(safe-area-inset-bottom,0px))]">
       <div className="wrap flex flex-col gap-8 md:flex-row md:items-start md:justify-between">
@@ -49,7 +50,7 @@ export function SiteFooter({ dict, edition = 'vn' }: { dict: Dictionary; edition
         </nav>
       </div>
       <div className="wrap mt-10 flex flex-col gap-1 text-xs text-subtle sm:flex-row sm:justify-between">
-        <span>{footer.copyright}</span>
+        <span>{copyright}</span>
         <span>{footer.license}</span>
       </div>
     </footer>

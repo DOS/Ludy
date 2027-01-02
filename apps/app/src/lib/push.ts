@@ -53,17 +53,91 @@ export async function currentEndpoint(): Promise<string | null> {
   return sub?.endpoint ?? null;
 }
 
-// A registration's worker once it is active: subscribe() needs one, and navigator.serviceWorker.ready never settles for
-// a worker whose scope holds no page.
-function active(reg: ServiceWorkerRegistration): Promise<void> {
-  const worker = reg.installing ?? reg.waiting;
-  if (reg.active || !worker) return Promise.resolve();
+const SW_ACTIVATE_TIMEOUT_MS = 10_000;
+
+interface PendingWorkerLike {
+  readonly state?: string;
+  addEventListener?: (type: 'statechange', listener: () => void) => void;
+  removeEventListener?: (type: 'statechange', listener: () => void) => void;
+}
+
+function waitForWorkerActivation(worker: PendingWorkerLike): Promise<void> {
+  if (worker.state === 'activated') return Promise.resolve();
+  if (worker.state === 'redundant') return Promise.reject(new Error('service worker not installed'));
+  const addListener = worker.addEventListener;
+  if (typeof addListener !== 'function') return Promise.resolve();
   return new Promise((resolve, reject) => {
-    worker.addEventListener('statechange', () => {
-      if (worker.state === 'activated') resolve();
-      else if (worker.state === 'redundant') reject(new Error('service worker not installed'));
-    });
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      worker.removeEventListener?.('statechange', onStateChange);
+    };
+    const onStateChange = () => {
+      if (settled) return;
+      if (worker.state === 'activated') {
+        settled = true;
+        cleanup();
+        resolve();
+      } else if (worker.state === 'redundant') {
+        settled = true;
+        cleanup();
+        reject(new Error('service worker not installed'));
+      }
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('service worker activation timed out'));
+    }, SW_ACTIVATE_TIMEOUT_MS);
+    addListener.call(worker, 'statechange', onStateChange);
   });
+}
+
+// A registration's worker once it is active: subscribe() and showNotification() need one, and
+// navigator.serviceWorker.ready never settles for a worker whose scope holds no page.
+function active(reg: ServiceWorkerRegistration): Promise<void> {
+  const activeWorker = reg.active;
+  const worker = activeWorker?.state === 'activating' ? activeWorker : (activeWorker ? null : (reg.installing ?? reg.waiting));
+  return worker ? waitForWorkerActivation(worker) : Promise.resolve();
+}
+
+// Waits for a pending installing/waiting (or activating) worker even when an older worker is still
+// active. Used after reg.update() when replacing an outdated worker on Android without making
+// enablePush() fail on unrelated background updates.
+export async function waitForServiceWorkerUpdate<
+  T extends {
+    readonly active?: unknown;
+    readonly installing?: unknown;
+    readonly waiting?: unknown;
+  },
+>(reg: T): Promise<T> {
+  const activeWorker = reg.active as PendingWorkerLike | null | undefined;
+  const pending =
+    (reg.installing as PendingWorkerLike | null | undefined) ??
+    (reg.waiting as PendingWorkerLike | null | undefined) ??
+    (activeWorker?.state === 'activating' ? activeWorker : null);
+  if (pending) await waitForWorkerActivation(pending);
+  return reg;
+}
+
+export function notificationServiceWorkerSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    window.isSecureContext &&
+    typeof navigator !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    typeof navigator.serviceWorker?.register === 'function'
+  );
+}
+
+// Registers the notification service worker under /assets/ and waits until it is active.
+// Shared by Web Push and local browser notifications so the single ludy-sw Trusted Types policy
+// stays centralized in this module.
+export async function ensureNotificationServiceWorker(): Promise<ServiceWorkerRegistration> {
+  const reg = await navigator.serviceWorker.register(workerUrl(), { scope: SW_SCOPE });
+  await active(reg);
+  return reg;
 }
 
 export function keyBytes(base64url: string): Uint8Array<ArrayBuffer> {
@@ -86,8 +160,7 @@ export class PushDenied extends Error {
 // Asks for permission, registers the worker and subscribes with the deployment's key (again when the key changed).
 export async function enablePush(publicKey: string): Promise<{ endpoint: string; p256dh: string; auth: string }> {
   if ((await Notification.requestPermission()) !== 'granted') throw new PushDenied();
-  const reg = await navigator.serviceWorker.register(workerUrl(), { scope: SW_SCOPE });
-  await active(reg);
+  const reg = await ensureNotificationServiceWorker();
   const key = keyBytes(publicKey);
   let sub = await reg.pushManager.getSubscription();
   if (sub && !sameKey(sub.options.applicationServerKey, key)) {

@@ -174,7 +174,7 @@ Most of the table row of section 3 was already true after (b) and (c); this slic
 While database, SQL and RPC wire names keep their original identifiers (`crove_kernel.tenant.apps_off`, `crove_kernel.org_app_on`, `kernel.org.apps`, `kernel.org.set_app`), owner decision [#3796](https://github.com/DOS/Ludy/issues/3796) (`packages/kernel-contract/src/apps.ts`, [DESIGN.md](../../DESIGN.md) section 1.1) clarifies the product taxonomy:
 
 - Every switch controlled by `kernel.org.apps` / `kernel.org.set_app` is a **Module** (`ModuleId`), not a whole multi-module App.
-- Settings **Ứng dụng & Phân hệ** (`OrgAppsCard`) renders switches in `APP_IDS` order and groups multi-module Apps (`teamwork`: `notes`, `projects`, `meetings`; `engage`: `social`, `crm`, `ads`) under their parent **App** heading (`role="group"`), keeping single-module Apps flat and replacing `"Social"` copy with `"Hộp thư & Bài đăng"` / `"Inbox & Posts"` via the unified `modules.*` i18n keys.
+- Settings **Ứng dụng & Phân hệ** (`OrgAppsCard`) renders switches in `APP_IDS` order and groups multi-module Apps (`teamwork`: `notes`, `projects`, `meetings`; `engage`: `social`, `crm`, `ads`) under their parent **App** heading (`role="group"`), keeping single-module Apps flat and replacing `"Social"` copy with `"Hộp thư & Bài đăng"` / `"Inbox & Posts"` via the unified `modules.*` i18n keys. _(Superseded by #14097 / #14098: the redundant `/settings/apps` tab now redirects to `/apps?manage=1`, and module switches live in the Manage drawer of `apps/app/src/routes/apps.tsx`; the orphaned `OrgAppsCard` component was removed in #13923.)_
 
 ## Amendment (2026-11-25, #4802): a new org picks a type at creation
 
