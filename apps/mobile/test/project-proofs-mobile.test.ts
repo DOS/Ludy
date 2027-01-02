@@ -37,6 +37,7 @@ import {
   applyProjectProofProposalOnServer,
   archiveProjectProofOnServer,
   buildProjectProofWebUrl,
+  buildProofAdvisorRunSig,
   buildProofUpdatePatch,
   buildProposalIdempotencyActionKey,
   canCreateProofPin,
@@ -58,6 +59,8 @@ import {
   formatBytesShort,
   isAllowedProofMime,
   isEntityLevelProofNotFoundCode,
+  isProofAdvisorRunSigCurrent,
+  isTargetProofActive,
   linkProjectProofPinTaskOnServer,
   loadProjectProofDetailFromServer,
   loadProjectProofsFromServer,
@@ -75,6 +78,7 @@ import {
   resolveProjectProofPinOnServer,
   selectPinsForRevision,
   shouldPurgeProofsCacheForError,
+  shouldReloadProofAfterMutationOutcome,
   shouldRetainProofIdempotencyKeyAfterError,
   sortProofRevisionsNewestFirst,
   tapInContainedRectToPercentCoords,
@@ -1547,6 +1551,77 @@ describe('Mobile Visual Proofing: click-only @Vy advisor, confirmation & stalene
     fence.invalidate();
     expect(fence.isCurrent(seq2, { ...scope1, proofId: PROOF_2_ID })).toBe(false);
   });
+
+  it('binds @Vy advisor run signatures to the run generation so run N cannot mark run N+1 proposals applied', () => {
+    const scope1 = { orgId: ORG_A_ID, projectId: PROJECT_1_ID, proofId: PROOF_1_ID };
+    const sigRun1 = buildProofAdvisorRunSig(scope1, 1);
+    const sigRun2 = buildProofAdvisorRunSig(scope1, 2);
+    const sigOtherProof = buildProofAdvisorRunSig({ ...scope1, proofId: PROOF_2_ID }, 1);
+
+    expect(sigRun1).not.toBe(sigRun2);
+    expect(isProofAdvisorRunSigCurrent(sigRun1, sigRun1, scope1)).toBe(true);
+    // Run N+1 supersedes run N even for the same org/project/proof and positional proposal ID
+    expect(isProofAdvisorRunSigCurrent(sigRun2, sigRun1, scope1)).toBe(false);
+    // Wrong proof or cleared state is rejected
+    expect(isProofAdvisorRunSigCurrent(sigOtherProof, sigRun1, scope1)).toBe(false);
+    expect(isProofAdvisorRunSigCurrent(null, sigRun1, scope1)).toBe(false);
+    expect(isProofAdvisorRunSigCurrent(sigRun1, null, scope1)).toBe(false);
+    expect(isProofAdvisorRunSigCurrent(sigRun1, sigRun1, { ...scope1, projectId: PROJECT_2_ID })).toBe(
+      false,
+    );
+    expect(isProofAdvisorRunSigCurrent(sigRun1, sigRun1, { ...scope1, orgId: ORG_B_ID })).toBe(false);
+  });
+
+  it('guards cross-proof fatal-error eviction and reloads only on server mutation 409 conflicts', () => {
+    // Cross-proof guard prevents a late proof A error from clearing proof B or list view
+    expect(isTargetProofActive(PROOF_1_ID, PROOF_1_ID)).toBe(true);
+    expect(isTargetProofActive(PROOF_2_ID, PROOF_1_ID)).toBe(false);
+    expect(isTargetProofActive(null, PROOF_1_ID)).toBe(false);
+    expect(isTargetProofActive(PROOF_1_ID, null)).toBe(false);
+    expect(isTargetProofActive(null, null)).toBe(false);
+
+    // Server 409 conflicts on mutations auto-reload detail/list while preserving the conflict banner
+    expect(
+      shouldReloadProofAfterMutationOutcome(
+        { kind: 'conflict', code: 'PROJECT_PROOF_ARCHIVED' },
+        'mutation',
+      ),
+    ).toBe(true);
+    expect(
+      shouldReloadProofAfterMutationOutcome({ kind: 'conflict', code: null }, 'mutation'),
+    ).toBe(true);
+    // Local stale-advisor rejection and non-mutation / non-conflict outcomes do not trigger conflict reload
+    expect(
+      shouldReloadProofAfterMutationOutcome(
+        { kind: 'conflict', code: 'STALE_ADVISOR_SCOPE' },
+        'mutation',
+      ),
+    ).toBe(false);
+    expect(
+      shouldReloadProofAfterMutationOutcome({ kind: 'conflict', code: 'CONFLICT' }, 'detail'),
+    ).toBe(false);
+    expect(
+      shouldReloadProofAfterMutationOutcome({ kind: 'conflict', code: 'CONFLICT' }, 'list'),
+    ).toBe(false);
+    expect(
+      shouldReloadProofAfterMutationOutcome({ kind: 'conflict', code: 'CONFLICT' }, 'preview'),
+    ).toBe(false);
+    expect(
+      shouldReloadProofAfterMutationOutcome({ kind: 'forbidden', code: 'FORBIDDEN' }, 'mutation'),
+    ).toBe(false);
+    expect(
+      shouldReloadProofAfterMutationOutcome(
+        { kind: 'not-found', code: 'PROJECT_PROOF_NOT_FOUND' },
+        'mutation',
+      ),
+    ).toBe(false);
+    expect(
+      shouldReloadProofAfterMutationOutcome({ kind: 'offline', code: null }, 'mutation'),
+    ).toBe(false);
+    expect(
+      shouldReloadProofAfterMutationOutcome({ kind: 'validation', code: 'INVALID_TITLE' }, 'mutation'),
+    ).toBe(false);
+  });
 });
 
 describe('Mobile Visual Proofing: i18n parity, Vy-only rule, SPDX & app wiring invariants', () => {
@@ -1604,6 +1679,24 @@ describe('Mobile Visual Proofing: i18n parity, Vy-only rule, SPDX & app wiring i
     expect(sheetSrc).toContain('mediaPort.isLibraryAvailable()');
     expect(sheetSrc).toContain('mediaPort.isCameraAvailable()');
     expect(sheetSrc).toContain('activeRevisionPins.map');
+
+    // Issue #12332: every handleFatalOutcomeSideEffects call passes explicit { source, proofId },
+    // active proof eviction is guarded by isTargetProofActive, advisor run generation is bound
+    // in advisorScopeSig, re-run is disabled during mutations, and canvas pins are sibling
+    // VoiceOver elements under pointerEvents="box-none".
+    expect(sheetSrc).not.toMatch(/handleFatalOutcomeSideEffects\(\s*outcome\s*\)/);
+    expect(sheetSrc).toContain('isTargetProofActive(selectedProofIdRef.current, proofId)');
+    expect(sheetSrc).toContain('buildProofAdvisorRunSig(fenceScope, seq)');
+    expect(sheetSrc).toContain('advisorRunningRef.current');
+    expect(sheetSrc).toMatch(
+      /disabled=\{\s*isOfflineOrReadOnly\s*\|\|\s*advisorRunning\s*\|\|\s*anyMutationBusy\s*\}/,
+    );
+    expect(sheetSrc).toMatch(/pointerEvents="box-none"[\s\S]*activePins\.map/);
+    expect(sheetSrc).toContain('shouldReloadProofAfterMutationOutcome(outcome, source)');
+    expect(sheetSrc).toContain("source: 'mutation', proofId");
+    expect(sheetSrc).toContain('const capturedProofId = selectedProofIdRef.current;');
+    expect(sheetSrc).toContain('proofId: capturedProofId');
+    expect(sheetSrc).toContain('proofId: null');
 
     // Verify runtime.ts, App.tsx, AccountPrivacyScreen.tsx, ProjectsPulseView.tsx, TeamworkWorkspaceScreen.tsx wiring
     expect(readFileSync(join(mobileRoot, 'src/runtime.ts'), 'utf8')).toContain(

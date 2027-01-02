@@ -4,16 +4,19 @@
 // - Strictly human owner/admin callers (`member_vy_sealed_closed` and `mcp_sealed_closed` enforced).
 // - Mirrors `hr_operations_pulse` cross-admin (403) and NULL-owner (409 ROUTINE_OWNER_INELIGIBLE) checks.
 // - Zero migrations, zero shared-core edits, zero new tables.
-// - All 11 SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
+// - All 12 SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
 //   account/fund aggregate totals, department variance deltas, timesheet/exception buckets, annual PIT (05/QTT-TNCN)
 //   reconciliation totals/statuses, payroll budget vs actual / TT133-TT99 cost-function allocations
 //   (with headcount = 1 and complementary suppression), contractor compliance/unpaid payout totals
 //   (with k-anonymity and complementary suppression), recruiting pipeline SLA/funnel counts,
 //   offboarding settlement readiness, staff expense claim soft-cap/duplicate flags, sales commission
-//   approval/clawback totals (with k-anonymity and complementary suppression), and day buckets.
+//   approval/clawback totals (with k-anonymity and complementary suppression), certificate expiry/missing-evidence
+//   counts and Art. 126 discipline expungement-due counts (with k-anonymity and complementary suppression),
+//   and day buckets.
 //   Zero salaries (individual or single-person), zero individual contractor payouts/expenses/commissions, zero CCCDs,
 //   zero employee/candidate/contractor names, zero raw UUIDs, zero insurance_number_sealed values, zero hr_contract text,
-//   zero dispute_reason/resolution_note, candidate notes, or receipt notes/vendor/invoice free text,
+//   zero dispute_reason/resolution_note, candidate notes, certificate titles/issuers/numbers/notes,
+//   discipline titles/summaries/hearing references/revoke reasons, or receipt notes/vendor/invoice free text,
 //   zero individual tax rows,
 //   zero sensitive journey items (`is_sensitive = true`),
 //   and zero undisclosed exit journey items (`journey_kind = 'exit' AND ended_on IS NULL`, #13735).
@@ -21,7 +24,8 @@
 //   `computePayrollVarianceCore`, `computeTimesheetPeriodAggregateCore`, `computeAttendanceExceptionWorkbenchData`,
 //   `computePitAnnualReconcile` / `classifyPitAnnualStatus`,
 //   `computeBudgetForecastSnapshot`, `computeDepartmentCostSummary`, `loadQtt052Document` (`openSealed: false`),
-//   `computeRecruitingPipelineAggregateCounts`, and `computeRecruitingAnalyticsCore`
+//   `computeRecruitingPipelineAggregateCounts`, `computeRecruitingAnalyticsCore`,
+//   `computeCertificateExpiryState`, and `computeDisciplineExpungedAfterOn`
 //   directly (never calls sensitive queries via ctx.query; zero cross-module SQL)
 //   and runs aggregate-only SQL for probation/contract (full 1..90 day range), journey gaps (GROUP BY in DB),
 //   attendance approval triage (`erased_at IS NULL` across all 7 tables), and contractor compliance/unpaid payout k-anonymity.
@@ -31,6 +35,8 @@
 import { sql } from 'kysely';
 import {
   HR_ATTENDANCE_WORKBENCH_ANOMALY_KINDS,
+  HR_CERTIFICATE_CATEGORIES,
+  HR_DISCIPLINE_FORMS,
   HR_OT_CAP_WARNING_CODES,
   HR_PAY_FUNCTIONS,
   HR_PAYROLL_VARIANCE_AI_MOVERS_MAX,
@@ -48,9 +54,12 @@ import {
   type HrAttendanceWorkbenchAnomalyKind,
   type HrBudgetCliffReasonValue,
   type HrBudgetScopeVariance,
+  type HrCertificateCategory,
+  type HrCertificateRecordKind,
   type HrContractForm,
   type HrContractType,
   type HrDepartmentCostResult,
+  type HrDisciplineForm,
   type HrOffboardingHubEmployeeRow,
   type HrOtCapWarningCode,
   type HrPayFunction,
@@ -67,10 +76,14 @@ import {
   type HrVyOpsBudgetCostDeptRow,
   type HrVyOpsBudgetCostFunctionRow,
   type HrVyOpsBudgetScopeSummary,
+  type HrVyOpsCertCategorySummary,
+  type HrVyOpsCertCountCell,
+  type HrVyOpsCertificatesDisciplinePack,
   type HrVyOpsCommissionBucket,
   type HrVyOpsContractorPayoutBucket,
   type HrVyOpsContractorsRecruitingPack,
   type HrVyOpsDayBucket,
+  type HrVyOpsDisciplineFormSummary,
   type HrVyOpsDispatchInput,
   type HrVyOpsDispatchResult,
   type HrVyOpsDraftTaskSpec,
@@ -124,6 +137,7 @@ import {
   type ComputedWorkbenchData,
 } from './attendance-workbench.ts';
 import { computeBhxhFundReconcile } from './bhxh-fund-reconcile.ts';
+import { computeCertificateExpiryState, loadCertificateOrgContext } from './certificates.ts';
 import { loadQtt052Document } from './contractor-declarations.ts';
 import {
   buildD02LtListing,
@@ -149,9 +163,10 @@ import { isoDate, monthEnd, monthStart, previousMonth } from './payroll-dates.ts
 import { computePayrollGlReconcile } from './payroll-gl-reconcile.ts';
 import { computePayrollGuidedStateCore } from './payroll-guided.ts';
 import { computePayrollVarianceCore, type PayrollVarianceCoreResult } from './payroll-variance.ts';
-import { classifyPitAnnualStatus, computePitAnnualReconcile } from './pit-annual-reconcile.ts';
+import { computePitAnnualReconcile, classifyPitAnnualStatus } from './pit-annual-reconcile.ts';
 import { computeRecruitingAnalyticsCore } from './recruiting-analytics.ts';
 import { computeRecruitingPipelineAggregateCounts } from './recruiting-pipeline.ts';
+import { computeDisciplineExpungedAfterOn } from './recognition-discipline.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
 import {
   computeMonthlySoftCapBuckets,
@@ -172,9 +187,9 @@ import {
 } from './timesheet-signoff.ts';
 
 const HR_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 11 gói vận hành nhân sự an toàn PDPL (chốt lương, HĐ, hành trình, chấm công, BHXH/GL, biến động, bảng công, TNCN năm, ngân sách/chi phí, CTV/tuyển dụng, nghỉ việc/chi phí/hoa hồng); không gửi PII hay lương cá nhân cho AI.';
+  'Vy sẵn sàng tổng hợp 12 gói vận hành nhân sự an toàn PDPL (chốt lương, HĐ, hành trình, chấm công, BHXH/GL, biến động, bảng công, TNCN năm, ngân sách/chi phí, CTV/tuyển dụng, nghỉ việc/chi phí/hoa hồng, chứng chỉ/kỷ luật); không gửi PII hay lương cá nhân cho AI.';
 const HR_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 11 PDPL-safe HR ops packs (payroll close, contracts, journeys, attendance, BHXH/GL, variance, timesheets, annual PIT, budget/cost, contractors/recruiting, offboarding/expenses/commission); zero PII or individual amounts leave Ludy.';
+  'Vy is ready to prepare 12 PDPL-safe HR ops packs (payroll close, contracts, journeys, attendance, BHXH/GL, variance, timesheets, annual PIT, budget/cost, contractors/recruiting, offboarding/expenses/commission, certificates/discipline); zero PII or individual amounts leave Ludy.';
 const HR_READINESS_HINT_OFF_VI =
   'Ứng dụng Nhân sự hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const HR_READINESS_HINT_OFF_EN =
@@ -5045,6 +5060,958 @@ async function buildOffboardingExpensesCommissionPack(
   };
 }
 
+const HR_VY_OPS_CERTS_DISCIPLINE_ROW_CAP = 5000;
+
+interface CertCounterAcc {
+  recordCount: number;
+  employeeIds: Set<string>;
+}
+
+const makeCertAcc = (): CertCounterAcc => ({ recordCount: 0, employeeIds: new Set<string>() });
+
+const bumpCertAcc = (acc: CertCounterAcc, employeeId: string): void => {
+  acc.recordCount += 1;
+  acc.employeeIds.add(employeeId);
+};
+
+const toCertCountCell = (acc: CertCounterAcc): HrVyOpsCertCountCell => {
+  if (acc.employeeIds.size === 1) {
+    return { suppressed: true, recordCount: null, employeeCount: null };
+  }
+  return { suppressed: false, recordCount: acc.recordCount, employeeCount: acc.employeeIds.size };
+};
+
+const suppressedCertCountCell = (): HrVyOpsCertCountCell => ({
+  suppressed: true,
+  recordCount: null,
+  employeeCount: null,
+});
+
+const singleEmployeeCountCell = (count: number): HrVyOpsCertCountCell => {
+  if (count === 1) {
+    return { suppressed: true, recordCount: null, employeeCount: null };
+  }
+  return { suppressed: false, recordCount: count, employeeCount: count };
+};
+
+export interface HrVyOpsCertAggregateRow {
+  employee_id: string;
+  category: HrCertificateCategory;
+  record_kind: HrCertificateRecordKind;
+  completion_status: 'enrolled' | 'in_progress' | 'completed';
+  is_mandatory: boolean;
+  has_evidence_file: boolean;
+  issued_on: Date | string;
+  expires_on: Date | string | null;
+}
+
+export interface HrVyOpsDiscAggregateRow {
+  employee_id: string;
+  discipline_form: HrDisciplineForm | null;
+  issued_on: Date | string;
+  expunged_after_on: Date | string | null;
+  has_hearing_date: boolean;
+  has_hearing_reference: boolean;
+  status: 'active' | 'expunged';
+}
+
+export interface HrVyOpsCertsDiscAggregateInput {
+  horizonDays: number;
+  isGlobalPack: boolean;
+  asOf: string;
+  activeEmployeeCount: number;
+  erasedCertExcludedCount: number;
+  employeesWithoutValidCertCount: number;
+  certRows: readonly HrVyOpsCertAggregateRow[];
+  certsTruncated: boolean;
+  /** Optional cap override for deterministic unit testing without seeding >5000 rows. */
+  certRowCap?: number;
+  erasedDiscExcludedCount: number;
+  discRows: readonly HrVyOpsDiscAggregateRow[];
+  discTruncated: boolean;
+}
+
+/**
+ * Pure aggregator for Pack #12 (`certificates_and_discipline_compliance_pack`).
+ *
+ * Deliberate semantic distinction (preserving base invariant
+ * `apps/kernel/test/invariant/hr-vy-ops-pack12-pdpl.db.test.ts`, #14448):
+ * - `certificates.validCount` counts active records with `status = 'valid'` (including
+ *   `in_progress`/`enrolled` or future-dated rows; those non-effective rows are excluded from
+ *   expired/expiring counts only).
+ * - `certificates.employeesWithoutValidCert` comes from SQL `COUNT(*)` over active employees
+ *   with no completed, effective certificate (`completion_status = 'completed' AND issued_on <= asOf`
+ *   and not expired).
+ * - When `certsTruncated` is true (row count exceeded cap), `validCount`, `categories`, and all
+ *   row-derived certificate subset cells are suppressed (`null`/`[]`) so partial-cap counts never
+ *   masquerade as org totals, while uncapped SQL counts stay accurate (still k-anonymity gated).
+ */
+export function aggregateCertificatesDisciplinePack(
+  input: HrVyOpsCertsDiscAggregateInput,
+): HrVyOpsCertificatesDisciplinePack {
+  const { horizonDays, isGlobalPack, asOf, discRows, discTruncated } = input;
+  const effectiveCertRowCap = input.certRowCap ?? HR_VY_OPS_CERTS_DISCIPLINE_ROW_CAP;
+  const certsTruncated = input.certsTruncated || input.certRows.length > effectiveCertRowCap;
+  const certRows = certsTruncated ? [] : input.certRows;
+  const todayCal = parseIsoCalendarDate(asOf);
+
+  let validSuppressed: boolean;
+  let validCount: number | null;
+  let expiredCell: HrVyOpsCertCountCell;
+  let expiredMandatoryCell: HrVyOpsCertCountCell;
+  let expiringWithinHorizonFinal: HrVyOpsCertCountCell;
+  let expiring30dCell: HrVyOpsCertCountCell;
+  let expiring60dCell: HrVyOpsCertCountCell;
+  let missingEvidenceCell: HrVyOpsCertCountCell;
+  let missingEvidenceMandatoryCell: HrVyOpsCertCountCell;
+  let categories: HrVyOpsCertCategorySummary[];
+  let suppressedCategoryCount: number;
+
+  if (certsTruncated) {
+    // Suppress all row-derived certificate totals and category breakdowns when truncated so a
+    // partial slice (capped at 5000 rows) is never presented as an organization-wide count.
+    validSuppressed = true;
+    validCount = null;
+    expiredCell = suppressedCertCountCell();
+    expiredMandatoryCell = suppressedCertCountCell();
+    expiringWithinHorizonFinal = suppressedCertCountCell();
+    expiring30dCell = suppressedCertCountCell();
+    expiring60dCell = suppressedCertCountCell();
+    missingEvidenceCell = suppressedCertCountCell();
+    missingEvidenceMandatoryCell = suppressedCertCountCell();
+    categories = [];
+    suppressedCategoryCount = 0;
+  } else {
+    const validAcc = makeCertAcc();
+    const expiredAcc = makeCertAcc();
+    const expiredComplementAcc = makeCertAcc();
+    const expiredMandatoryAcc = makeCertAcc();
+    const expiredMandatoryComplementAcc = makeCertAcc();
+    const expiredNonMandatoryAcc = makeCertAcc();
+    const expiringHorizonAcc = makeCertAcc();
+    const expiringHorizonComplementAcc = makeCertAcc();
+    const outsideExpAndHorizonAcc = makeCertAcc();
+    const expiring30dAcc = makeCertAcc();
+    const expiring60dAcc = makeCertAcc();
+    const missingEvidenceAcc = makeCertAcc();
+    const missingEvidenceComplementAcc = makeCertAcc();
+    const missingEvidenceMandatoryAcc = makeCertAcc();
+    const missingEvidenceMandatoryComplementAcc = makeCertAcc();
+    const missingEvidenceNonMandatoryAcc = makeCertAcc();
+
+    const catAccs = new Map<
+      HrCertificateCategory,
+      {
+        valid: CertCounterAcc;
+        expired: CertCounterAcc;
+        expiredComplement: CertCounterAcc;
+        expiringHorizon: CertCounterAcc;
+        expiringHorizonComplement: CertCounterAcc;
+        outsideExpAndHorizon: CertCounterAcc;
+        missingEvidence: CertCounterAcc;
+        missingEvidenceComplement: CertCounterAcc;
+      }
+    >();
+    for (const cat of HR_CERTIFICATE_CATEGORIES) {
+      catAccs.set(cat, {
+        valid: makeCertAcc(),
+        expired: makeCertAcc(),
+        expiredComplement: makeCertAcc(),
+        expiringHorizon: makeCertAcc(),
+        expiringHorizonComplement: makeCertAcc(),
+        outsideExpAndHorizon: makeCertAcc(),
+        missingEvidence: makeCertAcc(),
+        missingEvidenceComplement: makeCertAcc(),
+      });
+    }
+
+    const expiringDaysEntries: Array<{ employeeId: string; daysRemaining: number }> = [];
+    const validOutsideDaysEntries: Array<{ employeeId: string; effectiveDays: number | null }> = [];
+    const allValidDaysEntries: Array<{ employeeId: string; effectiveDays: number | null }> = [];
+
+    for (const row of certRows) {
+      const bucket = catAccs.get(row.category);
+      if (!bucket) continue;
+      bumpCertAcc(validAcc, row.employee_id);
+      bumpCertAcc(bucket.valid, row.employee_id);
+
+      const issuedOn = isoDate(row.issued_on);
+      const isEffectiveCompleted = row.completion_status === 'completed' && issuedOn <= asOf;
+      const expiresOn = row.expires_on === null ? null : isoDate(row.expires_on);
+      let isExpired = false;
+      let isExpiredMandatory = false;
+      let isExpiringHorizon = false;
+      let effectiveDays: number | null = null;
+      if (isEffectiveCompleted) {
+        const { expiryState, daysRemaining } = computeCertificateExpiryState('valid', expiresOn, asOf, horizonDays);
+        effectiveDays = daysRemaining;
+        if (daysRemaining !== null && daysRemaining >= 0) {
+          expiringDaysEntries.push({ employeeId: row.employee_id, daysRemaining });
+        }
+        if (expiryState === 'expired') {
+          isExpired = true;
+          bumpCertAcc(expiredAcc, row.employee_id);
+          bumpCertAcc(bucket.expired, row.employee_id);
+          if (row.is_mandatory) {
+            isExpiredMandatory = true;
+            bumpCertAcc(expiredMandatoryAcc, row.employee_id);
+          } else {
+            bumpCertAcc(expiredNonMandatoryAcc, row.employee_id);
+          }
+        } else if (expiryState === 'expiring_soon') {
+          isExpiringHorizon = true;
+          bumpCertAcc(expiringHorizonAcc, row.employee_id);
+          bumpCertAcc(bucket.expiringHorizon, row.employee_id);
+        }
+
+        if (expiryState !== 'expired') {
+          const s30 = computeCertificateExpiryState('valid', expiresOn, asOf, 30);
+          if (s30.expiryState === 'expiring_soon') {
+            bumpCertAcc(expiring30dAcc, row.employee_id);
+          }
+          const s60 = computeCertificateExpiryState('valid', expiresOn, asOf, 60);
+          if (s60.expiryState === 'expiring_soon') {
+            bumpCertAcc(expiring60dAcc, row.employee_id);
+          }
+        }
+      }
+      allValidDaysEntries.push({ employeeId: row.employee_id, effectiveDays });
+      if (!isExpiredMandatory) {
+        bumpCertAcc(expiredMandatoryComplementAcc, row.employee_id);
+      }
+      if (!isExpired) {
+        bumpCertAcc(expiredComplementAcc, row.employee_id);
+        bumpCertAcc(bucket.expiredComplement, row.employee_id);
+        validOutsideDaysEntries.push({ employeeId: row.employee_id, effectiveDays });
+      }
+      if (!isExpiringHorizon) {
+        bumpCertAcc(expiringHorizonComplementAcc, row.employee_id);
+        bumpCertAcc(bucket.expiringHorizonComplement, row.employee_id);
+      }
+      if (!isExpired && !isExpiringHorizon) {
+        bumpCertAcc(outsideExpAndHorizonAcc, row.employee_id);
+        bumpCertAcc(bucket.outsideExpAndHorizon, row.employee_id);
+      }
+
+      let isMissingEvidenceMandatory = false;
+      if (!row.has_evidence_file && (row.is_mandatory || row.record_kind === 'certificate')) {
+        bumpCertAcc(missingEvidenceAcc, row.employee_id);
+        bumpCertAcc(bucket.missingEvidence, row.employee_id);
+        if (row.is_mandatory) {
+          isMissingEvidenceMandatory = true;
+          bumpCertAcc(missingEvidenceMandatoryAcc, row.employee_id);
+        } else {
+          bumpCertAcc(missingEvidenceNonMandatoryAcc, row.employee_id);
+        }
+      } else {
+        bumpCertAcc(missingEvidenceComplementAcc, row.employee_id);
+        bumpCertAcc(bucket.missingEvidenceComplement, row.employee_id);
+      }
+      if (!isMissingEvidenceMandatory) {
+        bumpCertAcc(missingEvidenceMandatoryComplementAcc, row.employee_id);
+      }
+    }
+
+    validSuppressed = validAcc.employeeIds.size === 1;
+    validCount = validSuppressed ? null : certRows.length;
+
+    // Apply direct k-anonymity, any-pair delta suppression, and 3-way residual suppression
+    // across all nested expiring windows ({horizonDays, 30, 60}) so no single-employee cohort
+    // can be reconstructed from window differences or from valid - expired - window.
+    const windowAccByDays = new Map<number, CertCounterAcc>();
+    windowAccByDays.set(30, expiring30dAcc);
+    windowAccByDays.set(60, expiring60dAcc);
+    windowAccByDays.set(horizonDays, expiringHorizonAcc);
+    const sortedWindowDays = [...windowAccByDays.keys()].sort((a, b) => a - b);
+    const suppressedWindows = new Set<number>();
+    for (const days of sortedWindowDays) {
+      if (windowAccByDays.get(days)!.employeeIds.size === 1) {
+        suppressedWindows.add(days);
+      }
+      // Check binary complement (valid \ expiring[days]), including expired/uncompleted/no-expiry rows.
+      const binaryComplementEmps = new Set<string>();
+      for (const item of allValidDaysEntries) {
+        if (item.effectiveDays === null || item.effectiveDays < 0 || item.effectiveDays > days) {
+          binaryComplementEmps.add(item.employeeId);
+        }
+      }
+      if (binaryComplementEmps.size === 1 && windowAccByDays.get(days)!.employeeIds.size > 0) {
+        suppressedWindows.add(days);
+      }
+      // Check 3-way disjoint union complement (valid \ (expired U expiring[days])).
+      const outsideWinEmps = new Set<string>();
+      for (const item of validOutsideDaysEntries) {
+        if (item.effectiveDays === null || item.effectiveDays > days) {
+          outsideWinEmps.add(item.employeeId);
+        }
+      }
+      if (outsideWinEmps.size === 1 && windowAccByDays.get(days)!.employeeIds.size > 0) {
+        suppressedWindows.add(days);
+      }
+    }
+    for (let i = 0; i < sortedWindowDays.length; i += 1) {
+      const innerDays = sortedWindowDays[i]!;
+      const innerEmpCount = windowAccByDays.get(innerDays)!.employeeIds.size;
+      for (let j = i + 1; j < sortedWindowDays.length; j += 1) {
+        const outerDays = sortedWindowDays[j]!;
+        const outerEmpCount = windowAccByDays.get(outerDays)!.employeeIds.size;
+        // Track BOTH distinct employees owning records strictly inside (innerDays, outerDays] AND
+        // the employeeCount set difference (outerEmpCount - innerEmpCount) so neither recordCount
+        // nor employeeCount leaks a single-employee increment across nested windows.
+        const deltaEmployees = new Set<string>();
+        for (const item of expiringDaysEntries) {
+          if (item.daysRemaining > innerDays && item.daysRemaining <= outerDays) {
+            deltaEmployees.add(item.employeeId);
+          }
+        }
+        if (deltaEmployees.size === 1 || outerEmpCount - innerEmpCount === 1) {
+          suppressedWindows.add(outerDays);
+        }
+      }
+    }
+    const windowCellFor = (days: number): HrVyOpsCertCountCell =>
+      suppressedWindows.has(days) ? suppressedCertCountCell() : toCertCountCell(windowAccByDays.get(days)!);
+
+    let expiringHorizonCell = windowCellFor(horizonDays);
+    expiring30dCell = windowCellFor(30);
+    expiring60dCell = windowCellFor(60);
+
+    // Guard binary complements against validCount (expired, expiredMandatory, expiringHorizon,
+    // missingEvidence, missingEvidenceMandatory) AND paired mandatory/non-mandatory subsets directly.
+    const expiredComplementSup =
+      expiredAcc.employeeIds.size > 0 && expiredComplementAcc.employeeIds.size === 1;
+    const expiredCellBase = expiredComplementSup
+      ? suppressedCertCountCell()
+      : toCertCountCell(expiredAcc);
+    const expiredMandatorySup =
+      expiredMandatoryAcc.employeeIds.size === 1 ||
+      (expiredMandatoryAcc.employeeIds.size > 0 && expiredNonMandatoryAcc.employeeIds.size === 1) ||
+      (expiredMandatoryAcc.employeeIds.size > 0 &&
+        expiredAcc.employeeIds.size - expiredMandatoryAcc.employeeIds.size === 1) ||
+      (expiredMandatoryAcc.employeeIds.size > 0 &&
+        expiredMandatoryComplementAcc.employeeIds.size === 1);
+    expiredMandatoryCell = expiredMandatorySup
+      ? suppressedCertCountCell()
+      : toCertCountCell(expiredMandatoryAcc);
+
+    const expiringHorizonComplementSup =
+      expiringHorizonAcc.employeeIds.size > 0 && expiringHorizonComplementAcc.employeeIds.size === 1;
+    if (expiringHorizonComplementSup) {
+      expiringHorizonCell = suppressedCertCountCell();
+    }
+
+    // Guard 3-way union complement (valid - expired - expiringHorizon) globally.
+    let expiredCellInit = expiredCellBase;
+    if (
+      !validSuppressed &&
+      !expiredCellInit.suppressed &&
+      !expiringHorizonCell.suppressed &&
+      outsideExpAndHorizonAcc.employeeIds.size === 1
+    ) {
+      if (expiringHorizonAcc.recordCount > 0) {
+        expiringHorizonCell = suppressedCertCountCell();
+      } else if (expiredAcc.recordCount > 0) {
+        expiredCellInit = suppressedCertCountCell();
+      }
+    }
+
+    const missingEvidenceComplementSup =
+      missingEvidenceAcc.employeeIds.size > 0 && missingEvidenceComplementAcc.employeeIds.size === 1;
+    const missingEvidenceCellBase = missingEvidenceComplementSup
+      ? suppressedCertCountCell()
+      : toCertCountCell(missingEvidenceAcc);
+    const missingEvidenceMandatorySup =
+      missingEvidenceMandatoryAcc.employeeIds.size === 1 ||
+      (missingEvidenceMandatoryAcc.employeeIds.size > 0 && missingEvidenceNonMandatoryAcc.employeeIds.size === 1) ||
+      (missingEvidenceMandatoryAcc.employeeIds.size > 0 &&
+        missingEvidenceAcc.employeeIds.size - missingEvidenceMandatoryAcc.employeeIds.size === 1) ||
+      (missingEvidenceMandatoryAcc.employeeIds.size > 0 &&
+        missingEvidenceMandatoryComplementAcc.employeeIds.size === 1);
+    missingEvidenceMandatoryCell = missingEvidenceMandatorySup
+      ? suppressedCertCountCell()
+      : toCertCountCell(missingEvidenceMandatoryAcc);
+
+    // Omit solo categories so named category labels never reveal a single employee's certificate.
+    const visibleCategoryEntries: Array<{
+      category: HrCertificateCategory;
+      empCount: number;
+      empIds: Set<string>;
+      expiredEmpIds: Set<string>;
+      soonEmpIds: Set<string>;
+      missEmpIds: Set<string>;
+      summary: HrVyOpsCertCategorySummary;
+    }> = [];
+    const omittedCategoryEmployeeIds = new Set<string>();
+    const omittedCatSubEmployeeIds = {
+      expired: new Set<string>(),
+      soon: new Set<string>(),
+      miss: new Set<string>(),
+    };
+    suppressedCategoryCount = 0;
+
+    for (const category of HR_CERTIFICATE_CATEGORIES) {
+      const bucket = catAccs.get(category)!;
+      if (bucket.valid.employeeIds.size === 0) continue;
+      if (validSuppressed || bucket.valid.employeeIds.size === 1) {
+        suppressedCategoryCount += 1;
+        for (const id of bucket.valid.employeeIds) omittedCategoryEmployeeIds.add(id);
+        for (const id of bucket.expired.employeeIds) omittedCatSubEmployeeIds.expired.add(id);
+        for (const id of bucket.expiringHorizon.employeeIds) omittedCatSubEmployeeIds.soon.add(id);
+        for (const id of bucket.missingEvidence.employeeIds) omittedCatSubEmployeeIds.miss.add(id);
+        continue;
+      }
+      let expSup =
+        bucket.expired.employeeIds.size === 1 ||
+        (bucket.expired.employeeIds.size > 0 && bucket.expiredComplement.employeeIds.size === 1);
+      let soonSup =
+        bucket.expiringHorizon.employeeIds.size === 1 ||
+        (bucket.expiringHorizon.employeeIds.size > 0 &&
+          bucket.expiringHorizonComplement.employeeIds.size === 1);
+      // 3-way union complement inside each category (valid - expired - expiringWithinHorizon).
+      if (!expSup && !soonSup && bucket.outsideExpAndHorizon.employeeIds.size === 1) {
+        if (bucket.expiringHorizon.recordCount > 0) soonSup = true;
+        else if (bucket.expired.recordCount > 0) expSup = true;
+      }
+      const missSup =
+        bucket.missingEvidence.employeeIds.size === 1 ||
+        (bucket.missingEvidence.employeeIds.size > 0 &&
+          bucket.missingEvidenceComplement.employeeIds.size === 1);
+      visibleCategoryEntries.push({
+        category,
+        empCount: bucket.valid.employeeIds.size,
+        empIds: bucket.valid.employeeIds,
+        expiredEmpIds: bucket.expired.employeeIds,
+        soonEmpIds: bucket.expiringHorizon.employeeIds,
+        missEmpIds: bucket.missingEvidence.employeeIds,
+        summary: {
+          category,
+          suppressed: expSup || soonSup || missSup,
+          validCount: bucket.valid.recordCount,
+          expiredCount: expSup ? null : bucket.expired.recordCount,
+          expiringWithinHorizonCount: soonSup ? null : bucket.expiringHorizon.recordCount,
+          missingEvidenceCount: missSup ? null : bucket.missingEvidence.recordCount,
+        },
+      });
+    }
+
+    // Row-level union complementary suppression: while the union of distinct employees across all
+    // omitted categories has size 1 (even if 1 employee spans multiple categories), drop the smallest
+    // visible partner category so validCount - sum(visible) never recovers that single employee.
+    while (
+      !validSuppressed &&
+      omittedCategoryEmployeeIds.size === 1 &&
+      visibleCategoryEntries.length > 0
+    ) {
+      visibleCategoryEntries.sort((a, b) => a.empCount - b.empCount || a.category.localeCompare(b.category));
+      const dropped = visibleCategoryEntries.shift()!;
+      suppressedCategoryCount += 1;
+      for (const id of dropped.empIds) omittedCategoryEmployeeIds.add(id);
+      for (const id of dropped.expiredEmpIds) omittedCatSubEmployeeIds.expired.add(id);
+      for (const id of dropped.soonEmpIds) omittedCatSubEmployeeIds.soon.add(id);
+      for (const id of dropped.missEmpIds) omittedCatSubEmployeeIds.miss.add(id);
+    }
+
+    // Sub-column complementary suppression against visible top-level totals using the union of
+    // distinct employees across all hidden cells for each metric (omitted rows + nulled visible cells).
+    expiredCell = expiredCellInit;
+    expiringWithinHorizonFinal = expiringHorizonCell;
+    missingEvidenceCell = missingEvidenceCellBase;
+
+    const suppressCategorySubColumn = (
+      metricKey: 'expiredCount' | 'expiringWithinHorizonCount' | 'missingEvidenceCount',
+      omittedKey: 'expired' | 'soon' | 'miss',
+      empIdsKey: 'expiredEmpIds' | 'soonEmpIds' | 'missEmpIds',
+      topCell: HrVyOpsCertCountCell,
+    ): HrVyOpsCertCountCell => {
+      if (topCell.suppressed) {
+        // Never let visible category sub-cells reconstruct a suppressed top-level total.
+        for (const entry of visibleCategoryEntries) {
+          if (entry.summary[metricKey] !== null) {
+            entry.summary[metricKey] = null;
+            entry.summary.suppressed = true;
+          }
+        }
+        return topCell;
+      }
+      const hiddenEmployees = new Set<string>(omittedCatSubEmployeeIds[omittedKey]);
+      for (const entry of visibleCategoryEntries) {
+        if (entry.summary[metricKey] === null) {
+          for (const id of entry[empIdsKey]) hiddenEmployees.add(id);
+        }
+      }
+      if (hiddenEmployees.size === 1) {
+        const candidates = visibleCategoryEntries
+          .filter((e) => e.summary[metricKey] !== null && (e.summary[metricKey] ?? 0) > 0)
+          .sort((a, b) => a[empIdsKey].size - b[empIdsKey].size || a.category.localeCompare(b.category));
+        if (candidates.length > 0) {
+          candidates[0]!.summary[metricKey] = null;
+          candidates[0]!.summary.suppressed = true;
+          for (const id of candidates[0]![empIdsKey]) hiddenEmployees.add(id);
+          if (hiddenEmployees.size === 1) {
+            return suppressedCertCountCell();
+          }
+        } else {
+          return suppressedCertCountCell();
+        }
+      }
+      return topCell;
+    };
+
+    expiredCell = suppressCategorySubColumn('expiredCount', 'expired', 'expiredEmpIds', expiredCell);
+    expiringWithinHorizonFinal = suppressCategorySubColumn(
+      'expiringWithinHorizonCount',
+      'soon',
+      'soonEmpIds',
+      expiringWithinHorizonFinal,
+    );
+    // Keep equal-window cells synchronized if expiringWithinHorizon was suppressed above.
+    if (expiringWithinHorizonFinal.suppressed) {
+      if (horizonDays === 30) expiring30dCell = suppressedCertCountCell();
+      if (horizonDays === 60) expiring60dCell = suppressedCertCountCell();
+    }
+    missingEvidenceCell = suppressCategorySubColumn(
+      'missingEvidenceCount',
+      'miss',
+      'missEmpIds',
+      missingEvidenceCell,
+    );
+    visibleCategoryEntries.sort((a, b) => a.category.localeCompare(b.category));
+    categories = visibleCategoryEntries.map((entry) => entry.summary);
+  }
+
+  const activeDiscAcc = makeCertAcc();
+  const expDueNowAcc = makeCertAcc();
+  const expUpcomingAcc = makeCertAcc();
+  const expDueNowComplementAcc = makeCertAcc();
+  const expUpcomingComplementAcc = makeCertAcc();
+  const expNeitherAcc = makeCertAcc();
+  const missingHearingAcc = makeCertAcc();
+  const missingHearingComplementAcc = makeCertAcc();
+  const expungedAcc = makeCertAcc();
+
+  const formAccs = new Map<
+    HrDisciplineForm,
+    {
+      active: CertCounterAcc;
+      dueNow: CertCounterAcc;
+      upcoming: CertCounterAcc;
+      dueNowComplement: CertCounterAcc;
+      upcomingComplement: CertCounterAcc;
+      neither: CertCounterAcc;
+    }
+  >();
+  for (const form of HR_DISCIPLINE_FORMS) {
+    formAccs.set(form, {
+      active: makeCertAcc(),
+      dueNow: makeCertAcc(),
+      upcoming: makeCertAcc(),
+      dueNowComplement: makeCertAcc(),
+      upcomingComplement: makeCertAcc(),
+      neither: makeCertAcc(),
+    });
+  }
+
+  for (const row of discRows) {
+    if (row.discipline_form === null) continue;
+    if (row.status === 'expunged') {
+      bumpCertAcc(expungedAcc, row.employee_id);
+      continue;
+    }
+    bumpCertAcc(activeDiscAcc, row.employee_id);
+    const formBucket = formAccs.get(row.discipline_form);
+    if (formBucket) bumpCertAcc(formBucket.active, row.employee_id);
+
+    if (!row.has_hearing_date || !row.has_hearing_reference) {
+      bumpCertAcc(missingHearingAcc, row.employee_id);
+    } else {
+      bumpCertAcc(missingHearingComplementAcc, row.employee_id);
+    }
+
+    const issuedOn = isoDate(row.issued_on);
+    const expungedAfterOn =
+      row.expunged_after_on !== null
+        ? isoDate(row.expunged_after_on)
+        : computeDisciplineExpungedAfterOn(row.discipline_form, issuedOn);
+    let isDueNow = false;
+    let isUpcoming = false;
+    if (expungedAfterOn !== null && todayCal !== null) {
+      const expCal = parseIsoCalendarDate(expungedAfterOn);
+      if (expCal !== null) {
+        const daysUntil = diffCalendarDays(todayCal, expCal);
+        if (daysUntil <= 0) {
+          isDueNow = true;
+          bumpCertAcc(expDueNowAcc, row.employee_id);
+          if (formBucket) bumpCertAcc(formBucket.dueNow, row.employee_id);
+        } else if (daysUntil <= horizonDays) {
+          isUpcoming = true;
+          bumpCertAcc(expUpcomingAcc, row.employee_id);
+          if (formBucket) bumpCertAcc(formBucket.upcoming, row.employee_id);
+        }
+      }
+    }
+    if (!isDueNow) {
+      bumpCertAcc(expDueNowComplementAcc, row.employee_id);
+      if (formBucket) bumpCertAcc(formBucket.dueNowComplement, row.employee_id);
+    }
+    if (!isUpcoming) {
+      bumpCertAcc(expUpcomingComplementAcc, row.employee_id);
+      if (formBucket) bumpCertAcc(formBucket.upcomingComplement, row.employee_id);
+    }
+    if (!isDueNow && !isUpcoming) {
+      bumpCertAcc(expNeitherAcc, row.employee_id);
+      if (formBucket) bumpCertAcc(formBucket.neither, row.employee_id);
+    }
+  }
+
+  const disciplineSuppressed = activeDiscAcc.employeeIds.size === 1;
+  const visibleFormEntries: Array<{
+    form: HrDisciplineForm;
+    empCount: number;
+    empIds: Set<string>;
+    dueNowEmpIds: Set<string>;
+    upcomingEmpIds: Set<string>;
+    summary: HrVyOpsDisciplineFormSummary;
+  }> = [];
+  const omittedFormEmployeeIds = new Set<string>();
+  const omittedFormSubEmployeeIds = {
+    dueNow: new Set<string>(),
+    upcoming: new Set<string>(),
+  };
+  let suppressedFormCount = 0;
+
+  for (const form of HR_DISCIPLINE_FORMS) {
+    const fb = formAccs.get(form)!;
+    if (fb.active.employeeIds.size === 0) continue;
+    if (disciplineSuppressed || fb.active.employeeIds.size === 1) {
+      suppressedFormCount += 1;
+      for (const id of fb.active.employeeIds) omittedFormEmployeeIds.add(id);
+      for (const id of fb.dueNow.employeeIds) omittedFormSubEmployeeIds.dueNow.add(id);
+      for (const id of fb.upcoming.employeeIds) omittedFormSubEmployeeIds.upcoming.add(id);
+      continue;
+    }
+    let dueNowSup =
+      fb.dueNow.employeeIds.size === 1 ||
+      (fb.dueNow.employeeIds.size > 0 && fb.dueNowComplement.employeeIds.size === 1);
+    let upcomingSup =
+      fb.upcoming.employeeIds.size === 1 ||
+      (fb.upcoming.employeeIds.size > 0 && fb.upcomingComplement.employeeIds.size === 1);
+    // Disjoint union complement inside each form (active - dueNow - upcoming).
+    if (!dueNowSup && !upcomingSup && fb.neither.employeeIds.size === 1) {
+      if (fb.upcoming.recordCount > 0) upcomingSup = true;
+      else if (fb.dueNow.recordCount > 0) dueNowSup = true;
+    }
+    visibleFormEntries.push({
+      form,
+      empCount: fb.active.employeeIds.size,
+      empIds: fb.active.employeeIds,
+      dueNowEmpIds: fb.dueNow.employeeIds,
+      upcomingEmpIds: fb.upcoming.employeeIds,
+      summary: {
+        form,
+        suppressed: dueNowSup || upcomingSup,
+        activeCount: fb.active.recordCount,
+        expungementDueNowCount: dueNowSup ? null : fb.dueNow.recordCount,
+        expungementUpcomingCount: upcomingSup ? null : fb.upcoming.recordCount,
+      },
+    });
+  }
+
+  // Row-level union complementary suppression on discipline forms: while the union of distinct
+  // employees across all omitted forms has size 1 (even if 1 employee spans multiple forms), drop
+  // the smallest visible partner form so active.recordCount - sum(visible) never isolates 1 person.
+  while (
+    !disciplineSuppressed &&
+    omittedFormEmployeeIds.size === 1 &&
+    visibleFormEntries.length > 0
+  ) {
+    visibleFormEntries.sort((a, b) => a.empCount - b.empCount || a.form.localeCompare(b.form));
+    const dropped = visibleFormEntries.shift()!;
+    suppressedFormCount += 1;
+    for (const id of dropped.empIds) omittedFormEmployeeIds.add(id);
+    for (const id of dropped.dueNowEmpIds) omittedFormSubEmployeeIds.dueNow.add(id);
+    for (const id of dropped.upcomingEmpIds) omittedFormSubEmployeeIds.upcoming.add(id);
+  }
+
+  const toDisciplineSubsetCell = (
+    acc: CertCounterAcc,
+    complementAcc: CertCounterAcc,
+  ): HrVyOpsCertCountCell => {
+    if (disciplineSuppressed) return suppressedCertCountCell();
+    // Track distinct employees owning records outside each subset AND the employeeCount
+    // difference against activeDiscAcc so neither recordCount nor employeeCount leaks 1 person.
+    if (
+      acc.employeeIds.size > 0 &&
+      (complementAcc.employeeIds.size === 1 ||
+        activeDiscAcc.employeeIds.size - acc.employeeIds.size === 1)
+    ) {
+      return suppressedCertCountCell();
+    }
+    return toCertCountCell(acc);
+  };
+
+  let expungementDueNowCell = toDisciplineSubsetCell(expDueNowAcc, expDueNowComplementAcc);
+  let expungementUpcomingCell = toDisciplineSubsetCell(expUpcomingAcc, expUpcomingComplementAcc);
+  // Disjoint union complement globally (active - dueNow - upcoming) for BOTH record and employee counts.
+  const unionDueUpcomingEmps = new Set<string>([
+    ...expDueNowAcc.employeeIds,
+    ...expUpcomingAcc.employeeIds,
+  ]);
+  if (
+    !disciplineSuppressed &&
+    !expungementDueNowCell.suppressed &&
+    !expungementUpcomingCell.suppressed &&
+    (expNeitherAcc.employeeIds.size === 1 ||
+      activeDiscAcc.employeeIds.size - unionDueUpcomingEmps.size === 1)
+  ) {
+    if (expUpcomingAcc.recordCount > 0) {
+      expungementUpcomingCell = suppressedCertCountCell();
+    } else if (expDueNowAcc.recordCount > 0) {
+      expungementDueNowCell = suppressedCertCountCell();
+    }
+  }
+  const missingHearingCell = toDisciplineSubsetCell(
+    missingHearingAcc,
+    missingHearingComplementAcc,
+  );
+
+  const suppressFormSubColumn = (
+    metricKey: 'expungementDueNowCount' | 'expungementUpcomingCount',
+    omittedKey: 'dueNow' | 'upcoming',
+    empIdsKey: 'dueNowEmpIds' | 'upcomingEmpIds',
+    topCell: HrVyOpsCertCountCell,
+  ): HrVyOpsCertCountCell => {
+    if (disciplineSuppressed) return topCell;
+    if (topCell.suppressed) {
+      // Never let visible form sub-cells reconstruct a suppressed top-level total.
+      for (const entry of visibleFormEntries) {
+        if (entry.summary[metricKey] !== null) {
+          entry.summary[metricKey] = null;
+          entry.summary.suppressed = true;
+        }
+      }
+      return topCell;
+    }
+    const hiddenEmployees = new Set<string>(omittedFormSubEmployeeIds[omittedKey]);
+    for (const entry of visibleFormEntries) {
+      if (entry.summary[metricKey] === null) {
+        for (const id of entry[empIdsKey]) hiddenEmployees.add(id);
+      }
+    }
+    if (hiddenEmployees.size === 1) {
+      const candidates = visibleFormEntries
+        .filter((e) => e.summary[metricKey] !== null && (e.summary[metricKey] ?? 0) > 0)
+        .sort((a, b) => a[empIdsKey].size - b[empIdsKey].size || a.form.localeCompare(b.form));
+      if (candidates.length > 0) {
+        candidates[0]!.summary[metricKey] = null;
+        candidates[0]!.summary.suppressed = true;
+        for (const id of candidates[0]![empIdsKey]) hiddenEmployees.add(id);
+        if (hiddenEmployees.size === 1) {
+          return suppressedCertCountCell();
+        }
+      } else {
+        return suppressedCertCountCell();
+      }
+    }
+    return topCell;
+  };
+
+  expungementDueNowCell = suppressFormSubColumn(
+    'expungementDueNowCount',
+    'dueNow',
+    'dueNowEmpIds',
+    expungementDueNowCell,
+  );
+  expungementUpcomingCell = suppressFormSubColumn(
+    'expungementUpcomingCount',
+    'upcoming',
+    'upcomingEmpIds',
+    expungementUpcomingCell,
+  );
+  visibleFormEntries.sort((a, b) => a.form.localeCompare(b.form));
+
+  return {
+    kind: 'certificates_and_discipline_compliance_pack',
+    horizonDays,
+    isGlobalPack,
+    certificates: {
+      activeEmployeeCount: input.activeEmployeeCount,
+      erasedExcludedCount: input.erasedCertExcludedCount,
+      validSuppressed,
+      validCount,
+      expired: expiredCell,
+      expiredMandatory: expiredMandatoryCell,
+      expiringWithinHorizon: expiringWithinHorizonFinal,
+      expiring30d: expiring30dCell,
+      expiring60d: expiring60dCell,
+      missingEvidence: missingEvidenceCell,
+      missingEvidenceMandatory: missingEvidenceMandatoryCell,
+      employeesWithoutValidCert: singleEmployeeCountCell(input.employeesWithoutValidCertCount),
+      categories,
+      suppressedCategoryCount,
+    },
+    discipline: {
+      erasedExcludedCount: input.erasedDiscExcludedCount,
+      suppressed: disciplineSuppressed,
+      active: disciplineSuppressed ? suppressedCertCountCell() : toCertCountCell(activeDiscAcc),
+      expungementDueNow: expungementDueNowCell,
+      expungementUpcoming: expungementUpcomingCell,
+      missingHearingMetadata: missingHearingCell,
+      expunged: toCertCountCell(expungedAcc),
+      byForm: visibleFormEntries.map((entry) => entry.summary),
+      // Avoid leaking how many distinct forms a single active employee holds.
+      suppressedFormCount: disciplineSuppressed ? (suppressedFormCount > 0 ? 1 : 0) : suppressedFormCount,
+    },
+    truncated: certsTruncated || discTruncated,
+  };
+}
+
+async function buildCertificatesDisciplinePack(
+  ctx: CommandContext,
+  legalEntityId: string,
+  horizonDays: number,
+): Promise<HrVyOpsCertificatesDisciplinePack> {
+  // Match hr.certificates.* org-timezone calendar date so Global orgs never drift by 1 day vs VN.
+  const orgCtx = await loadCertificateOrgContext(ctx, new Date());
+  const isGlobalPack = orgCtx.localizationPack === 'global';
+  const asOf = orgCtx.asOfDate;
+
+  // Strictly human owner/admin user actor executes these reads so employee_certificate and
+  // employee_recognition_discipline SELECT RLS apply directly with zero migrations.
+  // Never select titles, issuers, certificate numbers, notes, skill areas, file UUIDs,
+  // discipline summaries, hearing references, revoke reasons, or employee names/IDs into results.
+  const activeEmpRes = await sql<{ cnt: number }>`
+    SELECT COUNT(*)::int AS cnt
+    FROM ludy_hr.payroll_employee e
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${legalEntityId}::uuid
+      AND e.status = 'active'
+      AND e.erased_at IS NULL
+      AND ${legalEntityScopeSql('e.legal_entity_id')}
+  `.execute(ctx.trx);
+
+  const missingValidCertEmpRes = await sql<{ cnt: number }>`
+    SELECT COUNT(*)::int AS cnt
+    FROM ludy_hr.payroll_employee e
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${legalEntityId}::uuid
+      AND e.status = 'active'
+      AND e.erased_at IS NULL
+      AND ${legalEntityScopeSql('e.legal_entity_id')}
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_hr.employee_certificate c
+        WHERE c.org_id = e.org_id
+          AND c.legal_entity_id = e.legal_entity_id
+          AND c.employee_id = e.id
+          AND c.status = 'valid'
+          AND c.completion_status = 'completed'
+          AND c.issued_on <= ${asOf}::date
+          AND (c.expires_on IS NULL OR c.expires_on >= ${asOf}::date)
+      )
+  `.execute(ctx.trx);
+
+  const erasedCertRes = await sql<{ cnt: number }>`
+    SELECT COUNT(*)::int AS cnt
+    FROM ludy_hr.employee_certificate c
+    INNER JOIN ludy_hr.payroll_employee e
+      ON e.org_id = c.org_id
+      AND e.id = c.employee_id
+      AND e.legal_entity_id = c.legal_entity_id
+    WHERE c.org_id = ${ctx.orgId}::uuid
+      AND c.legal_entity_id = ${legalEntityId}::uuid
+      AND c.status = 'valid'
+      AND e.erased_at IS NOT NULL
+      AND ${legalEntityScopeSql('c.legal_entity_id')}
+  `.execute(ctx.trx);
+
+  const certRowsRes = await sql<HrVyOpsCertAggregateRow>`
+    SELECT
+      c.employee_id,
+      c.category,
+      c.record_kind,
+      c.completion_status,
+      c.is_mandatory,
+      (c.file_id IS NOT NULL) AS has_evidence_file,
+      c.issued_on,
+      c.expires_on
+    FROM ludy_hr.employee_certificate c
+    INNER JOIN ludy_hr.payroll_employee e
+      ON e.org_id = c.org_id
+      AND e.id = c.employee_id
+      AND e.legal_entity_id = c.legal_entity_id
+    WHERE c.org_id = ${ctx.orgId}::uuid
+      AND c.legal_entity_id = ${legalEntityId}::uuid
+      AND c.status = 'valid'
+      AND e.status = 'active'
+      AND e.erased_at IS NULL
+      AND ${legalEntityScopeSql('c.legal_entity_id')}
+    ORDER BY c.expires_on ASC NULLS LAST, c.employee_id ASC
+    LIMIT ${HR_VY_OPS_CERTS_DISCIPLINE_ROW_CAP + 1}
+  `.execute(ctx.trx);
+
+  const erasedDiscRes = await sql<{ cnt: number }>`
+    SELECT COUNT(*)::int AS cnt
+    FROM ludy_hr.employee_recognition_discipline rd
+    INNER JOIN ludy_hr.payroll_employee e
+      ON e.org_id = rd.org_id
+      AND e.id = rd.employee_id
+      AND e.legal_entity_id = rd.legal_entity_id
+    WHERE rd.org_id = ${ctx.orgId}::uuid
+      AND rd.legal_entity_id = ${legalEntityId}::uuid
+      AND rd.entry_kind = 'discipline'
+      AND rd.status IN ('active', 'expunged')
+      AND e.erased_at IS NOT NULL
+      AND ${legalEntityScopeSql('rd.legal_entity_id')}
+  `.execute(ctx.trx);
+
+  const discRowsRes = await sql<HrVyOpsDiscAggregateRow>`
+    SELECT
+      rd.employee_id,
+      rd.discipline_form,
+      rd.issued_on,
+      rd.expunged_after_on,
+      (rd.hearing_held_on IS NOT NULL) AS has_hearing_date,
+      (rd.hearing_reference IS NOT NULL AND pg_catalog.btrim(rd.hearing_reference) <> '') AS has_hearing_reference,
+      rd.status
+    FROM ludy_hr.employee_recognition_discipline rd
+    INNER JOIN ludy_hr.payroll_employee e
+      ON e.org_id = rd.org_id
+      AND e.id = rd.employee_id
+      AND e.legal_entity_id = rd.legal_entity_id
+    WHERE rd.org_id = ${ctx.orgId}::uuid
+      AND rd.legal_entity_id = ${legalEntityId}::uuid
+      AND rd.entry_kind = 'discipline'
+      AND rd.status IN ('active', 'expunged')
+      AND e.erased_at IS NULL
+      AND ${legalEntityScopeSql('rd.legal_entity_id')}
+    ORDER BY rd.expunged_after_on ASC NULLS LAST, rd.issued_on DESC, rd.employee_id ASC
+    LIMIT ${HR_VY_OPS_CERTS_DISCIPLINE_ROW_CAP + 1}
+  `.execute(ctx.trx);
+
+  const certsTruncated = certRowsRes.rows.length > HR_VY_OPS_CERTS_DISCIPLINE_ROW_CAP;
+  const discTruncated = discRowsRes.rows.length > HR_VY_OPS_CERTS_DISCIPLINE_ROW_CAP;
+  const certRows = certsTruncated
+    ? certRowsRes.rows.slice(0, HR_VY_OPS_CERTS_DISCIPLINE_ROW_CAP)
+    : certRowsRes.rows;
+  const discRows = discTruncated
+    ? discRowsRes.rows.slice(0, HR_VY_OPS_CERTS_DISCIPLINE_ROW_CAP)
+    : discRowsRes.rows;
+
+  return aggregateCertificatesDisciplinePack({
+    horizonDays,
+    isGlobalPack,
+    asOf,
+    activeEmployeeCount: Number(activeEmpRes.rows[0]?.cnt ?? 0),
+    erasedCertExcludedCount: Number(erasedCertRes.rows[0]?.cnt ?? 0),
+    employeesWithoutValidCertCount: Number(missingValidCertEmpRes.rows[0]?.cnt ?? 0),
+    certRows,
+    certsTruncated,
+    erasedDiscExcludedCount: Number(erasedDiscRes.rows[0]?.cnt ?? 0),
+    discRows,
+    discTruncated,
+  });
+}
+
 function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'payroll_close_readiness_pack': {
@@ -5388,6 +6355,104 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
       }
       return tasks;
     }
+    case 'certificates_and_discipline_compliance_pack': {
+      const tasks: HrVyOpsDraftTaskSpec[] = [];
+      const certs = pack.certificates;
+      const certAnyActive =
+        certs.expired.suppressed ||
+        (certs.expired.recordCount ?? 0) > 0 ||
+        certs.expiringWithinHorizon.suppressed ||
+        (certs.expiringWithinHorizon.recordCount ?? 0) > 0 ||
+        certs.missingEvidence.suppressed ||
+        (certs.missingEvidence.recordCount ?? 0) > 0 ||
+        certs.employeesWithoutValidCert.suppressed ||
+        (certs.employeesWithoutValidCert.recordCount ?? 0) > 0;
+      if (certAnyActive) {
+        const certAnySuppressed =
+          certs.expired.suppressed ||
+          certs.expiringWithinHorizon.suppressed ||
+          certs.missingEvidence.suppressed ||
+          certs.employeesWithoutValidCert.suppressed;
+        const expVal = certs.expired.recordCount ?? 0;
+        const soonVal = certs.expiringWithinHorizon.recordCount ?? 0;
+        const missVal = certs.missingEvidence.recordCount ?? 0;
+        const noCertVal = certs.employeesWithoutValidCert.recordCount ?? 0;
+        // Avoid double-counting overlapping certificate records (e.g. expiring + missing evidence).
+        const certCount = certAnySuppressed ? 0 : Math.max(expVal + soonVal, missVal, noCertVal);
+        const high =
+          certs.expiredMandatory.suppressed ||
+          (certs.expiredMandatory.recordCount ?? 0) > 0 ||
+          certs.expired.suppressed ||
+          expVal > 0;
+        tasks.push({
+          key: 'certificates.compliance_review',
+          titleVi: certAnySuppressed
+            ? `Rà soát chứng chỉ hết hạn & thiếu minh chứng trong ${pack.horizonDays} ngày (${pack.truncated ? 'số lượng ẩn' : 'số lượng ẩn theo PDPL'})`
+            : `Rà soát chứng chỉ trong ${pack.horizonDays} ngày (${expVal} hết hạn, ${soonVal} sắp hết hạn, ${missVal} thiếu minh chứng, ${noCertVal} chưa có chứng chỉ hoàn thành còn hiệu lực)`,
+          titleEn: certAnySuppressed
+            ? `Review expiring certificates and missing evidence in ${pack.horizonDays}d (${pack.truncated ? 'counts suppressed' : 'counts suppressed for PDPL'})`
+            : `Review certificates in ${pack.horizonDays}d (${expVal} expired, ${soonVal} expiring, ${missVal} missing evidence, ${noCertVal} without completed valid cert)`,
+          priority: high ? 'high' : 'medium',
+          count: certCount,
+        });
+      }
+
+      const disc = pack.discipline;
+      const expDueAnyActive =
+        disc.suppressed ||
+        disc.expungementDueNow.suppressed ||
+        (disc.expungementDueNow.recordCount ?? 0) > 0 ||
+        disc.expungementUpcoming.suppressed ||
+        (disc.expungementUpcoming.recordCount ?? 0) > 0;
+      if (expDueAnyActive) {
+        const expAnySuppressed =
+          disc.suppressed ||
+          disc.expungementDueNow.suppressed ||
+          disc.expungementUpcoming.suppressed;
+        const expCount = expAnySuppressed
+          ? 0
+          : (disc.expungementDueNow.recordCount ?? 0) +
+            (disc.expungementUpcoming.recordCount ?? 0);
+        const high =
+          disc.suppressed ||
+          disc.expungementDueNow.suppressed ||
+          (disc.expungementDueNow.recordCount ?? 0) > 0;
+        tasks.push({
+          key: 'discipline.expungement_review',
+          titleVi: expAnySuppressed
+            ? 'Rà soát xóa kỷ luật Điều 126 (số lượng ẩn theo PDPL)'
+            : `Rà soát xóa kỷ luật Điều 126 (${expCount} hồ sơ ẩn danh)`,
+          titleEn: expAnySuppressed
+            ? 'Review Art. 126 discipline expungements (counts suppressed for PDPL)'
+            : `Review Art. 126 discipline expungements (${expCount} anonymized items)`,
+          priority: high ? 'high' : 'medium',
+          count: expCount,
+        });
+      }
+
+      const hearingActive =
+        !disc.suppressed &&
+        (disc.missingHearingMetadata.suppressed ||
+          (disc.missingHearingMetadata.recordCount ?? 0) > 0);
+      if (hearingActive) {
+        const hearingSuppressed = disc.missingHearingMetadata.suppressed;
+        const hearingCount = hearingSuppressed
+          ? 0
+          : (disc.missingHearingMetadata.recordCount ?? 0);
+        tasks.push({
+          key: 'discipline.hearing_metadata_review',
+          titleVi: hearingSuppressed
+            ? 'Rà soát biên bản họp kỷ luật Điều 122 (số lượng ẩn theo PDPL)'
+            : `Rà soát biên bản họp kỷ luật Điều 122 (${hearingCount} hồ sơ ẩn danh)`,
+          titleEn: hearingSuppressed
+            ? 'Review Art. 122 discipline hearing metadata (counts suppressed for PDPL)'
+            : `Review Art. 122 discipline hearing metadata (${hearingCount} anonymized items)`,
+          priority: 'medium',
+          count: hearingCount,
+        });
+      }
+      return tasks;
+    }
   }
 }
 
@@ -5604,6 +6669,28 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
       return {
         summaryVi: `Nghỉ việc, hoàn ứng & hoa hồng ${pack.month}: ${pack.offboarding.employeeCount} hồ sơ đã công bố (${pack.offboarding.blockedCount} bị chặn); ${pack.staffExpenses.buckets.submitted.claimCount} hoàn ứng chờ duyệt, ${pack.staffExpenses.duplicateFlaggedCount} cảnh báo trùng; ${pack.salesCommissions.buckets.draftCommission.lineCount} dòng hoa hồng nháp, ${pack.salesCommissions.clawbackDraftCount} truy thu nháp${supVi}.`,
         summaryEn: `Offboarding, expenses & commission ${pack.month}: ${pack.offboarding.employeeCount} disclosed exit(s) (${pack.offboarding.blockedCount} blocked); ${pack.staffExpenses.buckets.submitted.claimCount} submitted claim(s), ${pack.staffExpenses.duplicateFlaggedCount} duplicate flag(s); ${pack.salesCommissions.buckets.draftCommission.lineCount} draft commission line(s), ${pack.salesCommissions.clawbackDraftCount} draft clawback(s)${supEn}.`,
+      };
+    }
+    case 'certificates_and_discipline_compliance_pack': {
+      const suppressedVi = pack.truncated ? 'ẩn (PDPL/rút gọn)' : 'ẩn (PDPL)';
+      const suppressedEn = pack.truncated ? 'suppressed (PDPL/partial)' : 'suppressed (PDPL)';
+      const fmtVi = (cell: HrVyOpsCertCountCell) =>
+        cell.suppressed || cell.recordCount === null ? suppressedVi : String(cell.recordCount);
+      const fmtEn = (cell: HrVyOpsCertCountCell) =>
+        cell.suppressed || cell.recordCount === null ? suppressedEn : String(cell.recordCount);
+      const discDueVi =
+        pack.discipline.suppressed ? suppressedVi : fmtVi(pack.discipline.expungementDueNow);
+      const discDueEn =
+        pack.discipline.suppressed ? suppressedEn : fmtEn(pack.discipline.expungementDueNow);
+      const discSoonVi =
+        pack.discipline.suppressed ? suppressedVi : fmtVi(pack.discipline.expungementUpcoming);
+      const discSoonEn =
+        pack.discipline.suppressed ? suppressedEn : fmtEn(pack.discipline.expungementUpcoming);
+      const truncVi = pack.truncated ? ', dữ liệu rút gọn' : '';
+      const truncEn = pack.truncated ? ', partial data' : '';
+      return {
+        summaryVi: `Chứng chỉ & kỷ luật (${pack.horizonDays} ngày): hết hạn ${fmtVi(pack.certificates.expired)}, sắp hết hạn ${fmtVi(pack.certificates.expiringWithinHorizon)}, thiếu minh chứng ${fmtVi(pack.certificates.missingEvidence)}, chưa có chứng chỉ hoàn thành còn hiệu lực ${fmtVi(pack.certificates.employeesWithoutValidCert)}; kỷ luật đến hạn xóa kỷ luật Điều 126: ${discDueVi} (sắp đến hạn: ${discSoonVi})${truncVi}.`,
+        summaryEn: `Certificates & discipline (${pack.horizonDays}d): expired ${fmtEn(pack.certificates.expired)}, expiring ${fmtEn(pack.certificates.expiringWithinHorizon)}, missing evidence ${fmtEn(pack.certificates.missingEvidence)}, without completed valid cert ${fmtEn(pack.certificates.employeesWithoutValidCert)}; Art. 126 expungement due: ${discDueEn} (upcoming: ${discSoonEn})${truncEn}.`,
       };
     }
   }
@@ -5836,6 +6923,12 @@ export const hrVyOpsDispatch = defineCommand({
         const entity = await resolveScopedEntity(ctx, legalEntityId ?? undefined);
         effectiveLegalEntityId = entity.id;
         pack = await buildOffboardingExpensesCommissionPack(ctx, entity.id, month, asOf);
+        break;
+      }
+      case 'certificates_and_discipline_compliance_pack': {
+        const entity = await resolveScopedEntity(ctx, legalEntityId ?? undefined);
+        effectiveLegalEntityId = entity.id;
+        pack = await buildCertificatesDisciplinePack(ctx, entity.id, input.horizonDays);
         break;
       }
     }

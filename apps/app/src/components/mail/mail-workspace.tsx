@@ -6,13 +6,15 @@
 // - Keyboard navigation (j/k/r/a/f/e/s/#/c/Escape/?//) auto-suppressed inside editable fields & IME + WCAG 2.1 SC 2.1.4 toggle.
 // - aria-live="polite" region announcing navigation, sync, remote-image, and composer state changes.
 // - 100% functional with AI off; zero coworker chatbots or separate AI chat drawers.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { resolveMailReplyRecipients } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Switch } from '@ludy/ui/components/switch';
 import { cn } from '@ludy/ui/lib/utils';
 import { hasOpenModalDialog } from '../../lib/quick-add.ts';
+import { useResizableSidebar } from '../../lib/resizable-sidebar.ts';
+import { SidebarResizeHandle } from '../sidebar-resize-handle.tsx';
 import type { MailComposerLabels } from './mail-composer.tsx';
 import { MailFolderRail } from './mail-folder-rail.tsx';
 import type { MailContactSuggestion } from './mail-contact-suggestions.ts';
@@ -69,6 +71,7 @@ export interface MailWorkspaceProps {
   aiSummarizeLabel?: string | undefined;
   aiSummarizeRefreshLabel?: string | undefined;
   aiDraftLabel?: string | undefined;
+  resizeFoldersLabel?: string | undefined;
   syncStatus?: MailSyncStatus | undefined;
   signatures?: MailSignatureOption[] | undefined;
   contactSuggestions?: readonly MailContactSuggestion[] | undefined;
@@ -277,6 +280,7 @@ export function MailWorkspace({
   aiSummarizeLabel,
   aiSummarizeRefreshLabel,
   aiDraftLabel,
+  resizeFoldersLabel = 'Resize mail folders',
   syncStatus,
   signatures = [],
   contactSuggestions = [],
@@ -971,6 +975,13 @@ export function MailWorkspace({
   const showFoldersPane = mobilePane === 'folders';
   const showListPane = mobilePane === 'list';
   const showReaderPane = mobilePane === 'reader' || mobilePane === 'compose';
+  const foldersResize = useResizableSidebar({
+    id: 'mail-folders',
+    minWidth: 180,
+    defaultWidth: 232,
+    maxWidth: 360,
+    reservedViewportWidth: 200 + 340 + 300,
+  });
 
   return (
     <div
@@ -978,8 +989,9 @@ export function MailWorkspace({
       data-testid="mail-workspace"
       data-mobile-pane={mobilePane}
       data-ai-enabled={aiEnabled ? 'true' : 'false'}
+      style={{ '--ludy-mail-folders-w': `${foldersResize.width}px` } as CSSProperties}
       className={cn(
-        'relative grid h-full min-h-0 w-full grid-cols-1 overflow-hidden bg-background text-foreground lg:grid-cols-[232px_340px_minmax(0,1fr)] xl:grid-cols-[240px_360px_minmax(0,1fr)]',
+        'relative grid h-full min-h-0 w-full grid-cols-1 overflow-hidden bg-background text-foreground lg:grid-cols-[var(--ludy-mail-folders-w)_340px_minmax(0,1fr)] xl:grid-cols-[var(--ludy-mail-folders-w)_360px_minmax(0,1fr)]',
         className,
       )}
     >
@@ -993,7 +1005,7 @@ export function MailWorkspace({
         {announcement}
       </div>
 
-      <div className={cn('min-h-0 flex-col', showFoldersPane ? 'flex' : 'hidden lg:flex')}>
+      <div className={cn('relative min-h-0 flex-col', showFoldersPane ? 'flex' : 'hidden lg:flex')}>
         <MailFolderRail
           mailboxes={mailboxes}
           selectedMailboxId={effectiveMailboxId}
@@ -1019,6 +1031,11 @@ export function MailWorkspace({
           syncing={syncStatus?.state === 'syncing'}
           isPinned={isPinned}
           onTogglePin={onTogglePin}
+        />
+        <SidebarResizeHandle
+          controller={foldersResize}
+          label={resizeFoldersLabel}
+          breakpoint="lg"
         />
       </div>
 
@@ -1193,7 +1210,7 @@ export function MailWorkspace({
         <aside
           aria-label="Bảng phím tắt bàn phím"
           data-testid="mail-shortcuts-help"
-          className="absolute right-4 bottom-4 z-20 w-80 max-w-[calc(100%-2rem)] rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-sm"
+          className="absolute right-4 bottom-4 z-40 w-80 max-w-[calc(100%-2rem)] rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-sm group-data-[vy-dock-floating=true]/main:bottom-20"
         >
           <div className="flex items-center justify-between gap-2 pb-2">
             <h2 className="text-sm font-semibold text-foreground">Phím tắt bàn phím</h2>

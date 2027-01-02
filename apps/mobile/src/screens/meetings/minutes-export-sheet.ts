@@ -6,7 +6,12 @@ import type { Locale } from '../approvals/format.ts';
 import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import { copyHighlightText, linesOf, type HighlightedLine, type HighlightRange } from './highlights.ts';
 import { reelText } from './i18n-reel-export.ts';
-import { formatPublishedMinutesForShare, REDACTION_MARK_BY_KIND, type MeetingResults } from './model.ts';
+import {
+  formatPublishedMinutesForShare,
+  REDACTION_MARK_BY_KIND,
+  type MeetingActionItem,
+  type MeetingResults,
+} from './model.ts';
 
 export const MINUTES_EXPORT_PRESETS = ['executive', 'formal', 'checklist'] as const;
 export type MinutesExportPreset = (typeof MINUTES_EXPORT_PRESETS)[number];
@@ -22,10 +27,13 @@ const MEDIA_PATH_RE = /\/api\/[^\s<>]*/g;
 // "host.tld/tail", judged by isBareLink. Bounded, so a long run of dots or hyphens stays cheap. Groups: the labels
 // before the last one, the last label (TLD), and the path, query or fragment.
 const BARE_HOST_RE = /\b((?:[a-z0-9-]{1,63}\.){1,10})([a-z]{2,24}|xn--[a-z0-9-]{1,59})(?::\d+)?([/?#][^\s<>]*)/gi;
+// Well-known meeting and shortener hosts that are links in any letter case, with or without a path tail.
+const KNOWN_BARE_HOST_RE =
+  /\b((?:[a-z0-9-]{1,63}\.){0,10})(zoom\.us|forms\.gle|goo\.gl|bit\.ly|youtu\.be|zalo\.me|we\.tl|t\.me|meet\.jit\.si)(?::\d+)?([/?#][^\s<>]*)?/gi;
 
 const words = (list: string): ReadonlySet<string> => new Set(list.split(' '));
 // Not a word or a name, so any letter case is a link.
-const TLDS_ANY_CASE = words('com org edu gov biz xyz vn');
+const TLDS_ANY_CASE = words('com org edu gov biz xyz vn gle');
 const TLDS_COMMON = words('com net org vn io me us app dev ai co so ly gl link info test');
 const TLDS_GENERIC = words(
   'net app dev link info test cloud ' +
@@ -96,9 +104,39 @@ function scrubBareLinks(text: string): string {
   return out + text.slice(kept);
 }
 
+function scrubKnownBareHosts(text: string): string {
+  let out = '';
+  let kept = 0;
+  KNOWN_BARE_HOST_RE.lastIndex = 0;
+  for (let match = KNOWN_BARE_HOST_RE.exec(text); match; match = KNOWN_BARE_HOST_RE.exec(text)) {
+    const [link, labels = '', host = '', tail = ''] = match;
+    const after = text.charAt(match.index + link.length);
+    const afterDot = after === '.' ? text.charAt(match.index + link.length + 1) : '';
+    const before = text.charAt(match.index - 1);
+    const gluedSuffix = tail === '' && (/[A-Za-z0-9_-]/.test(after) || (after === '.' && /[A-Za-z0-9-]/.test(afterDot)));
+    const hyphenPrefix = labels === '' && before === '-';
+    const abbrPrefix =
+      labels === '' &&
+      before === '.' &&
+      ABBREVIATIONS.has(
+        (text.slice(Math.max(0, match.index - 32), match.index - 1).match(/[A-Za-z]+$/)?.[0] ?? '').toLowerCase(),
+      );
+    const firstLabel = labels ? (labels.slice(0, -1).split('.')[0] ?? '').toLowerCase() : '';
+    const isAbbrHost = firstLabel !== '' && tail === '' && ABBREVIATIONS.has(firstLabel);
+    const isAbbrTme = host.toLowerCase() === 't.me' && ((firstLabel !== '' && ABBREVIATIONS.has(firstLabel)) || abbrPrefix);
+    if (gluedSuffix || hyphenPrefix || isAbbrTme || isAbbrHost) {
+      KNOWN_BARE_HOST_RE.lastIndex = match.index + link.length;
+      continue;
+    }
+    out += text.slice(kept, match.index);
+    kept = match.index + link.length;
+  }
+  return out + text.slice(kept);
+}
+
 /** Removes email addresses and URLs (media links and tickets included) and replaces long dashes. */
 export function scrubExportText(text: string): string {
-  return scrubBareLinks(text.replace(SCHEME_URL_RE, '').replace(EMAIL_RE, ''))
+  return scrubBareLinks(scrubKnownBareHosts(text.replace(SCHEME_URL_RE, '').replace(EMAIL_RE, '')))
     .replace(MEDIA_PATH_RE, '')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/[ \t]+$/gm, '');
@@ -119,6 +157,30 @@ export function formatHighlightsIndex(
   return copyHighlightText([...marked].sort((a, b) => a.startSeconds - b.startSeconds));
 }
 
+function publishedNonDismissedItems(results: MeetingResults | null | undefined): MeetingActionItem[] {
+  if (!results) return [];
+  return results.items.filter(
+    (item) => item.stage === 'published' && item.status !== 'dismissed' && item.title.trim().length > 0,
+  );
+}
+
+/** Whether the export sheet can open: published summary/decisions or published non-dismissed action items exist. */
+export function canOpenMinutesExport(
+  results: MeetingResults | null | undefined,
+  hasPublishedMinutes: boolean,
+): boolean {
+  if (hasPublishedMinutes) return true;
+  return publishedNonDismissedItems(results).length > 0;
+}
+
+/** Default preset when opening the export sheet: Checklist when only action items are published. */
+export function defaultMinutesExportPreset(results: MeetingResults | null | undefined): MinutesExportPreset {
+  const hasSummary = Boolean(results?.published?.summary?.trim());
+  const hasDecisions = Boolean(results?.published?.decisions?.some((d) => d.trim().length > 0));
+  if (!hasSummary && !hasDecisions && publishedNonDismissedItems(results).length > 0) return 'checklist';
+  return 'executive';
+}
+
 export function buildMinutesExport(input: {
   preset: MinutesExportPreset;
   title: string;
@@ -127,13 +189,23 @@ export function buildMinutesExport(input: {
   locale: Locale;
   highlightsIndex?: string;
 }): MinutesExportOutcome {
-  const published = input.results?.published;
-  if (!input.results || !published) return { ok: false, reason: 'unpublished' };
-  if (published.tainted === true) return { ok: false, reason: 'tainted' };
+  if (!input.results) return { ok: false, reason: 'unpublished' };
+  const published = input.results.published;
+  const publishedItems = publishedNonDismissedItems(input.results);
+  const cleanItems = publishedItems.filter((item) => item.tainted !== true);
+
+  if (!published) {
+    if (input.preset !== 'checklist' || publishedItems.length === 0) {
+      return { ok: false, reason: 'unpublished' };
+    }
+    if (cleanItems.length === 0) return { ok: false, reason: 'tainted' };
+  } else if (published.tainted === true) {
+    return { ok: false, reason: 'tainted' };
+  }
 
   const results: MeetingResults = {
     ...input.results,
-    items: input.results.items.filter((item) => item.stage === 'published' && item.tainted !== true && item.status !== 'dismissed'),
+    items: cleanItems,
   };
   const title = sanitizeHermesDisplayLine(input.title);
   const format = (part: MeetingResults, withTitle: boolean) =>

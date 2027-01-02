@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Global keyboard shortcuts cheat-sheet modal (#13835): lists only real shell-level shortcuts
-// wired in OrgLayout without duplicating route-specific shortcut maps.
+// Global keyboard shortcuts cheat-sheet modal (#13835, #14472): lists shell-level shortcuts
+// wired in OrgLayout plus the Messenger desktop chat list toggle (`[`).
 import { useTranslations } from 'use-intl';
 import {
   Dialog,

@@ -408,12 +408,8 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
             await page.keyboard.press('[');
             await expect
               .poll(() => desktopSidebar.boundingBox().then((b) => Math.round(b?.width ?? 0)))
-              .toBe(0);
-            await page.keyboard.press('[');
-            await expect
-              .poll(() => desktopSidebar.boundingBox().then((b) => Math.round(b?.width ?? 0)))
               .toBe(224);
-            expect(await measureSidebarChromeY(page), '1280x800 ledger re-expanded sidebar 0px shift').toEqual(baselineChromeY);
+            expect(await measureSidebarChromeY(page), '1280x800 ledger sidebar stays expanded on `[`').toEqual(baselineChromeY);
           }
         }
       }

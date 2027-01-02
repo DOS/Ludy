@@ -3,13 +3,15 @@
 // (`offboarding_expenses_and_commission_pack`, #14336 / PR #14345):
 // - Direct k-anonymity (k >= 2) and complementary suppression across:
 //   - `offboarding.estimatedFinalPayNet` (`employeeCount === 1 || nonZeroContributors === 1`).
-//   - `staffExpenses.buckets` (`draft`/`submitted`/`approvedUnsettled`/`approvedSettled` <-> `totalActive`).
+//   - `staffExpenses.buckets` (`draft`/`submitted`/`approvedUnsettled`/`approvedSettled` <-> `totalActive`),
+//     including single-employee suppression across all active buckets (`#14421`).
 //   - `staffExpenses.softCapsSuppressed` (solo distinct non-erased contributor in branch/entity scope).
 //   - `salesCommissions.buckets` (`approvedSynced`/`approvedUnsynced` <-> `totalApproved`, independent
-//     `draftCommission`/`draftClawback`), including both `nonZeroLineContributors === 1` and
-//     `nonZeroNetContributors === 1` canceling clawback cascades.
-// - `erased_at IS NULL` exclusion across offboarding, staff expenses (including duplicate pool and
-//   soft-cap contributor counts), and sales commissions.
+//     `draftCommission` including `line_kind = 'adjustment'` / `draftClawback`), including both
+//     `nonZeroLineContributors === 1` and `nonZeroNetContributors === 1` canceling clawback cascades.
+// - `erased_at IS NULL` exclusion across offboarding, staff expenses (including duplicate pool,
+//   cross-table `business_trip_expense` `tripErasedJoin` / `tripLeFilter`, and soft-cap contributor
+//   counts), and sales commissions.
 // - Undisclosed exit exclusion (`ended_on IS NULL`, #13735) and `is_sensitive = true` exit journey
 //   item exclusion.
 // - Global-pack (`localization_pack = 'global'`) offboarding readiness parity (drops VN-only
@@ -872,13 +874,68 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
       amount: null,
     });
     assertNoSecrets(resSettle, ['777000', '1777000'], 'Case 3c settled complement');
+
+    // 3d: Single employee with claims across draft + submitted -> totalActive, draft, and submitted
+    // are all directly suppressed (employeeCount === 1). Note: PostgreSQL CHECK (amount > 0) on
+    // ludy_hr.staff_expense_claim prevents seeding a 0-amount peer row, so neither
+    // nonZeroContributors === 1 nor the totalExpDirect -> sub-bucket cascade is reachable separately
+    // from sub-bucket employeeCount === 1 via real schema rows (#14421).
+    const orgSingleTot = await createCaseOrg('Inv Pack11 Staff Total Direct Org');
+    const soloEmp = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES ($1, $2, $3, 'Solo Active Staff 14421', 'active', $4)`,
+      [orgSingleTot.orgId, soloEmp, orgSingleTot.entityId, orgSingleTot.caseOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.staff_expense_claim
+         (org_id, id, legal_entity_id, employee_id, category, expense_on, amount, has_vat_invoice, status, created_by)
+       VALUES
+         ($1, $2, $4, $5, 'utilities_other', '2026-10-06'::date, 180000, true, 'draft', $6),
+         ($1, $3, $4, $5, 'utilities_other', '2026-10-07'::date, 220000, true, 'submitted', $6)`,
+      [orgSingleTot.orgId, randomUUID(), randomUUID(), orgSingleTot.entityId, soloEmp, orgSingleTot.caseOwner],
+    );
+    const resSingleTot = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'offboarding_expenses_and_commission_pack', month: MONTH },
+      {
+        actor: asUser(orgSingleTot.caseOwner),
+        orgId: orgSingleTot.orgId,
+        idempotencyKey: `inv-p11-c3d-${randomUUID().slice(0, 8)}`,
+      },
+    );
+    const packSingleTot = expectPack11(resSingleTot);
+    expect(packSingleTot.staffExpenses.buckets.draft).toEqual({
+      claimCount: 1,
+      employeeCount: 1,
+      suppressed: true,
+      amount: null,
+    });
+    expect(packSingleTot.staffExpenses.buckets.submitted).toEqual({
+      claimCount: 1,
+      employeeCount: 1,
+      suppressed: true,
+      amount: null,
+    });
+    expect(packSingleTot.staffExpenses.buckets.totalActive).toEqual({
+      claimCount: 2,
+      employeeCount: 1,
+      suppressed: true,
+      amount: null,
+    });
+    assertNoSecrets(
+      resSingleTot,
+      ['Solo Active Staff 14421', '180000', '220000', '400000', soloEmp],
+      'Case 3d single-employee active bucket suppression',
+    );
   }, 60_000);
 
   it('Case 4: enforces salesCommissions nonZeroNetContributors === 1 totalApproved cascade and nonZeroLineContributors === 1 complementary suppression', async () => {
     // 4a: 3 employees where both approvedSynced (k=3) and approvedUnsynced (k=2) are non-suppressed
     // on their own, but clawbacks cancel c1 and c2 in totalApproved leaving nonZeroNetContributors === 1.
     // -> totalApproved directly suppressed, cascading complementary suppression to BOTH sub-buckets.
-    // draftCommission (k=2) remains independent and visible.
+    // draftCommission mixes line_kind = 'commission' (c1) and 'adjustment' (c2), so dropping
+    // 'adjustment' from any SQL clause fails lineCount, employeeCount, suppression, or sum (#14421).
     const orgNet = await createCaseOrg('Inv Pack11 Comm Net Cascade Org');
     const c1 = randomUUID();
     const c2 = randomUUID();
@@ -904,7 +961,7 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
          ($1, $5, $9, $13, $10, 'clawback', 'manual_batch', 'manual', 100, 0, 0, -4000000, 'approved', $14, pg_catalog.now(), NULL, NULL, $14),
          ($1, $6, $9, $13, $11, 'clawback', 'manual_batch', 'manual', 100, 0, 0, -6000000, 'approved', $14, pg_catalog.now(), NULL, NULL, $14),
          ($1, $7, $9, $13, $10, 'commission', 'manual_batch', 'manual', 100, 12000000, 10, 1200000, 'draft', NULL, NULL, NULL, NULL, $14),
-         ($1, $8, $9, $13, $11, 'commission', 'manual_batch', 'manual', 100, 13000000, 10, 1300000, 'draft', NULL, NULL, NULL, NULL, $14)`,
+         ($1, $8, $9, $13, $11, 'adjustment', 'manual_batch', 'manual', 100, 0, 0, 350000, 'draft', NULL, NULL, NULL, NULL, $14)`,
       [
         orgNet.orgId,
         randomUUID(),
@@ -956,11 +1013,11 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
       lineCount: 2,
       employeeCount: 2,
       suppressed: false,
-      amount: '2500000',
+      amount: '1550000',
     });
     assertNoSecrets(
       resNet,
-      ['4000000', '6000000', '5000000', '15000000', '10000000'],
+      ['4000000', '6000000', '5000000', '15000000', '10000000', '1200000', '350000'],
       'Case 4a net contributor cascade',
     );
 
@@ -1226,12 +1283,12 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
     );
     await adminPool.query(
       `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
-       VALUES ($1, $2, $3, $4, 'Vy MCP', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'company')`,
+       VALUES ($1, $2, $3, $4, 'Vy MCP', 'client.example.com', ARRAY['ludy.read'], $5, pg_catalog.now(), pg_catalog.now() + interval '30 days', $3, 'company')`,
       [orgId, companyGrantId, owner, `client-${companyGrantId}`, `oauth-${companyGrantId}`],
     );
     await adminPool.query(
       `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
-       VALUES ($1, $2, $3, $4, 'Member MCP', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
+       VALUES ($1, $2, $3, $4, 'Member MCP', 'client.example.com', ARRAY['ludy.read'], $5, pg_catalog.now(), pg_catalog.now() + interval '30 days', $3, 'member', $3)`,
       [orgId, memberGrantId, owner, `client-${memberGrantId}`, `oauth-${memberGrantId}`],
     );
 
@@ -1246,6 +1303,10 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
         { kind: 'offboarding_expenses_and_commission_pack', month: MONTH },
         { actor: asUser(member), orgId, idempotencyKey: `inv-p11-mem-${randomUUID().slice(0, 8)}` },
       ),
+      403,
+    );
+    await expectRefused(
+      rt.query(HR_VY_OPS_READINESS_QUERY, {}, { actor: asUser(viewer), orgId }),
       403,
     );
     await expectRefused(
@@ -1301,6 +1362,11 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
           idempotencyKey: `inv-p11-cmcp-${randomUUID().slice(0, 8)}`,
         },
       ),
+      403,
+      'FORBIDDEN',
+    );
+    await expectRefused(
+      rt.query(HR_VY_OPS_READINESS_QUERY, {}, { actor: memberMcp(owner, memberGrantId), orgId }),
       403,
       'FORBIDDEN',
     );
@@ -1361,6 +1427,8 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
     const eA2 = randomUUID();
     const sharedVendor = 'Cross LE Vendor 14411';
     const sharedInvoice = 'INV-CROSS-LE-14411';
+    const sharedSha = 'c3d4e5f6'.repeat(8);
+    const sharedReceiptFilename = 'cross-le-receipt-14421.pdf';
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, ended_on, created_by)
        VALUES
@@ -1370,11 +1438,25 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.staff_expense_claim
-         (org_id, id, legal_entity_id, employee_id, category, expense_on, amount, vendor_name, invoice_number, has_vat_invoice, status, created_by)
+         (org_id, id, legal_entity_id, employee_id, category, expense_on, amount, vendor_name, invoice_number, has_vat_invoice,
+          receipt_filename, receipt_mime_type, receipt_size_bytes, receipt_sha256, status, created_by)
        VALUES
-         ($1, $2, $4, $6, 'transport_grab', '2026-10-10'::date, 250000, $8, $9, true, 'submitted', $10),
-         ($1, $3, $5, $7, 'transport_grab', '2026-10-10'::date, 250000, $8, $9, true, 'submitted', $10)`,
-      [orgId, randomUUID(), randomUUID(), entityA1, entityA2, eA1, eA2, sharedVendor, sharedInvoice, owner],
+         ($1, $2, $4, $6, 'transport_grab', '2026-10-10'::date, 250000, $8, $9, true, $10, 'application/pdf', 2048, $11, 'submitted', $12),
+         ($1, $3, $5, $7, 'transport_grab', '2026-10-10'::date, 250000, $8, $9, true, $10, 'application/pdf', 2048, $11, 'submitted', $12)`,
+      [
+        orgId,
+        randomUUID(),
+        randomUUID(),
+        entityA1,
+        entityA2,
+        eA1,
+        eA2,
+        sharedVendor,
+        sharedInvoice,
+        sharedReceiptFilename,
+        sharedSha,
+        owner,
+      ],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.commission_statement_line
@@ -1395,11 +1477,25 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
     expect(packA1.offboarding.employeeCount).toBe(0);
     expect(packA1.staffExpenses.buckets.submitted.claimCount).toBe(1);
     expect(packA1.staffExpenses.buckets.submitted.suppressed).toBe(true);
+    expect(packA1.staffExpenses.buckets.submitted.amount).toBeNull();
     expect(packA1.staffExpenses.duplicateFlaggedCount).toBe(0);
+    expect(packA1.staffExpenses.invoiceTupleDuplicateCount).toBe(0);
+    expect(packA1.staffExpenses.receiptShaDuplicateCount).toBe(0);
+    expect(packA1.staffExpenses.vendorTupleDuplicateCount).toBe(0);
     expect(packA1.salesCommissions.buckets.draftCommission.lineCount).toBe(0);
     assertNoSecrets(
       resA1,
-      ['Entity A2 Exit 14411', '9100000', '250000', sharedVendor, sharedInvoice, eA1, eA2],
+      [
+        'Entity A2 Exit 14411',
+        '9100000',
+        '250000',
+        sharedVendor,
+        sharedInvoice,
+        sharedSha,
+        sharedReceiptFilename,
+        eA1,
+        eA2,
+      ],
       'Case 6 entityA1 isolation',
     );
 
@@ -1415,12 +1511,264 @@ suite('invariant: Vy-to-HR Pack #11 PDPL suppression and RBAC (#14411)', () => {
     expect(packA2.staffExpenses.buckets.submitted.suppressed).toBe(true);
     expect(packA2.staffExpenses.buckets.submitted.amount).toBeNull();
     expect(packA2.staffExpenses.duplicateFlaggedCount).toBe(0);
+    expect(packA2.staffExpenses.invoiceTupleDuplicateCount).toBe(0);
+    expect(packA2.staffExpenses.receiptShaDuplicateCount).toBe(0);
+    expect(packA2.staffExpenses.vendorTupleDuplicateCount).toBe(0);
     expect(packA2.salesCommissions.buckets.draftCommission.lineCount).toBe(1);
     expect(packA2.salesCommissions.buckets.draftCommission.suppressed).toBe(true);
+    expect(packA2.salesCommissions.buckets.draftCommission.amount).toBeNull();
     assertNoSecrets(
       resA2,
-      ['Entity A1 Emp 14411', '9100000', '250000', sharedVendor, sharedInvoice, eA1, eA2],
+      [
+        'Entity A1 Emp 14411',
+        '9100000',
+        '250000',
+        sharedVendor,
+        sharedInvoice,
+        sharedSha,
+        sharedReceiptFilename,
+        eA1,
+        eA2,
+      ],
       'Case 6 entityA2 isolation',
+    );
+  }, 60_000);
+
+  it('Case 7: pins loadCrossTableDuplicateInfos tripLeFilter and tripErasedJoin guards against ludy_hr.business_trip_expense (#14421)', async () => {
+    const { orgId, entityId: entity1, caseOwner } = await createCaseOrg(
+      'Inv Pack11 Trip Dup Isolation Org',
+    );
+    const entity2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, tax_code, is_default, created_by)
+       VALUES ($1, $2, 'Inv Pack11 Trip Second Entity', 'company', '0109998821', false, $3)`,
+      [orgId, entity2, caseOwner],
+    );
+
+    const eLive = randomUUID();
+    const eTripLive = randomUUID();
+    const eTripErased = randomUUID();
+    const eTripOtherLe = randomUUID();
+
+    const tripErasedVendor = 'Trip Erased Vendor 14421';
+    const tripErasedInvoice = 'INV-TRIP-ERASED-14421';
+    const tripErasedSha = 'd4e5f6a7'.repeat(8);
+    const tripErasedFile = 'trip-erased-14421.pdf';
+    const claimErasedFile = 'claim-erased-14421.pdf';
+
+    const tripOtherLeVendor = 'Trip Cross LE Vendor 14421';
+    const tripOtherLeInvoice = 'INV-TRIP-XLE-14421';
+    const tripOtherLeSha = 'e5f6a7b8'.repeat(8);
+    const tripOtherLeFile = 'trip-cross-le-14421.pdf';
+    const claimOtherLeFile = 'claim-cross-le-14421.pdf';
+
+    // Insert eTripErased as ended/non-erased first so c_stage6b_insert_guard allows creating the
+    // parent business_trip_request, then set erased_at after seeding the trip expense row.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, display_name, status, ended_on, erased_at, created_by)
+       VALUES
+         ($1, $2, $6, 'Trip Pool Claimer 14421', 'active', NULL, NULL, $8),
+         ($1, $3, $6, 'Trip Pool Live Peer 14421', 'active', NULL, NULL, $8),
+         ($1, $4, $6, 'Trip Pool Erased Peer 14421', 'ended', '2010-01-01'::date, NULL, $8),
+         ($1, $5, $7, 'Trip Pool Other LE Peer 14421', 'active', NULL, NULL, $8)`,
+      [orgId, eLive, eTripLive, eTripErased, eTripOtherLe, entity1, entity2, caseOwner],
+    );
+
+    const tripErasedReqId = randomUUID();
+    const tripOtherLeReqId = randomUUID();
+    const tripLiveReqId = randomUUID();
+    const tripErasedExpId = randomUUID();
+    const tripOtherLeExpId = randomUUID();
+    const tripLiveExpId = randomUUID();
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.business_trip_request
+         (org_id, id, legal_entity_id, employee_id, destination, purpose, start_on, end_on, estimated_allowance, status, created_by)
+       VALUES
+         ($1, $2, $4, $6, 'Secret Trip Dest Erased 14421', 'Secret Trip Purpose Erased 14421', '2026-10-12'::date, '2026-10-12'::date, 500000, 'approved', $8),
+         ($1, $3, $5, $7, 'Secret Trip Dest XLE 14421', 'Secret Trip Purpose XLE 14421', '2026-10-13'::date, '2026-10-13'::date, 600000, 'approved', $8)`,
+      [orgId, tripErasedReqId, tripOtherLeReqId, entity1, entity2, eTripErased, eTripOtherLe, caseOwner],
+    );
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.business_trip_expense
+         (org_id, id, legal_entity_id, trip_request_id, employee_id, category, expense_on, amount,
+          vendor_name, invoice_number, receipt_filename, receipt_mime_type, receipt_size_bytes, receipt_sha256,
+          status, settlement_mode, settlement_month, created_by)
+       VALUES
+         ($1, $2, $4, $6, $8, 'transport', '2026-10-12'::date, 450000, $10, $11, $12, 'application/pdf', 2048, $13, 'submitted', NULL, NULL, $18),
+         ($1, $3, $5, $7, $9, 'lodging', '2026-10-13'::date, 460000, $14, $15, $16, 'application/pdf', 4096, $17, 'approved', 'payroll', $19, $18)`,
+      [
+        orgId,
+        tripErasedExpId,
+        tripOtherLeExpId,
+        entity1,
+        entity2,
+        tripErasedReqId,
+        tripOtherLeReqId,
+        eTripErased,
+        eTripOtherLe,
+        tripErasedVendor,
+        tripErasedInvoice,
+        tripErasedFile,
+        tripErasedSha,
+        tripOtherLeVendor,
+        tripOtherLeInvoice,
+        tripOtherLeFile,
+        tripOtherLeSha,
+        caseOwner,
+        MONTH,
+      ],
+    );
+
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET erased_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`,
+      [orgId, eTripErased],
+    );
+
+    // Two distinct live staff_expense_claim rows in entity1:
+    // - claim 1 matches eTripErased's trip expense (must be excluded by tripErasedJoin)
+    // - claim 2 matches eTripOtherLe's trip expense (must be excluded by tripLeFilter)
+    await adminPool.query(
+      `INSERT INTO ludy_hr.staff_expense_claim
+         (org_id, id, legal_entity_id, employee_id, category, expense_on, amount, vendor_name, invoice_number, has_vat_invoice,
+          receipt_filename, receipt_mime_type, receipt_size_bytes, receipt_sha256, status, created_by)
+       VALUES
+         ($1, $2, $4, $5, 'transport_grab', '2026-10-12'::date, 450000, $6, $7, true, $8, 'application/pdf', 1024, $9, 'submitted', $14),
+         ($1, $3, $4, $5, 'stationery_supplies', '2026-10-13'::date, 460000, $10, $11, true, $12, 'application/pdf', 1024, $13, 'submitted', $14)`,
+      [
+        orgId,
+        randomUUID(),
+        randomUUID(),
+        entity1,
+        eLive,
+        tripErasedVendor,
+        tripErasedInvoice,
+        claimErasedFile,
+        tripErasedSha,
+        tripOtherLeVendor,
+        tripOtherLeInvoice,
+        claimOtherLeFile,
+        tripOtherLeSha,
+        caseOwner,
+      ],
+    );
+
+    const tripForbiddenValues = [
+      'Trip Pool Claimer 14421',
+      'Trip Pool Live Peer 14421',
+      'Trip Pool Erased Peer 14421',
+      'Trip Pool Other LE Peer 14421',
+      'Secret Trip Dest Erased 14421',
+      'Secret Trip Purpose Erased 14421',
+      'Secret Trip Dest XLE 14421',
+      'Secret Trip Purpose XLE 14421',
+      'Secret Trip Dest Live 14421',
+      'Secret Trip Purpose Live 14421',
+      tripErasedVendor,
+      tripErasedInvoice,
+      tripErasedSha,
+      tripErasedFile,
+      claimErasedFile,
+      tripOtherLeVendor,
+      tripOtherLeInvoice,
+      tripOtherLeSha,
+      tripOtherLeFile,
+      claimOtherLeFile,
+      '450000',
+      '460000',
+      '910000',
+      eLive,
+      eTripLive,
+      eTripErased,
+      eTripOtherLe,
+      tripErasedReqId,
+      tripOtherLeReqId,
+      tripLiveReqId,
+      tripErasedExpId,
+      tripOtherLeExpId,
+      tripLiveExpId,
+    ];
+
+    // 7a: Neither erased same-LE trip expense nor live cross-LE trip expense may trigger duplicates.
+    const resTripIsolated = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'offboarding_expenses_and_commission_pack', month: MONTH, legalEntityId: entity1 },
+      {
+        actor: asUser(caseOwner),
+        orgId,
+        idempotencyKey: `inv-p11-c7a-${randomUUID().slice(0, 8)}`,
+      },
+    );
+    const packTripIsolated = expectPack11(resTripIsolated);
+    expect(packTripIsolated.staffExpenses.erasedExcludedCount).toBe(0);
+    expect(packTripIsolated.staffExpenses.duplicateFlaggedCount).toBe(0);
+    expect(packTripIsolated.staffExpenses.invoiceTupleDuplicateCount).toBe(0);
+    expect(packTripIsolated.staffExpenses.receiptShaDuplicateCount).toBe(0);
+    expect(packTripIsolated.staffExpenses.vendorTupleDuplicateCount).toBe(0);
+    expect(packTripIsolated.staffExpenses.buckets.submitted).toEqual({
+      claimCount: 2,
+      employeeCount: 1,
+      suppressed: true,
+      amount: null,
+    });
+    expect(packTripIsolated.staffExpenses.buckets.totalActive).toEqual({
+      claimCount: 2,
+      employeeCount: 1,
+      suppressed: true,
+      amount: null,
+    });
+    assertNoSecrets(resTripIsolated, tripForbiddenValues, 'Case 7a tripLeFilter + tripErasedJoin');
+
+    // 7b: Positive control - a live same-LE business_trip_expense matching claim 1 MUST flag all 3 reasons,
+    // proving non-vacuously that loadCrossTableDuplicateInfos queries business_trip_expense.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.business_trip_request
+         (org_id, id, legal_entity_id, employee_id, destination, purpose, start_on, end_on, estimated_allowance, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Secret Trip Dest Live 14421', 'Secret Trip Purpose Live 14421', '2026-10-12'::date, '2026-10-12'::date, 500000, 'approved', $5)`,
+      [orgId, tripLiveReqId, entity1, eTripLive, caseOwner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.business_trip_expense
+         (org_id, id, legal_entity_id, trip_request_id, employee_id, category, expense_on, amount,
+          vendor_name, invoice_number, receipt_filename, receipt_mime_type, receipt_size_bytes, receipt_sha256,
+          status, created_by)
+       VALUES
+         ($1, $2, $3, $4, $5, 'transport', '2026-10-12'::date, 450000, $6, $7, 'trip-live-14421.pdf', 'application/pdf', 2048, $8, 'submitted', $9)`,
+      [
+        orgId,
+        tripLiveExpId,
+        entity1,
+        tripLiveReqId,
+        eTripLive,
+        tripErasedVendor,
+        tripErasedInvoice,
+        tripErasedSha,
+        caseOwner,
+      ],
+    );
+
+    const resTripPositive = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'offboarding_expenses_and_commission_pack', month: MONTH, legalEntityId: entity1 },
+      {
+        actor: asUser(caseOwner),
+        orgId,
+        idempotencyKey: `inv-p11-c7b-${randomUUID().slice(0, 8)}`,
+      },
+    );
+    const packTripPositive = expectPack11(resTripPositive);
+    expect(packTripPositive.staffExpenses.erasedExcludedCount).toBe(0);
+    expect(packTripPositive.staffExpenses.duplicateFlaggedCount).toBe(1);
+    expect(packTripPositive.staffExpenses.invoiceTupleDuplicateCount).toBe(1);
+    expect(packTripPositive.staffExpenses.receiptShaDuplicateCount).toBe(1);
+    expect(packTripPositive.staffExpenses.vendorTupleDuplicateCount).toBe(1);
+    assertNoSecrets(
+      resTripPositive,
+      [...tripForbiddenValues, 'trip-live-14421.pdf'],
+      'Case 7b live same-LE business_trip_expense duplicate positive control',
     );
   }, 60_000);
 });

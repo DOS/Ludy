@@ -14,6 +14,7 @@ import type {
   MailThreadDetailView as ContractMailThreadDetailView,
   MailThreadSummaryView as ContractMailThreadSummaryView,
 } from '@ludy/kernel-contract';
+import { mailQuickFilterToThreadListFlags } from '../../lib/rail-route-prefetch.ts';
 import { formatMailAddress, isSafePreviewUrl } from './mail-utils.ts';
 import type {
   MailAccountStatus,
@@ -699,18 +700,7 @@ export function canDisconnectMailbox(
 export function quickFilterToThreadListInput(
   filter: MailQuickFilter,
 ): Pick<MailThreadListInput, 'unreadOnly' | 'flaggedOnly' | 'importantOnly' | 'attachmentsOnly'> {
-  switch (filter) {
-    case 'unread':
-      return { unreadOnly: true };
-    case 'flagged':
-      return { flaggedOnly: true };
-    case 'important':
-      return { importantOnly: true };
-    case 'attachments':
-      return { attachmentsOnly: true };
-    default:
-      return {};
-  }
+  return mailQuickFilterToThreadListFlags(filter);
 }
 
 export function threadMatchesQuickFilter(

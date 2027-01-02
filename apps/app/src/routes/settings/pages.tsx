@@ -790,17 +790,20 @@ export function SettingsAboutPage() {
   const legal = legalLinks(config);
   const support = supportLink(config.supportUrl);
   const appVersion = BUILD.trim() !== '' ? BUILD.trim() : null;
-  const shortcuts = (notesEnabled: boolean): ReadonlyArray<{ keys: readonly string[]; label: string }> => [
+  const shortcuts = (notesEnabled: boolean, messengerEnabled: boolean): ReadonlyArray<{ keys: readonly string[]; label: string }> => [
     { keys: [modKey, 'K'], label: tShortcuts('commandPalette') },
     { keys: [modKey, 'J'], label: tShortcuts('toggleVy', { name: 'Vy' }) },
-    { keys: ['['], label: tShortcuts('toggleSidebar') },
+    ...(messengerEnabled ? [{ keys: ['['], label: tShortcuts('toggleSidebar') }] : []),
     { keys: ['?'], label: tShortcuts('toggleDialog') },
     ...(notesEnabled ? [{ keys: ['Alt', 'Q'], label: tShortcuts('quickCapture') }] : []),
   ];
   return (
     <SettingsFrame>
       {({ org, modules }) => {
-        const shortcutRows = shortcuts(modules.includes('notes') && org.role !== 'viewer');
+        const shortcutRows = shortcuts(
+          modules.includes('notes') && org.role !== 'viewer',
+          modules.includes('messenger'),
+        );
         return (
           <>
             <Card padding="md" className="block min-w-0 p-5" data-testid="settings-shortcuts-card">

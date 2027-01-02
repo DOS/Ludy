@@ -26,6 +26,7 @@ import {
   computeDrawingsRetryDelayMs,
   computeNextDrawingsQueueRetryAt,
   countDrawingsQueueItems,
+  countPendingReviewRevisions,
   createTeamworkDrawingsCache,
   createTeamworkDrawingsQueue,
   DRAWING_IDEMPOTENCY_EXPIRED_CODE,
@@ -34,8 +35,10 @@ import {
   effectiveCanManageDrawings,
   fetchDrawingRevisionFileOnServer,
   filterDrawings,
+  findAmbiguousMergedDrawingKey,
   flushDrawingsQueue,
   formatDrawingOutcomeError,
+  hasExactPendingReviewCount,
   isDrawingsProjectAccessRevokedKind,
   isQueuedDrawingIdempotencyExpired,
   isQueuedDrawingOpAutoRetryEligible,
@@ -50,6 +53,7 @@ import {
   runDrawingAdvisorOnServer,
   shouldApplyCachedDrawingDetail,
   shouldApplyCachedProjectList,
+  shouldReloadListAfterDrawingDetail,
   sortDrawingRevisionsNewestFirst,
   suggestNextDrawingRevisionCode,
   syncDrawingInSnapshot,
@@ -3179,6 +3183,9 @@ describe('Round 10 reliability & security regressions (atomic chunk writes, revo
     expect(synced?.summary.missingIfc).toBe(0);
     expect(synced?.summary.portalVisibleCount).toBe(1);
     expect(synced?.summary.totalRevisions).toBe(2);
+    // Approving a new revision only supersedes the prior IFC row on the server;
+    // revA remains in_review until superseded or approved itself.
+    expect(synced?.summary.pendingReviewRevisions).toBe(1);
 
     // Older out-of-order response must not roll back newer snapshot state
     const stale = makeDrawing({
@@ -3194,6 +3201,438 @@ describe('Round 10 reliability & security regressions (atomic chunk writes, revo
     expect(syncDrawingInSnapshot(synced, makeDrawing({ id: DRAWING_ID_2 }))).toBe(synced);
     expect(syncDrawingInSnapshot(synced, makeDrawing({ projectId: DRAWING_ID_2 }))).toBe(synced);
     expect(syncDrawingInSnapshot(null, refreshed)).toBeNull();
+  });
+
+  it('recomputes pendingReviewRevisions across revision transitions (#14406)', () => {
+    const revAInReview = makeRevision({
+      id: REV_ID_1,
+      revisionCode: 'REV-A',
+      status: 'in_review',
+      isCurrent: false,
+    });
+    const revAApproved = makeRevision({
+      id: REV_ID_1,
+      revisionCode: 'REV-A',
+      status: 'approved_ifc',
+      isCurrent: true,
+    });
+    const revADraft = makeRevision({
+      id: REV_ID_1,
+      revisionCode: 'REV-A',
+      status: 'draft',
+      isCurrent: false,
+    });
+    const revASuperseded = makeRevision({
+      id: REV_ID_1,
+      revisionCode: 'REV-A',
+      status: 'superseded',
+      isCurrent: false,
+    });
+    const revBInReview = makeRevision({
+      id: REV_ID_2,
+      revisionCode: 'REV-B',
+      status: 'in_review',
+      isCurrent: false,
+    });
+    const revBDraft = makeRevision({
+      id: REV_ID_2,
+      revisionCode: 'REV-B',
+      status: 'draft',
+      isCurrent: false,
+    });
+    const revBApproved = makeRevision({
+      id: REV_ID_2,
+      revisionCode: 'REV-B',
+      status: 'approved_ifc',
+      isCurrent: true,
+    });
+    const revCId = '33333333-3333-4333-8333-333333333333';
+    const revCInReview = makeRevision({
+      id: revCId,
+      revisionCode: 'REV-C',
+      status: 'in_review',
+      isCurrent: false,
+    });
+
+    const baseSnap = (
+      drawing: ReturnType<typeof makeDrawing>,
+      totalRevisions: number,
+      pendingReviewRevisions: number,
+    ) => ({
+      projectId: PROJECT_ID,
+      items: [drawing],
+      summary: makeSummary({
+        totalDrawings: 1,
+        activeDrawings: drawing.status === 'active' ? 1 : 0,
+        archivedDrawings: drawing.status === 'archived' ? 1 : 0,
+        withCurrentIfc: drawing.status === 'active' && drawing.currentRevision ? 1 : 0,
+        missingIfc: drawing.status === 'active' && !drawing.currentRevision ? 1 : 0,
+        portalVisibleCount: drawing.status === 'active' && drawing.portalVisible ? 1 : 0,
+        totalRevisions,
+        pendingReviewRevisions,
+      }),
+      canManage: true,
+      savedAt: 1000,
+    });
+
+    // in_review -> approved_ifc decrements pendingReviewRevisions
+    const s1 = baseSnap(
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 1,
+        currentRevision: null,
+        latestRevision: revAInReview,
+        updatedAt: '2026-12-20T09:00:00.000Z',
+      }),
+      1,
+      1,
+    );
+    const afterApprove = syncDrawingInSnapshot(
+      s1,
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 1,
+        currentRevision: revAApproved,
+        latestRevision: revAApproved,
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      }),
+    );
+    expect(afterApprove?.summary.pendingReviewRevisions).toBe(0);
+    expect(afterApprove?.summary.withCurrentIfc).toBe(1);
+    expect(afterApprove?.summary.missingIfc).toBe(0);
+
+    // draft -> in_review increments pendingReviewRevisions
+    const s2 = baseSnap(
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 1,
+        currentRevision: null,
+        latestRevision: revADraft,
+        updatedAt: '2026-12-20T09:00:00.000Z',
+      }),
+      1,
+      0,
+    );
+    const afterSubmit = syncDrawingInSnapshot(
+      s2,
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 1,
+        currentRevision: null,
+        latestRevision: revAInReview,
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      }),
+    );
+    expect(afterSubmit?.summary.pendingReviewRevisions).toBe(1);
+
+    // in_review -> superseded decrements pendingReviewRevisions
+    const afterSupersede = syncDrawingInSnapshot(
+      s1,
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 1,
+        currentRevision: null,
+        latestRevision: revASuperseded,
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      }),
+    );
+    expect(afterSupersede?.summary.pendingReviewRevisions).toBe(0);
+
+    // Adding a draft on top of an in_review revision preserves pendingReviewRevisions
+    const afterAddDraft = syncDrawingInSnapshot(
+      s1,
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 2,
+        currentRevision: null,
+        latestRevision: revBDraft,
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      }),
+    );
+    expect(afterAddDraft?.summary.totalRevisions).toBe(2);
+    expect(afterAddDraft?.summary.pendingReviewRevisions).toBe(1);
+
+    // Adding an in_review revision on top of an in_review revision increments by 1
+    const afterAddInReview = syncDrawingInSnapshot(
+      s1,
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 2,
+        currentRevision: null,
+        latestRevision: revBInReview,
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      }),
+    );
+    expect(afterAddInReview?.summary.totalRevisions).toBe(2);
+    expect(afterAddInReview?.summary.pendingReviewRevisions).toBe(2);
+
+    // Removing the head in_review revision decrements pendingReviewRevisions
+    const afterDeleteHead = syncDrawingInSnapshot(
+      baseSnap(
+        makeDrawing({
+          id: DRAWING_ID_1,
+          revisionCount: 2,
+          currentRevision: revAApproved,
+          latestRevision: revBInReview,
+          updatedAt: '2026-12-20T10:00:00.000Z',
+        }),
+        2,
+        1,
+      ),
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 1,
+        currentRevision: revAApproved,
+        latestRevision: revAApproved,
+        updatedAt: '2026-12-20T11:00:00.000Z',
+      }),
+    );
+    expect(afterDeleteHead?.summary.totalRevisions).toBe(1);
+    expect(afterDeleteHead?.summary.pendingReviewRevisions).toBe(0);
+
+    // Deleting the sole in_review revision drops count to 0
+    const afterDeleteOnly = syncDrawingInSnapshot(
+      s1,
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 0,
+        currentRevision: null,
+        latestRevision: null,
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      }),
+    );
+    expect(afterDeleteOnly?.summary.totalRevisions).toBe(0);
+    expect(afterDeleteOnly?.summary.pendingReviewRevisions).toBe(0);
+
+    // Approving revB while revA stays in_review (2 -> 1 pending) with revisionCount >= 2
+    const afterApproveSecond = syncDrawingInSnapshot(
+      baseSnap(
+        makeDrawing({
+          id: DRAWING_ID_1,
+          revisionCount: 2,
+          currentRevision: null,
+          latestRevision: revBInReview,
+          updatedAt: '2026-12-20T10:00:00.000Z',
+        }),
+        2,
+        2,
+      ),
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 2,
+        currentRevision: revBApproved,
+        latestRevision: revBApproved,
+        updatedAt: '2026-12-20T11:00:00.000Z',
+      }),
+    );
+    expect(afterApproveSecond?.summary.pendingReviewRevisions).toBe(1);
+
+    // Archiving a drawing does NOT exclude its in_review revisions (matches server SQL)
+    const afterArchive = syncDrawingInSnapshot(
+      s1,
+      makeDrawing({
+        id: DRAWING_ID_1,
+        status: 'archived',
+        revisionCount: 1,
+        currentRevision: null,
+        latestRevision: revAInReview,
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      }),
+    );
+    expect(afterArchive?.summary.activeDrawings).toBe(0);
+    expect(afterArchive?.summary.archivedDrawings).toBe(1);
+    expect(afterArchive?.summary.pendingReviewRevisions).toBe(1);
+
+    // Exact revision counts handle non-latest revision transitions (e.g., older revA superseded)
+    const olderRevSnapshot = baseSnap(
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 3,
+        currentRevision: revBApproved,
+        latestRevision: revCInReview,
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      }),
+      3,
+      2,
+    );
+    const afterSupersedeOlder = syncDrawingInSnapshot(
+      olderRevSnapshot,
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 3,
+        currentRevision: revBApproved,
+        latestRevision: revCInReview,
+        updatedAt: '2026-12-20T11:00:00.000Z',
+      }),
+      {
+        existingPendingReviewCount: 2,
+        updatedRevisions: [revASuperseded, revBApproved, revCInReview],
+      },
+    );
+    expect(afterSupersedeOlder?.summary.pendingReviewRevisions).toBe(1);
+    expect(countPendingReviewRevisions([revASuperseded, revBApproved, revCInReview])).toBe(1);
+
+    // Also propagates through mergeNewerDrawingsIntoSnapshot when an older list response arrives
+    const merged = mergeNewerDrawingsIntoSnapshot(
+      s1,
+      new Map([
+        [
+          DRAWING_ID_1,
+          makeDrawing({
+            id: DRAWING_ID_1,
+            revisionCount: 1,
+            currentRevision: revAApproved,
+            latestRevision: revAApproved,
+            updatedAt: '2026-12-20T10:00:00.000Z',
+          }),
+        ],
+      ]),
+    );
+    expect(merged.summary.pendingReviewRevisions).toBe(0);
+
+    // mergeNewerDrawingsIntoSnapshot uses exact fresherPendingReviewCounts when timestamps match
+    const revCDraft = makeRevision({
+      id: revCId,
+      revisionCode: 'REV-C',
+      status: 'draft',
+      isCurrent: false,
+    });
+    const fresherThreeRevs = makeDrawing({
+      id: DRAWING_ID_1,
+      revisionCount: 3,
+      currentRevision: revAApproved,
+      latestRevision: revCDraft,
+      updatedAt: '2026-12-20T10:00:00.000Z',
+    });
+    const mergedWithExact = mergeNewerDrawingsIntoSnapshot(
+      s1,
+      new Map([[DRAWING_ID_1, fresherThreeRevs]]),
+      new Map([[DRAWING_ID_1, { updatedAt: '2026-12-20T10:00:00.000Z', count: 0 }]]),
+    );
+    expect(mergedWithExact.summary.pendingReviewRevisions).toBe(0);
+    expect(mergedWithExact.summary.totalRevisions).toBe(3);
+
+    // Mismatched updatedAt entry in fresherPendingReviewCounts is ignored
+    const mergedWithStaleMeta = mergeNewerDrawingsIntoSnapshot(
+      s1,
+      new Map([[DRAWING_ID_1, fresherThreeRevs]]),
+      new Map([[DRAWING_ID_1, { updatedAt: '2026-12-20T09:30:00.000Z', count: 0 }]]),
+    );
+    expect(mergedWithStaleMeta.summary.pendingReviewRevisions).toBe(1);
+
+    // hasExactPendingReviewCount identifies whether DrawingView alone pins the count
+    expect(hasExactPendingReviewCount(makeDrawing({ revisionCount: 0, currentRevision: null, latestRevision: null }))).toBe(true);
+    expect(hasExactPendingReviewCount(makeDrawing({ revisionCount: 1, currentRevision: null, latestRevision: revAInReview }))).toBe(true);
+    expect(hasExactPendingReviewCount(makeDrawing({ revisionCount: 2, currentRevision: revAApproved, latestRevision: revBInReview }))).toBe(true);
+    expect(hasExactPendingReviewCount(makeDrawing({ revisionCount: 2, currentRevision: null, latestRevision: revBInReview }))).toBe(false);
+    expect(hasExactPendingReviewCount(fresherThreeRevs)).toBe(false);
+
+    // findAmbiguousMergedDrawingKey fires once per id:updatedAt only for non-exact candidates
+    const olderThreeRevs = makeDrawing({
+      id: DRAWING_ID_1,
+      revisionCount: 3,
+      currentRevision: revAApproved,
+      latestRevision: revCDraft,
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    });
+    const reconciled = new Set<string>();
+    const ambKey = findAmbiguousMergedDrawingKey(
+      [olderThreeRevs],
+      new Map([[DRAWING_ID_1, fresherThreeRevs]]),
+      reconciled,
+    );
+    expect(ambKey).toBe(`${DRAWING_ID_1}:2026-12-20T10:00:00.000Z`);
+    reconciled.add(ambKey!);
+    expect(
+      findAmbiguousMergedDrawingKey(
+        [olderThreeRevs],
+        new Map([[DRAWING_ID_1, fresherThreeRevs]]),
+        reconciled,
+      ),
+    ).toBeNull();
+    // Exact candidate (1 revision) never requires a follow-up reload
+    expect(
+      findAmbiguousMergedDrawingKey(
+        s1.items,
+        new Map([[DRAWING_ID_1, fresherThreeRevs]]),
+        new Set(),
+      ),
+    ).toBeNull();
+
+    // shouldReloadListAfterDrawingDetail reloads on unknown prior count with >= 2 revisions,
+    // and skips redundant reloads for metadata-only edits when count is unchanged/known
+    expect(
+      shouldReloadListAfterDrawingDetail(olderThreeRevs, fresherThreeRevs, undefined, 0),
+    ).toBe(true);
+    expect(shouldReloadListAfterDrawingDetail(olderThreeRevs, fresherThreeRevs, 1, 1)).toBe(false);
+    expect(shouldReloadListAfterDrawingDetail(olderThreeRevs, fresherThreeRevs, 1, 0)).toBe(true);
+    expect(
+      shouldReloadListAfterDrawingDetail(
+        s1.items[0],
+        makeDrawing({
+          id: DRAWING_ID_1,
+          revisionCount: 1,
+          currentRevision: null,
+          latestRevision: revAInReview,
+          updatedAt: '2026-12-20T10:00:00.000Z',
+        }),
+        undefined,
+        1,
+      ),
+    ).toBe(false);
+
+    // Preserves other drawings' pending counts and clamps to [0, totalRevisions]
+    const multiDrawingSnap = {
+      ...s1,
+      summary: { ...s1.summary, totalDrawings: 2, activeDrawings: 2, totalRevisions: 2, pendingReviewRevisions: 2 },
+    };
+    const afterApproveOneOfTwo = syncDrawingInSnapshot(
+      multiDrawingSnap,
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 1,
+        currentRevision: revAApproved,
+        latestRevision: revAApproved,
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      }),
+    );
+    expect(afterApproveOneOfTwo?.summary.pendingReviewRevisions).toBe(1);
+
+    const clampedLow = syncDrawingInSnapshot(
+      baseSnap(
+        makeDrawing({
+          id: DRAWING_ID_1,
+          revisionCount: 1,
+          currentRevision: null,
+          latestRevision: revAInReview,
+          updatedAt: '2026-12-20T09:00:00.000Z',
+        }),
+        1,
+        0,
+      ),
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 1,
+        currentRevision: revAApproved,
+        latestRevision: revAApproved,
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      }),
+    );
+    expect(clampedLow?.summary.pendingReviewRevisions).toBe(0);
+
+    // NaN optional count falls back safely instead of corrupting the summary
+    const nanFallback = syncDrawingInSnapshot(
+      s1,
+      makeDrawing({
+        id: DRAWING_ID_1,
+        revisionCount: 1,
+        currentRevision: revAApproved,
+        latestRevision: revAApproved,
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      }),
+      { existingPendingReviewCount: Number.NaN, updatedPendingReviewCount: Number.NaN },
+    );
+    expect(nanFallback?.summary.pendingReviewRevisions).toBe(0);
   });
 
   it('sends stable clientUploadToken across upload retries and reconciles 200 OK after EXIF strip + mid-flight approval (#13152)', async () => {

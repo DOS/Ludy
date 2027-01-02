@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Collapsible Left Vy Sidebar for /$slug/vy (#13277, #13950):
+// Left Vy Sidebar for /$slug/vy (#13277, #13950, #14472):
 // Option B layout: 48px header, top thread search + "+ New conversation",
 // 2 daily shortcuts (Pending approvals, Scheduled routines) with live badges and no redundant heading,
-// divider, then pinned and recent Vy threads.
+// divider, then pinned and recent Vy threads. Desktop sidebar is bounded drag-to-resize (no desktop collapse).
 // Vy remains the sole conversational Q&A and task-dispatch coworker (no separate coworker drawers).
 import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from '@tanstack/react-router';
@@ -24,6 +24,8 @@ import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage } from '../../lib/api.ts';
 import type { CoworkerThreadView } from '../../lib/coworker-chat.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
+import type { ResizableSidebarController } from '../../lib/resizable-sidebar.ts';
+import { SidebarResizeHandle } from '../sidebar-resize-handle.tsx';
 import { ErrorText } from '../ui.tsx';
 
 export interface VyLeftSidebarProps {
@@ -43,9 +45,10 @@ export interface VyLeftSidebarProps {
   onTogglePinThread: (threadId: string) => void;
   onSelectThread: (threadId: string) => void;
   onNewThread: () => void;
-  /** Desktop collapsed state (when true, desktop aside is hidden and expand trigger appears in center strip). */
-  collapsed: boolean;
-  onToggleCollapsed: () => void;
+  /** Desktop visibility (on compact-desktop 1024-1279px the layout resolver may hide it while right rail is open). */
+  hiddenDesktop?: boolean | undefined;
+  /** Optional bounded drag-to-resize controller for the desktop aside. */
+  resizeController?: ResizableSidebarController | undefined;
   /** Mobile (< lg) slide-over Sheet open state. */
   mobileOpen: boolean;
   onMobileOpenChange: (open: boolean) => void;
@@ -67,7 +70,6 @@ interface SidebarContentProps {
   onTogglePinThread: (threadId: string) => void;
   onSelectThread: (threadId: string) => void;
   onNewThread: () => void;
-  onCollapseDesktop?: (() => void) | undefined;
   onCloseMobile?: (() => void) | undefined;
   closeLabel?: string | undefined;
 }
@@ -88,7 +90,6 @@ function VyLeftSidebarContent({
   onTogglePinThread,
   onSelectThread,
   onNewThread,
-  onCollapseDesktop,
   onCloseMobile,
   closeLabel,
 }: SidebarContentProps) {
@@ -217,17 +218,7 @@ function VyLeftSidebarContent({
         <span className="truncate text-sm font-semibold text-foreground">
           {t('title')}
         </span>
-        {onCollapseDesktop ? (
-          <button
-            type="button"
-            onClick={onCollapseDesktop}
-            aria-label={t('collapse')}
-            data-testid="vy-left-sidebar-collapse"
-            className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            <NavIcon name="sidebarCollapse" className="size-4" />
-          </button>
-        ) : onCloseMobile ? (
+        {onCloseMobile ? (
           <button
             type="button"
             onClick={onCloseMobile}
@@ -412,22 +403,27 @@ export function VyLeftSidebar({
   onTogglePinThread,
   onSelectThread,
   onNewThread,
-  collapsed,
-  onToggleCollapsed,
+  hiddenDesktop = false,
+  resizeController,
   mobileOpen,
   onMobileOpenChange,
 }: VyLeftSidebarProps) {
   const t = useTranslations('vyWorkspace.sidebar');
+  const tNav = useTranslations('nav');
   const tc = useTranslations('common');
 
   return (
     <>
-      {!collapsed ? (
+      {!hiddenDesktop ? (
         <aside
           aria-label={t('landmarkLabel', { name: gmName })}
           data-testid="vy-left-sidebar"
           data-collapsed="false"
-          className="hidden lg:flex lg:h-full lg:w-[232px] lg:shrink-0 lg:flex-col lg:border-r lg:border-border/60 lg:bg-background xl:w-[244px]"
+          style={resizeController?.cssVarStyle}
+          className={cn(
+            'relative hidden lg:flex lg:h-full lg:shrink-0 lg:flex-col lg:border-r lg:border-border/60 lg:bg-background',
+            resizeController ? 'lg:w-[var(--ludy-sidebar-w)]' : 'lg:w-[232px] xl:w-[244px]',
+          )}
         >
           <VyLeftSidebarContent
             slug={slug}
@@ -445,8 +441,14 @@ export function VyLeftSidebar({
             onTogglePinThread={onTogglePinThread}
             onSelectThread={onSelectThread}
             onNewThread={onNewThread}
-            onCollapseDesktop={onToggleCollapsed}
           />
+          {resizeController ? (
+            <SidebarResizeHandle
+              controller={resizeController}
+              label={tNav('sidebarResize.vy')}
+              breakpoint="lg"
+            />
+          ) : null}
         </aside>
       ) : null}
 

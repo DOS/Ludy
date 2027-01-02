@@ -6,9 +6,10 @@
 // misa_amis_push_list_idx (org_id, connection_id, requested_at DESC, id DESC) to detect
 // MISA AMIS voucher pushes requiring human attention before re-pushing duplicates.
 // Mirrors the exact 3-day guard threshold in misa_amis_push_guard() and PUSH_AMBIGUOUS_REVIEW_DAYS
-// (OLD.state = 'ambiguous' AND OLD.updated_at < pg_catalog.now() - interval '3 days'), plus
-// failed/refused rows and stuck queued (>30 minutes) or sending (>5 minutes, matching
-// PUSH_IN_FLIGHT_SECONDS = 300) rows.
+// (OLD.state = 'ambiguous' AND OLD.updated_at < pg_catalog.now() - interval '3 days'),
+// sent rows older than PUSH_RESULT_WINDOW_HOURS (24h) without MISA answer (especially unpolled
+// ASP connections), plus failed/refused rows and stuck queued (>30 minutes) or sending (>5 minutes,
+// matching PUSH_IN_FLIGHT_SECONDS = 300) rows.
 // Strictly emits non-PII aggregate counts by escalation bucket and source_type only:
 // zero reason text, zero org_refid, zero org_refno, zero party names, zero amounts,
 // zero payload digests/params, zero row/source/connection/user UUIDs in outbound LLM context,
@@ -18,7 +19,11 @@ import { z } from 'zod';
 import { zId } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { PUSH_AMBIGUOUS_REVIEW_DAYS, PUSH_IN_FLIGHT_SECONDS } from './misa-amis-push.ts';
+import {
+  PUSH_AMBIGUOUS_REVIEW_DAYS,
+  PUSH_IN_FLIGHT_SECONDS,
+  PUSH_RESULT_WINDOW_HOURS,
+} from './misa-amis-push.ts';
 import { databaseToday } from './period-lock.ts';
 
 const ENTITY_BATCH_SIZE = 50;
@@ -32,6 +37,9 @@ export const PUSH_STUCK_QUEUED_MINUTES = 30;
 if (PUSH_AMBIGUOUS_REVIEW_DAYS !== 3) {
   throw new Error('Expected PUSH_AMBIGUOUS_REVIEW_DAYS to equal 3 days (matching misa_amis_push_guard)');
 }
+if (PUSH_RESULT_WINDOW_HOURS !== 24) {
+  throw new Error('Expected PUSH_RESULT_WINDOW_HOURS to equal 24 hours (matching misa_amis_push_guard)');
+}
 if (PUSH_IN_FLIGHT_SECONDS !== 300) {
   throw new Error('Expected PUSH_IN_FLIGHT_SECONDS to equal 300 seconds (5 minutes)');
 }
@@ -41,6 +49,7 @@ if (PUSH_STUCK_QUEUED_MINUTES !== 30) {
 
 export const MISA_AMIS_PUSH_ATTENTION_BUCKET_KEYS = [
   'ambiguous_over_3d',
+  'sent_over_24h',
   'failed_or_refused',
   'stuck_queued_or_sending',
 ] as const;
@@ -53,6 +62,7 @@ export interface FlowMisaAmisPushAttentionEntry {
   readonly bucketPushCount: number;
   readonly attentionTotalCount: number;
   readonly ambiguousOver3dCount: number;
+  readonly sentOver24hCount: number;
   readonly failedOrRefusedCount: number;
   readonly failedCount: number;
   readonly refusedCount: number;
@@ -79,6 +89,7 @@ export interface FlowMisaAmisPushAttentionCandidate {
   readonly bucketPushCount: number;
   readonly attentionTotalCount: number;
   readonly ambiguousOver3dCount: number;
+  readonly sentOver24hCount: number;
   readonly failedOrRefusedCount: number;
   readonly failedCount: number;
   readonly refusedCount: number;
@@ -97,6 +108,7 @@ export interface FlowMisaAmisPushAttentionCandidate {
 interface MisaAmisPushAggregateRow {
   attention_total_count: string;
   ambiguous_over_3d_count: string;
+  sent_over_24h_count: string;
   failed_count: string;
   refused_count: string;
   stuck_queued_count: string;
@@ -124,7 +136,7 @@ function parseSqlCount(raw: string | null | undefined): number {
 // fitting sched:<flowId>:misapush:<runKey> <= 116 <= 160 chars) with zero reason text,
 // org_refid, org_refno, party names, amounts, or row/source UUIDs embedded.
 // Same-bucket alerts dedup within a calendar month while escalations
-// (stuck_queued_or_sending -> failed_or_refused -> ambiguous_over_3d) emit immediately.
+// (stuck_queued_or_sending -> failed_or_refused -> sent_over_24h -> ambiguous_over_3d) emit immediately.
 export function compactMisaAmisPushAttentionRunKey(
   legalEntityId: string,
   bucket: MisaAmisPushAttentionBucketKey,
@@ -149,6 +161,11 @@ function ambiguousOver3dSql(asOfDate: string, useLiveCutoff: boolean): RawBuilde
   return sql`p.updated_at < (${base} - interval '3 days')`;
 }
 
+function sentOver24hSql(asOfDate: string, useLiveCutoff: boolean): RawBuilder<unknown> {
+  const base = cutoffBaseSql(asOfDate, useLiveCutoff);
+  return sql`p.updated_at < (${base} - interval '24 hours')`;
+}
+
 function stuckSendingSql(asOfDate: string, useLiveCutoff: boolean): RawBuilder<unknown> {
   const base = cutoffBaseSql(asOfDate, useLiveCutoff);
   return sql`p.updated_at < (${base} - interval '5 minutes')`;
@@ -164,10 +181,12 @@ function misaAmisPushAttentionWhereSql(
   useLiveCutoff: boolean,
 ): RawBuilder<unknown> {
   const ambigCond = ambiguousOver3dSql(asOfDate, useLiveCutoff);
+  const sentCond = sentOver24hSql(asOfDate, useLiveCutoff);
   const sendCond = stuckSendingSql(asOfDate, useLiveCutoff);
   const queueCond = stuckQueuedSql(asOfDate, useLiveCutoff);
   return sql`(
     (p.state = 'ambiguous' AND ${ambigCond})
+    OR (p.state = 'sent' AND ${sentCond})
     OR p.state IN ('failed', 'refused')
     OR (p.state = 'sending' AND ${sendCond})
     OR (p.state = 'queued' AND ${queueCond})
@@ -224,6 +243,7 @@ async function evaluateEntityMisaAmisPushAttention(
     SELECT
       pg_catalog.count(*)::text AS attention_total_count,
       pg_catalog.count(*) FILTER (WHERE sub.state = 'ambiguous')::text AS ambiguous_over_3d_count,
+      pg_catalog.count(*) FILTER (WHERE sub.state = 'sent')::text AS sent_over_24h_count,
       pg_catalog.count(*) FILTER (WHERE sub.state = 'failed')::text AS failed_count,
       pg_catalog.count(*) FILTER (WHERE sub.state = 'refused')::text AS refused_count,
       pg_catalog.count(*) FILTER (WHERE sub.state = 'queued')::text AS stuck_queued_count,
@@ -255,6 +275,7 @@ async function evaluateEntityMisaAmisPushAttention(
   if (attentionTotalCount === 0 || !agg.oldest_pending_date) return null;
 
   const ambiguousOver3dCount = parseSqlCount(agg.ambiguous_over_3d_count);
+  const sentOver24hCount = parseSqlCount(agg.sent_over_24h_count);
   const failedCount = parseSqlCount(agg.failed_count);
   const refusedCount = parseSqlCount(agg.refused_count);
   const failedOrRefusedCount = failedCount + refusedCount;
@@ -271,12 +292,13 @@ async function evaluateEntityMisaAmisPushAttention(
 
   const bucketCounts = new Map<MisaAmisPushAttentionBucketKey, number>([
     ['ambiguous_over_3d', ambiguousOver3dCount],
+    ['sent_over_24h', sentOver24hCount],
     ['failed_or_refused', failedOrRefusedCount],
     ['stuck_queued_or_sending', stuckQueuedOrSendingCount],
   ]);
 
-  // Highest urgency first so ambiguous >3d rows (requiring manual check in AMIS before any
-  // re-push) surface ahead of failed/refused and stuck queued/sending rows.
+  // Highest urgency first so ambiguous >3d and sent >24h rows (requiring manual check in AMIS
+  // before any re-push) surface ahead of failed/refused and stuck queued/sending rows.
   const allActiveBuckets = MISA_AMIS_PUSH_ATTENTION_BUCKET_KEYS.filter(
     (b) => (bucketCounts.get(b) ?? 0) > 0,
   );
@@ -290,6 +312,7 @@ async function evaluateEntityMisaAmisPushAttention(
     bucketPushCount: bucketCounts.get(bucket) ?? 0,
     attentionTotalCount,
     ambiguousOver3dCount,
+    sentOver24hCount,
     failedOrRefusedCount,
     failedCount,
     refusedCount,
@@ -327,6 +350,7 @@ async function evaluateEntityMisaAmisPushAttention(
       bucketPushCount: preferredEntry.bucketPushCount,
       attentionTotalCount: preferredEntry.attentionTotalCount,
       ambiguousOver3dCount: preferredEntry.ambiguousOver3dCount,
+      sentOver24hCount: preferredEntry.sentOver24hCount,
       failedOrRefusedCount: preferredEntry.failedOrRefusedCount,
       failedCount: preferredEntry.failedCount,
       refusedCount: preferredEntry.refusedCount,
@@ -368,6 +392,7 @@ async function evaluateEntityMisaAmisPushAttention(
     bucketPushCount: primary.bucketPushCount,
     attentionTotalCount: primary.attentionTotalCount,
     ambiguousOver3dCount: primary.ambiguousOver3dCount,
+    sentOver24hCount: primary.sentOver24hCount,
     failedOrRefusedCount: primary.failedOrRefusedCount,
     failedCount: primary.failedCount,
     refusedCount: primary.refusedCount,

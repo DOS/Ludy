@@ -1045,4 +1045,364 @@ suite('Ludy Flows Wave 50-3 sign.scheduled_send.missed (#14386)', () => {
     expect(offDispatch.status).toBe('skipped');
     expect(offDispatch.reasonCode).toBe('MODULE_DISABLED');
   });
+
+  it('evaluates remaining matchingEntries when higher-priority bucket fails flow condition (#14447)', async () => {
+    const condOrg = (await createOrg(app, asUser(ownerA), 'SchedSend Cond Org')).orgId;
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.tenant
+         SET apps_off = ARRAY(SELECT unnest(apps_off) EXCEPT SELECT unnest(ARRAY['sign']::text[]))
+         WHERE org_id = $1`,
+        [condOrg],
+      );
+    });
+    const condFile = await seedFile(condOrg, ownerA, 'doc-cond');
+    const now = await dbNow();
+    const hoursAgo = (h: number) => new Date(now.getTime() - h * 3_600_000);
+
+    // Seed both a d7_plus stuck overdue draft and a failed_recent failure.
+    await seedEnvelope({
+      orgId: condOrg,
+      userId: ownerA,
+      title: 'COND-D7-PLUS-STUCK',
+      status: 'draft',
+      sourceKind: 'standalone',
+      file: condFile,
+      scheduledSendAt: hoursAgo(200),
+      scheduledBy: ownerA,
+    });
+    const recentId = await seedEnvelope({
+      orgId: condOrg,
+      userId: ownerA,
+      title: 'COND-FAILED-RECENT',
+      status: 'draft',
+      sourceKind: 'crm_quote',
+      file: condFile,
+    });
+    await seedSigningEvent({
+      orgId: condOrg,
+      envelopeId: recentId,
+      seq: 1,
+      eventType: 'scheduled_send_failed',
+      fileSha256: condFile.sha256,
+      payloadJson: { errorCode: 'SIGN_SCHEDULE_CONTENT_CHANGED', scheduledFor: hoursAgo(2).toISOString() },
+      occurredAt: hoursAgo(2),
+    });
+
+    const evalRes = await worker.query<FlowScheduledSendMissedCandidate | null>(
+      'sign.flow.scheduled_send_missed_eval',
+      {},
+      { orgId: condOrg, actor: asSystem },
+    );
+    expect(evalRes).not.toBeNull();
+    expect(evalRes!.bucket).toBe('d7_plus');
+    expect(evalRes!.matchingBuckets).toEqual(['d7_plus', 'failed_recent']);
+    expect(evalRes!.matchingEntries.map((e) => e.bucket)).toEqual(['d7_plus', 'failed_recent']);
+
+    const condInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'scheduled_send_missed_review', enable: false },
+      { orgId: condOrg, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'kernel.flow.update',
+      {
+        flowId: condInstalled.id,
+        conditions: {
+          combinator: 'and',
+          rules: [
+            {
+              kind: 'rule',
+              field: 'scheduledSend.bucket',
+              op: 'eq',
+              value: 'failed_recent',
+            },
+          ],
+        },
+      },
+      { orgId: condOrg, actor: asUser(ownerA) },
+    );
+    const condFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: condInstalled.id },
+      { orgId: condOrg, actor: asUser(ownerA) },
+    );
+
+    const sweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: condFlow.id, limit: 10 },
+      { orgId: condOrg, actor: asSystem },
+    );
+    expect(sweep.candidates).toHaveLength(1);
+    expect(sweep.candidates[0]!.rawPayload).toEqual({
+      period: periodYm,
+      bucket: 'failed_recent',
+    });
+    expect(sweep.candidates[0]!.idempotencyKey).toContain(`:failed_recent:${periodYm}`);
+
+    const dispatched = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: condFlow.id,
+        triggerEventId: sweep.candidates[0]!.triggerEventId,
+        triggerEventType: 'sign.scheduled_send.missed',
+        idempotencyKey: sweep.candidates[0]!.idempotencyKey,
+        rawPayload: sweep.candidates[0]!.rawPayload,
+      },
+      { orgId: condOrg, actor: asSystem },
+    );
+    expect(dispatched.status).toBe('succeeded');
+
+    // Subsequent sweep stays quiet: failed_recent is deduped and d7_plus still fails condition.
+    const sweepAgain = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: condFlow.id, limit: 10 },
+      { orgId: condOrg, actor: asSystem },
+    );
+    expect(sweepAgain.candidates).toHaveLength(0);
+  });
+
+  it('aggregates bucket presence in SQL before any 500-row cap so older d7_plus rows never hide failed_recent (#14447)', async () => {
+    const capOrg = (await createOrg(app, asUser(ownerA), 'SchedSend Cap Org')).orgId;
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.tenant
+         SET apps_off = ARRAY(SELECT unnest(apps_off) EXCEPT SELECT unnest(ARRAY['sign']::text[]))
+         WHERE org_id = $1`,
+        [capOrg],
+      );
+    });
+    const capFile = await seedFile(capOrg, ownerA, 'doc-cap');
+    const now = await dbNow();
+    const hoursAgo = (h: number) => new Date(now.getTime() - h * 3_600_000);
+    const oldFailedAt = hoursAgo(240);
+    const recentFailedAt = hoursAgo(1);
+    const malformedOccurredAt = hoursAgo(2);
+    const stuckH24At = hoursAgo(30);
+
+    // Bulk-seed 505 older d7_plus failed drafts and 505 older d7_plus stuck overdue drafts.
+    await admin(async (c) => {
+      await c.query(
+        `WITH inserted AS (
+           INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind, source_file_id,
+             source_storage_key, source_generation, source_sha256, inspect_status, created_by
+           )
+           SELECT
+             $1::uuid,
+             'BULK-OLD-FAIL-' || g::text,
+             'draft',
+             'sequential',
+             'standalone',
+             $2::uuid,
+             $3,
+             $4,
+             $5,
+             'passed',
+             $6::uuid
+           FROM pg_catalog.generate_series(1, 505) AS g
+           RETURNING id
+         )
+         INSERT INTO ludy_sign.signing_event (
+           org_id, envelope_id, seq, event_type, actor_type, actor_id, actor_label,
+           document_sha256, payload_json, prev_event_hash, event_hash, occurred_at
+         )
+         SELECT
+           $1::uuid,
+           inserted.id,
+           1,
+           'scheduled_send_failed',
+           'system',
+           NULL,
+           'sign.worker',
+           $5,
+           jsonb_build_object('errorCode', 'SIGN_SCHEDULE_MISSED', 'scheduledFor', $7::text),
+           NULL,
+           pg_catalog.repeat(pg_catalog.md5(inserted.id::text), 2),
+           $8::timestamptz
+         FROM inserted`,
+        [
+          capOrg,
+          capFile.id,
+          capFile.storageKey,
+          capFile.generation,
+          capFile.sha256,
+          ownerA,
+          oldFailedAt.toISOString(),
+          oldFailedAt.toISOString(),
+        ],
+      );
+      await c.query(
+        `INSERT INTO ludy_sign.envelope (
+           org_id, title, status, routing_mode, source_kind, source_file_id,
+           source_storage_key, source_generation, source_sha256, inspect_status,
+           scheduled_send_at, scheduled_by, scheduled_content_hash, created_by
+         )
+         SELECT
+           $1::uuid,
+           'BULK-OLD-STUCK-' || g::text,
+           'draft',
+           'sequential',
+           'standalone',
+           $2::uuid,
+           $3,
+           $4,
+           $5,
+           'passed',
+           $7::timestamptz,
+           $6::uuid,
+           $8,
+           $6::uuid
+         FROM pg_catalog.generate_series(1, 505) AS g`,
+        [
+          capOrg,
+          capFile.id,
+          capFile.storageKey,
+          capFile.generation,
+          capFile.sha256,
+          ownerA,
+          oldFailedAt.toISOString(),
+          'a'.repeat(64),
+        ],
+      );
+    });
+
+    // Seed 1 brand-new failed_recent draft and 1 h24_72 stuck overdue draft.
+    const recentFailId = await seedEnvelope({
+      orgId: capOrg,
+      userId: ownerA,
+      title: 'CAP-NEW-FAILED-RECENT',
+      status: 'draft',
+      sourceKind: 'crm_order',
+      file: capFile,
+    });
+    await seedSigningEvent({
+      orgId: capOrg,
+      envelopeId: recentFailId,
+      seq: 1,
+      eventType: 'scheduled_send_failed',
+      fileSha256: capFile.sha256,
+      payloadJson: { errorCode: CANARY.rawErrorCode, scheduledFor: recentFailedAt.toISOString() },
+      occurredAt: recentFailedAt,
+    });
+    await seedEnvelope({
+      orgId: capOrg,
+      userId: ownerA,
+      title: 'CAP-STUCK-H24-72',
+      status: 'draft',
+      sourceKind: 'standalone',
+      file: capFile,
+      scheduledSendAt: stuckH24At,
+      scheduledBy: ownerA,
+    });
+
+    // Seed a malformed/special PG literal scheduledFor ('infinity') that must fall back to occurred_at.
+    const specialForId = await seedEnvelope({
+      orgId: capOrg,
+      userId: ownerA,
+      title: 'CAP-MALFORMED-SCHEDULED-FOR',
+      status: 'draft',
+      sourceKind: 'standalone',
+      file: capFile,
+    });
+    await seedSigningEvent({
+      orgId: capOrg,
+      envelopeId: specialForId,
+      seq: 1,
+      eventType: 'scheduled_send_failed',
+      fileSha256: capFile.sha256,
+      payloadJson: { errorCode: 'SIGN_SCHEDULE_MISSED', scheduledFor: 'infinity' },
+      occurredAt: malformedOccurredAt,
+    });
+
+    // Seed confidential h72_168 rows: MUST remain excluded even when total rows > 500.
+    const hrMidId = await seedEnvelope({
+      orgId: capOrg,
+      userId: ownerA,
+      title: CANARY.hrTitle,
+      status: 'draft',
+      sourceKind: 'hr_contract',
+      file: capFile,
+    });
+    await seedSigningEvent({
+      orgId: capOrg,
+      envelopeId: hrMidId,
+      seq: 1,
+      eventType: 'scheduled_send_failed',
+      fileSha256: capFile.sha256,
+      payloadJson: { errorCode: 'SIGN_SCHEDULE_MISSED', scheduledFor: hoursAgo(96).toISOString() },
+      occurredAt: hoursAgo(96),
+    });
+
+    const evalCap = await worker.query<FlowScheduledSendMissedCandidate | null>(
+      'sign.flow.scheduled_send_missed_eval',
+      {},
+      { orgId: capOrg, actor: asSystem },
+    );
+    expect(evalCap).not.toBeNull();
+    expect(evalCap!.truncated).toBe(false);
+    expect(evalCap!.bucket).toBe('d7_plus');
+    expect(evalCap!.matchingBuckets).toEqual(['d7_plus', 'h24_72', 'failed_recent']);
+    expect(evalCap!.d7PlusCount).toBe(1010);
+    expect(evalCap!.h24_72Count).toBe(1);
+    expect(evalCap!.d3_7Count).toBe(0);
+    expect(evalCap!.lt24hCount).toBe(2);
+    expect(evalCap!.stuckOverdueCount).toBe(506);
+    expect(evalCap!.missedFailedCount).toBe(506);
+    expect(evalCap!.failedOtherCount).toBe(1);
+    expect(evalCap!.missedCount).toBe(1012);
+    expect(evalCap!.totalAffectedCount).toBe(1013);
+
+    // Zero PII/UUID/error leakage across summary result.
+    const evalCapJson = JSON.stringify(evalCap);
+    for (const forbidden of [
+      CANARY.hrTitle,
+      CANARY.rawErrorCode,
+      recentFailId,
+      specialForId,
+      hrMidId,
+    ]) {
+      expect(evalCapJson).not.toContain(forbidden);
+    }
+
+    // Conditioned flow on failed_recent discovers and fires cleanly despite 1010 older d7_plus rows.
+    const capInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'scheduled_send_missed_review', enable: false },
+      { orgId: capOrg, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'kernel.flow.update',
+      {
+        flowId: capInstalled.id,
+        conditions: {
+          combinator: 'and',
+          rules: [
+            {
+              kind: 'rule',
+              field: 'scheduledSend.bucket',
+              op: 'eq',
+              value: 'failed_recent',
+            },
+          ],
+        },
+      },
+      { orgId: capOrg, actor: asUser(ownerA) },
+    );
+    const capFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: capInstalled.id },
+      { orgId: capOrg, actor: asUser(ownerA) },
+    );
+    const capSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: capFlow.id, limit: 10 },
+      { orgId: capOrg, actor: asSystem },
+    );
+    expect(capSweep.candidates).toHaveLength(1);
+    expect(capSweep.candidates[0]!.rawPayload).toEqual({
+      period: periodYm,
+      bucket: 'failed_recent',
+    });
+  });
 });

@@ -22,7 +22,11 @@ import {
   APP_RAIL_V2_MIGRATED_STORAGE_PREFIX,
   APP_RAIL_WIDTH_STORAGE_KEY,
 } from '../src/lib/app-rail-prefs.ts';
-import { SIDEBAR_COLLAPSED_STORAGE_KEY } from '../src/lib/sidebar-rail.ts';
+import {
+  MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY,
+  SIDEBAR_COLLAPSED_STORAGE_KEY,
+} from '../src/lib/sidebar-rail.ts';
+import { sidebarWidthStorageKey } from '../src/lib/resizable-sidebar.ts';
 import { VY_DOCK_MINIMIZED_STORAGE_KEY } from '../src/lib/vy-floating-dock.ts';
 import {
   SHELL_CHROME_STORAGE_KEY,
@@ -145,6 +149,8 @@ describe('non-PII shell chrome cache (#11741)', () => {
     setVyRightPanelOpen(false, store);
     toggleVyPinnedThreadId('org-1', 'thread-alpha', store);
     store.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    store.setItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    store.setItem(sidebarWidthStorageKey('shell-secondary'), '280');
     store.setItem(APP_RAIL_COLLAPSED_STORAGE_KEY, '0');
     store.setItem(APP_RAIL_WIDTH_STORAGE_KEY, '196');
     store.setItem(`${APP_RAIL_ORDER_STORAGE_PREFIX}acme`, JSON.stringify(['finance', 'work']));
@@ -170,6 +176,8 @@ describe('non-PII shell chrome cache (#11741)', () => {
     expect(onSwitch).toHaveBeenCalledTimes(1);
     expect(store.getItem(SHELL_CHROME_STORAGE_KEY)).toBeNull();
     expect(store.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)).toBeNull();
+    expect(store.getItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY)).toBeNull();
+    expect(store.getItem(sidebarWidthStorageKey('shell-secondary'))).toBeNull();
     expect(store.getItem(APP_RAIL_COLLAPSED_STORAGE_KEY)).toBeNull();
     expect(store.getItem(APP_RAIL_WIDTH_STORAGE_KEY)).toBeNull();
     expect(store.getItem(`${APP_RAIL_ORDER_STORAGE_PREFIX}acme`)).toBeNull();
@@ -188,6 +196,8 @@ describe('non-PII shell chrome cache (#11741)', () => {
     setVyLeftSidebarOpen(false, store);
     toggleVyPinnedThreadId('org-1', 'thread-beta', store);
     store.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    store.setItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    store.setItem(sidebarWidthStorageKey('shell-secondary'), '280');
     clearShellChromeCache(store);
     expect(store.values.size).toBe(0);
 
@@ -197,6 +207,8 @@ describe('non-PII shell chrome cache (#11741)', () => {
     browserStore.setItem(SHELL_CHROME_STORAGE_KEY, JSON.stringify({ version: 1, vyBriefCollapsed: true, lastRouteKind: 'vy' }));
     browserStore.setItem(SHELL_CHROME_USER_KEY, fpA);
     browserStore.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    browserStore.setItem(MESSENGER_SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
+    browserStore.setItem(sidebarWidthStorageKey('messenger-channels'), '300');
     browserStore.setItem(APP_RAIL_COLLAPSED_STORAGE_KEY, '0');
     browserStore.setItem(APP_RAIL_WIDTH_STORAGE_KEY, '212');
     browserStore.setItem(`${APP_RAIL_ORDER_STORAGE_PREFIX}acme`, JSON.stringify(['finance', 'work']));

@@ -6092,4 +6092,231 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(afterReauth.thr.writeback_lease_until).toBeNull();
     expect(afterReauth.thr.pending_move_folder_id).not.toBeNull();
   });
+
+  it('persists unlocated-move pagination marker across writeback claims and atomically rewinds cursor on fail or new move (#14447)', async () => {
+    const owner = await newUser('owner-mail-14447');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail 14447 Org');
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      {
+        provider: 'sandbox',
+        emailAddress: 'm14447@example.com',
+        displayName: 'Mail 14447 Box',
+      },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
+          { providerFolderId: 'ARCHIVE', name: 'Archive', kind: 'archive', sortOrder: 40 },
+          { providerFolderId: 'TRASH', name: 'Trash', kind: 'trash', sortOrder: 60 },
+        ],
+        messages: [
+          {
+            providerMessageId: 'p14447-msg-1',
+            providerThreadId: 'p14447-thr-1',
+            providerFolderIds: ['INBOX'],
+            providerUid: 201,
+            direction: 'inbound',
+            fromAddress: 'sender@example.com',
+            fromName: 'Sender',
+            toAddresses: [{ email: 'm14447@example.com', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            replyToAddresses: [],
+            subject: 'Thread 14447',
+            bodyText: 'Page 1 message',
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date(Date.UTC(2026, 11, 24, 9, 0, 0)).toISOString(),
+            attachments: [],
+          },
+          {
+            providerMessageId: 'p14447-msg-2',
+            providerThreadId: 'p14447-thr-1',
+            providerFolderIds: ['INBOX'],
+            providerUid: 202,
+            direction: 'inbound',
+            fromAddress: 'sender@example.com',
+            fromName: 'Sender',
+            toAddresses: [{ email: 'm14447@example.com', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            replyToAddresses: [],
+            subject: 'Thread 14447',
+            bodyText: 'Page 2 message',
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date(Date.UTC(2026, 11, 24, 9, 5, 0)).toISOString(),
+            attachments: [],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const { threadId, msg1Id, msg1CreatedAt } = await withAdmin(async (c) => {
+      const m1 = (
+        await c.query<{ id: string; thread_id: string; created_at: Date }>(
+          `SELECT id, thread_id, created_at FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'p14447-msg-1'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      return { threadId: m1.thread_id, msg1Id: m1.id, msg1CreatedAt: m1.created_at };
+    });
+
+    await api.execute('mail.thread.move', { threadId, targetFolderKind: 'archive' }, { actor: asUser(owner.id), orgId });
+
+    // Page 1 claim: no prior unlocated move.
+    const claim1 = await worker.execute<{
+      items: Array<{
+        threadId: string;
+        writebackGen: number;
+        claimedLeaseUntil?: string | null;
+        pendingMoveGen: number | null;
+        hasPriorUnlocatedMove?: boolean;
+      }>;
+    }>('mail.sync.writeback_claim', { mailboxId: box.id, limit: 1 }, { actor: sysActor, orgId });
+    expect(claim1.items).toHaveLength(1);
+    const page1 = claim1.items[0]!;
+    expect(page1.hasPriorUnlocatedMove).toBeUndefined();
+    expect(page1.pendingMoveGen).toBeGreaterThan(0);
+
+    // Intermediate ack advances cursor and records unlocatedMoveGen in the same transaction.
+    await worker.execute(
+      'mail.sync.writeback_ack',
+      {
+        mailboxId: box.id,
+        threadId,
+        expectedWritebackGen: page1.writebackGen,
+        claimedLeaseUntil: page1.claimedLeaseUntil,
+        appliedMoveGen: null,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+        nextMessageCursor: { createdAt: msg1CreatedAt.toISOString(), id: msg1Id },
+        unlocatedMoveGen: page1.pendingMoveGen,
+      },
+      { actor: sysActor, orgId },
+    );
+
+    // Page 2 claim (as if from another worker or subsequent pass): sees hasPriorUnlocatedMove: true.
+    const claim2 = await worker.execute<{
+      items: Array<{
+        threadId: string;
+        writebackGen: number;
+        claimedLeaseUntil?: string | null;
+        pendingMoveGen: number | null;
+        hasPriorUnlocatedMove?: boolean;
+      }>;
+    }>('mail.sync.writeback_claim', { mailboxId: box.id, limit: 1 }, { actor: sysActor, orgId });
+    expect(claim2.items).toHaveLength(1);
+    const page2 = claim2.items[0]!;
+    expect(page2.hasPriorUnlocatedMove).toBe(true);
+
+    // Calling writeback_fail directly (even if catch-path writeback_ack failed) atomically rewinds cursor
+    // and sanitizes any forged internal page-marker prefix.
+    await worker.execute(
+      'mail.sync.writeback_fail',
+      {
+        mailboxId: box.id,
+        threadId,
+        claimedLeaseUntil: page2.claimedLeaseUntil,
+        errorCode: `MAILBOX_WRITEBACK_UNLOCATED_MOVE_PAGE:${page2.pendingMoveGen}`,
+        permanent: false,
+        appliedMoveGen: page2.pendingMoveGen,
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const afterFail = await withAdmin(async (c) => {
+      return (
+        await c.query<{
+          writeback_cursor_at: Date | null;
+          writeback_cursor_id: string | null;
+          writeback_last_error: string | null;
+        }>(
+          `SELECT writeback_cursor_at, writeback_cursor_id, writeback_last_error
+           FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, threadId],
+        )
+      ).rows[0]!;
+    });
+    expect(afterFail.writeback_cursor_at).toBeNull();
+    expect(afterFail.writeback_cursor_id).toBeNull();
+    expect(afterFail.writeback_last_error).toBe('MAILBOX_WRITEBACK_UNLOCATED_MOVE');
+
+    // A newer move clears cursor and marker cleanly so stale page-1 state never leaks to the new generation.
+    await api.execute('mail.thread.move', { threadId, targetFolderKind: 'trash' }, { actor: asUser(owner.id), orgId });
+    const claim3 = await worker.execute<{
+      items: Array<{
+        writebackGen: number;
+        claimedLeaseUntil?: string | null;
+        pendingMoveGen: number | null;
+        hasPriorUnlocatedMove?: boolean;
+        targetFolderKind: string | null;
+      }>;
+    }>('mail.sync.writeback_claim', { mailboxId: box.id, limit: 1 }, { actor: sysActor, orgId });
+    expect(claim3.items).toHaveLength(1);
+    const page3 = claim3.items[0]!;
+    expect(page3.targetFolderKind).toBe('trash');
+    expect(page3.hasPriorUnlocatedMove).toBeUndefined();
+
+    // Rewinding cursor via writeback_ack (nextMessageCursor: null) clears both cursor and page marker.
+    await worker.execute(
+      'mail.sync.writeback_ack',
+      {
+        mailboxId: box.id,
+        threadId,
+        expectedWritebackGen: page3.writebackGen,
+        claimedLeaseUntil: page3.claimedLeaseUntil,
+        appliedMoveGen: null,
+        nextMessageCursor: { createdAt: msg1CreatedAt.toISOString(), id: msg1Id },
+        unlocatedMoveGen: page3.pendingMoveGen,
+      },
+      { actor: sysActor, orgId },
+    );
+    const claim4 = await worker.execute<{
+      items: Array<{
+        writebackGen: number;
+        claimedLeaseUntil?: string | null;
+        hasPriorUnlocatedMove?: boolean;
+      }>;
+    }>('mail.sync.writeback_claim', { mailboxId: box.id, limit: 1 }, { actor: sysActor, orgId });
+    expect(claim4.items[0]!.hasPriorUnlocatedMove).toBe(true);
+    await worker.execute(
+      'mail.sync.writeback_ack',
+      {
+        mailboxId: box.id,
+        threadId,
+        expectedWritebackGen: claim4.items[0]!.writebackGen,
+        claimedLeaseUntil: claim4.items[0]!.claimedLeaseUntil,
+        appliedMoveGen: null,
+        nextMessageCursor: null,
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterRewindAck = await withAdmin(async (c) => {
+      return (
+        await c.query<{
+          writeback_cursor_at: Date | null;
+          writeback_cursor_id: string | null;
+          writeback_last_error: string | null;
+        }>(
+          `SELECT writeback_cursor_at, writeback_cursor_id, writeback_last_error
+           FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, threadId],
+        )
+      ).rows[0]!;
+    });
+    expect(afterRewindAck.writeback_cursor_at).toBeNull();
+    expect(afterRewindAck.writeback_cursor_id).toBeNull();
+    expect(afterRewindAck.writeback_last_error).toBeNull();
+  });
 });

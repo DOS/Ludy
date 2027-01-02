@@ -1051,7 +1051,7 @@ export function CalendarGrid({
               </div>
             ))}
           </div>
-          <div className="grid min-h-0 flex-1 grid-cols-7 grid-rows-6 overflow-y-auto">
+          <div className="grid min-h-0 flex-1 grid-cols-7 grid-rows-6 overflow-y-auto group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20">
             {days.map((ymd) => {
               const parts = parseYmd(ymd);
               const inMonth = parts?.month === activeMonth;
@@ -1162,7 +1162,7 @@ export function CalendarGrid({
         data-testid={view === 'week' ? 'calendar-week-grid' : 'calendar-day-grid'}
       >
         {/* Scrollable 24-hour time grid (sticky header + all-day strip share the same scroll content width) */}
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20">
           <div
             ref={stickyHeaderRef}
             className="sticky top-0 z-20 shrink-0 bg-background"

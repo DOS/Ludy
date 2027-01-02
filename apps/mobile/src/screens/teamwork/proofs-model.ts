@@ -439,6 +439,28 @@ export function classifyProofFatalAction(
   return 'none';
 }
 
+export function isTargetProofActive(
+  activeProofId: string | null,
+  targetProofId: string | null,
+): boolean {
+  return targetProofId !== null && activeProofId === targetProofId;
+}
+
+/**
+ * Returns true when a failed mutation should auto-reload detail/list snapshots from the server
+ * while keeping the mutation error banner visible (HTTP 409 conflicts, excluding local stale-advisor checks).
+ */
+export function shouldReloadProofAfterMutationOutcome(
+  outcome: { kind: ProofsErrorKind; code: string | null },
+  source: ProofFatalErrorSource,
+): boolean {
+  return (
+    source === 'mutation' &&
+    outcome.kind === 'conflict' &&
+    outcome.code !== 'STALE_ADVISOR_SCOPE'
+  );
+}
+
 /**
  * Builds a deterministic idempotency action key from normalized proposal content so re-running @Vy
  * with positional IDs ("proposal-1") never collides with an earlier applied or failed proposal.
@@ -798,6 +820,24 @@ export interface ProofAdvisorFenceScope {
   orgId: string;
   projectId: string;
   proofId: string;
+}
+
+export function buildProofAdvisorRunSig(
+  scope: ProofAdvisorFenceScope,
+  runSeq: number,
+): string {
+  return `${scope.orgId}|${scope.projectId}|${scope.proofId}|${runSeq}`;
+}
+
+export function isProofAdvisorRunSigCurrent(
+  currentSig: string | null,
+  expectedSig: string | null,
+  expectedScope: ProofAdvisorFenceScope,
+): boolean {
+  if (!currentSig || !expectedSig || currentSig !== expectedSig) return false;
+  return currentSig.startsWith(
+    `${expectedScope.orgId}|${expectedScope.projectId}|${expectedScope.proofId}|`,
+  );
 }
 
 export interface ProofAdvisorRequestFence {

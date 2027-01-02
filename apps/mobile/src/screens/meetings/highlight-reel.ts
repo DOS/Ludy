@@ -108,6 +108,58 @@ export function nextPlayableIndex(clips: readonly ReelClip[], from: number, dire
   return null;
 }
 
+/** Manual Prev/Next step state: resets `wantsPlay` when landing on a clip without audio. */
+export function stepReelSelection(input: {
+  clips: readonly ReelClip[];
+  index: number;
+  direction: 1 | -1;
+  wantsPlay: boolean;
+}): { index: number; wantsPlay: boolean } | null {
+  const next = input.index + input.direction;
+  if (next < 0 || next >= input.clips.length) return null;
+  const target = input.clips[next];
+  return {
+    index: next,
+    wantsPlay: target?.hasAudio ? input.wantsPlay : false,
+  };
+}
+
+/** True when the OS paused an actively playing clip mid-clip (not clip end or our own pause). */
+export function isExternalClipPause(input: {
+  wantsPlay: boolean;
+  armedForKey: string | null;
+  playKey: string | null;
+  snapshot: { status: string; meetingId: string | null; currentSeconds: number; didJustFinish: boolean };
+  clip: ReelClip | null;
+  decisionAction: string;
+}): boolean {
+  if (!input.wantsPlay || !input.clip || !input.playKey) return false;
+  if (input.armedForKey !== input.playKey) return false;
+  if (input.snapshot.meetingId !== input.clip.meetingId) return false;
+  if (input.snapshot.status !== 'paused' || input.snapshot.didJustFinish) return false;
+  if (input.snapshot.currentSeconds >= input.clip.clipEndSeconds) return false;
+  return input.decisionAction !== 'stop';
+}
+
+/** True when a clip is reloading (for example on 401 token refresh) and must disarm until playing resumes. */
+export function shouldDisarmForReload(status: string): boolean {
+  return status === 'loading' || status === 'ready';
+}
+
+/** True when native audio resumes for the current clip while the reel UI is paused (`wantsPlay === false`). */
+export function shouldPauseUnexpectedPlay(input: {
+  wantsPlay: boolean;
+  clip: ReelClip | null;
+  snapshot: { status: string; meetingId: string | null };
+}): boolean {
+  return (
+    !input.wantsPlay &&
+    input.clip !== null &&
+    input.snapshot.meetingId === input.clip.meetingId &&
+    input.snapshot.status === 'playing'
+  );
+}
+
 /** Entities the loaded meetings are linked to, for the scope chips. */
 export function reelTargetsOf(
   meetings: readonly { links?: readonly { kind: string; id: string; name: string }[] }[],

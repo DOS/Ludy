@@ -40,6 +40,7 @@ import {
   buildWrapupDisplayNotes,
   computePendingWrapupLinkSyncs,
   createInitialWrapupState,
+  liftWrapupLinkBaselineOnServerMeeting,
   mergeWrapupStateWithRecording,
   normalizeWrapupUuid,
   resolveWrapupTargetLabel,
@@ -108,6 +109,93 @@ function isSessionActiveForWrapupScope(input: {
 }
 
 const NEXT_STEP_SAVE_DEBOUNCE_MS = 250;
+const MAX_RECONCILE_ATTEMPTS = 3;
+const MAX_CANDIDATE_LINK_IDS = 10;
+
+function mergePendingNextStep(
+  latest: PostRecordWrapupState,
+  pending: PostRecordWrapupState,
+): PostRecordWrapupState {
+  return {
+    ...latest,
+    nextStepText: pending.nextStepText,
+    updatedAtMs: Math.max(latest.updatedAtMs, pending.updatedAtMs),
+  };
+}
+
+function addCandidateUuid(set: Set<string>, id: string | null): string[] {
+  if (id && !set.has(id)) {
+    set.add(id);
+    while (set.size > MAX_CANDIDATE_LINK_IDS) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  }
+  return Array.from(set);
+}
+
+function withoutLinkCandidates(state: PostRecordWrapupState): PostRecordWrapupState {
+  const {
+    candidatePartyIds: _candidatePartyIds,
+    candidateProjectIds: _candidateProjectIds,
+    ...rest
+  } = state;
+  return rest;
+}
+
+function resolveReconciledServerLinkTargets(input: {
+  rows: readonly unknown[];
+  current: PostRecordWrapupState;
+  recordingPartyId: string | null;
+  recordingProjectId: string | null;
+  candidatePartyIds: ReadonlySet<string>;
+  candidateProjectIds: ReadonlySet<string>;
+}): { partyId: string | null; projectId: string | null } {
+  const partyIds: string[] = [];
+  const projectIds: string[] = [];
+  for (const row of input.rows) {
+    if (!row || typeof row !== 'object') continue;
+    const kind = (row as { kind?: unknown }).kind;
+    const targetId = normalizeWrapupUuid((row as { targetId?: unknown }).targetId);
+    if (!targetId) continue;
+    if (kind === 'party') partyIds.push(targetId);
+    else if (kind === 'project') projectIds.push(targetId);
+  }
+  // Only treat server links as this wrap-up's baseline when they match a target this
+  // wrap-up or its uploader selected/tracked; never mark unrelated web-added links for
+  // removal or silent replacement (#13131).
+  const partyCandidates = new Set<string>(input.candidatePartyIds);
+  for (const id of [
+    input.current.partyId,
+    input.current.initialPartyId,
+    input.current.syncedPartyId,
+    normalizeWrapupUuid(input.recordingPartyId),
+  ]) {
+    if (id) partyCandidates.add(id);
+  }
+  const projectCandidates = new Set<string>(input.candidateProjectIds);
+  for (const id of [
+    input.current.projectId,
+    input.current.initialProjectId,
+    input.current.syncedProjectId,
+    normalizeWrapupUuid(input.recordingProjectId),
+  ]) {
+    if (id) projectCandidates.add(id);
+  }
+  const matchedPartyIds = partyIds.filter((id) => partyCandidates.has(id));
+  const matchedProjectIds = projectIds.filter((id) => projectCandidates.has(id));
+  return {
+    partyId:
+      input.current.partyId && matchedPartyIds.includes(input.current.partyId)
+        ? input.current.partyId
+        : (matchedPartyIds[0] ?? null),
+    projectId:
+      input.current.projectId && matchedProjectIds.includes(input.current.projectId)
+        ? input.current.projectId
+        : (matchedProjectIds[0] ?? null),
+  };
+}
 
 function copy(locale: Locale, vi: string, en: string): string {
   return locale === 'en' ? en : vi;
@@ -174,6 +262,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         },
   );
   const [hydrated, setHydrated] = useState(false);
+  const [reconcileRetryTick, setReconcileRetryTick] = useState(0);
   const [nextStepInput, setNextStepInput] = useState('');
   const [busyAction, setBusyAction] = useState<'share' | 'copy' | 'sync' | 'complete' | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string } | null>(
@@ -194,7 +283,12 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
   const projectTargetsRef = useRef(projectTargets);
   projectTargetsRef.current = projectTargets;
   const nextStepSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconcileRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingNextStepPersistRef = useRef<PostRecordWrapupState | null>(null);
+  const reconciledMeetingKeyRef = useRef<string | null>(null);
+  const reconcileAttemptsRef = useRef<{ key: string; count: number }>({ key: '', count: 0 });
+  const candidatePartyIdsRef = useRef<Set<string>>(new Set());
+  const candidateProjectIdsRef = useRef<Set<string>>(new Set());
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const onWrapupStateChangeRef = useRef(onWrapupStateChange);
@@ -208,6 +302,13 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     pendingNextStepPersistRef.current = null;
   }, []);
 
+  const clearReconcileRetryTimer = useCallback(() => {
+    if (reconcileRetryTimerRef.current !== null) {
+      clearTimeout(reconcileRetryTimerRef.current);
+      reconcileRetryTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -216,6 +317,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
       busyRef.current = false;
       actionSeqRef.current += 1;
       hydrateSeqRef.current += 1;
+      clearReconcileRetryTimer();
       const pending = pendingNextStepPersistRef.current;
       cancelPendingNextStepSave();
       if (
@@ -225,8 +327,10 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })
       ) {
         const expectedEpoch = wrapupCache.epoch();
+        const latest = mergePendingNextStep(wrapupStateRef.current, pending);
+        wrapupStateRef.current = latest;
         void wrapupCache
-          .saveRecord(wrapupScope, pending, {
+          .saveRecord(wrapupScope, latest, {
             expectedEpoch,
             isSessionStillActive: () =>
               isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }),
@@ -246,6 +350,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
       !isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })
     ) {
       cancelPendingNextStepSave();
+      clearReconcileRetryTimer();
       actionSeqRef.current += 1;
       hydrateSeqRef.current += 1;
       hydratedRef.current = false;
@@ -270,6 +375,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId });
       if (!active) {
         cancelPendingNextStepSave();
+        clearReconcileRetryTimer();
         actionSeqRef.current += 1;
         hydrateSeqRef.current += 1;
         hydratedRef.current = false;
@@ -290,6 +396,11 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
   useEffect(() => {
     if (!visible || !recording || !wrapupScope || role === 'viewer') return;
     cancelPendingNextStepSave();
+    clearReconcileRetryTimer();
+    reconciledMeetingKeyRef.current = null;
+    reconcileAttemptsRef.current = { key: '', count: 0 };
+    candidatePartyIdsRef.current.clear();
+    candidateProjectIdsRef.current.clear();
     const hydrateSeq = ++hydrateSeqRef.current;
     const startEpoch = wrapupCache.epoch();
     const targetScopeKey = scopeKey;
@@ -322,15 +433,26 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
           partyTargets: partyTargetsRef.current,
           projectTargets: projectTargetsRef.current,
         });
+        candidatePartyIdsRef.current = new Set(merged.candidatePartyIds ?? []);
+        candidateProjectIdsRef.current = new Set(merged.candidateProjectIds ?? []);
         wrapupStateRef.current = merged;
         setWrapupState(merged);
         setNextStepInput(merged.nextStepText);
         hydratedRef.current = true;
         setHydrated(true);
-        // Snapshot the initial captured notes to offline cache if no record existed yet
-        // (or if an older record lacked the note snapshot) so background uploader flushing
-        // of recording.pendingNotes can never erase notes on subsequent reopens.
-        if (!persisted || (persisted.capturedNotes.length === 0 && merged.capturedNotes.length > 0)) {
+        // Snapshot the initial captured notes and any newly lifted serverMeetingId/link baseline
+        // to offline cache so background uploader flushing or later reopens stay consistent.
+        const baselineChanged =
+          persisted !== null &&
+          (persisted.serverMeetingId !== merged.serverMeetingId ||
+            persisted.initialPartyId !== merged.initialPartyId ||
+            persisted.initialProjectId !== merged.initialProjectId ||
+            persisted.linksReconciled !== merged.linksReconciled);
+        if (
+          !persisted ||
+          (persisted.capturedNotes.length === 0 && merged.capturedNotes.length > 0) ||
+          baselineChanged
+        ) {
           void wrapupCache
             .saveRecord(wrapupScope, merged, {
               expectedEpoch: startEpoch,
@@ -355,8 +477,18 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         ) {
           return;
         }
-        hydratedRef.current = true;
-        setHydrated(true);
+        // Fail closed on transient SecureStore read errors: keep editing/saving disabled so
+        // reopening never overwrites an unreadable saved wrap-up record (#13131).
+        hydratedRef.current = false;
+        setHydrated(false);
+        setFeedback({
+          tone: 'danger',
+          text: copy(
+            locale,
+            'Không thể đọc dữ liệu chốt việc đã lưu ngoại tuyến. Vui lòng đóng và mở lại.',
+            'Could not read your saved offline wrap-up state. Please close and reopen.',
+          ),
+        });
       });
   }, [
     visible,
@@ -371,14 +503,220 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     cancelPendingNextStepSave,
   ]);
 
-  // Keep serverMeetingId live if the background queue uploader creates the server meeting while sheet is open.
+  const persistWrapup = useCallback(
+    async (next: PostRecordWrapupState): Promise<boolean> => {
+      if (!wrapupScope || role === 'viewer') return false;
+      if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) return false;
+      const expectedEpoch = wrapupCache.epoch();
+      const saved = await wrapupCache.saveRecord(wrapupScope, next, {
+        expectedEpoch,
+        isSessionStillActive: () =>
+          isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }),
+      });
+      if (saved && mountedRef.current && scopeKeyRef.current === scopeKey) {
+        onWrapupStateChangeRef.current?.(saved.recordingId, saved);
+        return true;
+      }
+      return false;
+    },
+    [wrapupScope, role, serverUrl, orgSlug, userId, wrapupCache, scopeKey],
+  );
+
+  const recordingServerMeetingId = recording?.serverMeetingId ?? null;
+  const recordingPartyId = recording?.partyId ?? null;
+  const recordingProjectId = recording?.projectId ?? null;
+
+  // Keep serverMeetingId and uploader-created link baseline live if the background queue
+  // uploader creates (or replaces) the server meeting while the sheet is open (#13131).
   useEffect(() => {
-    const liveServerId = normalizeWrapupUuid(recording?.serverMeetingId);
+    if (!visible || !hydrated || !hydratedRef.current) return;
+    const liveServerId = normalizeWrapupUuid(recordingServerMeetingId);
     if (!liveServerId) return;
-    setWrapupState((prev) =>
-      prev.serverMeetingId === liveServerId ? prev : { ...prev, serverMeetingId: liveServerId },
-    );
-  }, [recording?.serverMeetingId]);
+    const current = wrapupStateRef.current;
+    if (normalizeWrapupUuid(current.serverMeetingId) !== liveServerId) {
+      reconciledMeetingKeyRef.current = null;
+      reconcileAttemptsRef.current = { key: '', count: 0 };
+    }
+    const next = liftWrapupLinkBaselineOnServerMeeting(current, {
+      serverMeetingId: recordingServerMeetingId,
+      partyId: recordingPartyId,
+      projectId: recordingProjectId,
+    });
+    if (next === current) return;
+    const stamped: PostRecordWrapupState = {
+      ...next,
+      updatedAtMs: Date.now(),
+    };
+    wrapupStateRef.current = stamped;
+    setWrapupState(stamped);
+    void persistWrapup(stamped);
+  }, [
+    visible,
+    hydrated,
+    recordingServerMeetingId,
+    recordingPartyId,
+    recordingProjectId,
+    persistWrapup,
+  ]);
+
+  const effectiveServerMeetingId =
+    normalizeWrapupUuid(recordingServerMeetingId) ?? wrapupState.serverMeetingId;
+
+  // Reconcile actual server links once when serverMeetingId becomes available and online so
+  // targets attached by the background uploader (including mid-upload clears or fallback drops)
+  // are accurately reflected in the sync baseline (#13131).
+  useEffect(() => {
+    if (
+      !visible ||
+      !hydrated ||
+      !hydratedRef.current ||
+      busyAction !== null ||
+      isReadOnly ||
+      role === 'viewer' ||
+      !effectiveServerMeetingId ||
+      Boolean(onSyncLink) ||
+      wrapupState.linksReconciled ||
+      !wrapupScope
+    ) {
+      return;
+    }
+    const attemptKey = `${scopeKey}\0${effectiveServerMeetingId}`;
+    if (reconciledMeetingKeyRef.current === attemptKey) {
+      return;
+    }
+    const priorAttempts =
+      reconcileAttemptsRef.current.key === attemptKey ? reconcileAttemptsRef.current.count : 0;
+    if (priorAttempts >= MAX_RECONCILE_ATTEMPTS) {
+      return;
+    }
+    if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) {
+      return;
+    }
+    const listFn = clientFor(serverUrl)?.meetings?.links?.list;
+    if (typeof listFn !== 'function') {
+      return;
+    }
+
+    reconciledMeetingKeyRef.current = attemptKey;
+    reconcileAttemptsRef.current = { key: attemptKey, count: priorAttempts + 1 };
+    const startEpoch = wrapupCache.epoch();
+    const activeScopeKey = scopeKeyRef.current;
+    const seqBefore = actionSeqRef.current;
+
+    void listFn({ meetingId: effectiveServerMeetingId })
+      .then((listed) => {
+        if (
+          !mountedRef.current ||
+          !hydratedRef.current ||
+          scopeKeyRef.current !== activeScopeKey ||
+          reconciledMeetingKeyRef.current !== attemptKey ||
+          wrapupCache.epoch() !== startEpoch ||
+          !isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }) ||
+          normalizeWrapupUuid(wrapupStateRef.current.serverMeetingId) !==
+            effectiveServerMeetingId ||
+          wrapupStateRef.current.linksReconciled
+        ) {
+          return;
+        }
+        if (actionSeqRef.current !== seqBefore || busyRef.current) {
+          // Discarded due to concurrent user action (Share/Copy/Sync/Complete); bump retry tick
+          // so the effect re-runs even if the busy action finished before this promise resolved.
+          reconciledMeetingKeyRef.current = null;
+          if (reconcileAttemptsRef.current.key === attemptKey) {
+            reconcileAttemptsRef.current = {
+              key: attemptKey,
+              count: Math.max(0, reconcileAttemptsRef.current.count - 1),
+            };
+          }
+          setReconcileRetryTick((n) => n + 1);
+          return;
+        }
+        const current = wrapupStateRef.current;
+        const resolved = resolveReconciledServerLinkTargets({
+          rows: Array.isArray(listed) ? listed : [],
+          current,
+          recordingPartyId,
+          recordingProjectId,
+          candidatePartyIds: candidatePartyIdsRef.current,
+          candidateProjectIds: candidateProjectIdsRef.current,
+        });
+        const reconciled: PostRecordWrapupState = {
+          ...withoutLinkCandidates(current),
+          serverMeetingId: effectiveServerMeetingId,
+          initialPartyId: resolved.partyId,
+          initialProjectId: resolved.projectId,
+          syncedPartyId: resolved.partyId,
+          syncedProjectId: resolved.projectId,
+          linksReconciled: true,
+          updatedAtMs: Date.now(),
+        };
+        clearReconcileRetryTimer();
+        candidatePartyIdsRef.current.clear();
+        candidateProjectIdsRef.current.clear();
+        wrapupStateRef.current = reconciled;
+        setWrapupState(reconciled);
+        void persistWrapup(reconciled);
+      })
+      .catch((err) => {
+        if (
+          !mountedRef.current ||
+          !hydratedRef.current ||
+          scopeKeyRef.current !== activeScopeKey ||
+          reconciledMeetingKeyRef.current !== attemptKey ||
+          wrapupCache.epoch() !== startEpoch ||
+          !isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }) ||
+          normalizeWrapupUuid(wrapupStateRef.current.serverMeetingId) !== effectiveServerMeetingId
+        ) {
+          return;
+        }
+        if (isAuthBlockingError(err) || isStepUpRequired(err) || isMfaRequired(err)) {
+          clearReconcileRetryTimer();
+          void session.reportKernelError(err);
+          onCloseRef.current();
+          return;
+        }
+        // Clear key and schedule a bounded backoff retry (cleared on unmount/close/scope change).
+        reconciledMeetingKeyRef.current = null;
+        if (priorAttempts + 1 < MAX_RECONCILE_ATTEMPTS) {
+          clearReconcileRetryTimer();
+          reconcileRetryTimerRef.current = setTimeout(
+            () => {
+              reconcileRetryTimerRef.current = null;
+              if (
+                mountedRef.current &&
+                hydratedRef.current &&
+                scopeKeyRef.current === activeScopeKey &&
+                wrapupCache.epoch() === startEpoch &&
+                !wrapupStateRef.current.linksReconciled &&
+                isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })
+              ) {
+                setReconcileRetryTick((n) => n + 1);
+              }
+            },
+            1500 * (priorAttempts + 1),
+          );
+        }
+      });
+  }, [
+    visible,
+    hydrated,
+    busyAction,
+    reconcileRetryTick,
+    isReadOnly,
+    role,
+    effectiveServerMeetingId,
+    recordingPartyId,
+    recordingProjectId,
+    onSyncLink,
+    wrapupState.linksReconciled,
+    wrapupScope,
+    scopeKey,
+    wrapupCache,
+    serverUrl,
+    orgSlug,
+    userId,
+    persistWrapup,
+  ]);
 
   const capturedNotes = useMemo(
     () => buildWrapupDisplayNotes(wrapupState.capturedNotes, locale),
@@ -420,9 +758,6 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     ],
   );
 
-  const effectiveServerMeetingId =
-    normalizeWrapupUuid(recording?.serverMeetingId) ?? wrapupState.serverMeetingId;
-
   const pendingSyncs = useMemo(
     () =>
       computePendingWrapupLinkSyncs({
@@ -456,25 +791,6 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
       wrapupCache.epoch() === startEpoch &&
       isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }),
     [role, wrapupCache, serverUrl, orgSlug, userId],
-  );
-
-  const persistWrapup = useCallback(
-    async (next: PostRecordWrapupState): Promise<boolean> => {
-      if (!wrapupScope || role === 'viewer') return false;
-      if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) return false;
-      const expectedEpoch = wrapupCache.epoch();
-      const saved = await wrapupCache.saveRecord(wrapupScope, next, {
-        expectedEpoch,
-        isSessionStillActive: () =>
-          isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }),
-      });
-      if (saved && mountedRef.current && scopeKeyRef.current === scopeKey) {
-        onWrapupStateChange?.(saved.recordingId, saved);
-        return true;
-      }
-      return false;
-    },
-    [wrapupScope, role, serverUrl, orgSlug, userId, wrapupCache, scopeKey, onWrapupStateChange],
   );
 
   const updateQueuedRecordingLinks = useCallback(
@@ -538,7 +854,9 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     const pending = pendingNextStepPersistRef.current;
     cancelPendingNextStepSave();
     if (!pending) return Promise.resolve(true);
-    return persistWrapup(pending);
+    const latest = mergePendingNextStep(wrapupStateRef.current, pending);
+    wrapupStateRef.current = latest;
+    return persistWrapup(latest);
   }
 
   function handleCloseSheet() {
@@ -572,6 +890,12 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
   function handleSelectParty(partyId: string | null) {
     const cleanId = normalizeWrapupUuid(partyId);
+    const shouldTrackCandidates = !normalizeWrapupUuid(recordingServerMeetingId);
+    let nextCandidates: string[] | undefined;
+    if (shouldTrackCandidates) {
+      addCandidateUuid(candidatePartyIdsRef.current, wrapupStateRef.current.partyId);
+      nextCandidates = addCandidateUuid(candidatePartyIdsRef.current, cleanId);
+    }
     const nextName = cleanId
       ? resolveWrapupTargetLabel(cleanId, partyTargets, wrapupStateRef.current.customerName)
       : null;
@@ -580,6 +904,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         ...prev,
         partyId: cleanId,
         customerName: nextName,
+        ...(nextCandidates && nextCandidates.length > 0 ? { candidatePartyIds: nextCandidates } : {}),
       }),
       { syncQueueLinks: true },
     );
@@ -587,6 +912,12 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
   function handleSelectProject(projectId: string | null) {
     const cleanId = normalizeWrapupUuid(projectId);
+    const shouldTrackCandidates = !normalizeWrapupUuid(recordingServerMeetingId);
+    let nextCandidates: string[] | undefined;
+    if (shouldTrackCandidates) {
+      addCandidateUuid(candidateProjectIdsRef.current, wrapupStateRef.current.projectId);
+      nextCandidates = addCandidateUuid(candidateProjectIdsRef.current, cleanId);
+    }
     const nextName = cleanId
       ? resolveWrapupTargetLabel(cleanId, projectTargets, wrapupStateRef.current.projectName)
       : null;
@@ -595,6 +926,9 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         ...prev,
         projectId: cleanId,
         projectName: nextName,
+        ...(nextCandidates && nextCandidates.length > 0
+          ? { candidateProjectIds: nextCandidates }
+          : {}),
       }),
       { syncQueueLinks: true },
     );
@@ -647,7 +981,9 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
       ) {
         return;
       }
-      void persistWrapup(toPersist);
+      const latest = mergePendingNextStep(wrapupStateRef.current, toPersist);
+      wrapupStateRef.current = latest;
+      void persistWrapup(latest);
     }, NEXT_STEP_SAVE_DEBOUNCE_MS);
   }
 
@@ -689,7 +1025,9 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     let resolvedPartyOrigin = wrapupStateRef.current.initialPartyId;
     let resolvedProjectOrigin = wrapupStateRef.current.initialProjectId;
     let anyFailed = false;
+    let listSucceeded = false;
     let conflictMsg: string | null = null;
+    let effectiveOps = pendingSyncs;
 
     try {
       const client = onSyncLink ? null : clientFor(serverUrl);
@@ -754,6 +1092,34 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
                   )
                   .map((l) => ({ id: l.id, kind: l.kind, targetId: l.targetId }))
               : [];
+            listSucceeded = true;
+            // If links were not yet reconciled, resolve the candidate-scoped baseline from the
+            // fresh server list and recompute effectiveOps so manual sync never misses a link
+            // attached by the uploader or falsely marks an unreconciled meeting reconciled (#13131).
+            if (!wrapupStateRef.current.linksReconciled) {
+              const resolved = resolveReconciledServerLinkTargets({
+                rows: serverLinks,
+                current: wrapupStateRef.current,
+                recordingPartyId,
+                recordingProjectId,
+                candidatePartyIds: candidatePartyIdsRef.current,
+                candidateProjectIds: candidateProjectIdsRef.current,
+              });
+              resolvedPartyOrigin = resolved.partyId;
+              resolvedProjectOrigin = resolved.projectId;
+              nextSyncedPartyId = resolved.partyId;
+              nextSyncedProjectId = resolved.projectId;
+              effectiveOps = computePendingWrapupLinkSyncs({
+                serverMeetingId: effectiveServerMeetingId,
+                partyId: wrapupStateRef.current.partyId,
+                projectId: wrapupStateRef.current.projectId,
+                initialPartyId: resolved.partyId,
+                initialProjectId: resolved.projectId,
+                syncedPartyId: resolved.partyId,
+                syncedProjectId: resolved.projectId,
+                linksReconciled: true,
+              });
+            }
           } catch (err) {
             if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
             if (isAuthBlockingError(err) || isStepUpRequired(err) || isMfaRequired(err)) {
@@ -770,7 +1136,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         }
 
         if (!anyFailed) {
-          for (const op of pendingSyncs) {
+          for (const op of effectiveOps) {
             if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
             let opFailed = false;
 
@@ -887,16 +1253,26 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
       if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
 
+      const markReconciled =
+        !anyFailed &&
+        (Boolean(onSyncLink) || listSucceeded || wrapupStateRef.current.linksReconciled);
       const updated: PostRecordWrapupState = {
-        ...wrapupStateRef.current,
+        ...(markReconciled
+          ? withoutLinkCandidates(wrapupStateRef.current)
+          : wrapupStateRef.current),
         serverMeetingId: effectiveServerMeetingId,
         initialPartyId: resolvedPartyOrigin,
         initialProjectId: resolvedProjectOrigin,
         syncedPartyId: nextSyncedPartyId,
         syncedProjectId: nextSyncedProjectId,
-        linksReconciled: !anyFailed ? true : wrapupStateRef.current.linksReconciled,
+        linksReconciled: markReconciled || wrapupStateRef.current.linksReconciled,
         updatedAtMs: Date.now(),
       };
+      if (markReconciled) {
+        clearReconcileRetryTimer();
+        candidatePartyIdsRef.current.clear();
+        candidateProjectIdsRef.current.clear();
+      }
       wrapupStateRef.current = updated;
       setWrapupState(updated);
       await persistWrapup(updated);

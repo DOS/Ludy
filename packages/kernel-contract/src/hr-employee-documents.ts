@@ -37,13 +37,6 @@ export function mandatoryOnboardingDocumentKindsForPack(
     : HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS;
 }
 
-export const HR_TODAY_MANDATORY_DOCUMENT_KINDS = [
-  'tax_commitment_08',
-  'health_check',
-  'cccd_id',
-] as const;
-export type HrTodayMandatoryDocumentKind = (typeof HR_TODAY_MANDATORY_DOCUMENT_KINDS)[number];
-
 export const HR_EMPLOYEE_DOCUMENT_STATUSES = [
   'valid',
   'pending_review',

@@ -255,7 +255,7 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
     testState.queryClient.clear();
   });
 
-  it('returns focus with preventScroll: true when starting collapsed, expanding, and pressing `[` inside the secondary sidebar', async () => {
+  it('keeps desktop secondary sidebar expanded without collapse toggle or `[` shortcut even if legacy collapsed flag is stored (#14472)', async () => {
     testState.pathname = '/acme/journal';
     const body = domHarness.installScopedDom();
     restoreWindow = installWindowGlobals(body, { [SIDEBAR_COLLAPSED_STORAGE_KEY]: '1' });
@@ -278,49 +278,27 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
 
     const sidebar = () => container.querySelector('[data-testid="desktop-sidebar"]');
     const toggleBtn = () => container.querySelector('[data-testid="sidebar-toggle-btn"]');
+    const resizeHandle = () => container.querySelector('[data-testid="sidebar-resize-handle-shell-secondary"]');
     const secondaryJournalLink = () => sidebar()?.querySelector('a[href="/acme/journal"]') ?? null;
 
-    // Starts collapsed with secondary sidebar unmounted.
-    expect(sidebar()?.getAttribute('data-collapsed')).toBe('true');
-    expect(toggleBtn()?.getAttribute('aria-expanded')).toBe('false');
-    expect(secondaryJournalLink()).toBeNull();
-
-    // Expand via the GlobalTopBar toggle button.
-    await act(async () => {
-      toggleBtn()!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-    });
-
     expect(sidebar()?.getAttribute('data-collapsed')).toBe('false');
-    expect(toggleBtn()?.getAttribute('aria-expanded')).toBe('true');
+    expect(toggleBtn()).toBeNull();
+    expect(resizeHandle()?.getAttribute('role')).toBe('separator');
+    expect(secondaryJournalLink()).not.toBeNull();
 
-    const link = secondaryJournalLink();
-    expect(link).not.toBeNull();
-
-    // Focus an element inside the expanded secondary sidebar.
-    link!.focus();
-    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(link);
-
-    const btn = toggleBtn()!;
-    const focusSpy = vi.spyOn(btn, 'focus');
-
-    // Press `[` from inside the secondary sidebar: collapses and returns focus to sidebar-toggle-btn without scrolling.
+    // Pressing `[` in the secondary shell does not collapse desktop-sidebar.
+    const link = secondaryJournalLink()!;
+    link.focus();
     let keyResult = { defaultPrevented: false };
     await act(async () => {
-      keyResult = dispatchWindowKeydown('[', link!);
+      keyResult = dispatchWindowKeydown('[', link);
     });
-    expect(keyResult.defaultPrevented).toBe(true);
-    expect(sidebar()?.getAttribute('data-collapsed')).toBe('true');
-    expect(toggleBtn()?.getAttribute('aria-expanded')).toBe('false');
-
-    await act(async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
-    });
-
-    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
-    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(btn);
+    expect(keyResult.defaultPrevented).toBe(false);
+    expect(sidebar()?.getAttribute('data-collapsed')).toBe('false');
+    expect(secondaryJournalLink()).not.toBeNull();
   });
 
-  it('toggles without moving focus when pressing `[` from outside the secondary sidebar', async () => {
+  it('ignores `[` from main content on non-Messenger routes (#14472)', async () => {
     testState.pathname = '/acme/journal';
     const body = domHarness.installScopedDom();
     restoreWindow = installWindowGlobals(body);
@@ -343,8 +321,6 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
 
     const sidebar = () => container.querySelector('[data-testid="desktop-sidebar"]');
     const main = container.querySelector('#main-content')!;
-    const btn = container.querySelector('[data-testid="sidebar-toggle-btn"]')!;
-    const focusSpy = vi.spyOn(btn, 'focus');
 
     main.focus();
     expect(sidebar()?.getAttribute('data-collapsed')).toBe('false');
@@ -354,18 +330,8 @@ describe('OrgLayout `[` sidebar collapse focus restoration (#4938)', () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 20));
     });
 
-    expect(sidebar()?.getAttribute('data-collapsed')).toBe('true');
-    expect(focusSpy).not.toHaveBeenCalled();
-    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(main);
-
-    // Pressing `[` again while collapsed expands it without moving focus.
-    await act(async () => {
-      dispatchWindowKeydown('[', main);
-      await new Promise<void>((resolve) => setTimeout(resolve, 20));
-    });
-
     expect(sidebar()?.getAttribute('data-collapsed')).toBe('false');
-    expect(focusSpy).not.toHaveBeenCalled();
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(main);
   });
 
   it('remounts <Outlet key={slug} /> cleanly on direct org switch without remounting within the same org (#9364)', async () => {

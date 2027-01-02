@@ -837,6 +837,7 @@ import { dyDealFollowupCommands, dyDealFollowupQueries } from './dy-deal-followu
 export {
   HELP_CENTER_STARTER_ARTICLES,
   HELP_CENTER_STARTER_COLLECTION,
+  HELP_FAQ_EXTRACT_BODY_CHARS_MAX,
   HELP_FAQ_EXTRACT_MESSAGES_MAX,
   helpCenterCommands,
   helpCenterFaqExtractSource,

@@ -822,4 +822,219 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
     expect(drawingCap.executed.map((e) => e.name)).toEqual(['kernel.file.upload.admit', 'projects.drawing_revision.create']);
     expect(drawingCap.executed[1]?.input.storageReservationId).toBe(drawingResId);
   });
+
+  it('releases storageReservationId on drawing upload post-admit failures and replay race without masking errors (#14406)', async () => {
+    const orgId = randomUUID();
+    const projectId = randomUUID();
+    const drawingId = randomUUID();
+    const user = makeUser();
+    const makeDrawingReq = (revisionCode: string, clientUploadToken?: string) => {
+      const form = new FormData();
+      form.append('file', new File([new Uint8Array(SAMPLE_PDF)], 'plan.pdf', { type: 'application/pdf' }));
+      form.append('revisionCode', revisionCode);
+      if (clientUploadToken) form.append('clientUploadToken', clientUploadToken);
+      return new Request('https://ludy.test/api/projects/drawings/revisions', { method: 'POST', body: form });
+    };
+    const drawingPrecheck = { canManage: true, drawing: { status: 'active' }, revisions: [] };
+
+    // 1. Blob store put failure releases reservation with reason blob_put_failed and rethrows original error.
+    const putErr = new Error('blob write boom');
+    const putFailResId = randomUUID();
+    const putFailExec: Array<{ name: string; input: Record<string, unknown>; orgId: string }> = [];
+    const putFailStore = makeMemoryStore();
+    putFailStore.put = async () => {
+      throw putErr;
+    };
+    const putFailRuntime = {
+      query: vi.fn(async () => drawingPrecheck),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>, opts: { orgId: string }) => {
+        putFailExec.push({ name, input, orgId: opts.orgId });
+        if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: putFailResId };
+        if (name === 'kernel.file.upload.release_failed_reservation') return { released: true };
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+    await expect(
+      handleProjectDrawingRevisionUpload({
+        runtime: putFailRuntime,
+        store: putFailStore,
+        user,
+        orgId,
+        projectId,
+        drawingId,
+        req: makeDrawingReq('REV-PUT-FAIL'),
+      }),
+    ).rejects.toBe(putErr);
+    expect(putFailExec).toEqual([
+      { name: 'kernel.file.upload.admit', input: { sizeBytes: SAMPLE_PDF.byteLength }, orgId },
+      {
+        name: 'kernel.file.upload.release_failed_reservation',
+        input: { reservationId: putFailResId, sizeBytes: SAMPLE_PDF.byteLength, releaseCause: 'blob_put_failed' },
+        orgId,
+      },
+    ]);
+
+    // 2. Commit failure deletes blob, releases reservation with reason commit_failed, and does not mask error even if release throws.
+    const commitErr = new DomainError('INTERNAL', 500, 'commit boom');
+    const commitFailResId = randomUUID();
+    const commitFailExec: Array<{ name: string; input: Record<string, unknown>; orgId: string }> = [];
+    const commitFailStore = makeMemoryStore();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const commitFailRuntime = {
+        query: vi.fn(async () => drawingPrecheck),
+        execute: vi.fn(async (name: string, input: Record<string, unknown>, opts: { orgId: string }) => {
+          commitFailExec.push({ name, input, orgId: opts.orgId });
+          if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: commitFailResId };
+          if (name === 'projects.drawing_revision.create') throw commitErr;
+          if (name === 'kernel.file.upload.release_failed_reservation') throw new Error('release boom');
+          throw new Error(`unexpected command: ${name}`);
+        }),
+      } as unknown as Runtime;
+      await expect(
+        handleProjectDrawingRevisionUpload({
+          runtime: commitFailRuntime,
+          store: commitFailStore,
+          user,
+          orgId,
+          projectId,
+          drawingId,
+          req: makeDrawingReq('REV-COMMIT-FAIL'),
+        }),
+      ).rejects.toBe(commitErr);
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(commitFailStore.blobs.size).toBe(0);
+    expect(commitFailExec.map((e) => e.name)).toEqual([
+      'kernel.file.upload.admit',
+      'projects.drawing_revision.create',
+      'kernel.file.upload.release_failed_reservation',
+    ]);
+    expect(commitFailExec[2]).toEqual({
+      name: 'kernel.file.upload.release_failed_reservation',
+      input: { reservationId: commitFailResId, sizeBytes: SAMPLE_PDF.byteLength, releaseCause: 'commit_failed' },
+      orgId,
+    });
+
+    // 3. Concurrent clientUploadToken replay race deletes losing blob and releases reservation with reason replay_race.
+    const raceToken = randomUUID();
+    const raceResId = randomUUID();
+    const raceExec: Array<{ name: string; input: Record<string, unknown>; orgId: string }> = [];
+    const raceStore = makeMemoryStore();
+    const winningResult = {
+      drawing: { id: drawingId },
+      revision: { id: randomUUID(), revisionCode: 'REV-RACE' },
+    };
+    let lookupCalls = 0;
+    const raceRuntime = {
+      query: vi.fn(async (name: string) => {
+        if (name === 'projects.drawing.get') return drawingPrecheck;
+        if (name === 'projects.drawing_revision.find_by_upload_token') {
+          lookupCalls += 1;
+          return lookupCalls === 1 ? { status: 'not_found' } : { status: 'found', result: winningResult };
+        }
+        throw new Error(`unexpected query: ${name}`);
+      }),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>, opts: { orgId: string }) => {
+        raceExec.push({ name, input, orgId: opts.orgId });
+        if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: raceResId };
+        if (name === 'projects.drawing_revision.create') {
+          throw new DomainError('PROJECT_DRAWING_REVISION_UPLOAD_TOKEN_TAKEN', 409, 'taken');
+        }
+        if (name === 'kernel.file.upload.release_failed_reservation') return { released: true };
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+    const raceOutcome = await handleProjectDrawingRevisionUpload({
+      runtime: raceRuntime,
+      store: raceStore,
+      user,
+      orgId,
+      projectId,
+      drawingId,
+      req: makeDrawingReq('REV-RACE', raceToken),
+    });
+    expect(raceOutcome).toEqual({ result: winningResult, replayed: true });
+    expect(raceStore.blobs.size).toBe(0);
+    expect(raceExec.map((e) => e.name)).toEqual([
+      'kernel.file.upload.admit',
+      'projects.drawing_revision.create',
+      'kernel.file.upload.release_failed_reservation',
+    ]);
+    expect(raceExec[2]).toEqual({
+      name: 'kernel.file.upload.release_failed_reservation',
+      input: { reservationId: raceResId, sizeBytes: SAMPLE_PDF.byteLength, releaseCause: 'replay_race' },
+      orgId,
+    });
+
+    // 4. Lookup error inside replay race catch still releases reservation before propagating the lookup error.
+    const foreignToken = randomUUID();
+    const foreignResId = randomUUID();
+    const foreignExec: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const foreignStore = makeMemoryStore();
+    let foreignLookupCalls = 0;
+    const foreignRuntime = {
+      query: vi.fn(async (name: string) => {
+        if (name === 'projects.drawing.get') return drawingPrecheck;
+        if (name === 'projects.drawing_revision.find_by_upload_token') {
+          foreignLookupCalls += 1;
+          return foreignLookupCalls === 1 ? { status: 'not_found' } : { status: 'foreign_owner' };
+        }
+        throw new Error(`unexpected query: ${name}`);
+      }),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
+        foreignExec.push({ name, input });
+        if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: foreignResId };
+        if (name === 'projects.drawing_revision.create') {
+          throw new DomainError('PROJECT_DRAWING_REVISION_UPLOAD_TOKEN_TAKEN', 409, 'taken');
+        }
+        if (name === 'kernel.file.upload.release_failed_reservation') return { released: true };
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+    await expect(
+      handleProjectDrawingRevisionUpload({
+        runtime: foreignRuntime,
+        store: foreignStore,
+        user,
+        orgId,
+        projectId,
+        drawingId,
+        req: makeDrawingReq('REV-FOREIGN', foreignToken),
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_DRAWING_REVISION_UPLOAD_TOKEN_TAKEN', status: 409 });
+    expect(foreignStore.blobs.size).toBe(0);
+    expect(foreignExec[2]).toEqual({
+      name: 'kernel.file.upload.release_failed_reservation',
+      input: { reservationId: foreignResId, sizeBytes: SAMPLE_PDF.byteLength, releaseCause: 'commit_failed' },
+    });
+
+    // 5. Self-host admit (no storageReservationId) never calls release_failed_reservation.
+    const selfHostExec: Array<{ name: string }> = [];
+    const selfHostStore = makeMemoryStore();
+    const selfHostRuntime = {
+      query: vi.fn(async () => drawingPrecheck),
+      execute: vi.fn(async (name: string) => {
+        selfHostExec.push({ name });
+        if (name === 'kernel.file.upload.admit') return { counted: true };
+        throw commitErr;
+      }),
+    } as unknown as Runtime;
+    await expect(
+      handleProjectDrawingRevisionUpload({
+        runtime: selfHostRuntime,
+        store: selfHostStore,
+        user,
+        orgId,
+        projectId,
+        drawingId,
+        req: makeDrawingReq('REV-SELFHOST'),
+      }),
+    ).rejects.toBe(commitErr);
+    expect(selfHostExec.map((e) => e.name)).toEqual([
+      'kernel.file.upload.admit',
+      'projects.drawing_revision.create',
+    ]);
+  });
 });

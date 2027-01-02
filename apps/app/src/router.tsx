@@ -6,7 +6,7 @@ import { CAREERS_PAGE_PREFIX, CUSTOMER_PORTAL_PAGE_PATH, FEEDBACK_PAGE_PATH, GIF
 import { Suspense, useState } from 'react';
 import { createPublicSubdomainRewrite } from './lib/public-portal-url.ts';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useParams, useSearch, type RouteComponent } from '@tanstack/react-router';
-import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
+import type { FetchInfiniteQueryOptions, FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { ensureLocaleChunksLoaded, type LocaleChunkId } from './i18n/runtime.ts';
 import { Button } from '@ludy/ui/components/button';
@@ -26,7 +26,7 @@ import {
   isPostLogoutRedirectPending,
   maybeRedirectOauthLoginBeforeLoad,
 } from './lib/oauth-login.ts';
-import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
+import { normalizeCrmViewId, readStoredCrmView } from './lib/crm-view-prefs.ts';
 import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
@@ -65,7 +65,31 @@ import { parseSocialListeningSearch } from './lib/social-listening.ts';
 import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
 import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
 import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
-import { ROUTE_PREFETCH_DELAY_MS, prefetchOrgQuery } from './lib/route-prefetch.ts';
+import { ROUTE_PREFETCH_DELAY_MS, prefetchOrgInfiniteQuery, prefetchOrgQuery } from './lib/route-prefetch.ts';
+import {
+  canPrefetchCalendarUnifiedRange,
+  defaultCalendarUnifiedRangeInput,
+  readCalendarLayerPrefs,
+} from './lib/calendar-range.ts';
+import {
+  CRM_PARTY_VIEW_SCOPE,
+  contactsListOrgQueryKey,
+  defaultContactsListPageInput,
+  defaultCrmCustomFieldsListInput,
+  defaultCrmLoyaltyTiersInput,
+  defaultMailFolderListInput,
+  defaultMailMailboxListInput,
+  defaultMailProviderStatusInput,
+  defaultMailThreadListInput,
+  defaultSavedViewsListInput,
+  defaultVyActivityListInput,
+  defaultVyOutputsListInput,
+  defaultVyPendingInboxInput,
+  defaultVyRoutinesListInput,
+  defaultVyTasksListInput,
+  resolveActiveMailFolder,
+  resolveActiveMailMailbox,
+} from './lib/rail-route-prefetch.ts';
 import {
   cancelPendingHydration,
   confirmOrgAccess,
@@ -86,7 +110,7 @@ import {
 } from './lib/query-cache-idb.ts';
 import { buildDefaultViewTransitionOption } from './lib/view-transitions.ts';
 import { bumpCacheEpoch } from './lib/cache-epoch.ts';
-import { invalidateAllMailPrefetch } from './lib/mail-prefetch.ts';
+import { defaultMailThreadGetInput, invalidateAllMailPrefetch, normalizeMailUuid } from './lib/mail-prefetch.ts';
 import { browserTimeZone } from './lib/my-work.ts';
 import { readMyWorkDisplayPrefs } from './lib/my-work-display-prefs.ts';
 import { projectsInstalled } from './lib/projects.ts';
@@ -1045,9 +1069,17 @@ async function enterOrg(slug: string) {
   }
 }
 
-function safeModuleInstalled(mod: 'notes' | 'projects' | 'messenger' | 'social' | 'mail'): boolean {
+function safeModuleInstalled(mod: 'crm' | 'finance' | 'notes' | 'projects' | 'messenger' | 'social' | 'mail'): boolean {
   try {
     return mod === 'projects' ? projectsInstalled() : installedModules().includes(mod);
+  } catch {
+    return false;
+  }
+}
+
+function safeScreenInstalled(pathname: string): boolean {
+  try {
+    return screenInstalled(installedModules(), pathname);
   } catch {
     return false;
   }
@@ -1066,6 +1098,46 @@ function prefetchActiveOrg<
   const activeOrg = getCurrentOrg();
   if (!activeOrg || activeOrg !== slug) return;
   void prefetchOrgQuery(queryClient, activeOrg, options);
+}
+
+// Opportunistically prefetches the first page of a read-only infinite query in the active org (#14489).
+function prefetchActiveOrgInfinite<
+  TQueryFnData = unknown,
+  TError = Error,
+  TData = TQueryFnData,
+  TQueryKey extends QueryKey = QueryKey,
+  TPageParam = unknown,
+>(
+  slug: string,
+  options: FetchInfiniteQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>,
+): void {
+  const activeOrg = getCurrentOrg();
+  if (!activeOrg || activeOrg !== slug) return;
+  void prefetchOrgInfiniteQuery(queryClient, activeOrg, options);
+}
+
+function prefetchPartyListRoute(
+  slug: string,
+  mode: 'people' | 'companies',
+  deps: { readonly view?: string | undefined; readonly targetId?: string | undefined },
+): void {
+  if (!safeModuleInstalled('crm')) return;
+  if (getCurrentOrg() !== slug) return;
+  if (deps.targetId) return;
+  prefetchActiveOrg(slug, orpc.savedViews.list.queryOptions({ input: defaultSavedViewsListInput(CRM_PARTY_VIEW_SCOPE) }));
+  prefetchActiveOrg(slug, orpc.crm.crmCustomFields.list.queryOptions({ input: defaultCrmCustomFieldsListInput(mode) }));
+  prefetchActiveOrg(slug, orpc.crm.loyalty.tiers.queryOptions({ input: defaultCrmLoyaltyTiersInput() }));
+  const screen = mode === 'companies' ? 'companies' : 'contacts';
+  if (deps.view || readStoredCrmView(slug, screen)) return;
+  const listOptions = orpc.crm.contacts.list.infiniteOptions({
+    input: (cursor: string | undefined) => defaultContactsListPageInput(mode, cursor),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.next ?? undefined,
+  });
+  prefetchActiveOrgInfinite(slug, {
+    ...listOptions,
+    queryKey: contactsListOrgQueryKey(listOptions.queryKey, slug),
+  });
 }
 
 // Resolves the active legal entity from the already-settled bookEntities cache so finance prefetches match
@@ -1809,15 +1881,21 @@ const socialPlanPrintRoute = createRoute({
 const parseSettingsSearch = (search: Record<string, unknown>): { invite?: string } => (typeof search.invite === 'string' ? { invite: search.invite.slice(0, 320) } : {});
 // `?todayMail=off` on the notifications tab shows the one-click turn-off of the daily brief (#2406).
 const parseTodayMailSearch = (search: Record<string, unknown>): { todayMail?: 'off' } => (search.todayMail === 'off' ? { todayMail: 'off' } : {});
-const vyWorkspaceRoute = createRoute({
+export const vyWorkspaceRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'vy',
   loader: ({ params }) => {
-    // Warm core Vy Home bootstrap reads in parallel during route transition (#10889).
+    if (!safeScreenInstalled(`/${params.slug}/vy`)) return;
+    // Warm core Vy Home bootstrap reads in parallel during route transition (#10889, #14489).
+    // Strictly read-only DB/config queries: never prefetch HR actionFeed or AI model generation endpoints.
     prefetchActiveOrg(params.slug, orpc.today.list.queryOptions());
-    prefetchActiveOrg(params.slug, orpc.tasks.list.queryOptions({ input: { mine: true, status: [...OPEN_TASK_STATUSES] } }));
+    prefetchActiveOrg(params.slug, orpc.tasks.list.queryOptions({ input: defaultVyTasksListInput() }));
     prefetchActiveOrg(params.slug, orpc.org.get.queryOptions());
     prefetchActiveOrg(params.slug, orpc.ai.meter.queryOptions({ input: {} }));
+    prefetchActiveOrg(params.slug, orpc.vy.activity.list.queryOptions({ input: defaultVyActivityListInput() }));
+    prefetchActiveOrg(params.slug, orpc.vy.outputs.list.queryOptions({ input: defaultVyOutputsListInput() }));
+    prefetchActiveOrg(params.slug, orpc.inbox.list.queryOptions({ input: defaultVyPendingInboxInput() }));
+    prefetchActiveOrg(params.slug, orpc.vy.routines.list.queryOptions({ input: defaultVyRoutinesListInput() }));
   },
   component: lazyPage(['core', 'hr'], () => import('./routes/vy-workspace.tsx'), 'VyWorkspacePage'),
 });
@@ -1937,10 +2015,50 @@ const parseCalendarSearch = (search: Record<string, unknown>): { view?: 'day' | 
   ...(typeof search.date === 'string' && CALENDAR_DATE_RE.test(search.date) ? { date: search.date } : {}),
 });
 // Unified Calendar Slice 1 (#13243): cross-module personal + operational calendar inside Teamwork.
-const calendarRoute = createRoute({
+export const calendarRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'calendar',
   validateSearch: parseCalendarSearch,
+  loaderDeps: ({ search }) => ({
+    ...(search.view ? { view: search.view } : {}),
+    ...(search.date ? { date: search.date } : {}),
+  }),
+  loader: ({ params, deps }) => {
+    if (!safeScreenInstalled(`/${params.slug}/calendar`)) return;
+    if (getCurrentOrg() !== params.slug) return;
+    prefetchActiveOrg(params.slug, orpc.calendar.connections.queryOptions());
+    prefetchActiveOrg(params.slug, orpc.calendar.providers.queryOptions());
+    // Wait until me.get is cached so per-(user, org) layer preferences match CalendarPage exactly;
+    // also skip unifiedRange when hr_events is enabled (triggers audited sensitive hr.team.leave_calendar.read)
+    // or when finance is installed and bookEntities.list has not settled yet (#14489).
+    const me = queryClient.getQueryData<{
+      userId?: string;
+      orgs?: ReadonlyArray<{ slug: string; orgId?: string }>;
+    }>(orpc.me.get.queryKey());
+    const activeOrg = me?.orgs?.find((o) => o.slug === params.slug);
+    if (!me?.userId || !activeOrg?.orgId) return;
+    const enabledLayers = readCalendarLayerPrefs({
+      orgId: activeOrg.orgId,
+      userId: me.userId,
+      slug: params.slug,
+    });
+    if (!canPrefetchCalendarUnifiedRange(enabledLayers)) return;
+    const financeInstalled = safeModuleInstalled('finance');
+    const entityId = financeInstalled ? cachedChosenEntityId(params.slug) : null;
+    if (financeInstalled && entityId === undefined) return;
+    prefetchActiveOrg(
+      params.slug,
+      orpc.calendar.unifiedRange.queryOptions({
+        input: defaultCalendarUnifiedRangeInput({
+          view: deps.view,
+          date: deps.date,
+          timeZone: browserTimeZone(),
+          enabledLayers,
+          legalEntityId: entityId,
+        }),
+      }),
+    );
+  },
   component: CalendarPage,
 });
 const BOOKING_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1962,7 +2080,7 @@ const parseContactTargetSearch = (search: Record<string, unknown>): { c?: string
 };
 // The contacts of the CRM (#2228, #10565): the org's parties with search, filters and saved views.
 // Legacy ?c=<uuid> and ?contact=<uuid> links redirect to the dedicated Contact Detail page.
-const contactsRoute = createRoute({
+export const contactsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'contacts',
   validateSearch: parseContactTargetSearch,
@@ -1976,6 +2094,13 @@ const contactsRoute = createRoute({
         replace: true,
       });
     }
+  },
+  loaderDeps: ({ search }) => ({
+    ...(search.view ? { view: search.view } : {}),
+    ...(search.c ?? search.contact ? { targetId: search.c ?? search.contact } : {}),
+  }),
+  loader: ({ params, deps }) => {
+    prefetchPartyListRoute(params.slug, 'people', deps);
   },
   component: ContactsPage,
 });
@@ -2005,7 +2130,7 @@ const parseCompanyTargetSearch = (search: Record<string, unknown>): { c?: string
 };
 // The companies, apart from the people (#2438, #10566): the same list with the kind fixed.
 // Legacy ?c=<uuid> and ?company=<uuid> links redirect to the dedicated Company Detail page.
-const companiesRoute = createRoute({
+export const companiesRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'companies',
   validateSearch: parseCompanyTargetSearch,
@@ -2019,6 +2144,13 @@ const companiesRoute = createRoute({
         replace: true,
       });
     }
+  },
+  loaderDeps: ({ search }) => ({
+    ...(search.view ? { view: search.view } : {}),
+    ...(search.c ?? search.company ? { targetId: search.c ?? search.company } : {}),
+  }),
+  loader: ({ params, deps }) => {
+    prefetchPartyListRoute(params.slug, 'companies', deps);
   },
   component: CompaniesPage,
 });
@@ -2288,7 +2420,7 @@ const meetingMinutesRoute = createRoute({
 // ?range= the period. A group of the Social app on the rail.
 const emailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'email', validateSearch: parseEmailSearch, component: EmailPage });
 // Ludy Mail Slice 3b (#13558, Refs #13355): 3-pane AI business webmail in Teamwork.
-const mailRoute = createRoute({
+export const mailRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'mail',
   validateSearch: (
@@ -2317,9 +2449,55 @@ const mailRoute = createRoute({
       : {}),
     ...(search.view === 'attachments' ? { view: 'attachments' as const } : {}),
   }),
-  loader: ({ params }) => {
+  loaderDeps: ({ search }) => ({
+    ...(search.mailbox ? { mailbox: search.mailbox } : {}),
+    ...(search.folder ? { folder: search.folder } : {}),
+    ...(search.thread ? { thread: search.thread } : {}),
+    ...(search.filter ? { filter: search.filter } : {}),
+    ...(search.view ? { view: search.view } : {}),
+  }),
+  loader: ({ params, deps }) => {
     if (!safeModuleInstalled('mail')) return;
-    prefetchActiveOrg(params.slug, orpc.mail.mailboxList.queryOptions({ input: { includeDisconnected: false } }));
+    if (getCurrentOrg() !== params.slug) return;
+    const mailboxListOptions = orpc.mail.mailboxList.queryOptions({ input: defaultMailMailboxListInput() });
+    prefetchActiveOrg(params.slug, mailboxListOptions);
+    prefetchActiveOrg(params.slug, orpc.mail.providerStatus.queryOptions({ input: defaultMailProviderStatusInput() }));
+    // When mailboxList (and folderList) are already cached in this org, warm folders and first thread page in parallel (#14489).
+    // Strictly read-only metadata/list queries: never mint preview tickets, fetch remote images, or download attachments.
+    const cachedMailboxes = queryClient.getQueryData<ReadonlyArray<{ id: string }>>(mailboxListOptions.queryKey);
+    if (Array.isArray(cachedMailboxes) && cachedMailboxes.length > 0) {
+      const activeMailbox = resolveActiveMailMailbox(cachedMailboxes, deps.mailbox);
+      if (activeMailbox) {
+        const folderListOptions = orpc.mail.folderList.queryOptions({
+          input: defaultMailFolderListInput(activeMailbox.id),
+        });
+        prefetchActiveOrg(params.slug, folderListOptions);
+        if (deps.view !== 'attachments') {
+          const cachedFolders = queryClient.getQueryData<ReadonlyArray<{ id: string; kind: string }>>(
+            folderListOptions.queryKey,
+          );
+          if (Array.isArray(cachedFolders) && cachedFolders.length > 0) {
+            const activeFolder = resolveActiveMailFolder(cachedFolders, deps.folder);
+            prefetchActiveOrg(
+              params.slug,
+              orpc.mail.threadList.queryOptions({
+                input: defaultMailThreadListInput({
+                  mailboxId: activeMailbox.id,
+                  folderId: activeFolder?.id ?? null,
+                  filter: deps.filter,
+                }),
+              }),
+            );
+          }
+        }
+      }
+    }
+    if (deps.thread && deps.view !== 'attachments') {
+      const threadId = normalizeMailUuid(deps.thread);
+      if (threadId) {
+        prefetchActiveOrg(params.slug, orpc.mail.threadGet.queryOptions({ input: defaultMailThreadGetInput(threadId) }));
+      }
+    }
   },
   component: MailPage,
 });

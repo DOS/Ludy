@@ -157,6 +157,14 @@ import {
   type HoverPrefetchScheduler,
   type MailThreadWarmTarget,
 } from '../lib/mail-prefetch.ts';
+import {
+  MAIL_THREAD_LIST_PAGE_SIZE,
+  defaultMailFolderListInput,
+  defaultMailMailboxListInput,
+  defaultMailProviderStatusInput,
+  resolveActiveMailFolder,
+  resolveActiveMailMailbox,
+} from '../lib/rail-route-prefetch.ts';
 import { useAppRailHidden } from '../lib/app-rail-prefs.ts';
 import { uploadMailDraftAttachment } from '../lib/attachments.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
@@ -229,6 +237,7 @@ export function MailPage() {
   const navigate = useNavigate();
   const router = useRouter();
   const t = useTranslations('ludyMail');
+  const tNav = useTranslations('nav');
   const locale = useLocale();
   const aiLanguage: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
   const { unpinItem } = useAppRailPinControl();
@@ -489,7 +498,7 @@ export function MailPage() {
   const canConnect = orgRole !== 'viewer';
 
   const providerStatusQuery = useQuery({
-    ...orpc.mail.providerStatus.queryOptions({ input: {} }),
+    ...orpc.mail.providerStatus.queryOptions({ input: defaultMailProviderStatusInput() }),
     staleTime: 60_000,
   });
 
@@ -510,22 +519,19 @@ export function MailPage() {
   ]);
 
   const mailboxesQuery = useQuery({
-    ...orpc.mail.mailboxList.queryOptions({ input: { includeDisconnected: false } }),
+    ...orpc.mail.mailboxList.queryOptions({ input: defaultMailMailboxListInput() }),
     staleTime: 10_000,
     refetchInterval: syncBanner?.state === 'syncing' ? 2_000 : 15_000,
   });
 
   const rawMailboxes: MailMailboxView[] = mailboxesQuery.data ?? [];
-  const activeMailbox =
-    (search.mailbox ? rawMailboxes.find((m) => m.id === search.mailbox) : undefined) ??
-    rawMailboxes[0] ??
-    null;
+  const activeMailbox = resolveActiveMailMailbox(rawMailboxes, search.mailbox);
   const activeMailboxId = activeMailbox?.id ?? null;
   activeMailboxIdRef.current = activeMailboxId;
 
   const foldersQuery = useQuery({
     ...orpc.mail.folderList.queryOptions({
-      input: { mailboxId: activeMailboxId ?? '00000000-0000-0000-0000-000000000000' },
+      input: defaultMailFolderListInput(activeMailboxId ?? '00000000-0000-0000-0000-000000000000'),
     }),
     enabled: Boolean(activeMailboxId),
     staleTime: 10_000,
@@ -535,16 +541,10 @@ export function MailPage() {
   const rawFolders = foldersQuery.data ?? [];
   const uiFolders = useMemo(() => rawFolders.map(mapFolderToUi), [rawFolders]);
 
-  const activeFolder = useMemo(() => {
-    if (rawFolders.length === 0) return null;
-    if (search.folder) {
-      const byId = rawFolders.find((f) => f.id === search.folder);
-      if (byId) return byId;
-      const byKind = rawFolders.find((f) => f.kind === search.folder);
-      if (byKind) return byKind;
-    }
-    return rawFolders.find((f) => f.kind === 'inbox') ?? rawFolders[0] ?? null;
-  }, [rawFolders, search.folder]);
+  const activeFolder = useMemo(
+    () => resolveActiveMailFolder(rawFolders, search.folder),
+    [rawFolders, search.folder],
+  );
 
   const activeFolderId = activeFolder?.id ?? null;
   const attachmentsViewActive = search.view === 'attachments';
@@ -606,7 +606,7 @@ export function MailPage() {
       ...(serverSenderQuery ? { sender: serverSenderQuery } : {}),
       ...(serverSearchQuery ? { search: serverSearchQuery } : {}),
       ...effectiveFilterFlags,
-      limit: 30,
+      limit: MAIL_THREAD_LIST_PAGE_SIZE,
     }),
     [activeFolderId, activeMailboxId, effectiveFilterFlags, searchesMailbox, serverSearchQuery, serverSenderQuery],
   );
@@ -3863,7 +3863,7 @@ export function MailPage() {
 
   if (mailboxesQuery.isPending && rawMailboxes.length === 0) {
     return (
-      <div className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] flex-col bg-background p-6">
+      <div className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] flex-col overflow-y-auto bg-background p-6 md:h-auto md:min-h-0 md:flex-1 group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20">
         <ScreenTitle name={t('pageTitle')} />
         <PageSkeleton />
       </div>
@@ -3872,7 +3872,7 @@ export function MailPage() {
 
   return (
     <div
-      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 w-full flex-col overflow-hidden bg-background text-foreground"
+      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 w-full flex-col overflow-hidden bg-background text-foreground md:h-auto md:flex-1"
       data-testid="mail-route-shell"
     >
       <ScreenTitle name={t('pageTitle')} />
@@ -3993,7 +3993,7 @@ export function MailPage() {
         <section
           aria-label={t('pageTitle')}
           data-testid="mail-empty-onboarding"
-          className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6"
+          className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6 group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20"
         >
           <Card className="w-full max-w-lg space-y-5 p-6">
             <div className="space-y-2">
@@ -4061,6 +4061,7 @@ export function MailPage() {
         >
           <MailWorkspace
             className="min-h-0 flex-1"
+            resizeFoldersLabel={tNav('sidebarResize.mail')}
             attachmentSlot={
               uploadingAttachmentCount > 0 ? (
                 <p role="status" className="text-xs text-muted-foreground" data-testid="mail-composer-uploading">

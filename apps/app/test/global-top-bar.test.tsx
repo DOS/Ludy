@@ -174,7 +174,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       canCreateTeamTask: true,
       canQuickCapture: true,
     });
-    for (const [pathname, hasSecondary] of [
+    for (const [pathname] of [
       ['/acme/overview', false],
       ['/acme/notifications', false],
       ['/acme/journal', true],
@@ -186,9 +186,6 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
           canViewAiBudgets={true}
           slug="acme"
           pathname={pathname}
-          hasSecondary={hasSecondary}
-          secondaryCollapsed={false}
-          onToggleSecondary={hasSecondary ? () => undefined : undefined}
           onOpenPalette={() => undefined}
           paletteKeys="Ctrl K"
           quickCreateItems={items}
@@ -243,8 +240,6 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         canViewAiBudgets={false}
         slug="acme"
         pathname="/acme/overview"
-        hasSecondary={false}
-        secondaryCollapsed={false}
         onOpenPalette={() => undefined}
         paletteKeys="Ctrl K"
         quickCreateItems={[]}
@@ -278,8 +273,6 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         canViewAiBudgets={true}
         slug="acme"
         pathname="/acme/overview"
-        hasSecondary={false}
-        secondaryCollapsed={false}
         onOpenPalette={() => undefined}
         paletteKeys="Ctrl K"
         quickCreateItems={[]}
@@ -385,8 +378,6 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         canViewAiBudgets={true}
         slug="acme"
         pathname="/acme/vy"
-        hasSecondary={false}
-        secondaryCollapsed={true}
         onOpenPalette={() => undefined}
         paletteKeys="Ctrl K"
         quickCreateItems={[]}
@@ -445,8 +436,6 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         canViewAiBudgets={false}
         slug="dos"
         pathname="/dos/vy"
-        hasSecondary={false}
-        secondaryCollapsed={true}
         onOpenPalette={() => undefined}
         paletteKeys="Ctrl K"
         quickCreateItems={[]}
@@ -483,9 +472,6 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
           canViewAiBudgets={false}
           slug="acme"
           pathname="/acme/overview"
-          hasSecondary={true}
-          secondaryCollapsed={false}
-          onToggleSecondary={() => undefined}
           onOpenPalette={() => undefined}
           paletteKeys="Cmd K"
           quickCreateItems={[]}

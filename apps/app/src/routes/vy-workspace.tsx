@@ -39,7 +39,13 @@ import {
 import { readLastActiveVyThreadId, writeLastActiveVyThreadId } from '../lib/coworker-chat-cache.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
-import { OPEN_TASK_STATUSES } from '../lib/agents.ts';
+import {
+  defaultVyActivityListInput,
+  defaultVyOutputsListInput,
+  defaultVyPendingInboxInput,
+  defaultVyRoutinesListInput,
+  defaultVyTasksListInput,
+} from '../lib/rail-route-prefetch.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
@@ -48,7 +54,6 @@ import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import {
   toggleVyPinnedThreadId,
   useVyBriefCollapsed,
-  useVyLeftSidebarOpen,
   useVyPinnedThreadIds,
   useVyRightPanelOpen,
 } from '../lib/shell-cache.ts';
@@ -66,6 +71,7 @@ import {
   type VyRailItem,
 } from '../lib/vy-today.ts';
 import type { VyEntityRef } from '../lib/vy-tool-trace.ts';
+import { useResizableSidebar } from '../lib/resizable-sidebar.ts';
 import { VyLeftSidebar } from '../components/vy/vy-left-sidebar.tsx';
 import { VyActivityDrawer, type VySelectedActivity } from '../components/vy/vy-activity-drawer.tsx';
 import type { VyKnownEntity } from '../components/vy/vy-entity-chip.tsx';
@@ -98,7 +104,12 @@ export const VY_DESKTOP_COMPACT_MIN_PX = 1024;
 // AppRail occupies 56px collapsed or 200px expanded; xl Left Sidebar (244px) + Right Rail (352px) + 520px min center = 1116px.
 const APP_RAIL_COLLAPSED_WIDTH_PX = 56;
 const APP_RAIL_EXPANDED_WIDTH_PX = 200;
-const VY_WIDE_AVAILABLE_MIN_PX = 244 + 352 + 520;
+const VY_RIGHT_RAIL_WIDTH_PX = 352;
+const VY_CENTER_MIN_WIDTH_PX = 520;
+const VY_LEFT_SIDEBAR_MIN_WIDTH_PX = 200;
+const VY_LEFT_SIDEBAR_DEFAULT_WIDTH_PX = 244;
+const VY_LEFT_SIDEBAR_MAX_WIDTH_PX = 360;
+const VY_WIDE_AVAILABLE_MIN_PX = VY_LEFT_SIDEBAR_DEFAULT_WIDTH_PX + VY_RIGHT_RAIL_WIDTH_PX + VY_CENTER_MIN_WIDTH_PX;
 
 export interface VyWorkspaceLayoutInput {
   viewportWidth: number;
@@ -257,11 +268,32 @@ export function VyWorkspacePage() {
   const viewportWidth = useViewportWidth();
   const [appRailCollapsed] = useAppRailCollapsed();
   const [appRailExpandedWidth] = useAppRailWidth();
-  const [leftPrefOpen, setLeftPrefOpen] = useVyLeftSidebarOpen();
   const [rightPrefOpen, setRightPrefOpen] = useVyRightPanelOpen();
   const [compactPreferredSide, setCompactPreferredSide] = useState<'left' | 'right' | null>('right');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
+  const availableAfterRail = viewportWidth - (appRailCollapsed ? APP_RAIL_COLLAPSED_WIDTH_PX : appRailExpandedWidth);
+  const isWideViewport =
+    viewportWidth >= VY_DESKTOP_WIDE_MIN_PX && availableAfterRail >= VY_WIDE_AVAILABLE_MIN_PX;
+  // Cap left sidebar drag width so center conversation stream stays >= 520px in both wide mode
+  // (when right rail is open) and compact-desktop mode (#14472).
+  const vyLeftMaxWidth = !isWideViewport
+    ? Math.max(
+        VY_LEFT_SIDEBAR_MIN_WIDTH_PX,
+        Math.min(VY_LEFT_SIDEBAR_MAX_WIDTH_PX, availableAfterRail - VY_CENTER_MIN_WIDTH_PX),
+      )
+    : rightPrefOpen
+      ? Math.max(
+          VY_LEFT_SIDEBAR_MIN_WIDTH_PX,
+          Math.min(VY_LEFT_SIDEBAR_MAX_WIDTH_PX, availableAfterRail - VY_RIGHT_RAIL_WIDTH_PX - VY_CENTER_MIN_WIDTH_PX),
+        )
+      : VY_LEFT_SIDEBAR_MAX_WIDTH_PX;
+  const vySidebarResize = useResizableSidebar({
+    id: 'vy-threads',
+    minWidth: VY_LEFT_SIDEBAR_MIN_WIDTH_PX,
+    defaultWidth: VY_LEFT_SIDEBAR_DEFAULT_WIDTH_PX,
+    maxWidth: vyLeftMaxWidth,
+  });
 
   const readCachedThreadsOrUndefined = (targetOrgId: string): readonly CoworkerThreadView[] | undefined => {
     if (!targetOrgId) return undefined;
@@ -373,7 +405,7 @@ export function VyWorkspacePage() {
 
   const layoutState = resolveVyWorkspaceLayout({
     viewportWidth,
-    leftPrefOpen,
+    leftPrefOpen: true,
     rightPrefOpen,
     compactPreferredSide,
     appRailCollapsed,
@@ -388,25 +420,11 @@ export function VyWorkspacePage() {
     }
   }, [layoutState.mode]);
 
-  const handleToggleDesktopLeft = useCallback(() => {
-    if (layoutState.mode === 'compact-desktop') {
-      if (layoutState.showDesktopLeft) {
-        setLeftPrefOpen(false);
-        setCompactPreferredSide(null);
-      } else {
-        setLeftPrefOpen(true);
-        setCompactPreferredSide('left');
-      }
-      return;
-    }
-    setLeftPrefOpen((prev) => !prev);
-  }, [layoutState.mode, layoutState.showDesktopLeft, setLeftPrefOpen]);
-
   const handleToggleDesktopRight = useCallback(() => {
     if (layoutState.mode === 'compact-desktop') {
       if (layoutState.showDesktopRight) {
         setRightPrefOpen(false);
-        setCompactPreferredSide(null);
+        setCompactPreferredSide('left');
       } else {
         setRightPrefOpen(true);
         setCompactPreferredSide('right');
@@ -600,10 +618,7 @@ export function VyWorkspacePage() {
 
   const vyActivityQuery = useQuery({
     ...orpc.vy.activity.list.queryOptions({
-      input: {
-        filter: serverActivityFilter,
-        limit: 60,
-      },
+      input: defaultVyActivityListInput(serverActivityFilter),
     }),
     staleTime: 30_000,
     placeholderData: keepPreviousOrgData,
@@ -614,10 +629,7 @@ export function VyWorkspacePage() {
 
   const vyOutputsQuery = useQuery({
     ...orpc.vy.outputs.list.queryOptions({
-      input: {
-        kind: outputsKindFilter,
-        limit: 50,
-      },
+      input: defaultVyOutputsListInput(outputsKindFilter),
     }),
     staleTime: 30_000,
     placeholderData: keepPreviousOrgData,
@@ -637,7 +649,7 @@ export function VyWorkspacePage() {
   });
 
   const tasksQuery = useQuery({
-    ...orpc.tasks.list.queryOptions({ input: { mine: true, status: [...OPEN_TASK_STATUSES] } }),
+    ...orpc.tasks.list.queryOptions({ input: defaultVyTasksListInput() }),
     staleTime: 30_000,
     placeholderData: keepPreviousOrgData,
     refetchInterval: every,
@@ -646,7 +658,7 @@ export function VyWorkspacePage() {
 
   // Shares the live query key already warmed by OrgLayout so pending proposal badge stays in sync with zero extra load.
   const pendingInboxQuery = useQuery({
-    ...orpc.inbox.list.queryOptions({ input: { status: 'pending' } }),
+    ...orpc.inbox.list.queryOptions({ input: defaultVyPendingInboxInput() }),
     staleTime: 30_000,
     placeholderData: keepPreviousOrgData,
     refetchInterval: every,
@@ -655,7 +667,7 @@ export function VyWorkspacePage() {
   });
 
   const vyRoutinesCountQuery = useQuery({
-    ...orpc.vy.routines.list.queryOptions({ input: { includeArchived: false, limit: 50 } }),
+    ...orpc.vy.routines.list.queryOptions({ input: defaultVyRoutinesListInput() }),
     staleTime: 60_000,
     placeholderData: keepPreviousOrgData,
     retry: false,
@@ -824,7 +836,7 @@ export function VyWorkspacePage() {
   // Titles for the chips in the chat come from the unfiltered list, so a chip does not change with the rail's filter tab.
   // It is the rail's own query on the default tab, and has no refresh interval of its own on the others.
   const allActivityQuery = useQuery({
-    ...orpc.vy.activity.list.queryOptions({ input: { filter: 'all', limit: 60 } }),
+    ...orpc.vy.activity.list.queryOptions({ input: defaultVyActivityListInput('all') }),
     staleTime: 30_000,
     retry: false,
     enabled: Boolean(orgId),
@@ -1234,11 +1246,11 @@ export function VyWorkspacePage() {
     <div
       data-testid="vy-workspace-page"
       data-layout-mode={layoutState.mode}
-      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 flex-col overflow-hidden overflow-x-hidden bg-background lg:flex-row"
+      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 flex-col overflow-hidden overflow-x-hidden bg-background md:h-auto md:flex-1 lg:flex-row"
     >
       <ScreenTitle name={t('title', { name: gmName })} />
 
-      {/* Column 1: Collapsible Left Vy Sidebar (desktop aside + mobile left slide-over Sheet) */}
+      {/* Column 1: Resizable Left Vy Sidebar (desktop aside + mobile left slide-over Sheet) */}
       <VyLeftSidebar
         slug={slug}
         gmName={coworkers.gm}
@@ -1256,8 +1268,8 @@ export function VyWorkspacePage() {
         onTogglePinThread={handleTogglePinThread}
         onSelectThread={handleSidebarSelectThread}
         onNewThread={handleNewThread}
-        collapsed={!layoutState.showDesktopLeft}
-        onToggleCollapsed={handleToggleDesktopLeft}
+        hiddenDesktop={!layoutState.showDesktopLeft}
+        resizeController={vySidebarResize}
         mobileOpen={mobileSidebarOpen}
         onMobileOpenChange={setMobileSidebarOpen}
       />
@@ -1325,15 +1337,16 @@ export function VyWorkspacePage() {
           onToggleCollapsed={handleToggleBrief}
           variant="strip"
           leadingSlot={
-            layoutState.mode !== 'mobile' && !layoutState.showDesktopLeft ? (
+            layoutState.mode === 'compact-desktop' && !layoutState.showDesktopLeft ? (
               <button
                 type="button"
-                onClick={handleToggleDesktopLeft}
+                onClick={() => setCompactPreferredSide('left')}
                 aria-label={t('sidebar.expand')}
-                data-testid="vy-left-sidebar-expand"
-                className="hidden size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:inline-flex"
+                data-testid="vy-compact-conversations-btn"
+                className="hidden items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors motion-reduce:transition-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:inline-flex"
               >
-                <NavIcon name="sidebarExpand" className="size-4" />
+                <NavIcon name="messenger" className="size-3.5" />
+                <span>{t('sidebar.title')}</span>
               </button>
             ) : null
           }

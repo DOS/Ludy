@@ -117,27 +117,29 @@ export function DealsEmpty({
   const t = useTranslations('deals');
   const { slug } = useParams({ strict: false }) as { slug: string };
   return (
-    <Empty
-      title={title}
-      hint={hint}
-      action={
-        canEdit ? (
-          <div className="flex flex-wrap justify-center gap-2">
-            <Button onClick={onAdd} className={PHONE_TARGET}>
-              {t('add')}
-            </Button>
-            {onImportCsv && (
-              <Button variant="outline" data-testid="deals-empty-import-csv-btn" className={PHONE_TARGET} onClick={onImportCsv}>
-                {t('importCsv.button')}
+    <div data-testid="deals-empty-state">
+      <Empty
+        title={title}
+        hint={hint}
+        action={
+          canEdit ? (
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button onClick={onAdd} className={PHONE_TARGET}>
+                {t('add')}
               </Button>
-            )}
-            <Link to="/$slug/contacts/import" params={{ slug }} className={buttonVariants({ variant: 'ghost' })}>
-              {t('importFile')}
-            </Link>
-          </div>
-        ) : undefined
-      }
-    />
+              {onImportCsv && (
+                <Button variant="outline" data-testid="deals-empty-import-csv-btn" className={PHONE_TARGET} onClick={onImportCsv}>
+                  {t('importCsv.button')}
+                </Button>
+              )}
+              <Link to="/$slug/contacts/import" params={{ slug }} className={buttonVariants({ variant: 'ghost' })}>
+                {t('importFile')}
+              </Link>
+            </div>
+          ) : undefined
+        }
+      />
+    </div>
   );
 }
 

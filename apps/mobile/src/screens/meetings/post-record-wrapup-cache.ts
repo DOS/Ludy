@@ -33,6 +33,21 @@ export const POST_RECORD_WRAPUP_CHUNK_MAX_BYTES = 1600;
 export const POST_RECORD_WRAPUP_MAX_CHUNKS = 32;
 export const POST_RECORD_WRAPUP_MAX_RECORDS = 30;
 const MAX_RECORDING_ID_LEN = 80;
+const MAX_CANDIDATE_LINK_IDS = 10;
+
+function sanitizeCandidateUuidList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (out.length >= MAX_CANDIDATE_LINK_IDS) break;
+    const id = normalizeWrapupUuid(entry);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 const SCHEME_NO_HOST_RE = /^[a-z][a-z0-9+.-]*:\/*(?:[?#].*)?$/i;
 const SCHEME_HOST_FALLBACK_RE = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]+)(.*)$/i;
@@ -221,6 +236,14 @@ function sanitizeRecord(raw: unknown): PostRecordWrapupState | null {
   const allowedNoteIds =
     capturedNotes.length > 0 ? new Set(capturedNotes.map((n) => n.id)) : undefined;
 
+  const linksReconciled = ownProp(raw, 'linksReconciled') === true;
+  const candidatePartyIds = linksReconciled
+    ? undefined
+    : sanitizeCandidateUuidList(ownProp(raw, 'candidatePartyIds'));
+  const candidateProjectIds = linksReconciled
+    ? undefined
+    : sanitizeCandidateUuidList(ownProp(raw, 'candidateProjectIds'));
+
   return {
     recordingId,
     serverMeetingId: normalizeWrapupUuid(ownProp(raw, 'serverMeetingId')),
@@ -232,7 +255,9 @@ function sanitizeRecord(raw: unknown): PostRecordWrapupState | null {
     initialProjectId: normalizeWrapupUuid(ownProp(raw, 'initialProjectId')),
     syncedPartyId: normalizeWrapupUuid(ownProp(raw, 'syncedPartyId')),
     syncedProjectId: normalizeWrapupUuid(ownProp(raw, 'syncedProjectId')),
-    linksReconciled: ownProp(raw, 'linksReconciled') === true,
+    linksReconciled,
+    ...(candidatePartyIds ? { candidatePartyIds } : {}),
+    ...(candidateProjectIds ? { candidateProjectIds } : {}),
     capturedNotes,
     excludedNoteIds: sanitizeExcludedNoteIds(ownProp(raw, 'excludedNoteIds'), allowedNoteIds),
     nextStepText: sanitizeWrapupNextStepInput(ownProp(raw, 'nextStepText')),
@@ -574,35 +599,42 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
     return done ? 'completed' : 'failed';
   }
 
+  type ReadRecordsResult =
+    | { status: 'ok'; records: Record<string, PostRecordWrapupState> }
+    | { status: 'other_scope' }
+    | { status: 'corrupt' }
+    | { status: 'read_error'; error: unknown };
+
   async function readRecordsForScopeUnlocked(
     meta: StoredMeta,
     canonical: PostRecordWrapupScope,
-  ): Promise<Record<string, PostRecordWrapupState> | null> {
+  ): Promise<ReadRecordsResult> {
     const metaScope = canonicalizeScope({
       serverUrl: meta.serverUrl,
       orgSlug: meta.orgSlug,
       userId: meta.userId,
     });
     if (!metaScope || !scopesMatch(metaScope, canonical)) {
-      return null;
+      return { status: 'other_scope' };
     }
     const parts: string[] = [];
     try {
       for (let i = 0; i < meta.chunks; i += 1) {
         const part = await kv.get(chunkKey(meta.gen, i));
         if (part === null || utf8ByteLength(part) > POST_RECORD_WRAPUP_CHUNK_MAX_BYTES) {
-          return null;
+          return { status: 'corrupt' };
         }
         parts.push(part);
       }
-    } catch {
-      return null;
+    } catch (error) {
+      return { status: 'read_error', error };
     }
     try {
       const parsed: unknown = JSON.parse(parts.join(''));
-      return validateAndSanitizePayload(parsed, canonical);
+      const records = validateAndSanitizePayload(parsed, canonical);
+      return records ? { status: 'ok', records } : { status: 'corrupt' };
     } catch {
-      return null;
+      return { status: 'corrupt' };
     }
   }
 
@@ -720,8 +752,8 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
           await flushCleanup(cleanupRes.value, meta?.gen);
         }
         if (!meta) return {};
-        const records = await readRecordsForScopeUnlocked(meta, canonical);
-        return records ?? {};
+        const readRes = await readRecordsForScopeUnlocked(meta, canonical);
+        return readRes.status === 'ok' ? readRes.records : {};
       });
     },
 
@@ -730,25 +762,23 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
       const cleanId = sanitizeRecordingId(recordingId);
       if (!canonical || !cleanId) return Promise.resolve(null);
       return serialize(async () => {
-        let wipeStatus: 'none' | 'completed' | 'failed';
-        try {
-          wipeStatus = await retryPendingWipeIfNeeded();
-        } catch {
-          return null;
-        }
+        // Propagate transient SecureStore read errors (including WIPE_PENDING_KEY) so callers
+        // never mistake a read failure for an absent record and overwrite saved state (#13131).
+        const wipeStatus = await retryPendingWipeIfNeeded();
         if (wipeStatus !== 'none') {
           return null;
         }
         const [metaRes, cleanupRes] = await Promise.all([readMetaResult(), readCleanupResult()]);
-        if (!metaRes.ok) return null;
+        if (!metaRes.ok) throw metaRes.error;
         const meta = metaRes.value;
         if (cleanupRes.ok && cleanupRes.value.length > 0) {
           await flushCleanup(cleanupRes.value, meta?.gen);
         }
         if (!meta) return null;
-        const records = await readRecordsForScopeUnlocked(meta, canonical);
-        if (!records) return null;
-        return (ownProp(records, cleanId) as PostRecordWrapupState | undefined) ?? null;
+        const readRes = await readRecordsForScopeUnlocked(meta, canonical);
+        if (readRes.status === 'read_error') throw readRes.error;
+        if (readRes.status !== 'ok') return null;
+        return (ownProp(readRes.records, cleanId) as PostRecordWrapupState | undefined) ?? null;
       });
     },
 
@@ -771,10 +801,14 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
 
         const metaRes = await readMetaResult();
         if (!metaRes.ok) return null;
-        const existing = metaRes.value
+        const readRes = metaRes.value
           ? await readRecordsForScopeUnlocked(metaRes.value, canonical)
-          : null;
-        const nextRecords: Record<string, PostRecordWrapupState> = existing ? { ...existing } : {};
+          : ({ status: 'empty' } as const);
+        // Fail closed on transient SecureStore chunk read errors so sibling offline wrap-up
+        // records in the same scope are never overwritten (#13131).
+        if (readRes.status === 'read_error') return null;
+        const nextRecords: Record<string, PostRecordWrapupState> =
+          readRes.status === 'ok' ? { ...readRes.records } : {};
         nextRecords[cleanRecord.recordingId] = cleanRecord;
 
         const written = await writeRecordsUnlocked(
@@ -807,10 +841,12 @@ export function createPostRecordWrapupCache(kv: KeyValue): PostRecordWrapupCache
 
         const metaRes = await readMetaResult();
         if (!metaRes.ok || !metaRes.value) return false;
-        const existing = await readRecordsForScopeUnlocked(metaRes.value, canonical);
-        if (!existing || !Object.hasOwn(existing, cleanId)) return false;
+        const existingRes = await readRecordsForScopeUnlocked(metaRes.value, canonical);
+        if (existingRes.status !== 'ok' || !Object.hasOwn(existingRes.records, cleanId)) {
+          return false;
+        }
 
-        const nextRecords = { ...existing };
+        const nextRecords = { ...existingRes.records };
         delete nextRecords[cleanId];
         const written = await writeRecordsUnlocked(canonical, nextRecords, Date.now(), options);
         return written !== null;

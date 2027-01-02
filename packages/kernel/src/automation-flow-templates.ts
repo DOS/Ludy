@@ -2406,9 +2406,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     titleVi: 'Đồng bộ MISA AMIS cần rà soát -> Tóm tắt & tạo việc kiểm tra',
     titleEn: 'MISA AMIS push attention needed -> Summary & review task',
     descriptionVi:
-      'Tự động phát hiện các lượt đẩy chứng từ MISA AMIS không rõ kết quả quá 3 ngày, lỗi/bị từ chối hoặc kẹt hàng đợi/đang gửi. AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm và loại chứng từ (không nêu lý do lỗi, số hiệu/ID, tên đối tác hay số tiền), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động đẩy lại.',
+      'Tự động phát hiện các lượt đẩy chứng từ MISA AMIS không rõ kết quả quá 3 ngày, đã gửi quá 24 giờ chưa có phản hồi, lỗi/bị từ chối hoặc kẹt hàng đợi/đang gửi. AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm và loại chứng từ (không nêu lý do lỗi, số hiệu/ID, tên đối tác hay số tiền), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động đẩy lại.',
     descriptionEn:
-      'Automatically detects MISA AMIS voucher pushes ambiguous >3 days, failed/refused, or stuck queued/sending. AI and deterministic fallback use aggregate counts by bucket and source type only (zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs), create an R1 review task, and send a link-only notice. Zero auto-retry or auto-push.',
+      'Automatically detects MISA AMIS voucher pushes ambiguous >3 days, sent >24h without answer, failed/refused, or stuck queued/sending. AI and deterministic fallback use aggregate counts by bucket and source type only (zero reason text, org_refid/org_refno, party names, amounts, or row UUIDs), create an R1 review task, and send a link-only notice. Zero auto-retry or auto-push.',
     category: 'finance_ar',
     triggerType: 'schedule',
     triggerEvent: 'finance.misa_amis_push.attention_needed',
@@ -2437,6 +2437,153 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Rà soát đồng bộ MISA AMIS ({{trigger.misaAmisPush.bucketLabel}})',
           description:
             '{{steps.summarize_misa_push_attn.summary}}\nMở Ludy Tài chính (Đồng bộ MISA AMIS) để kiểm tra trên AMIS trước khi xác nhận xử lý. Hệ thống không tự động thử lại hay đẩy lại chứng từ.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'bank_feed_sync_attention_review',
+    titleVi: 'Nguồn sao kê ngân hàng cần rà soát -> Tóm tắt & tạo việc kiểm tra',
+    titleEn: 'Bank feed sync attention -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện kết nối nguồn sao kê ngân hàng lỗi xác thực/cấu hình/đọc trang, gián đoạn tạm thời hoặc quá hạn đồng bộ trên 2 ngày (hoặc chưa từng đồng bộ). AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm trạng thái (không nêu số tài khoản, mã kết nối hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Chủ sở hữu hoặc quản trị viên tự kết nối lại thông tin xác thực.',
+    descriptionEn:
+      'Automatically detects mapped bank feeds with auth/config/page failures, transient rate-limit/upstream errors, or stale/never-synced status over 2 days. AI and deterministic fallback use closed outcome-bucket counts only (zero bank_account, external_account_id, account_number, or UUIDs), create an R1 review task, and send a link-only notice. Reconnecting credentials stays human owner/admin work.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.bank_feed.sync_attention',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_bank_feed_sync',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng đồng bộ nguồn sao kê ngân hàng cần rà soát chỉ dựa trên kỳ, nhóm mức độ ưu tiên và số lượng tổng hợp theo từng nguyên nhân. Tuyệt đối không nêu số tài khoản ngân hàng, mã tài khoản ngoài, mã kết nối, tên hiển thị, mã UUID hay đề xuất tự động kết nối lại.',
+        },
+      },
+      {
+        id: 'create_bank_feed_sync_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát đồng bộ sao kê ngân hàng ({{trigger.bankFeed.bucketLabel}})',
+          description:
+            '{{steps.summarize_bank_feed_sync.summary}}\nMở Cài đặt > Kết nối để kiểm tra hoặc chủ sở hữu/quản trị viên kết nối lại nguồn giao dịch ngân hàng. Hệ thống không tự động kết nối lại hay sửa đổi chứng từ.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'einvoice_draft_attention_review',
+    titleVi: 'HĐĐT bán ra lỗi hoặc kẹt -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Sales e-invoice drafts stuck or failed -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện hóa đơn điện tử bán ra (VN) bị lỗi/từ chối, bản nháp bị trả về kèm mã lỗi, kẹt gửi/chờ quá 30 phút hoặc đã phát hành quá 6 giờ nhưng thiếu XML đã ký. AI và bản dự phòng chỉ dùng số lượng tổng hợp (không nêu MST, tên/email người mua, số tiền, mã lỗi chi tiết hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động phát hành hay thử lại.',
+    descriptionEn:
+      'Automatically detects VN sales e-invoice drafts that are failed/rejected, released back to draft with an error code, stuck submitting/pending >30 minutes, or issued >6 hours missing signed XML. AI and deterministic fallback use aggregate counts only (zero tax codes, buyer names/emails, amounts, error codes, or UUIDs), create an R1 review task, and send a link-only notice. Zero auto-issue or auto-retry.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.einvoice_draft.stuck_or_failed',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_einv_draft_health',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng hóa đơn điện tử bán ra (VN) cần rà soát chỉ dựa trên kỳ, nhóm mức độ ưu tiên và số lượng tổng hợp. Tuyệt đối không nêu mã số thuế, tên/địa chỉ/email người mua, số tiền, mã lỗi chi tiết, số hóa đơn, mã UUID hay đề xuất tự động phát hành lại.',
+        },
+      },
+      {
+        id: 'create_einv_draft_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát HĐĐT bán ra ({{trigger.einvoiceDraft.bucketLabel}})',
+          description:
+            '{{steps.summarize_einv_draft_health.summary}}\nMở Ludy Tài chính (Hóa đơn bán ra) để kiểm tra và xử lý thủ công. Hệ thống không tự động phát hành hay thử lại hóa đơn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'stock_count_draft_overdue_review',
+    titleVi: 'Phiếu kiểm kê kho nháp quá hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Overdue draft stock counts -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện phiếu kiểm kê kho nháp quá hạn (từ 7 ngày trở lên hoặc thuộc tháng trước) cần xác nhận trước khi khóa sổ kho (sau khi khóa sổ chỉ có thể hủy). AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm tuổi (không nêu ghi chú, số lượng/giá trị hàng hóa hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động xác nhận, hủy hay hạch toán.',
+    descriptionEn:
+      'Automatically detects draft stock counts overdue by 7+ days or from a prior month that should be confirmed before the month stock is closed (afterwards they can only be cancelled). AI and deterministic fallback use age-bucket counts only (zero notes, amounts, item names, or UUIDs), create an R1 review task, and send a link-only notice. Zero auto-confirm, auto-cancel, or JE posting.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.stock_count.draft_overdue',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_stock_count_overdue',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng phiếu kiểm kê kho ở trạng thái nháp quá hạn chỉ dựa trên kỳ, nhóm tuổi và số lượng tổng hợp. Tuyệt đối không nêu ghi chú, tên hàng hóa, số tiền, tỷ lệ hao hụt, mã kho, mã UUID hay đề xuất tự động xác nhận hoặc hạch toán.',
+        },
+      },
+      {
+        id: 'create_stock_count_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát phiếu kiểm kê kho nháp quá hạn ({{trigger.stockCount.bucketLabel}})',
+          description:
+            '{{steps.summarize_stock_count_overdue.summary}}\nMở Ludy Tài chính (Kiểm kê kho) để đối chiếu và xác nhận bản nháp trước khi khóa sổ kho; các phiếu thuộc kỳ kho đã khóa chỉ có thể hủy. Hệ thống không tự động xác nhận hay ghi nhận bút toán.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },
