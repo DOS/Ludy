@@ -23,6 +23,9 @@ export const zIngestFile = z.object({
   // expense_receipt: a standalone receipt attached to a TK 141 expense claim (#13193), never sent to extraction.
   // hr_evidence: HR certificate, training, and skill evidence (#13235), never sent to extraction.
   source: z.enum(['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx', 'agreement', 'expense_receipt', 'hr_evidence']),
+  // hr_self_document: set when an employee self-upload (stored as source 'hr_evidence') enters through the
+  // dedicated self-service purpose (#14515 Option B), keeping raw source 'hr_evidence' owner/admin-only.
+  uploadPurpose: z.enum(['hr_self_document']).optional(),
   // A video's duration, read by the server from the file (#409).
   durationMs: z.number().int().min(0).max(86_400_000).optional(),
   // An image's size as shown, read by the server from its header (#636); both or neither.
@@ -51,6 +54,56 @@ export function isArchiveType(contentType: string): boolean {
   return ACCEPTED_ARCHIVE_TYPES.includes(contentType);
 }
 
+// Checks whether the caller may upload an employee self-service HR vault document (#14515 Option B).
+// Non-extension, non-MCP users only; HR app must be enabled for the org; owner/admin are allowed directly,
+// while member role must be linked to an active, un-erased ludy_hr.payroll_employee row.
+export async function assertCanUploadHrSelfDocument(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor'>,
+): Promise<{ role: 'owner' | 'admin' | 'member'; legalEntityId: string | null }> {
+  if (ctx.actor.type !== 'user' || ctx.actor.extension || ctx.actor.mcp) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng đăng nhập trực tiếp mới tải lên tài liệu hồ sơ nhân sự');
+  }
+  const { rows: ctxRows } = await sql<{ kind: string | null }>`
+    SELECT (ludy_kernel.ctx_verified()) ->> 'kind' AS kind
+  `.execute(ctx.trx);
+  const kind = ctxRows[0]?.kind ?? '';
+  if (kind.startsWith('mcp_') || kind === 'member_vy') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng đăng nhập trực tiếp mới tải lên tài liệu hồ sơ nhân sự');
+  }
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled
+  `.execute(ctx.trx);
+  if (!appRows[0]?.enabled) {
+    throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
+  }
+  const memberRow = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('role')
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', '=', ctx.actor.userId)
+    .executeTakeFirst();
+  if (!memberRow || (memberRow.role !== 'owner' && memberRow.role !== 'admin' && memberRow.role !== 'member')) {
+    throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền tải lên tài liệu hồ sơ nhân sự');
+  }
+  if (memberRow.role === 'owner' || memberRow.role === 'admin') {
+    return { role: memberRow.role, legalEntityId: null };
+  }
+  const empRows = await sql<{ legal_entity_id: string }>`
+    SELECT e.legal_entity_id::text AS legal_entity_id
+      FROM ludy_hr.payroll_employee e
+     WHERE e.org_id = ${ctx.orgId}::uuid
+       AND e.user_id = ${ctx.actor.userId}::uuid
+       AND e.status = 'active'
+       AND e.erased_at IS NULL
+     LIMIT 1
+  `.execute(ctx.trx);
+  const legalEntityId = empRows.rows[0]?.legal_entity_id ?? null;
+  if (!legalEntityId) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ nhân viên đang làm việc đã liên kết hồ sơ mới tải lên tài liệu tự nộp');
+  }
+  return { role: 'member', legalEntityId };
+}
+
 // Inserts the file row, or finds the org's file with the same bytes (files are deduplicated by content), and queues
 // a new document for reading. createdBy is the user who supplied the bytes: approval counts them as an author of
 // whatever is read from the file (P10), so callers take it from the actor or from a row the database holds, never
@@ -75,7 +128,20 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tải lên ảnh VietQR cấu hình ký kết');
     }
   }
-  if (input.source === 'hr_evidence' && ctx.actor.type !== 'system') {
+  let hrSelfUploader: { role: 'owner' | 'admin' | 'member'; legalEntityId: string | null } | null = null;
+  if (input.uploadPurpose === 'hr_self_document') {
+    if (input.source !== 'hr_evidence') {
+      throw new DomainError('INVALID_PURPOSE', 400, 'Mục đích tệp không khớp với nguồn lưu trữ');
+    }
+    hrSelfUploader = await assertCanUploadHrSelfDocument(ctx);
+    if (
+      hrSelfUploader.role === 'member' &&
+      input.legalEntityId !== undefined &&
+      input.legalEntityId !== hrSelfUploader.legalEntityId
+    ) {
+      throw new DomainError('LEGAL_ENTITY_NOT_ALLOWED', 403, 'Bạn không có quyền với sổ sách của pháp nhân này');
+    }
+  } else if (input.source === 'hr_evidence' && ctx.actor.type !== 'system') {
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tải lên minh chứng nhân sự');
     }
@@ -89,6 +155,10 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tải lên minh chứng nhân sự');
     }
   }
+  const effectiveLegalEntityId =
+    input.uploadPurpose === 'hr_self_document' && hrSelfUploader?.role === 'member'
+      ? (input.legalEntityId ?? hrSelfUploader.legalEntityId ?? undefined)
+      : input.legalEntityId;
   // The link to a mail is the receive path's alone: a member could otherwise name any mail of the org as the source of
   // their upload, and the Inbox would show that mail's sender next to it.
   if (input.inboundMessageId !== undefined && (ctx.actor.type !== 'system' || input.source !== 'email')) {
@@ -99,8 +169,8 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
   }
   // An entity the writer sees (read under its own policies): one that does not exist and one hidden from it answer the
   // same. The database checks it again (file_upload_entity).
-  if (input.legalEntityId !== undefined) {
-    const entity = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.legalEntityId).executeTakeFirst();
+  if (effectiveLegalEntityId !== undefined) {
+    const entity = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('id', '=', effectiveLegalEntityId).executeTakeFirst();
     if (!entity) throw new DomainError('LEGAL_ENTITY_NOT_ALLOWED', 403, 'Bạn không có quyền với sổ sách của pháp nhân này');
   }
   const inserted = await ctx.trx
@@ -120,7 +190,7 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
       // A file stored again (the same bytes) keeps the mail of its first arrival: the conflict below does nothing.
       ...(input.inboundMessageId !== undefined ? { inbound_message_id: input.inboundMessageId } : {}),
       // A file stored again (the same bytes) keeps the entity of its first upload.
-      ...(input.legalEntityId !== undefined ? { upload_entity_id: input.legalEntityId } : {}),
+      ...(effectiveLegalEntityId !== undefined ? { upload_entity_id: effectiveLegalEntityId } : {}),
     })
     .onConflict((oc) => oc.columns(['org_id', 'sha256']).doNothing())
     .returning('id')
@@ -132,7 +202,7 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     // a sha256 with it, and this path is the generic ingest, which refuses those sources.
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.file')
-      .select(['id', 'source', 'original_deleted_at', 'erased_at', 'upload_entity_id', 'promoted_at'])
+      .select(['id', 'source', 'original_deleted_at', 'erased_at', 'upload_entity_id', 'promoted_at', 'created_by'])
       .where('org_id', '=', ctx.orgId)
       .where('sha256', '=', input.sha256)
       .forUpdate()
@@ -140,6 +210,16 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     // Permanently tombstoned hr_evidence files (#13285) cannot be re-ingested as usable duplicates (409 without
     // disclosing PDPL erasure details).
     if (existing.source === 'hr_evidence' && existing.erased_at !== null) {
+      throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này không còn khả dụng trong tổ chức; hãy tải lên tệp khác');
+    }
+    // Member self-uploads never collide silently with another user's hr_evidence file (#14515 Option B).
+    if (
+      input.uploadPurpose === 'hr_self_document' &&
+      hrSelfUploader?.role === 'member' &&
+      ctx.actor.type === 'user' &&
+      existing.source === 'hr_evidence' &&
+      existing.created_by !== ctx.actor.userId
+    ) {
       throw new DomainError('FILE_SOURCE_CONFLICT', 409, 'Tệp này không còn khả dụng trong tổ chức; hãy tải lên tệp khác');
     }
     // Isolated user_avatar files (#13783) never collide with direct uploads, social media, imports, or other purposes.
