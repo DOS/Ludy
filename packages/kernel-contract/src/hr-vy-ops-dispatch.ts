@@ -821,6 +821,7 @@ export const zHrVyOpsCertificatesDisciplinePack = z.strictObject({
     activeEmployeeCount: z.number().int().nonnegative(),
     erasedExcludedCount: z.number().int().nonnegative(),
     validSuppressed: z.boolean(),
+    /** Active certificate/training records (`status = 'valid'`, incl. in-progress/future-dated); null when suppressed or truncated. */
     validCount: z.number().int().nonnegative().nullable(),
     expired: zHrVyOpsCertCountCell,
     expiredMandatory: zHrVyOpsCertCountCell,
@@ -829,6 +830,7 @@ export const zHrVyOpsCertificatesDisciplinePack = z.strictObject({
     expiring60d: zHrVyOpsCertCountCell,
     missingEvidence: zHrVyOpsCertCountCell,
     missingEvidenceMandatory: zHrVyOpsCertCountCell,
+    /** Active employees with no completed, effective certificate (`completion_status = 'completed' AND issued_on <= asOf`). */
     employeesWithoutValidCert: zHrVyOpsCertCountCell,
     categories: z.array(zHrVyOpsCertCategorySummary).max(16),
     suppressedCategoryCount: z.number().int().nonnegative(),
