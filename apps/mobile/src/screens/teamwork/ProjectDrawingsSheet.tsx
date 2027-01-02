@@ -67,6 +67,7 @@ import {
   computeDrawingsFlushCooldownMs,
   computeNextDrawingsQueueRetryAt,
   countDrawingsQueueItemsForProject,
+  countPendingReviewRevisions,
   createDrawingOnServer,
   deleteDrawingOnServer,
   deleteDrawingRevisionOnServer,
@@ -402,6 +403,9 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   const loadSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
   const freshestLiveDetailsRef = useRef<Map<string, DrawingView>>(new Map());
+  const pendingReviewCountByDrawingRef = useRef<
+    Map<string, { updatedAt: string; count: number }>
+  >(new Map());
   const snapshotRef = useRef<CachedProjectDrawingsSnapshot | null>(null);
   const reloadListRef = useRef<((opts?: { isRefresh?: boolean }) => Promise<void>) | null>(null);
   const listStateRef = useRef<{ projectId: string | null; source: 'none' | 'cache' | 'live' }>({
@@ -443,6 +447,8 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     listStateRef.current = { projectId: null, source: 'none' };
     setDetailSource('none');
     detailStateRef.current = { drawingId: null, source: 'none' };
+    freshestLiveDetailsRef.current.clear();
+    pendingReviewCountByDrawingRef.current.clear();
     serverRegisterTruncatedRef.current = false;
     lastServerQueryRef.current = null;
     queueAuthPausedRef.current = false;
@@ -481,6 +487,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     listStateRef.current = { projectId: null, source: 'none' };
     detailStateRef.current = { drawingId: null, source: 'none' };
     freshestLiveDetailsRef.current.clear();
+    pendingReviewCountByDrawingRef.current.clear();
     snapshotRef.current = null;
     serverRegisterTruncatedRef.current = false;
     lastServerQueryRef.current = null;
@@ -681,6 +688,24 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           freshestLiveDetailsRef.current.set(nextDetail.drawing.id, nextDetail.drawing);
         }
         const prevItem = snapshotRef.current?.items.find((it) => it.id === nextDetail.drawing.id);
+        const nextPendingReviewCount = countPendingReviewRevisions(nextDetail.revisions);
+        const prevPendingEntry = pendingReviewCountByDrawingRef.current.get(nextDetail.drawing.id);
+        const prevPendingMs = prevPendingEntry ? Date.parse(prevPendingEntry.updatedAt) : NaN;
+        if (
+          !prevPendingEntry ||
+          !Number.isFinite(prevPendingMs) ||
+          !Number.isFinite(incomingMs) ||
+          incomingMs >= prevPendingMs
+        ) {
+          pendingReviewCountByDrawingRef.current.set(nextDetail.drawing.id, {
+            updatedAt: nextDetail.drawing.updatedAt,
+            count: nextPendingReviewCount,
+          });
+        }
+        const prevPendingCount =
+          prevItem && prevPendingEntry && prevPendingEntry.updatedAt === prevItem.updatedAt
+            ? prevPendingEntry.count
+            : undefined;
         const itemChanged = Boolean(
           prevItem &&
             ((prevItem.currentRevision?.id ?? null) !==
@@ -691,13 +716,24 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
                 (nextDetail.drawing.latestRevision?.status ?? null) ||
               prevItem.revisionCount !== nextDetail.drawing.revisionCount ||
               prevItem.status !== nextDetail.drawing.status ||
-              prevItem.portalVisible !== nextDetail.drawing.portalVisible),
+              prevItem.portalVisible !== nextDetail.drawing.portalVisible ||
+              (prevPendingCount !== undefined && prevPendingCount !== nextPendingReviewCount)),
         );
         detailStateRef.current = { drawingId, source: 'live' };
         setDetail(nextDetail);
         setDetailSource('live');
         setSnapshot((prev) => {
-          const synced = syncDrawingInSnapshot(prev, nextDetail.drawing);
+          const prevSnapItem = prev?.items.find((it) => it.id === nextDetail.drawing.id);
+          const existingPendingReviewCount =
+            prevSnapItem &&
+            prevPendingEntry &&
+            prevPendingEntry.updatedAt === prevSnapItem.updatedAt
+              ? prevPendingEntry.count
+              : undefined;
+          const synced = syncDrawingInSnapshot(prev, nextDetail.drawing, {
+            existingPendingReviewCount,
+            updatedPendingReviewCount: nextPendingReviewCount,
+          });
           snapshotRef.current = synced;
           return synced;
         });

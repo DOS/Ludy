@@ -1508,9 +1508,93 @@ export function computeNextDrawingsQueueRetryAt(
   return { eligibleNow: false, earliestRetryAt };
 }
 
+export interface SyncDrawingPendingReviewOptions {
+  /** Exact count of `in_review` revisions on the previous drawing version, when known. */
+  existingPendingReviewCount?: number;
+  /** Exact count of `in_review` revisions on the updated drawing version, when known. */
+  updatedPendingReviewCount?: number;
+  /** Full revision list for the updated drawing, used to compute the exact `in_review` count. */
+  updatedRevisions?: readonly Pick<DrawingRevisionItem, 'status'>[];
+}
+
+export function countPendingReviewRevisions(
+  revisions: readonly Pick<DrawingRevisionItem, 'status'>[],
+): number {
+  let count = 0;
+  for (const rev of revisions) {
+    if (rev.status === 'in_review') count += 1;
+  }
+  return count;
+}
+
+function normalizeOptionalCount(value: number | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.trunc(value));
+}
+
+function exactPendingReviewCountFromDrawing(drawing: DrawingView): number | null {
+  if (drawing.revisionCount === 0) return 0;
+  const current = drawing.currentRevision;
+  const latest = drawing.latestRevision;
+  if (drawing.revisionCount === 1) {
+    const only = latest ?? current;
+    if (!only) return null;
+    return only.status === 'in_review' ? 1 : 0;
+  }
+  if (drawing.revisionCount === 2 && current && latest && current.id !== latest.id) {
+    return (current.status === 'in_review' ? 1 : 0) + (latest.status === 'in_review' ? 1 : 0);
+  }
+  return null;
+}
+
+function computePendingReviewDelta(
+  existing: DrawingView,
+  updated: DrawingView,
+  options?: SyncDrawingPendingReviewOptions,
+): number {
+  const existingExact =
+    normalizeOptionalCount(options?.existingPendingReviewCount) ??
+    exactPendingReviewCountFromDrawing(existing);
+  const updatedExact =
+    normalizeOptionalCount(options?.updatedPendingReviewCount) ??
+    (options?.updatedRevisions !== undefined
+      ? countPendingReviewRevisions(options.updatedRevisions)
+      : exactPendingReviewCountFromDrawing(updated));
+
+  if (existingExact !== null && updatedExact !== null) {
+    return updatedExact - existingExact;
+  }
+
+  const prevLatest = existing.latestRevision;
+  const nextLatest = updated.latestRevision;
+  const prevLatestPending = prevLatest?.status === 'in_review' ? 1 : 0;
+  const nextLatestPending = nextLatest?.status === 'in_review' ? 1 : 0;
+
+  // Same head revision: count transitions on that revision (e.g., in_review -> approved_ifc,
+  // draft -> in_review, in_review -> superseded).
+  if ((prevLatest?.id ?? null) === (nextLatest?.id ?? null)) {
+    return nextLatestPending - prevLatestPending;
+  }
+
+  // Head revision changed because a revision was added on top: existing revisions keep their
+  // review status on the server (approving a new revision only supersedes the prior IFC row).
+  if (updated.revisionCount > existing.revisionCount) {
+    return nextLatestPending;
+  }
+
+  // Head revision changed because the head revision was removed.
+  if (updated.revisionCount < existing.revisionCount) {
+    return -prevLatestPending;
+  }
+
+  // Same revision count but different head revision (e.g., delete + add between polls).
+  return nextLatestPending - prevLatestPending;
+}
+
 export function syncDrawingInSnapshot(
   prev: CachedProjectDrawingsSnapshot | null,
   updated: DrawingView,
+  options?: SyncDrawingPendingReviewOptions,
 ): CachedProjectDrawingsSnapshot | null {
   if (!prev || prev.projectId.toLowerCase() !== updated.projectId.toLowerCase()) {
     return prev;
@@ -1538,6 +1622,7 @@ export function syncDrawingInSnapshot(
   const hasPortal = isActive && updated.portalVisible;
   const portalDelta = (hasPortal ? 1 : 0) - (hadPortal ? 1 : 0);
   const revCountDelta = updated.revisionCount - existing.revisionCount;
+  const pendingReviewDelta = computePendingReviewDelta(existing, updated, options);
 
   const activeDrawings = Math.max(0, prev.summary.activeDrawings + activeDelta);
   const archivedDrawings = Math.max(0, prev.summary.archivedDrawings + archivedDelta);
@@ -1551,6 +1636,10 @@ export function syncDrawingInSnapshot(
     Math.min(activeDrawings, prev.summary.portalVisibleCount + portalDelta),
   );
   const totalRevisions = Math.max(0, prev.summary.totalRevisions + revCountDelta);
+  const pendingReviewRevisions = Math.max(
+    0,
+    Math.min(totalRevisions, prev.summary.pendingReviewRevisions + pendingReviewDelta),
+  );
 
   return {
     ...prev,
@@ -1563,6 +1652,7 @@ export function syncDrawingInSnapshot(
       missingIfc,
       portalVisibleCount,
       totalRevisions,
+      pendingReviewRevisions,
     },
   };
 }
