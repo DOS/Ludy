@@ -1508,6 +1508,7 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
       },
     );
     expect(first.status).toBe(201);
+    expect(first.headers.get('x-drawing-upload-token-supported')).toBe('1');
     const createdRev = first.body!.revision!;
     expect(createdRev.revisionCode).toBe('REV-T1');
     const storedBlobCountBefore = store.blobs.size;
@@ -1541,10 +1542,48 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
       },
     );
     expect(replay.status).toBe(200);
+    expect(replay.headers.get('x-drawing-upload-token-supported')).toBe('1');
     expect(replay.body!.revision!.id).toBe(createdRev.id);
     expect(replay.body!.revision!.status).toBe('approved_ifc');
     expect(replay.body!.revision!.reviewNote).toBe('Approved by PM before retry');
     expect(store.blobs.size).toBe(storedBlobCountBefore);
+
+    // Mismatched header vs form revisionCode or clientUploadToken is rejected (even when header matches DB)
+    const headerFormCodeMismatch = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T2',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(headerFormCodeMismatch.status).toBe(422);
+
+    const headerFormTokenMismatch = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        declaredType: 'image/jpeg',
+        clientUploadToken: randomUUID(),
+        extraHeaders: {
+          'x-drawing-upload-token': uploadToken,
+          'x-drawing-revision-code': 'REV-T1',
+        },
+      },
+    );
+    expect(headerFormTokenMismatch.status).toBe(422);
 
     // Different manager cannot replay owner's upload token
     const foreignReplay = await uploadRevision(
@@ -1599,7 +1638,7 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
     );
     expect(badToken.status).toBe(422);
 
-    // Even if the drawing is archived after upload commit, replay still reconciles cleanly
+    // Even if the drawing is archived after upload commit, both header and form-only replays reconcile cleanly
     await exec(owner, 'projects.drawing.archive', {
       projectId,
       drawingId: d.id,
@@ -1622,6 +1661,21 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
     );
     expect(archivedReplay.status).toBe(200);
     expect(archivedReplay.body!.revision!.id).toBe(createdRev.id);
+
+    const archivedFormOnlyReplay = await uploadRevision(
+      owner,
+      projectId,
+      d.id,
+      JPEG_WITH_GPS_COMMENT,
+      'site-photo.jpg',
+      {
+        revisionCode: 'REV-T1',
+        declaredType: 'image/jpeg',
+        clientUploadToken: uploadToken,
+      },
+    );
+    expect(archivedFormOnlyReplay.status).toBe(200);
+    expect(archivedFormOnlyReplay.body!.revision!.id).toBe(createdRev.id);
 
     // Immutability trigger rejects changing client_upload_token on approved_ifc revision
     await admin(async (c) => {

@@ -91,6 +91,7 @@ import {
   isQueuedDrawingIdempotencyExpired,
   isValidProjectDrawingCode,
   listDrawingsOnServer,
+  mergeNewerDrawingsIntoSnapshot,
   PROJECT_DRAWING_DISCIPLINES,
   purgeDrawingsCacheOnError,
   resolveOfflinePreviewState,
@@ -400,6 +401,9 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
 
   const loadSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
+  const freshestLiveDetailsRef = useRef<Map<string, DrawingView>>(new Map());
+  const snapshotRef = useRef<CachedProjectDrawingsSnapshot | null>(null);
+  const reloadListRef = useRef<((opts?: { isRefresh?: boolean }) => Promise<void>) | null>(null);
   const listStateRef = useRef<{ projectId: string | null; source: 'none' | 'cache' | 'live' }>({
     projectId: null,
     source: 'none',
@@ -476,6 +480,8 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     previewAbortRef.current?.abort();
     listStateRef.current = { projectId: null, source: 'none' };
     detailStateRef.current = { drawingId: null, source: 'none' };
+    freshestLiveDetailsRef.current.clear();
+    snapshotRef.current = null;
     serverRegisterTruncatedRef.current = false;
     lastServerQueryRef.current = null;
     setSnapshot(null);
@@ -523,6 +529,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         if (loadSeqRef.current !== seq || !checkStillActive()) return;
         if (cached && shouldApplyCachedProjectList(listStateRef.current, projectId)) {
           listStateRef.current = { projectId, source: 'cache' };
+          snapshotRef.current = cached;
           setSnapshot(cached);
           setListSource('cache');
         }
@@ -559,7 +566,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         const isTruncated = isFilteredServerQuery
           ? outcome.value.items.length >= DRAWINGS_LIST_LIMIT
           : outcome.value.summary.totalDrawings > outcome.value.items.length;
-        const nextSnap: CachedProjectDrawingsSnapshot = {
+        const rawSnap: CachedProjectDrawingsSnapshot = {
           projectId,
           items: outcome.value.items,
           summary: outcome.value.summary,
@@ -567,7 +574,9 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           savedAt: Date.now(),
           ...(isTruncated ? { truncated: true } : {}),
         };
+        const nextSnap = mergeNewerDrawingsIntoSnapshot(rawSnap, freshestLiveDetailsRef.current);
         listStateRef.current = { projectId, source: 'live' };
+        snapshotRef.current = nextSnap;
         setSnapshot(nextSnap);
         setListSource('live');
         setNeedsMfa(false);
@@ -660,11 +669,42 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           canManage: outcome.value.canManage,
           savedAt: Date.now(),
         };
+        const prevLive = freshestLiveDetailsRef.current.get(nextDetail.drawing.id);
+        const prevLiveMs = prevLive ? Date.parse(prevLive.updatedAt) : NaN;
+        const incomingMs = Date.parse(nextDetail.drawing.updatedAt);
+        if (
+          !prevLive ||
+          !Number.isFinite(prevLiveMs) ||
+          !Number.isFinite(incomingMs) ||
+          incomingMs >= prevLiveMs
+        ) {
+          freshestLiveDetailsRef.current.set(nextDetail.drawing.id, nextDetail.drawing);
+        }
+        const prevItem = snapshotRef.current?.items.find((it) => it.id === nextDetail.drawing.id);
+        const itemChanged = Boolean(
+          prevItem &&
+            ((prevItem.currentRevision?.id ?? null) !==
+              (nextDetail.drawing.currentRevision?.id ?? null) ||
+              (prevItem.latestRevision?.id ?? null) !==
+                (nextDetail.drawing.latestRevision?.id ?? null) ||
+              (prevItem.latestRevision?.status ?? null) !==
+                (nextDetail.drawing.latestRevision?.status ?? null) ||
+              prevItem.revisionCount !== nextDetail.drawing.revisionCount ||
+              prevItem.status !== nextDetail.drawing.status ||
+              prevItem.portalVisible !== nextDetail.drawing.portalVisible),
+        );
         detailStateRef.current = { drawingId, source: 'live' };
         setDetail(nextDetail);
         setDetailSource('live');
-        setSnapshot((prev) => syncDrawingInSnapshot(prev, nextDetail.drawing));
+        setSnapshot((prev) => {
+          const synced = syncDrawingInSnapshot(prev, nextDetail.drawing);
+          snapshotRef.current = synced;
+          return synced;
+        });
         setNeedsMfa(false);
+        if (itemChanged && reloadListRef.current) {
+          void reloadListRef.current({ isRefresh: true });
+        }
         const preferredRevId =
           nextDetail.drawing.currentRevision?.id ?? nextDetail.revisions[0]?.id ?? null;
         setInspectedRevisionId((prev) =>
@@ -763,6 +803,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     },
     [isOfflineOrReadOnly, loadProjectList],
   );
+  reloadListRef.current = reloadCurrentList;
 
   // Initial load & refreshToken updates (preserves active server-side filter on truncated registers)
   useEffect(() => {

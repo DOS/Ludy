@@ -40,6 +40,7 @@ import {
   isQueuedDrawingIdempotencyExpired,
   isQueuedDrawingOpAutoRetryEligible,
   isValidProjectDrawingCode,
+  mergeNewerDrawingsIntoSnapshot,
   matchesReconciledServerRevision,
   MAX_DRAWING_REVISION_BYTES,
   PROJECT_DRAWING_CODE_PATTERN,
@@ -3343,5 +3344,128 @@ describe('Round 10 reliability & security regressions (atomic chunk writes, revo
     expect(seenHeaderToken).toBe(legacyLocalId);
     expect(res.syncedCount).toBe(1);
     expect(res.remainingCount).toBe(0);
+  });
+
+  it('does not fuzzy-reconcile a different photo when a token-aware server returns 409 (#13152)', async () => {
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+    const rawBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x01, 0x02, 0x03, 0x04]);
+    const token = '77777777-7777-4777-8777-777777777777';
+    const enqTime = Date.parse('2026-12-26T10:00:00.000Z');
+
+    await queue.enqueueRevision(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionCode: 'REV-DUP',
+        revisionStatus: 'draft',
+        changeSummary: 'Same metadata',
+        reviewNote: '',
+        localUri: 'file:///cache/photo-2.jpg',
+        filename: 'photo.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: rawBytes.byteLength,
+        sha256: 'a'.repeat(64),
+        clientUploadToken: token,
+        outcomeUnknown: true,
+      },
+      crypto,
+      enqTime,
+    );
+
+    const conflictFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ code: 'PROJECT_DRAWING_REVISION_CODE_TAKEN', message: 'Code taken' }),
+          {
+            status: 409,
+            headers: {
+              'content-type': 'application/json',
+              'x-drawing-upload-token-supported': '1',
+            },
+          },
+        ),
+    ) as unknown as typeof fetch;
+
+    const getSpy = vi.fn(async () => ({
+      drawing: makeDrawing({ id: DRAWING_ID_1 }),
+      revisions: [
+        makeRevision({
+          id: REV_ID_2,
+          drawingId: DRAWING_ID_1,
+          revisionCode: 'REV-DUP',
+          status: 'draft',
+          filename: 'photo.jpg',
+          mimeType: 'image/jpeg',
+          byteSize: rawBytes.byteLength - 2,
+          sha256: 'f'.repeat(64),
+          changeSummary: 'Same metadata',
+          reviewNote: '',
+          createdBy: USER_A,
+          createdAt: new Date(enqTime + 1_000).toISOString(),
+        }),
+      ],
+      canManage: true,
+    }));
+
+    const res = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: makeClient({ get: getSpy }),
+      getAccessToken: async () => 'tok',
+      blobPort: { readBytes: async () => rawBytes },
+      fetchFn: conflictFetch,
+      forceRetry: true,
+      nowMs: () => enqTime + 5_000,
+    });
+    // Server explicitly checked clientUploadToken and found no match -> must NOT drop queued photo.
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(res.syncedCount).toBe(0);
+    expect(res.remainingCount).toBe(1);
+    expect(res.state.revisions[0]?.status).toBe('failed');
+  });
+
+  it('prevents older concurrent list responses from rolling back fresher live detail (#13152)', () => {
+    const revA = makeRevision({ id: REV_ID_1, revisionCode: 'REV-A', status: 'in_review', isCurrent: false });
+    const revB = makeRevision({ id: REV_ID_2, revisionCode: 'REV-B', status: 'approved_ifc', isCurrent: true });
+    const staleList = {
+      projectId: PROJECT_ID,
+      items: [
+        makeDrawing({
+          id: DRAWING_ID_1,
+          currentRevision: null,
+          latestRevision: revA,
+          revisionCount: 1,
+          updatedAt: '2026-12-20T09:00:00.000Z',
+        }),
+      ],
+      summary: makeSummary({
+        totalDrawings: 1,
+        activeDrawings: 1,
+        withCurrentIfc: 0,
+        missingIfc: 1,
+        totalRevisions: 1,
+      }),
+      canManage: true,
+      savedAt: 1000,
+    };
+    const fresherDetail = makeDrawing({
+      id: DRAWING_ID_1,
+      currentRevision: revB,
+      latestRevision: revB,
+      revisionCount: 2,
+      updatedAt: '2026-12-20T10:00:00.000Z',
+    });
+    const merged = mergeNewerDrawingsIntoSnapshot(
+      staleList,
+      new Map([[DRAWING_ID_1, fresherDetail]]),
+    );
+    expect(merged.items[0]?.currentRevision?.revisionCode).toBe('REV-B');
+    expect(merged.summary.withCurrentIfc).toBe(1);
+    expect(merged.summary.missingIfc).toBe(0);
+    expect(merged.summary.totalRevisions).toBe(2);
   });
 });

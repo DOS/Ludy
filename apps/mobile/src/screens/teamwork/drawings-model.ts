@@ -160,6 +160,7 @@ export type DrawingsActionOutcome<T> =
       code: string | null;
       message: string | null;
       status?: number | null;
+      uploadTokenSupported?: boolean;
     };
 
 export type DrawingBadgeTone = 'info' | 'warn' | 'danger' | 'success';
@@ -1564,6 +1565,29 @@ export function syncDrawingInSnapshot(
       totalRevisions,
     },
   };
+}
+
+/**
+ * Prevents an older concurrent list response from rolling back drawings that were already
+ * refreshed from a newer live detail response.
+ */
+export function mergeNewerDrawingsIntoSnapshot(
+  incoming: CachedProjectDrawingsSnapshot,
+  fresherByDrawingId: ReadonlyMap<string, DrawingView>,
+): CachedProjectDrawingsSnapshot {
+  let merged = incoming;
+  for (const fresher of fresherByDrawingId.values()) {
+    if (fresher.projectId.toLowerCase() !== incoming.projectId.toLowerCase()) continue;
+    const idx = merged.items.findIndex((it) => it.id === fresher.id);
+    if (idx < 0) continue;
+    const candidate = merged.items[idx]!;
+    const fresherMs = Date.parse(fresher.updatedAt);
+    const candidateMs = Date.parse(candidate.updatedAt);
+    if (Number.isFinite(fresherMs) && Number.isFinite(candidateMs) && fresherMs > candidateMs) {
+      merged = syncDrawingInSnapshot(merged, fresher) ?? merged;
+    }
+  }
+  return merged;
 }
 
 export function shouldApplyCachedDrawingDetail(
@@ -3321,7 +3345,11 @@ export async function uploadSingleDrawingRevisionOnServer(
     });
     if (!response.ok) {
       const problem = await parseHttpProblem(response);
-      return classifyHttpStatus(response.status, problem, deps.onKernelError);
+      const classified = classifyHttpStatus(response.status, problem, deps.onKernelError);
+      if (response.headers.get('x-drawing-upload-token-supported') === '1') {
+        return { ...classified, uploadTokenSupported: true };
+      }
+      return classified;
     }
     const raw: unknown = await response.json();
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -3398,7 +3426,11 @@ export async function fetchDrawingRevisionFileOnServer(
     });
     if (!response.ok) {
       const problem = await parseHttpProblem(response);
-      return classifyHttpStatus(response.status, problem, deps.onKernelError);
+      const classified = classifyHttpStatus(response.status, problem, deps.onKernelError);
+      if (response.headers.get('x-drawing-upload-token-supported') === '1') {
+        return { ...classified, uploadTokenSupported: true };
+      }
+      return classified;
     }
 
     const declaredMime = normalizeReceiptMimeType(response.headers.get('content-type'));
@@ -3739,14 +3771,16 @@ export async function flushDrawingsQueue(deps: {
           break;
         }
 
-        // Lost-response replay reconciliation: if the server reports REVISION_CODE_TAKEN or
-        // REVISION_LIMIT (e.g., 100th revision committed before response drop and kernel checks
-        // limit before code uniqueness), verify whether this exact revision already landed on the
-        // server (by exact SHA-256 for PDFs/unstripped images, or by uploader + metadata +
-        // size/time window after server EXIF stripping for lost-response camera photos).
-        // Note: `item` is the pre-POST snapshot, so `item.outcomeUnknown` equals `priorOutcomeUnknown`:
-        // a first-attempt definitive 409 will only reconcile on exact SHA-256, never a teammate's photo.
+        // Legacy-server fallback only: when a token-aware server (signaling
+        // `x-drawing-upload-token-supported: 1`) returns 409 for a request that sent a
+        // `clientUploadToken`, that token was checked and did NOT match any committed row.
+        // Never fall back to heuristic metadata matching in that case, or a different photo
+        // with the same revisionCode/filename could be silently dropped as "synced".
+        const serverCheckedToken = Boolean(
+          (item.clientUploadToken ?? item.localId) && outcome.uploadTokenSupported === true,
+        );
         if (
+          !serverCheckedToken &&
           (outcome.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' ||
             outcome.code === 'PROJECT_DRAWING_REVISION_LIMIT') &&
           (item.sha256 || item.outcomeUnknown)

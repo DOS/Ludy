@@ -13300,6 +13300,7 @@ export function createHttpApp(deps: HttpDeps) {
   // on raster images only (preserving PDF bytes intact), server-generated revisionId/storageKey,
   // Origin check on POST, and attachment CSP + nosniff on GET.
   app.post('/api/projects/:projectId/drawings/:drawingId/revisions', uploadSlot, async (c) => {
+    c.header('x-drawing-upload-token-supported', '1');
     try {
       const who = uploaders.get(c);
       if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
