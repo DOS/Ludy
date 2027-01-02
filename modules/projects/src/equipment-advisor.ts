@@ -65,6 +65,7 @@ export const PROJECT_EQUIPMENT_AUDIT_NOTE_TAG = 'equipment-audit' as const;
 
 const ZERO = new Decimal(0);
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const PROJECT_EQUIPMENT_ADVISOR_LONG_RENTAL_DAYS = 30;
 
 const CHECKOUT_BOUND_CATEGORIES = new Set<ProjectEquipmentAdvisorIssueCategory>([
   'overdue_checkout',
@@ -305,6 +306,7 @@ interface RawAssetAdvisorRow {
   daily_rental_rate: string;
   currency: string;
   status: ProjectEquipmentAssetStatusContract;
+  maintenance_started_at: Date | string | null;
   updated_at: Date | string;
   created_by: string;
   has_active_checkout: boolean;
@@ -651,8 +653,13 @@ export const projectEquipmentAdvisorSource = defineQuery({
 
     const locale: 'vi' | 'en' = input.locale ?? 'vi';
     const now = new Date();
-    const nowIso = now.toISOString();
     const asOfDate = vietnamToday(now);
+    const idleRentalCutoffIso = new Date(
+      now.getTime() - (PROJECT_EQUIPMENT_ADVISOR_IDLE_RENTAL_DAYS - 1) * MS_PER_DAY,
+    ).toISOString();
+    const longRentalCutoffIso = new Date(
+      now.getTime() - (PROJECT_EQUIPMENT_ADVISOR_LONG_RENTAL_DAYS - 1) * MS_PER_DAY,
+    ).toISOString();
 
     const scopedCheckoutId: string | null = input.checkoutId ?? null;
     const scopedAssetId: string | null = input.assetId ?? null;
@@ -784,7 +791,7 @@ export const projectEquipmentAdvisorSource = defineQuery({
           pg_catalog.count(*) FILTER (WHERE a.status <> 'retired')::text AS total_assets,
           pg_catalog.count(*) FILTER (
             WHERE a.status = 'maintenance'
-              AND (a.updated_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              AND (COALESCE(a.maintenance_started_at, a.updated_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                 <= (${asOfDate}::date - ${PROJECT_EQUIPMENT_ADVISOR_LONG_MAINTENANCE_DAYS}::int)
           )::text AS long_maintenance_asset_count
         FROM ludy_projects.project_equipment_assets a
@@ -894,9 +901,17 @@ export const projectEquipmentAdvisorSource = defineQuery({
           CASE
             WHEN c.status = 'checked_out' AND c.expected_return_date IS NOT NULL AND c.expected_return_date < ${asOfDate}::date THEN 0
             WHEN c.status = 'lost_damaged' THEN 1
-            WHEN c.status = 'checked_out' AND a.ownership_kind = 'rented' THEN 2
-            WHEN c.status = 'returned' AND c.return_condition = 'damaged' THEN 3
-            WHEN c.status = 'returned' AND c.rental_total > 0 AND c.expense_id IS NULL THEN 4
+            WHEN c.status = 'checked_out'
+              AND a.ownership_kind = 'rented'
+              AND c.daily_rental_rate > 0
+              AND (
+                (c.expected_return_date IS NULL AND c.checked_out_at < ${idleRentalCutoffIso}::timestamptz)
+                OR c.checked_out_at < ${longRentalCutoffIso}::timestamptz
+              )
+            THEN 2
+            WHEN c.status = 'checked_out' AND a.ownership_kind = 'rented' THEN 3
+            WHEN c.status = 'returned' AND c.return_condition = 'damaged' THEN 4
+            WHEN c.status = 'returned' AND c.rental_total > 0 AND c.expense_id IS NULL THEN 5
             WHEN c.status IN ('returned', 'lost_damaged') AND NOT EXISTS (
               SELECT 1
               FROM ludy_projects.project_equipment_photos p
@@ -904,9 +919,9 @@ export const projectEquipmentAdvisorSource = defineQuery({
                 AND p.project_id = c.project_id
                 AND p.checkout_id = c.id
                 AND p.kind IN ('return', 'damage')
-            ) THEN 5
-            WHEN c.status = 'checked_out' THEN 6
-            ELSE 7
+            ) THEN 6
+            WHEN c.status = 'checked_out' THEN 7
+            ELSE 8
           END ASC,
           c.expected_return_date ASC NULLS LAST,
           c.checked_out_at ASC,
@@ -924,6 +939,7 @@ export const projectEquipmentAdvisorSource = defineQuery({
           a.daily_rental_rate::text AS daily_rental_rate,
           a.currency,
           a.status::text AS status,
+          a.maintenance_started_at,
           a.updated_at,
           a.created_by::text AS created_by,
           EXISTS (
@@ -940,21 +956,22 @@ export const projectEquipmentAdvisorSource = defineQuery({
         ORDER BY
           CASE
             WHEN a.status = 'maintenance'
-              AND (a.updated_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              AND (COALESCE(a.maintenance_started_at, a.updated_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                 <= (${asOfDate}::date - ${PROJECT_EQUIPMENT_ADVISOR_LONG_MAINTENANCE_DAYS}::int)
             THEN 0
             WHEN a.status = 'maintenance' THEN 1
             WHEN a.status = 'checked_out' AND a.ownership_kind = 'rented' THEN 2
             ELSE 3
           END ASC,
-          a.updated_at ASC,
+          CASE
+            WHEN a.status = 'maintenance' THEN COALESCE(a.maintenance_started_at, a.updated_at)
+            ELSE a.updated_at
+          END ASC,
           a.id DESC
         LIMIT ${PROJECT_EQUIPMENT_ADVISOR_ASSETS_SCAN_MAX + 1}`.execute(ctx.trx),
       checkProjectsVyAccess(ctx, { requireNotes: false }),
       loadProjectsAiMeta(ctx.trx, ctx.orgId),
     ]);
-
-    void nowIso;
 
     const checkoutsTruncated =
       rawCheckoutsFetched.length > PROJECT_EQUIPMENT_ADVISOR_CHECKOUTS_SCAN_MAX;
@@ -1107,9 +1124,9 @@ export const projectEquipmentAdvisorSource = defineQuery({
     });
 
     const assets: ProjectEquipmentAdvisorAssetSource[] = rawAssetRows.map((row) => {
-      const updatedIso = toVietnamDateIso(row.updated_at);
+      const maintenanceSinceIso = toVietnamDateIso(row.maintenance_started_at ?? row.updated_at);
       const daysInMaintenance =
-        row.status === 'maintenance' ? diffIsoDays(updatedIso, asOfDate) : 0;
+        row.status === 'maintenance' ? diffIsoDays(maintenanceSinceIso, asOfDate) : 0;
       return {
         id: row.id,
         code: row.code,
@@ -1181,7 +1198,7 @@ export const projectEquipmentAdvisorSource = defineQuery({
         (co.isOverdue ||
           (co.expectedReturnDate === null &&
             co.elapsedDays >= PROJECT_EQUIPMENT_ADVISOR_IDLE_RENTAL_DAYS) ||
-          co.elapsedDays >= 30);
+          co.elapsedDays >= PROJECT_EQUIPMENT_ADVISOR_LONG_RENTAL_DAYS);
 
       if (isIdleRentedBurn) {
         const burnDetailEn =
