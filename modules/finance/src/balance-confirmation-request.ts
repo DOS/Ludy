@@ -8,6 +8,8 @@ import { createPiiShield } from '@ludy/agent';
 import type { MemberRole } from '@ludy/db';
 import {
   VY_LY_DRAFT_PROPOSAL_KIND,
+  VY_LY_DRAFT_REDACTED_TITLE,
+  isVyLyDraftAdmin,
   zBalanceConfirmationCancelInput,
   zBalanceConfirmationCreateInput,
   zBalanceConfirmationGetInput,
@@ -28,7 +30,7 @@ import {
   type BalanceConfirmationTriageResult,
   type LocalizationPack,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, sha256Hex } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, sha256Hex, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { minorUnitStep, orgLocale } from './book-currency.ts';
 import { isInternationalRegime } from './domain/account-map.ts';
@@ -142,7 +144,10 @@ interface RawBalanceConfirmationSelect {
   updated_at: Date | string;
 }
 
-function mapRow(row: RawBalanceConfirmationSelect): BalanceConfirmationRow {
+function mapRow(
+  row: RawBalanceConfirmationSelect,
+  triageResult: BalanceConfirmationTriageResult | null,
+): BalanceConfirmationRow {
   return {
     id: row.id,
     legalEntityId: row.legal_entity_id,
@@ -171,13 +176,78 @@ function mapRow(row: RawBalanceConfirmationSelect): BalanceConfirmationRow {
     disputeNote: row.dispute_note,
     disputeClaimedAmount: row.dispute_claimed_amount !== null ? canonicalStr(row.dispute_claimed_amount) : null,
     triageStatus: row.triage_status,
-    triageResult: parseTriageResult(row.triage_result),
+    triageResult,
     triagedAt: toIsoStringOrNull(row.triaged_at),
     note: row.note,
     createdBy: row.created_by,
     createdAt: toIsoString(row.created_at),
     updatedAt: toIsoString(row.updated_at),
   };
+}
+
+// Fail closed on pre-existing saved triage_result rows (#14310, #14384): non-owner/non-admin callers
+// never see Vy -> Ly draft proposal metadata, missing/inaccessible/cross-entity proposals, or aiSummary.
+async function mapRowsForCaller(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'role'>,
+  rows: readonly RawBalanceConfirmationSelect[],
+): Promise<BalanceConfirmationRow[]> {
+  if (rows.length === 0) return [];
+  const parsedResults = rows.map((row) => parseTriageResult(row.triage_result));
+  if (isVyLyDraftAdmin(ctx.role)) {
+    return rows.map((row, idx) => mapRow(row, parsedResults[idx] ?? null));
+  }
+
+  const proposalIdSet = new Set<string>();
+  for (const parsed of parsedResults) {
+    if (!parsed) continue;
+    for (const match of parsed.matches) {
+      if (match.source === 'proposal') {
+        proposalIdSet.add(match.id.toLowerCase());
+      }
+    }
+  }
+
+  const accessibleProposalKeys = new Set<string>();
+  if (proposalIdSet.size > 0) {
+    const proposalRows = await ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select(['id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('kind', '<>', VY_LY_DRAFT_PROPOSAL_KIND)
+      .where('id', 'in', [...proposalIdSet])
+      .execute();
+    for (const prop of proposalRows) {
+      if (prop.legal_entity_id) {
+        accessibleProposalKeys.add(`${prop.legal_entity_id}:${prop.id.toLowerCase()}`);
+      }
+    }
+  }
+
+  return rows.map((row, idx) => {
+    const parsed = parsedResults[idx] ?? null;
+    if (!parsed) return mapRow(row, null);
+    let changed = parsed.aiSummary !== null || parsed.aiUsed;
+    const matches = parsed.matches.map((match) => {
+      if (match.source !== 'proposal') return match;
+      if (accessibleProposalKeys.has(`${row.legal_entity_id}:${match.id.toLowerCase()}`)) return match;
+      changed = true;
+      return {
+        ...match,
+        date: null,
+        amount: null,
+        label: VY_LY_DRAFT_REDACTED_TITLE,
+      };
+    });
+    const redacted: BalanceConfirmationTriageResult = changed
+      ? {
+          ...parsed,
+          matches,
+          aiSummary: null,
+          aiUsed: false,
+        }
+      : parsed;
+    return mapRow(row, redacted);
+  });
 }
 
 function extractInvoiceTokens(note: string | null, openInvoices: readonly BalanceConfirmationOpenInvoiceSnapshot[]): string[] {
@@ -893,7 +963,7 @@ export const balanceConfirmationList = defineQuery({
       .limit(input.limit ?? 100)
       .execute();
 
-    return rows.map((row) => mapRow(row as unknown as RawBalanceConfirmationSelect));
+    return mapRowsForCaller(ctx, rows as unknown as RawBalanceConfirmationSelect[]);
   },
 });
 
@@ -947,7 +1017,8 @@ export const balanceConfirmationGet = defineQuery({
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy biên bản đối chiếu công nợ');
     }
 
-    return mapRow(row as unknown as RawBalanceConfirmationSelect);
+    const [mapped] = await mapRowsForCaller(ctx, [row as unknown as RawBalanceConfirmationSelect]);
+    return mapped!;
   },
 });
 
