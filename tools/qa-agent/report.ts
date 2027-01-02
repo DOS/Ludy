@@ -301,6 +301,14 @@ function renderExplorerStepCard(step: ExplorerStepTrace): string {
         : step.outcome === 'completed'
           ? 'sev-p3'
           : 'sev-p2';
+  const blockedApiHtml =
+    step.blockedApiRequests && step.blockedApiRequests.length > 0
+      ? [
+          '  <div class="telemetry">',
+          `    <strong>Blocked Read-Only API Writes (${step.blockedApiRequests.length}):</strong> ${escapeHtml(step.blockedApiRequests.join(' | '))}`,
+          '  </div>',
+        ].join('\n')
+      : '';
   return [
     '<article class="capture">',
     '  <header>',
@@ -313,8 +321,11 @@ function renderExplorerStepCard(step: ExplorerStepTrace): string {
     `  <pre class="action-json">${escapeHtml(actionJson)}</pre>`,
     `  ${imgBlock}`,
     `  <div class="telemetry">${escapeHtml(telemetryLine)}</div>`,
+    blockedApiHtml,
     '</article>',
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 function renderExplorerScenarioSection(scenario: ExplorerScenarioResult): string {
@@ -333,6 +344,19 @@ function renderExplorerScenarioSection(scenario: ExplorerScenarioResult): string
           '  </article>',
         ].join('\n')
       : '';
+  const blockedApiHtml =
+    scenario.blockedApiRequests && scenario.blockedApiRequests.length > 0
+      ? [
+          '  <article class="finding sev-p2">',
+          `    <h4>Blocked Read-Only API Write Attempts (${scenario.blockedApiRequests.length})</h4>`,
+          ...scenario.blockedApiRequests.map((entry) => `    <p>${escapeHtml(entry)}</p>`),
+          '  </article>',
+        ].join('\n')
+      : '';
+  const blockedApiMeta =
+    scenario.blockedApiRequests && scenario.blockedApiRequests.length > 0
+      ? ` | Blocked API writes: ${scenario.blockedApiRequests.length}`
+      : '';
   const stepsHtml =
     scenario.steps.length > 0
       ? `  <div class="captures">\n${scenario.steps.map(renderExplorerStepCard).join('\n')}\n  </div>`
@@ -342,8 +366,9 @@ function renderExplorerScenarioSection(scenario: ExplorerScenarioResult): string
     '  <div class="summary-card">',
     `    <h3>${escapeHtml(scenario.scenarioName)} <code>${escapeHtml(scenario.scenarioId)}</code> <span class="badge ${statusClass}">${escapeHtml(scenario.status)}</span></h3>`,
     `    <p>${escapeHtml(scenario.summary)}</p>`,
-    `    <div class="url">Start: ${safeStartUrl ? escapeHtml(safeStartUrl) : '(invalid)'} | Area: ${escapeHtml(scenario.area)} | Viewport: ${scenario.viewport.width}x${scenario.viewport.height} | Theme: ${escapeHtml(scenario.theme)} | Steps: ${scenario.steps.length} | Blocked: ${scenario.blockedActionsCount}</div>`,
+    `    <div class="url">Start: ${safeStartUrl ? escapeHtml(safeStartUrl) : '(invalid)'} | Area: ${escapeHtml(scenario.area)} | Viewport: ${scenario.viewport.width}x${scenario.viewport.height} | Theme: ${escapeHtml(scenario.theme)} | Steps: ${scenario.steps.length} | Blocked: ${scenario.blockedActionsCount}${blockedApiMeta}</div>`,
     '  </div>',
+    blockedApiHtml,
     errorsHtml,
     stepsHtml,
     '</section>',
