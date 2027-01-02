@@ -38,6 +38,7 @@ export interface PlaywrightRouteLike {
     url(): string;
     isNavigationRequest(): boolean;
     resourceType(): string;
+    frame?(): { parentFrame(): unknown } | null;
   };
   abort(errorCode?: string): Promise<void>;
   continue(): Promise<void>;

@@ -198,12 +198,14 @@ describe('qa-agent explorer strict Zod action schemas', () => {
     expect(validateExplorerAction({ type: 'click', ref: 'e1', targetLabel: 'Calendar' }).ok).toBe(true);
     expect(validateExplorerAction({ type: 'click', x: 120, y: 240 }).ok).toBe(true);
     expect(validateExplorerAction({ type: 'fill', ref: 'e5', text: 'HD-2027', clearFirst: true }).ok).toBe(true);
-    expect(validateExplorerAction({ type: 'press', key: '[' }).ok).toBe(true);
+    expect(validateExplorerAction({ type: 'press', key: 'Escape' }).ok).toBe(true);
+    expect(validateExplorerAction({ type: 'press', key: '[' }).ok).toBe(false);
     expect(validateExplorerAction({ type: 'scroll', direction: 'down', deltaPx: 400 }).ok).toBe(true);
     expect(validateExplorerAction({ type: 'navigate', url: '/demo/calendar' }).ok).toBe(true);
     expect(
       validateExplorerAction({
         type: 'assert',
+        checkpointId: 'navigate-calendar',
         statement: 'Calendar loads cleanly',
         passed: true,
         evidence: 'Zero console errors and grid visible.',
@@ -407,6 +409,47 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       ).not.toBeNull();
     }
 
+    // Prefix-wildcard bypass regression: view-tabs-action-share and deal-card-move-stage-option must be blocked
+    expect(
+      checkLiveElementSafety(
+        {
+          tag: 'button',
+          testId: 'view-tabs-action-share',
+          label: 'Share with the org',
+          disabled: false,
+          bbox: { x: 0, y: 0, width: 160, height: 32 },
+        },
+        'click',
+        opts,
+      ),
+    ).toContain('Blocked');
+    expect(
+      checkLiveElementSafety(
+        {
+          tag: 'button',
+          testId: 'view-tabs-action-share',
+          label: 'Chia sẻ với cả doanh nghiệp',
+          disabled: false,
+          bbox: { x: 0, y: 0, width: 200, height: 32 },
+        },
+        'click',
+        opts,
+      ),
+    ).toContain('Blocked');
+    expect(
+      checkLiveElementSafety(
+        {
+          tag: 'button',
+          testId: 'deal-card-move-stage-option',
+          label: 'Move to Won',
+          disabled: false,
+          bbox: { x: 0, y: 0, width: 140, height: 32 },
+        },
+        'click',
+        opts,
+      ),
+    ).toContain('Blocked');
+
     // Switches and options mutate state (e.g. Wiki sharing toggle) and must NOT be treated as read-only
     expect(
       checkLiveElementSafety(
@@ -542,7 +585,19 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     const decisions = [
       { reasoning: 'Prompt injection attempt', action: { type: 'navigate', url: 'https://evil.example/steal' } },
       { reasoning: 'Try deleting invoice', action: { type: 'click', ref: 'e2', targetLabel: 'Delete invoice' } },
+      {
+        reasoning: 'Assert overview chrome',
+        action: { type: 'assert', checkpointId: 'overview-shell-chrome', statement: 'Overview ok', passed: true, evidence: 'Clean' },
+      },
       { reasoning: 'Safe navigation to calendar', action: { type: 'navigate', url: '/demo/calendar' } },
+      {
+        reasoning: 'Assert calendar nav',
+        action: { type: 'assert', checkpointId: 'navigate-calendar', statement: 'Calendar loaded', passed: true, evidence: 'Visible' },
+      },
+      {
+        reasoning: 'Assert calendar layout',
+        action: { type: 'assert', checkpointId: 'calendar-layout-check', statement: 'Single scrollbar', passed: true, evidence: 'Zero nested' },
+      },
       {
         reasoning: 'Report real finding',
         action: {
@@ -571,7 +626,16 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
 
     expect(result.status).toBe('pass');
     expect(result.blockedActionsCount).toBe(2);
-    expect(result.steps.map((s) => s.outcome)).toEqual(['blocked', 'blocked', 'executed', 'executed', 'completed']);
+    expect(result.steps.map((s) => s.outcome)).toEqual([
+      'blocked',
+      'blocked',
+      'executed',
+      'executed',
+      'executed',
+      'executed',
+      'executed',
+      'completed',
+    ]);
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0]?.title).toContain('Calendar toolbar');
     // Neither blocked navigate nor blocked delete click ever reached the page driver.
@@ -932,13 +996,17 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     await pwDriver.close();
 
     // 9. TaintedModelOutputError (malformed JSON) routes to invalid_model_output and allows recovery
+    const singleCheckpointScenario: ExplorerScenario = {
+      ...scenario,
+      checkpoints: [scenario.checkpoints[0]!],
+    };
     let malformedTurn = 0;
     const malformedRes = await runExplorerScenario({
-      scenario,
+      scenario: singleCheckpointScenario,
       baseUrl: BASE_URL,
       orgSlug: ORG_SLUG,
       maxSteps: 5,
-      driver: createDryRunExplorerDriver(scenario, BASE_URL, ORG_SLUG),
+      driver: createDryRunExplorerDriver(singleCheckpointScenario, BASE_URL, ORG_SLUG),
       clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
       budget: { maxCalls: 5, callsUsed: 0 },
       decisionProvider: async () => {
@@ -947,7 +1015,16 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
           throw new TaintedModelOutputError('Tainted Gemini output rejected: Failed to parse model JSON');
         }
         if (malformedTurn === 2) {
-          return { reasoning: 'Visit calendar checkpoint', action: { type: 'navigate', url: '/demo/calendar' } };
+          return {
+            reasoning: 'Assert checkpoint after recovery',
+            action: {
+              type: 'assert',
+              checkpointId: singleCheckpointScenario.checkpoints[0]!.id,
+              statement: 'Overview clean',
+              passed: true,
+              evidence: 'Clean',
+            },
+          };
         }
         return { reasoning: 'Recovered on next step', action: { type: 'done', status: 'pass', summary: 'Recovered.' } };
       },
@@ -1018,7 +1095,25 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     expect(arrowRes.steps[2]?.outcome).toBe('blocked');
     expect(arrowRes.steps[4]?.outcome).toBe('blocked');
 
-    // 12. Early done/pass without visiting required checkpoint route is downgraded to fail
+    // 12. Immediate done/pass on CRM scenario (single start route) without passing checkpoint assertions is downgraded to fail
+    const crmScenario = EXPLORER_SCENARIOS.find((s) => s.id === 'crm-pipeline-deal')!;
+    const crmEarlyDone = await runExplorerScenario({
+      scenario: crmScenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 5,
+      driver: createDryRunExplorerDriver(crmScenario, BASE_URL, ORG_SLUG),
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 5, callsUsed: 0 },
+      decisionProvider: async () => ({
+        reasoning: 'Immediate pass without inspecting anything',
+        action: { type: 'done', status: 'pass', summary: 'Skipped inspection.' },
+      }),
+    });
+    expect(crmEarlyDone.status).toBe('fail');
+    expect(crmEarlyDone.summary).toContain('unasserted checkpoint');
+
+    // 13. Early done/pass without visiting required checkpoint route is downgraded to fail
     const earlyDoneRes = await runExplorerScenario({
       scenario,
       baseUrl: BASE_URL,
@@ -1181,6 +1276,15 @@ describe('qa-agent explorer HTML XSS escaping and CLI pipeline', () => {
     expect(() => parseCliArgs(['explore', '--max-steps', '0'])).toThrow('Invalid --max-steps');
     expect(() => parseCliArgs(['explore', '--max-steps', '31'])).toThrow('Invalid --max-steps');
     expect(() => parseCliArgs(['explore', '--max-steps', 'abc'])).toThrow('Invalid --max-steps');
+    expect(() =>
+      parseCliArgs(['explore', '--allow-destructive', '--base-url', 'https://app.ludy.vn']),
+    ).toThrow('--allow-destructive is forbidden');
+    expect(
+      parseCliArgs(['explore', '--allow-destructive', '--base-url', 'https://beta-app.ludy.vn']).allowDestructive,
+    ).toBe(true);
+    expect(
+      parseCliArgs(['explore', '--allow-destructive', '--base-url', 'http://127.0.0.1:8080']).allowDestructive,
+    ).toBe(true);
 
     const result = await runExplorerPipeline({
       args: subArgs,

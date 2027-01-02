@@ -128,6 +128,17 @@ function splitCsv(raw: string): string[] {
     .filter(Boolean);
 }
 
+function isDisposableTargetHost(rawBaseUrl: string): boolean {
+  const host = new URL(rawBaseUrl).hostname.toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+    return true;
+  }
+  if (host.startsWith('beta-') || host.startsWith('staging.') || host.startsWith('staging-')) {
+    return true;
+  }
+  return host.endsWith('.example.test') || host.endsWith('.local');
+}
+
 export function parseCliArgs(argv: readonly string[]): CliArgs {
   let mode: CliMode = 'critic';
   let startIndex = 0;
@@ -251,6 +262,11 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
   const normalizedUrl = validateBaseUrl(baseUrl);
   if (!SLUG_PATTERN.test(orgSlug)) {
     throw new Error(`Invalid --org-slug "${orgSlug}"`);
+  }
+  if (allowDestructive && !isDisposableTargetHost(normalizedUrl)) {
+    throw new Error(
+      `--allow-destructive is forbidden against non-disposable host "${new URL(normalizedUrl).hostname}" (allowed only on localhost/loopback or beta-/staging/example.test hosts)`,
+    );
   }
   if (repo !== undefined && !REPO_PATTERN.test(repo)) {
     throw new Error(`Invalid --repo "${repo}" (expected owner/repo)`);

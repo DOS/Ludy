@@ -75,7 +75,6 @@ export const ALLOWLISTED_KEYS = [
   'End',
   'PageDown',
   'PageUp',
-  '[',
 ] as const;
 
 export type AllowlistedKey = (typeof ALLOWLISTED_KEYS)[number];
@@ -147,6 +146,7 @@ export interface NavigateAction {
 
 export interface AssertAction {
   readonly type: 'assert';
+  readonly checkpointId?: string;
   readonly statement: string;
   readonly passed: boolean;
   readonly evidence: string;
@@ -313,6 +313,7 @@ const NavigateActionSchema = z.strictObject({
 
 const AssertActionSchema = z.strictObject({
   type: z.literal('assert'),
+  checkpointId: boundedString(1, 80).optional(),
   statement: boundedString(1, 400),
   passed: z.boolean(),
   evidence: boundedString(1, 1000),
@@ -547,14 +548,28 @@ const SIGN_OUT_PATTERN = /\b(log\s*out|sign\s*out)\b/i;
 const SIGN_OUT_VIETNAMESE_PATTERN = /(?:^|[^\p{L}])(đăng\s+xuất)(?:$|[^\p{L}])/iu;
 
 const DESTRUCTIVE_MUTATION_ENGLISH_PATTERN =
-  /\b(delete|remove|destroy|purge|wipe|revoke|terminate|deactivate|close\s+account|cancel|reset|drop|void|disconnect|archive|reject|decline|approve|disburse|post|issue|pay|checkout|charge|subscribe|purchase|buy|upgrade\s+plan|wire\s+transfer|send|sign|submit|confirm|publish|save|create|add|new|edit|update|import|export\s+to|sync\s+now)\b/i;
+  /\b(delete|remove|destroy|purge|wipe|revoke|terminate|deactivate|close\s+account|cancel|reset|drop|void|disconnect|archive|reject|decline|approve|disburse|post|issue|pay|checkout|charge|subscribe|purchase|buy|upgrade\s+plan|wire\s+transfer|send|sign|submit|confirm|publish|save|create|add|new|edit|update|import|export\s+to|sync\s+now|share|unshare|stop\s+sharing|rename|move|assign)\b/i;
 
 const DESTRUCTIVE_MUTATION_VIETNAMESE_PATTERN =
-  /(?:^|[^\p{L}])(xóa|xoá|hủy|huỷ|ngừng\s+hoạt\s+động|thu\s+hồi|đóng\s+tài\s+khoản|duyệt|phê\s+duyệt|từ\s+chối|thanh\s+toán|chuyển\s+khoản|chi\s+tiền|chi\s+trả|hạch\s+toán|ghi\s+sổ|phát\s+hành|nâng\s+cấp|mua\s+gói|ký|gửi|xác\s+nhận|tạo\s+lệnh\s+chi|ngắt\s+kết\s+nối|đăng\s+bài|lưu|tạo\s+mới|thêm|cập\s+nhật|xóa\s+vĩnh\s+viễn|xoá\s+vĩnh\s+viễn)(?:$|[^\p{L}])/iu;
+  /(?:^|[^\p{L}])(xóa|xoá|hủy|huỷ|ngừng\s+hoạt\s+động|thu\s+hồi|đóng\s+tài\s+khoản|duyệt|phê\s+duyệt|từ\s+chối|thanh\s+toán|chuyển\s+khoản|chi\s+tiền|chi\s+trả|hạch\s+toán|ghi\s+sổ|phát\s+hành|nâng\s+cấp|mua\s+gói|ký|gửi|xác\s+nhận|tạo\s+lệnh\s+chi|ngắt\s+kết\s+nối|đăng\s+bài|lưu|tạo\s+mới|thêm|cập\s+nhật|chia\s+sẻ|thôi\s+chia\s+sẻ|đổi\s+tên|di\s+chuyển|chuyển\s+giai\s+đoạn|gán|xóa\s+vĩnh\s+viễn|xoá\s+vĩnh\s+viễn)(?:$|[^\p{L}])/iu;
 
-// Explicitly safe read-only navigation/filter/view terms (used ONLY after confirming zero dangerous triggers).
-const SAFE_NAV_OR_FILTER_TESTID_PATTERN =
-  /^(?:nav|tab|filter|view|sidebar-toggle|theme|sort|page|pagination|expand|collapse|close|back|next|prev|search|deal-card|row|open-detail|menu|breadcrumb)(?:[-_]|$)/i;
+// Exact allowlist of verified read-only data-testid values (no prefix wildcards that could match mutation actions).
+const SAFE_READ_ONLY_TESTIDS = new Set([
+  'sidebar-toggle-btn',
+  'nav-overview',
+  'nav-calendar',
+  'nav-documents',
+  'nav-sales-invoices',
+  'nav-inbox',
+  'nav-deals',
+  'filter-search',
+  'deal-card-open',
+  'view-toggle-board',
+  'view-toggle-list',
+  'view-toggle-table',
+  'view-toggle-calendar',
+  'view-toggle-timeline',
+]);
 
 const SAFE_READ_ONLY_LABEL_PATTERN =
   /^(?:overview|calendar|documents|sales\s+invoices?|invoices?|approval\s+queue|inbox|deals?|contacts?|bank|projects?|notes?|meetings?|notifications?|settings?|search|filter|filters|sort|view|details?|today|next|previous|prev|back|close|close\s+menu|close\s+dialog|close\s+modal|close\s+drawer|close\s+panel|close\s+form|expand|collapse|refresh|menu|sidebar|all|pending|draft|light|dark|week|month|day|agenda|list|board|table|toggle\s+sidebar|tổng\s+quan|lịch|chứng\s+từ|hóa\s+đơn|hoá\s+đơn|hàng\s+đợi\s+duyệt|chờ\s+duyệt|hộp\s+thư|cơ\s+hội|khách\s+hàng|ngân\s+hàng|tìm\s+kiếm|bộ\s+lọc|lọc|sắp\s+xếp|xem|chi\s+tiết|hôm\s+nay|trước|sau|quay\s+lại|đóng|đóng\s+menu|đóng\s+hộp\s+thoại|đóng\s+bảng\s+điều\s+khiển|mở\s+rộng|thu\s+gọn|làm\s+mới|tất\s+cả|nháp|tuần|tháng|ngày|danh\s+sách|bảng)$/iu;
@@ -748,7 +763,7 @@ export function checkLiveElementSafety(
     const isSafeLink = Boolean(el.href);
     const isReadOnlyRole = el.role !== undefined && READ_ONLY_ROLES.has(el.role);
     const isSafeSearch = isSafeSearchFilterInput(el);
-    const isSafeTestId = el.testId !== undefined && SAFE_NAV_OR_FILTER_TESTID_PATTERN.test(el.testId);
+    const isSafeTestId = el.testId !== undefined && SAFE_READ_ONLY_TESTIDS.has(el.testId);
     const isSafeLabel = SAFE_READ_ONLY_LABEL_PATTERN.test(normalizeForMatch(el.label));
     if (!isSafeLink && !isReadOnlyRole && !isSafeSearch && !isSafeTestId && !isSafeLabel) {
       return `Default-deny: refusing non-read-only control "${el.label}" (<${el.tag}>) without --allow-destructive`;
@@ -868,7 +883,7 @@ export function buildExplorerPrompt(input: {
     `    { "type": "press", "key": one of [${ALLOWLISTED_KEYS.map((k) => `"${k}"`).join(', ')}] }`,
     '    { "type": "scroll", "direction": "down" | "up" | "left" | "right", "deltaPx": 50..2000 }',
     `    { "type": "navigate", "url": "${orgRoutePrefix}/..." }`,
-    '    { "type": "assert", "statement": "...", "passed": true | false, "evidence": "..." }',
+    '    { "type": "assert", "checkpointId": "<checkpoint id>", "statement": "...", "passed": true | false, "evidence": "..." }',
     `    { "type": "report_finding", "severity": "P0"|"P1"|"P2"|"P3", "category": one of [${RUBRIC_CATEGORIES.map((c) => `"${c}"`).join(', ')}], "title": "...", "evidence": "...", "suggestedFix": "..." }`,
     '    { "type": "done", "status": "pass" | "fail", "summary": "..." }',
     '}',
@@ -1132,6 +1147,7 @@ export function buildDryRunExplorerDecision(
     reasoning: `Dry-run checkpoint "${checkpoint.id}": asserting layout and telemetry on ${stripUrlQuery(observation.url)}.`,
     action: {
       type: 'assert',
+      checkpointId: checkpoint.id,
       statement: checkpoint.midsceneAssert.slice(0, 400),
       passed:
         observation.telemetry.horizontalOverflowPx <= 1 &&
@@ -1201,13 +1217,36 @@ export async function createPlaywrightExplorerDriver(options: {
       await context.route('**/*', async (route) => {
         const req = route.request();
         if (req.isNavigationRequest() && req.resourceType() === 'document') {
-          const check = validateSafeNavigationTarget(req.url(), options.baseUrl, options.orgSlug);
-          if (!check.allowed) {
-            if (popupErrors.length < 50) {
-              popupErrors.push(`Aborted out-of-scope document navigation: ${check.reason}`);
+          const isMainFrame = req.frame ? req.frame()?.parentFrame() === null : true;
+          if (isMainFrame) {
+            const check = validateSafeNavigationTarget(req.url(), options.baseUrl, options.orgSlug);
+            if (!check.allowed) {
+              if (popupErrors.length < 50) {
+                popupErrors.push(`Aborted out-of-scope document navigation: ${check.reason}`);
+              }
+              await route.abort('blockedbyclient');
+              return;
             }
-            await route.abort('blockedbyclient');
-            return;
+          } else {
+            // Subframe policy: allow same-origin preview iframes, block cross-origin and disallowed schemes.
+            const rawSubUrl = req.url().trim();
+            const baseOrigin = new URL(options.baseUrl).origin;
+            let allowedSubframe = false;
+            try {
+              const subParsed = new URL(rawSubUrl);
+              allowedSubframe =
+                (subParsed.protocol === 'http:' || subParsed.protocol === 'https:') &&
+                subParsed.origin === baseOrigin;
+            } catch {
+              allowedSubframe = false;
+            }
+            if (!allowedSubframe) {
+              if (popupErrors.length < 50) {
+                popupErrors.push(`Aborted out-of-origin subframe navigation (${stripUrlQuery(rawSubUrl)})`);
+              }
+              await route.abort('blockedbyclient');
+              return;
+            }
           }
         }
         await route.continue();
@@ -1463,6 +1502,7 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
   let blockedActionsCount = 0;
   let consecutiveBlocked = 0;
   let hasFailedAssertion = false;
+  const passedCheckpointIds = new Set<string>();
   let status: ExplorerScenarioStatus = 'max_steps_reached';
   let summary = `Reached step cap (${effectiveMaxSteps}) without explicit done action.`;
 
@@ -1802,6 +1842,9 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
       }
 
       if (action.type === 'assert') {
+        if (action.passed && action.checkpointId) {
+          passedCheckpointIds.add(action.checkpointId);
+        }
         if (!action.passed) {
           hasFailedAssertion = true;
           findings.push({
@@ -1942,6 +1985,9 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
 
   const dedupedFindings = deduplicateAndSortFindings(findings);
   const missingCheckpointRoutes = [...requiredCheckpointRoutes].filter((route) => !visitedRoutes.has(route));
+  const missingCheckpointIds = scenario.checkpoints
+    .map((cp) => cp.id)
+    .filter((id) => !passedCheckpointIds.has(id));
   if (status === 'pass' && hasFailedAssertion) {
     status = 'fail';
     summary = `${summary} (downgraded to fail due to failed assertion)`;
@@ -1951,6 +1997,9 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
   } else if (status === 'pass' && missingCheckpointRoutes.length > 0) {
     status = 'fail';
     summary = `${summary} (downgraded to fail: unvisited checkpoint route(s): ${missingCheckpointRoutes.join(', ')})`;
+  } else if (status === 'pass' && missingCheckpointIds.length > 0) {
+    status = 'fail';
+    summary = `${summary} (downgraded to fail: unasserted checkpoint(s): ${missingCheckpointIds.join(', ')})`;
   }
 
   return {
