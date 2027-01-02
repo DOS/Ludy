@@ -301,6 +301,45 @@ export {
   MISA_AMIS_PUSH_ATTENTION_BUCKET_KEYS,
   PUSH_STUCK_QUEUED_MINUTES,
 } from './misa-amis-push-flow.ts';
+import {
+  bankFeedSyncAttentionFlowQueries,
+} from './bank-feed-sync-flow.ts';
+export type {
+  FlowBankFeedSyncAttentionCandidate,
+  FlowBankFeedSyncAttentionEntry,
+  BankFeedSyncAttentionBucketKey,
+} from './bank-feed-sync-flow.ts';
+export {
+  compactBankFeedSyncAttentionRunKey,
+  BANK_FEED_SYNC_ATTENTION_BUCKET_KEYS,
+} from './bank-feed-sync-flow.ts';
+import {
+  einvoiceDraftHealthFlowQueries,
+} from './einvoice-draft-health-flow.ts';
+export type {
+  FlowEinvoiceDraftHealthCandidate,
+  FlowEinvoiceDraftHealthEntry,
+  EinvoiceDraftHealthBucketKey,
+} from './einvoice-draft-health-flow.ts';
+export {
+  compactEinvoiceDraftHealthRunKey,
+  EINVOICE_DRAFT_HEALTH_BUCKET_KEYS,
+  EINVOICE_DRAFT_STUCK_MINUTES,
+  EINVOICE_DRAFT_MISSING_FILES_HOURS,
+} from './einvoice-draft-health-flow.ts';
+import {
+  stockCountDraftOverdueFlowQueries,
+} from './stock-count-flow.ts';
+export type {
+  FlowStockCountDraftOverdueCandidate,
+  FlowStockCountDraftOverdueEntry,
+  StockCountDraftOverdueBucketKey,
+} from './stock-count-flow.ts';
+export {
+  compactStockCountDraftOverdueRunKey,
+  STOCK_COUNT_DRAFT_OVERDUE_BUCKET_KEYS,
+  STOCK_COUNT_DRAFT_OVERDUE_MIN_DAYS,
+} from './stock-count-flow.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
@@ -1134,6 +1173,9 @@ export const financeQueries: FinanceQueryList = [
   ...balanceConfirmationDisputedFlowQueries,
   ...einvoiceNoticePendingFlowQueries,
   ...misaAmisPushAttentionFlowQueries,
+  ...bankFeedSyncAttentionFlowQueries,
+  ...einvoiceDraftHealthFlowQueries,
+  ...stockCountDraftOverdueFlowQueries,
   ...recurringSalesInvoiceQueries,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,

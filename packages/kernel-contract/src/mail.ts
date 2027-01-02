@@ -842,6 +842,7 @@ export const zMailSyncWritebackItem = z.strictObject({
     })
     .nullable()
     .default(null),
+  hasPriorUnlocatedMove: z.boolean().optional(),
   messages: z.array(zMailSyncWritebackMessageItem).max(500),
 });
 export type MailSyncWritebackItem = z.infer<typeof zMailSyncWritebackItem>;
@@ -875,6 +876,7 @@ export const zMailSyncWritebackAckInput = z.strictObject({
     })
     .nullable()
     .optional(),
+  unlocatedMoveGen: z.number().int().positive().nullable().optional(),
   refreshedCredential: zMailSealedCredentialInput.optional(),
 });
 export type MailSyncWritebackAckInput = z.infer<typeof zMailSyncWritebackAckInput>;

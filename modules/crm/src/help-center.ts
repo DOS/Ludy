@@ -62,6 +62,8 @@ function requireHumanUser(
 }
 
 export const HELP_FAQ_EXTRACT_MESSAGES_MAX = 20;
+// Fetch beyond the 800-char prompt slice so literals crossing char 800 are masked in full before slicing (#13476).
+export const HELP_FAQ_EXTRACT_BODY_CHARS_MAX = 2000;
 
 export interface HelpCenterFaqExtractSource {
   conversationId: string;
@@ -634,7 +636,7 @@ export const helpCenterFaqExtractSource = defineQuery({
       }>`
         SELECT
           m.direction,
-          pg_catalog.left(m.body, 800) AS body,
+          pg_catalog.left(m.body, ${HELP_FAQ_EXTRACT_BODY_CHARS_MAX}::int) AS body,
           ai.display_name AS author_display_name,
           ap.name AS author_party_name,
           ap.phone AS author_party_phone,

@@ -17,6 +17,7 @@ import {
   zBalanceConfirmationLinkRotateInput,
   zBalanceConfirmationListInput,
   zBalanceConfirmationMarkSentInput,
+  zBalanceConfirmationMarkTriageFailedInput,
   zBalanceConfirmationOpenInvoiceSnapshot,
   zBalanceConfirmationTriageDisputeInput,
   zBalanceConfirmationTriageResult,
@@ -907,6 +908,42 @@ export const balanceConfirmationTriageDispute = defineCommand({
   },
 });
 
+export const balanceConfirmationMarkTriageFailed = defineCommand({
+  name: 'finance.balance_confirmation.mark_triage_failed',
+  input: zBalanceConfirmationMarkTriageFailedInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ marked: boolean }> => {
+    const now = new Date();
+    const updated = await ctx.trx
+      .updateTable('ludy_finance.balance_confirmation_request')
+      .set({
+        triage_status: 'failed',
+        updated_at: now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.requestId)
+      .where('status', '=', 'disputed')
+      .where('triage_status', 'in', ['none', 'pending'])
+      .returning(['id', 'legal_entity_id'])
+      .executeTakeFirst();
+
+    if (!updated) {
+      return { marked: false };
+    }
+
+    ctx.audit({
+      requestId: updated.id,
+      legalEntityId: updated.legal_entity_id,
+      triageStatus: 'failed',
+      ...(input.errorCode ? { errorCode: input.errorCode } : {}),
+    });
+
+    return { marked: true };
+  },
+});
+
 export const balanceConfirmationList = defineQuery({
   name: 'finance.balance_confirmation.list',
   input: zBalanceConfirmationListInput,
@@ -1029,6 +1066,7 @@ export const balanceConfirmationCommands = [
   balanceConfirmationCancel,
   balanceConfirmationMarkSent,
   balanceConfirmationTriageDispute,
+  balanceConfirmationMarkTriageFailed,
 ];
 
 export const balanceConfirmationQueries = [

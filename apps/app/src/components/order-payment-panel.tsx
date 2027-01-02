@@ -31,6 +31,19 @@ import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { financeModuleInstalled } from './quote-sign-handoff.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 
+const REMINDER_STALE_ERROR_CODES = new Set([
+  'ORDER_NOT_CONFIRMED',
+  'ORDER_CANCELLED',
+  'ORDER_ALREADY_PAID',
+  'ORDER_PAYMENT_PROPOSED',
+  'ORDER_PAYMENT_NOT_ALLOWED',
+  'ORDER_NOTHING_DUE',
+  'ORDER_MILESTONE_NOT_FOUND',
+  'MILESTONE_ALREADY_SETTLED',
+  'ORDER_MILESTONE_INVALID',
+  'MILESTONE_PROPOSAL_PENDING',
+]);
+
 function sameMoney(a: string, b: string): boolean {
   if (a.trim() === '' || b.trim() === '') return false;
   try {
@@ -164,41 +177,81 @@ export function OrderPaymentPanel({
       const seq = ++reminderSeqRef.current;
       const snapshot = captureSnapshotRef.current(milestoneId);
       if (!canDraftReminderRef.current) {
-        return { stale: true as const };
+        return { stale: true as const, mismatch: false as const };
       }
-      const created = await ensureLink(false);
-      if (seq !== reminderSeqRef.current || !canDraftReminderRef.current || snapshot.orderId !== activeOrderIdRef.current) {
-        return { stale: true as const };
+      try {
+        const created = await ensureLink(false);
+        if (seq !== reminderSeqRef.current || !canDraftReminderRef.current || snapshot.orderId !== activeOrderIdRef.current) {
+          return { stale: true as const, mismatch: false as const };
+        }
+        // Legacy confirmed VND orders may have payment_code = null until createLink allocates one.
+        // Record the allocated code even if initial paymentInfo had not loaded yet, so a stale
+        // null response from an in-flight load/refetch does not drop the valid draft.
+        if (snapshot.paymentCode === null && created.paymentCode !== null) {
+          snapshot.paymentCode = created.paymentCode;
+          snapshot.codeAllocated = true;
+        }
+        const publicUrl = fullOrderUrl(created.path);
+        const draft = await client.crm.salesOrders.draftPaymentReminder({
+          orderId: snapshot.orderId,
+          ...(milestoneId ? { milestoneId } : {}),
+          locale: locale === 'en' ? 'en' : 'vi',
+          publicUrl,
+        });
+        if (seq !== reminderSeqRef.current) {
+          return { stale: true as const, mismatch: false as const };
+        }
+        if (!isDraftEligibleRef.current(draft, snapshot)) {
+          return { stale: true as const, mismatch: true as const, seq, orderId: snapshot.orderId };
+        }
+        return { stale: false as const, seq, snapshot, draft };
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code;
+        if (
+          typeof code === 'string' &&
+          REMINDER_STALE_ERROR_CODES.has(code) &&
+          seq === reminderSeqRef.current &&
+          snapshot.orderId === activeOrderIdRef.current
+        ) {
+          setReminderDraftState(null);
+          setStatusNote(null);
+          refresh();
+        }
+        throw error;
       }
-      // Legacy confirmed VND orders may have payment_code = null until createLink allocates one.
-      // Record the allocated code even if initial paymentInfo had not loaded yet, so a stale
-      // null response from an in-flight load/refetch does not drop the valid draft.
-      if (snapshot.paymentCode === null && created.paymentCode !== null) {
-        snapshot.paymentCode = created.paymentCode;
-        snapshot.codeAllocated = true;
+    },
+    onSuccess: (result) => {
+      if (result.stale) {
+        if (
+          result.mismatch &&
+          result.seq === reminderSeqRef.current &&
+          result.orderId === activeOrderIdRef.current &&
+          canDraftReminderRef.current
+        ) {
+          setReminderDraftState(null);
+          setStatusNote(t('reminderPaymentChanged'));
+          refresh();
+        }
+        return;
       }
-      const publicUrl = fullOrderUrl(created.path);
-      const draft = await client.crm.salesOrders.draftPaymentReminder({
-        orderId: snapshot.orderId,
-        ...(milestoneId ? { milestoneId } : {}),
-        locale: locale === 'en' ? 'en' : 'vi',
-        publicUrl,
-      });
-      if (seq !== reminderSeqRef.current || !isDraftEligibleRef.current(draft, snapshot)) {
-        return { stale: true as const };
+      if (result.seq !== reminderSeqRef.current || !isDraftEligibleRef.current(result.draft, result.snapshot)) {
+        if (
+          result.seq === reminderSeqRef.current &&
+          result.snapshot.orderId === activeOrderIdRef.current &&
+          canDraftReminderRef.current
+        ) {
+          setReminderDraftState(null);
+          setStatusNote(t('reminderPaymentChanged'));
+          refresh();
+        }
+        return;
       }
       if (conversationId) {
         window.dispatchEvent(
           new CustomEvent<ReplyInsert>(REPLY_INSERT_EVENT, {
-            detail: { conversationId, text: draft.message },
+            detail: { conversationId, text: result.draft.message },
           }),
         );
-      }
-      return { stale: false as const, seq, snapshot, draft };
-    },
-    onSuccess: (result) => {
-      if (result.stale || result.seq !== reminderSeqRef.current || !isDraftEligibleRef.current(result.draft, result.snapshot)) {
-        return;
       }
       setReminderDraftState({ snapshot: result.snapshot, draft: result.draft });
       setStatusNote(conversationId ? t('insertedIntoReply') : t('reminderDraftReady'));
@@ -358,6 +411,15 @@ export function OrderPaymentPanel({
       if (!target || target.status !== 'pending' || target.proposedRefId !== null) return false;
       if (snapshot.milestoneAmount !== null && !sameMoney(target.amount, snapshot.milestoneAmount)) return false;
       if (!sameMoney(draft.total, target.amount)) return false;
+      if (
+        draft.milestonePosition === null ||
+        (draft.milestonePosition !== undefined && draft.milestonePosition !== target.position)
+      ) {
+        return false;
+      }
+      if (draft.paymentCode !== null && (target.paymentCode ?? info?.paymentCode ?? null) !== draft.paymentCode) {
+        return false;
+      }
       if (target.paymentCode !== snapshot.milestonePaymentCode) return false;
       if (milestoneSummary.nextUnpaidPosition !== null && target.position !== milestoneSummary.nextUnpaidPosition) {
         return false;
@@ -371,7 +433,7 @@ export function OrderPaymentPanel({
       if (milestoneSummary.nextUnpaidPosition !== null && target.position !== milestoneSummary.nextUnpaidPosition) {
         return false;
       }
-    } else if (info && !snapshot.loaded) {
+    } else if (info) {
       if (hasMilestones) return false;
       if (
         draft.paymentCode !== null &&

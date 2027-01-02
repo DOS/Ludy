@@ -120,8 +120,9 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci-postgres
         ports: ['5432:5432']
+        # Run tini as PID 1 (--init) and time out pg_isready before Docker kills it (#14458).
         options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 30
+          --init --health-cmd "pg_isready -U postgres -t 2" --health-interval 2s --health-timeout 10s --health-retries 30
     env:
       LUDY_TEST_ADMIN_URL: postgres://postgres:ci-postgres@localhost:5432/postgres
       BASE_SHA: ${{ github.event.pull_request.base.sha }}

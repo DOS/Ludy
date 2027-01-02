@@ -429,6 +429,47 @@ export function missingMandatoryDocumentCountForPack(
   ).length;
 }
 
+/**
+ * Counts active, non-erased employees missing at least one valid, unexpired mandatory onboarding
+ * document for the given pack and legal-entity scope using SQL-side DISTINCT aggregation.
+ * Avoids JS row-cap truncation (previously `.limit(2000)`) above ~500 fully documented employees.
+ */
+async function countEmployeesMissingMandatoryDocs(
+  ctx: QueryContext,
+  todayVn: string,
+  mandatoryKinds: readonly HrEmployeeDocumentKind[],
+  legalEntityId?: string,
+): Promise<number> {
+  if (mandatoryKinds.length === 0) return 0;
+  const completeEmployees = ctx.trx
+    .selectFrom('ludy_hr.employee_document as doc')
+    .select(['doc.employee_id', 'doc.legal_entity_id'])
+    .where('doc.org_id', '=', ctx.orgId)
+    .where('doc.erased_at', 'is', null)
+    .where('doc.status', '=', 'valid')
+    .where('doc.document_kind', 'in', [...mandatoryKinds])
+    .where(sql<boolean>`(doc.expires_on IS NULL OR doc.expires_on >= ${todayVn}::date)`)
+    .where(leFilterSql('doc.legal_entity_id', legalEntityId))
+    .groupBy(['doc.employee_id', 'doc.legal_entity_id'])
+    .having(sql<boolean>`pg_catalog.count(DISTINCT doc.document_kind) >= ${mandatoryKinds.length}::int`);
+
+  const row = await ctx.trx
+    .selectFrom('ludy_hr.payroll_employee as e')
+    .leftJoin(completeEmployees.as('complete_emp'), (join) =>
+      join
+        .onRef('complete_emp.employee_id', '=', 'e.id')
+        .onRef('complete_emp.legal_entity_id', '=', 'e.legal_entity_id'),
+    )
+    .select(sql<number>`pg_catalog.count(*)::int`.as('missing_count'))
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.erased_at', 'is', null)
+    .where('e.status', '=', 'active')
+    .where(leFilterSql('e.legal_entity_id', legalEntityId))
+    .where('complete_emp.employee_id', 'is', null)
+    .executeTakeFirst();
+  return Number(row?.missing_count ?? 0);
+}
+
 /** Builds deterministic HR Home Today alerts for org `owner` and `admin` roles. */
 export async function hrTodayItemsForManager(
   ctx: QueryContext,
@@ -638,7 +679,8 @@ export async function hrTodayItemsForManager(
     }
 
     const docHorizonIso = addDaysLocalDate(todayVn, HR_DOCUMENT_NOTICE_DAYS);
-    const [anyOrgDoc, docRows] = await Promise.all([
+    const mandatoryKinds = mandatoryOnboardingDocumentKindsForPack(localizationPack);
+    const [anyOrgDoc, docExpiryAgg] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.employee_document')
         .select('id')
@@ -651,49 +693,30 @@ export async function hrTodayItemsForManager(
         .innerJoin('ludy_hr.payroll_employee as e', (join) =>
           join.onRef('e.org_id', '=', 'doc.org_id').onRef('e.id', '=', 'doc.employee_id'),
         )
-        .select(['doc.employee_id', 'doc.document_kind', 'doc.status', 'doc.expires_on'])
+        .select([
+          sql<number>`pg_catalog.count(*) FILTER (WHERE doc.status = 'expired' OR (doc.status = 'valid' AND doc.expires_on IS NOT NULL AND doc.expires_on < ${todayVn}::date))::int`.as('expired_count'),
+          sql<number>`pg_catalog.count(*) FILTER (WHERE doc.status = 'valid' AND doc.expires_on IS NOT NULL AND doc.expires_on >= ${todayVn}::date AND doc.expires_on <= ${docHorizonIso}::date)::int`.as('expiring_count'),
+          sql<string | null>`pg_catalog.min(doc.expires_on) FILTER (WHERE doc.status = 'valid' AND doc.expires_on IS NOT NULL AND doc.expires_on >= ${todayVn}::date AND doc.expires_on <= ${docHorizonIso}::date)::text`.as('expiring_earliest'),
+        ])
         .where('doc.org_id', '=', ctx.orgId)
         .where('doc.erased_at', 'is', null)
         .where('doc.status', '!=', 'revoked')
         .where('e.erased_at', 'is', null)
         .where('e.status', '=', 'active')
         .where(legalEntityScopeSql('doc.legal_entity_id'))
-        .limit(2000)
-        .execute(),
+        .executeTakeFirst(),
     ]);
 
-    const validMandatoryByEmp = new Map<string, Set<string>>();
-    let docExpiringCount = 0;
-    let docExpiringEarliest: string | null = null;
-    let docExpiredCount = 0;
-
-    for (const doc of docRows) {
-      const expIso = doc.expires_on === null ? null : isoDate(doc.expires_on);
-      if (doc.status === 'expired' || (doc.status === 'valid' && expIso !== null && expIso < todayVn)) {
-        docExpiredCount += 1;
-        continue;
-      }
-      if (doc.status === 'valid') {
-        let kinds = validMandatoryByEmp.get(doc.employee_id);
-        if (!kinds) {
-          kinds = new Set<string>();
-          validMandatoryByEmp.set(doc.employee_id, kinds);
-        }
-        kinds.add(doc.document_kind);
-        if (expIso !== null && expIso >= todayVn && expIso <= docHorizonIso) {
-          docExpiringCount += 1;
-          docExpiringEarliest = minDate(docExpiringEarliest, expIso);
-        }
-      }
-    }
+    const docExpiringCount = Number(docExpiryAgg?.expiring_count ?? 0);
+    const docExpiringEarliest = docExpiryAgg?.expiring_earliest ?? null;
+    const docExpiredCount = Number(docExpiryAgg?.expired_count ?? 0);
 
     if (anyOrgDoc !== undefined) {
-      let missingMandatoryEmployees = 0;
-      for (const emp of activeEmployees) {
-        if (missingMandatoryDocumentCountForPack(validMandatoryByEmp.get(emp.id) ?? EMPTY_DOC_KINDS, localizationPack) > 0) {
-          missingMandatoryEmployees += 1;
-        }
-      }
+      const missingMandatoryEmployees = await countEmployeesMissingMandatoryDocs(
+        ctx,
+        todayVn,
+        mandatoryKinds,
+      );
       if (missingMandatoryEmployees > 0) {
         items.push({
           app: 'hr',
@@ -2271,51 +2294,22 @@ async function hrActionFeedForManager(
     // (consistent with employee-documents.ts, self-hub.ts, and #14393) so VN-only cccd_id and
     // tax_commitment_08 are never flagged; VN orgs check all 4 mandatory onboarding kinds.
     const mandatoryKinds = mandatoryOnboardingDocumentKindsForPack(localizationPack);
-    const [anyScopedDoc, docRows] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_hr.employee_document')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('erased_at', 'is', null)
-        .where(leFilterSql('legal_entity_id', legalEntityId))
-        .limit(1)
-        .executeTakeFirst(),
-      ctx.trx
-        .selectFrom('ludy_hr.employee_document as doc')
-        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
-          join.onRef('e.org_id', '=', 'doc.org_id').onRef('e.id', '=', 'doc.employee_id'),
-        )
-        .select(['doc.employee_id', 'doc.document_kind', 'doc.status', 'doc.expires_on'])
-        .where('doc.org_id', '=', ctx.orgId)
-        .where('doc.erased_at', 'is', null)
-        .where('doc.status', '=', 'valid')
-        .where('doc.document_kind', 'in', [...mandatoryKinds])
-        .where('e.erased_at', 'is', null)
-        .where('e.status', '=', 'active')
-        .where(leFilterSql('doc.legal_entity_id', legalEntityId))
-        .limit(2000)
-        .execute(),
-    ]);
+    const anyScopedDoc = await ctx.trx
+      .selectFrom('ludy_hr.employee_document')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('erased_at', 'is', null)
+      .where(leFilterSql('legal_entity_id', legalEntityId))
+      .limit(1)
+      .executeTakeFirst();
 
     if (anyScopedDoc !== undefined) {
-      const validByEmp = new Map<string, Set<string>>();
-      for (const doc of docRows) {
-        const expIso = doc.expires_on === null ? null : isoDate(doc.expires_on);
-        if (doc.status === 'valid' && (expIso === null || expIso >= todayVn)) {
-          let kinds = validByEmp.get(doc.employee_id);
-          if (!kinds) {
-            kinds = new Set<string>();
-            validByEmp.set(doc.employee_id, kinds);
-          }
-          kinds.add(doc.document_kind);
-        }
-      }
-      let missingMandatoryEmployees = 0;
-      for (const emp of lifecycle.activeEmployees) {
-        if (missingMandatoryDocumentCountForPack(validByEmp.get(emp.id) ?? EMPTY_DOC_KINDS, localizationPack) > 0) {
-          missingMandatoryEmployees += 1;
-        }
-      }
+      const missingMandatoryEmployees = await countEmployeesMissingMandatoryDocs(
+        ctx,
+        todayVn,
+        mandatoryKinds,
+        legalEntityId,
+      );
       if (missingMandatoryEmployees > 0) {
         items.push({
           id: 'missing-onboarding-docs',

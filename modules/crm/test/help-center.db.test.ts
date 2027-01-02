@@ -21,7 +21,13 @@ import type {
   HelpCollectionListResult,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type Actor, type UserActor } from '@ludy/kernel-runtime';
-import { crmCommands, crmManifest, crmQueries } from '../src/index.ts';
+import {
+  HELP_FAQ_EXTRACT_BODY_CHARS_MAX,
+  crmCommands,
+  crmManifest,
+  crmQueries,
+  type HelpCenterFaqExtractSource,
+} from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -299,6 +305,52 @@ suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
     );
     const deleted = await exec<HelpArticleDeleted>(o, 'crm.help_center.article_delete', { id: art.id }, asUser(o.admin));
     expect(deleted.deleted).toBe(true);
+  });
+
+  it('fetches faq_extract_source message bodies beyond 800 chars (up to 2000) so literals crossing char 800 are preserved for masking (#13476)', async () => {
+    const o = await createTestOrg();
+    const partyId = randomUUID();
+    const connectionId = randomUUID();
+    const identityId = randomUUID();
+    const conversationId = randomUUID();
+    const crossingBody = `${'a '.repeat(397)}Nguyễn Văn An${' b'.repeat(700)}`;
+    expect(crossingBody.length).toBeGreaterThan(HELP_FAQ_EXTRACT_BODY_CHARS_MAX);
+
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
+       VALUES ($1, $2, 'person', 'Nguyễn Văn An')`,
+      [o.orgId, partyId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+       VALUES ($1, $2, 'facebook_page', 'fb-faq-13476', 'Shop FAQ', 'active', $3)`,
+      [o.orgId, connectionId, o.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name)
+       VALUES ($1, $2, 'facebook', 'ext-faq-13476', 'Nguyễn Văn An')`,
+      [o.orgId, identityId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, kind, channel_connection_id, external_thread_id, identity_id, party_id, status, last_seq, resolved_at, resolved_by, last_message_at, last_inbound_at)
+       VALUES ($1, $2, 'direct', $3, 'ext-thread-faq-13476', $4, $5, 'resolved', 1, now(), $6, now(), now())`,
+      [o.orgId, conversationId, connectionId, identityId, partyId, o.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, author_user_id, author_identity_id, body, sender_verified, tainted, send_state, hidden_at)
+       VALUES ($1, $2, $3, $4, 'direct', 1, 'in', now(), now(), 'contact', NULL, $5, $6, true, true, NULL, NULL)`,
+      [o.orgId, randomUUID(), conversationId, connectionId, identityId, crossingBody],
+    );
+
+    const src = await query<HelpCenterFaqExtractSource>(
+      o,
+      'crm.help_center.faq_extract_source',
+      { conversationId },
+      asUser(o.admin),
+    );
+    expect(src.messages).toHaveLength(1);
+    expect(src.messages[0]!.body.length).toBe(HELP_FAQ_EXTRACT_BODY_CHARS_MAX);
+    expect(src.messages[0]!.body).toContain('Nguyễn Văn An');
   });
 
   it('enforces strict cross-org tenant isolation and cleans rows on org_purge', async () => {

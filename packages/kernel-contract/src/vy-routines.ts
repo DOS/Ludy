@@ -172,6 +172,7 @@ export const VY_ROUTINE_STARTER_TEMPLATE_KEYS = [
   'monthly_finance_close_check',
   'weekly_cash_risk_check',
   'morning_ops_executive_digest',
+  'monthly_ops_close_pulse',
 ] as const;
 export type VyRoutineStarterTemplateKey = (typeof VY_ROUTINE_STARTER_TEMPLATE_KEYS)[number];
 
@@ -334,6 +335,22 @@ export const VY_ROUTINE_STARTERS: readonly VyRoutineStarterDefinition[] = Object
     scheduleCron: '0 8 * * 1-5',
     coworkerPlan: [
       { stepKey: 'vy_finance_overview', coworkerKey: 'gm', domainRead: 'finance_overview', actionKind: 'none' },
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'monthly_ops_close_pulse',
+    persistedStarterKind: 'custom',
+    name: 'Tổng hợp chốt sổ vận hành đầu tháng',
+    description:
+      'Vy tổng hợp nhanh 5 nhóm chốt sổ kế toán lõi tháng trước, nhịp vận hành nhân sự (chỉ số đếm ẩn danh, riêng tư) và nhịp vận hành ký kết (không mật) vào sáng mùng 1 hàng tháng. Chỉ đọc, không tự ghi sổ hay khóa kỳ.',
+    instruction:
+      'Tổng hợp ngắn gọn đầu tháng từ 3 phân hệ: chốt sổ kế toán tháng trước (5 nhóm lõi: đề xuất chờ duyệt, sao kê chưa hạch toán, khóa kho, tờ khai GTGT, khóa kỳ - nhắc mở màn hình Chốt sổ để rà đủ), nhân sự (số đếm ẩn danh đề xuất chờ duyệt, thử việc/hợp đồng sắp hết hạn trong 30 ngày, hành trình chưa xong - không nêu tên hay thông tin cá nhân) và ký kết (gia hạn 30 ngày, sau niêm phong, đợt thanh toán quá hạn, hồ sơ xem quá 48 giờ - loại trừ hợp đồng nhân sự và biên bản họp). Chỉ đọc số liệu, không tự ghi sổ, không khóa kỳ, không tạo công việc hay tự duyệt.',
+    scheduleKind: 'monthly',
+    scheduleCron: '0 8 1 * *',
+    coworkerPlan: [
+      { stepKey: 'vy_month_close', coworkerKey: 'gm', domainRead: 'finance_month_close_status', actionKind: 'none' },
       { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
       { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
     ],

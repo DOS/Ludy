@@ -430,5 +430,38 @@ describe('messenger UI components & WCAG 2.2 AA / Vy-only invariants (#9639)', (
     );
     expect(globalsCss).toContain('scrollbar-gutter: stable;');
     expect(globalsCss).not.toContain('scrollbar-gutter: auto;');
+
+    // Messenger is the only app retaining a desktop collapse toggle, `[` shortcut, and focus restoration (#14472).
+    expect(routeSrc).toContain('messenger-sidebar-expand');
+    expect(routeSrc).toContain('isSidebarToggleShortcut');
+    expect(routeSrc).toContain('expandDesktopSidebar');
+    expect(routeSrc).toContain('collapseSidebarBtnRef.current?.focus');
+    expect(routeSrc).toContain('expandSidebarBtnRef.current?.focus');
+    const withCollapseHtml = renderWithIntl(
+      <MessengerChannelSidebar
+        channels={[CHANNEL_GENERAL]}
+        selectedChannelId={CHANNEL_GENERAL.id}
+        onSelectChannel={() => undefined}
+        onOpenCreateChannel={() => undefined}
+        onOpenStartDm={() => undefined}
+        canCreateChannel
+        onCollapseDesktop={() => undefined}
+      />,
+      'en',
+    );
+    expect(withCollapseHtml).toContain('data-testid="messenger-sidebar-collapse"');
+    expect(withCollapseHtml).toContain('Collapse chat list ([)');
+    const withoutCollapseHtml = renderWithIntl(
+      <MessengerChannelSidebar
+        channels={[CHANNEL_GENERAL]}
+        selectedChannelId={CHANNEL_GENERAL.id}
+        onSelectChannel={() => undefined}
+        onOpenCreateChannel={() => undefined}
+        onOpenStartDm={() => undefined}
+        canCreateChannel
+      />,
+      'en',
+    );
+    expect(withoutCollapseHtml).not.toContain('data-testid="messenger-sidebar-collapse"');
   });
 });

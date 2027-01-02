@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installedApps } from '../src/lib/apps.ts';
-import { isFullBleedWorkspacePath, resolveShellWidthMode } from '../src/lib/project-nav-prefs.ts';
+import { isFullBleedWorkspacePath, isSelfScrollingFullBleedPath, resolveShellWidthMode } from '../src/lib/project-nav-prefs.ts';
 import { MODULE_SCREENS } from '@ludy/kernel-contract';
 
 type SidebarRail = typeof import('../src/lib/sidebar-rail.ts');
@@ -295,6 +295,55 @@ describe('resolveShellWidthMode (Navigation & Shell v2 Slice 1, #13300)', () => 
     ]) {
       expect(resolveShellWidthMode(path), path).toBe('fluid');
       expect(isFullBleedWorkspacePath(path), path).toBe(false);
+    }
+  });
+});
+
+describe('isSelfScrollingFullBleedPath (#14471)', () => {
+  it('matches workspaces that manage internal vertical scroll panes from md: upward', () => {
+    for (const path of [
+      '/acme/calendar',
+      '/acme/calendar/',
+      '/acme/calendar?view=week#top',
+      '/o/acme/calendar',
+      '/acme/CALENDAR',
+      '/acme/vy',
+      '/acme/vy/',
+      '/acme/vy/threads/1',
+      '/o/acme/vy',
+      '/acme/messenger',
+      '/acme/messenger/ch-1',
+      '/o/acme/messenger/',
+      '/acme/mail',
+      '/acme/mail/inbox',
+      '/o/acme/mail?folder=sent',
+    ]) {
+      expect(isSelfScrollingFullBleedPath(path), path).toBe(true);
+      expect(isFullBleedWorkspacePath(path), path).toBe(true);
+    }
+  });
+
+  it('excludes shell-scrolled, xl-only split, and non-matching routes to prevent clipped scrolling', () => {
+    for (const path of [
+      '/calendar',
+      '/acme/social/inbox',
+      '/o/acme/social/inbox',
+      '/acme/notes',
+      '/acme/notes/n-1',
+      '/acme/deals',
+      '/acme/calendar/sub',
+      '/acme/calendar-settings',
+      '/acme/messenger-other',
+      '/acme/mail-archive',
+      '/acme/vy-other',
+      '/acme/overview',
+      '/acme/tasks',
+      '/acme/projects',
+      '/acme/my-work',
+      '/acme/meetings',
+      '/acme/settings',
+    ]) {
+      expect(isSelfScrollingFullBleedPath(path), path).toBe(false);
     }
   });
 });

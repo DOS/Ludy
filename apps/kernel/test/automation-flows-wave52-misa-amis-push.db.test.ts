@@ -14,7 +14,7 @@
 //   - Excludes accepted, sent, fresh ambiguous (<=3d), fresh sending (<=5m), and fresh queued (<=30m)
 //   - Evaluates flow.conditions per bucket before burning dedup keys (#14219 pattern)
 //   - Applies excludeRunKeys before limit and escalates
-//     ambiguous_over_3d -> failed_or_refused -> stuck_queued_or_sending
+//     ambiguous_over_3d -> sent_over_24h -> failed_or_refused -> stuck_queued_or_sending
 //   - Rejects stale preferredBucket on dispatch (never runs under a mismatched bucket dedup key)
 //   - AI-off deterministic fallback creates R1 review task + link-only notice with zero auto-retry,
 //     zero auto-push (zero mail_message rows, zero journal_entry rows, unchanged push state/attempts),
@@ -58,6 +58,7 @@ suite('Ludy Flows Wave 52-2 finance.misa_amis_push.attention_needed (#14433)', (
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let app: Runtime;
+  let appDb: ReturnType<typeof createDb>;
   let worker: Runtime;
   let orgA = '';
   let orgB = '';
@@ -210,6 +211,7 @@ suite('Ludy Flows Wave 52-2 finance.misa_amis_push.attention_needed (#14433)', (
     const appBuilt = buildRuntime(login('ludy_app', 'test-app-pw'));
     const workerBuilt = buildRuntime(login('ludy_worker', 'test-worker-pw'));
     app = appBuilt.rt;
+    appDb = appBuilt.db;
     worker = workerBuilt.rt;
 
     ownerA = await upsertIdentity(appBuilt.db, {
@@ -958,5 +960,419 @@ suite('Ludy Flows Wave 52-2 finance.misa_amis_push.attention_needed (#14433)', (
       period: periodYm,
       bucket: 'failed_or_refused',
     });
+  });
+
+  it('tracks sent_over_24h (ASP/unpolled) with midnight rollover and retries stuck_queued_or_sending after blocked/RECORD_UNREADABLE (#14452)', async () => {
+    // Fresh owner users keep per-user org_create_per_day (= 5) strictly satisfied.
+    const ownerSent = await upsertIdentity(appDb, {
+      issuer: 'flows-w52-misapush-test',
+      subject: randomUUID(),
+      email: 'misapush-owner-sent@example.com',
+      name: 'Owner Sent',
+    });
+    const ownerDedup = await upsertIdentity(appDb, {
+      issuer: 'flows-w52-misapush-test',
+      subject: randomUUID(),
+      email: 'misapush-owner-dedup@example.com',
+      name: 'Owner Dedup',
+    });
+
+    const sentOrg = (await createOrg(app, asUser(ownerSent), 'MISA Push Sent24h Org')).orgId;
+    const sentEntity = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [sentOrg],
+        )
+      ).rows[0]!.id,
+    );
+    const sentConn = await seedMisaConnection(sentOrg, sentEntity, ownerSent);
+
+    // Fresh sent row (2h ago) must NOT trigger sent_over_24h.
+    await seedMisaPush({
+      orgId: sentOrg,
+      legalEntityId: sentEntity,
+      connectionId: sentConn,
+      sourceType: 'cash_voucher',
+      state: 'sent',
+      sentAtSql: "pg_catalog.now() - interval '2 hours'",
+      updatedAtSql: "pg_catalog.now() - interval '2 hours'",
+      requestedBy: ownerSent,
+    });
+    expect(
+      await worker.query<FlowMisaAmisPushAttentionCandidate[]>(
+        'finance.flow.misa_amis_push_attention_eval',
+        { legalEntityId: sentEntity },
+        { orgId: sentOrg, actor: asSystem },
+      ),
+    ).toEqual([]);
+
+    // Aged sent row (25h ago, e.g. unpolled ASP connection) triggers sent_over_24h.
+    const rSentAged = await seedMisaPush({
+      orgId: sentOrg,
+      legalEntityId: sentEntity,
+      connectionId: sentConn,
+      sourceType: 'purchase_document',
+      state: 'sent',
+      orgRefno: 'PM-SECRET-SENT25H-01',
+      sentAtSql: "pg_catalog.now() - interval '25 hours'",
+      updatedAtSql: "pg_catalog.now() - interval '25 hours'",
+      requestedBy: ownerSent,
+    });
+    await seedMisaPush({
+      orgId: sentOrg,
+      legalEntityId: sentEntity,
+      connectionId: sentConn,
+      sourceType: 'cash_voucher',
+      state: 'ambiguous',
+      updatedAtSql: "pg_catalog.now() - interval '4 days'",
+      requestedBy: ownerSent,
+    });
+    await seedMisaPush({
+      orgId: sentOrg,
+      legalEntityId: sentEntity,
+      connectionId: sentConn,
+      sourceType: 'sales_document',
+      state: 'failed',
+      requestedBy: ownerSent,
+    });
+    await seedMisaPush({
+      orgId: sentOrg,
+      legalEntityId: sentEntity,
+      connectionId: sentConn,
+      sourceType: 'cash_voucher',
+      state: 'queued',
+      requestedAtSql: "pg_catalog.now() - interval '45 minutes'",
+      updatedAtSql: "pg_catalog.now() - interval '45 minutes'",
+      requestedBy: ownerSent,
+    });
+
+    const sentEval = await worker.query<FlowMisaAmisPushAttentionCandidate[]>(
+      'finance.flow.misa_amis_push_attention_eval',
+      { legalEntityId: sentEntity },
+      { orgId: sentOrg, actor: asSystem },
+    );
+    expect(sentEval).toHaveLength(1);
+    expect(sentEval[0]!.sentOver24hCount).toBe(1);
+    expect(sentEval[0]!.attentionTotalCount).toBe(4);
+    expect(sentEval[0]!.matchingBuckets).toEqual([
+      'ambiguous_over_3d',
+      'sent_over_24h',
+      'failed_or_refused',
+      'stuck_queued_or_sending',
+    ]);
+    expect(JSON.stringify(sentEval)).not.toContain(rSentAged.orgRefno);
+    expect(JSON.stringify(sentEval)).not.toContain(rSentAged.id);
+
+    // Midnight Vietnam-time rollover keeps a sent row >24h before end of yesterday visible.
+    const yesterdayIso = await admin(async (c) =>
+      (
+        await c.query<{ d: string }>(
+          `SELECT pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1, 'YYYY-MM-DD') AS d`,
+        )
+      ).rows[0]!.d,
+    );
+    const rolloverSentOrg = (
+      await createOrg(app, asUser(ownerSent), 'MISA Push Sent24h Rollover Org')
+    ).orgId;
+    const rolloverSentEntity = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [rolloverSentOrg],
+        )
+      ).rows[0]!.id,
+    );
+    const rolloverSentConn = await seedMisaConnection(rolloverSentOrg, rolloverSentEntity, ownerSent);
+    await seedMisaPush({
+      orgId: rolloverSentOrg,
+      legalEntityId: rolloverSentEntity,
+      connectionId: rolloverSentConn,
+      sourceType: 'sales_document',
+      state: 'sent',
+      sentAtSql: `('${yesterdayIso} 12:00:00'::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh') - interval '25 hours'`,
+      updatedAtSql: `('${yesterdayIso} 12:00:00'::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh') - interval '25 hours'`,
+      requestedBy: ownerSent,
+    });
+    const rolloverSentEval = await worker.query<FlowMisaAmisPushAttentionCandidate[]>(
+      'finance.flow.misa_amis_push_attention_eval',
+      { legalEntityId: rolloverSentEntity, asOfDate: yesterdayIso },
+      { orgId: rolloverSentOrg, actor: asSystem },
+    );
+    expect(rolloverSentEval).toHaveLength(1);
+    expect(rolloverSentEval[0]!.bucket).toBe('sent_over_24h');
+    expect(rolloverSentEval[0]!.sentOver24hCount).toBe(1);
+
+    // Install and dispatch sent_over_24h -> verify ai_preflight allowlist and fallback label.
+    const sentInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      {
+        templateKey: 'misa_amis_push_attention_review',
+        enable: false,
+        legalEntityId: sentEntity,
+      },
+      { orgId: sentOrg, actor: asUser(ownerSent) },
+    );
+    const sentFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: sentInstalled.id },
+      { orgId: sentOrg, actor: asUser(ownerSent) },
+    );
+    const sentRun = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: sentFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.misa_amis_push.attention_needed',
+        idempotencyKey: `sched:${sentFlow.id}:misapush:${compactMisaAmisPushAttentionRunKey(sentEntity, 'sent_over_24h', periodYm)}`,
+        rawPayload: {
+          legalEntityId: sentEntity,
+          asOfDate: todayIso,
+          period: periodYm,
+          bucket: 'sent_over_24h',
+        },
+        deferAiSteps: true,
+      },
+      { orgId: sentOrg, actor: asSystem },
+    );
+    expect(sentRun.status).toBe('waiting_ai');
+    const sentPreflight = await worker.execute<FlowAiPreflightResult>(
+      'kernel.flow.ai_preflight',
+      {
+        runId: sentRun.runId!,
+        stepIndex: 0,
+        rawPayload: {
+          legalEntityId: sentEntity,
+          asOfDate: todayIso,
+          period: periodYm,
+          bucket: 'sent_over_24h',
+        },
+      },
+      { orgId: sentOrg, actor: asSystem },
+    );
+    expect(sentPreflight.proceed).toBe(true);
+    if (!sentPreflight.proceed || sentPreflight.request.kind !== 'ai.summarize') {
+      throw new Error('expected ai.summarize preflight for sent_over_24h');
+    }
+    expect(sentPreflight.fallbackTainted).toBe(false);
+    expect(sentPreflight.request.facts['misaAmisPush.bucket']).toBe('sent_over_24h');
+    expect(sentPreflight.request.facts['misaAmisPush.sentOver24hCount']).toBe(1);
+    expect(sentPreflight.request.fallbackText).toContain('Đã gửi quá 24 giờ chưa có phản hồi');
+    expect(sentPreflight.request.fallbackText).toContain('đã gửi >24 giờ: 1');
+
+    // Dedup refinement: short-lived stuck_queued_or_sending finishing blocked/RECORD_UNREADABLE
+    // does NOT consume the monthly dedup key, retries with :r1, and consumes once a real run succeeds.
+    const dedupOrg = (await createOrg(app, asUser(ownerDedup), 'MISA Push Dedup Org')).orgId;
+    const dedupEntity = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [dedupOrg],
+        )
+      ).rows[0]!.id,
+    );
+    const dedupConn = await seedMisaConnection(dedupOrg, dedupEntity, ownerDedup);
+    const dedupInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      {
+        templateKey: 'misa_amis_push_attention_review',
+        enable: false,
+        legalEntityId: dedupEntity,
+      },
+      { orgId: dedupOrg, actor: asUser(ownerDedup) },
+    );
+    const dedupFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: dedupInstalled.id },
+      { orgId: dedupOrg, actor: asUser(ownerDedup) },
+    );
+
+    const stuckBaseKey = compactMisaAmisPushAttentionRunKey(
+      dedupEntity,
+      'stuck_queued_or_sending',
+      periodYm,
+    );
+    const stuckInitialKey = `sched:${dedupFlow.id}:misapush:${stuckBaseKey}`;
+
+    // Dispatch with zero stuck rows -> blocked/RECORD_UNREADABLE.
+    const blockedRun = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: dedupFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.misa_amis_push.attention_needed',
+        idempotencyKey: stuckInitialKey,
+        rawPayload: {
+          legalEntityId: dedupEntity,
+          asOfDate: todayIso,
+          period: periodYm,
+          bucket: 'stuck_queued_or_sending',
+        },
+      },
+      { orgId: dedupOrg, actor: asSystem },
+    );
+    expect(blockedRun.status).toBe('blocked');
+    expect(blockedRun.reasonCode).toBe('RECORD_UNREADABLE');
+
+    // Now a genuine stuck queued row appears -> sweep MUST emit :r1 (dedup key was NOT consumed).
+    await seedMisaPush({
+      orgId: dedupOrg,
+      legalEntityId: dedupEntity,
+      connectionId: dedupConn,
+      sourceType: 'cash_voucher',
+      state: 'queued',
+      requestedAtSql: "pg_catalog.now() - interval '45 minutes'",
+      updatedAtSql: "pg_catalog.now() - interval '45 minutes'",
+      requestedBy: ownerDedup,
+    });
+    const retrySweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: dedupFlow.id, limit: 10 },
+      { orgId: dedupOrg, actor: asSystem },
+    );
+    expect(retrySweep.candidates).toHaveLength(1);
+    const retryCand = retrySweep.candidates[0]!;
+    expect(retryCand.idempotencyKey).toBe(`${stuckInitialKey}:r1`);
+    expect(retryCand.idempotencyKey.length).toBeLessThanOrEqual(160);
+
+    // Dispatch :r1 -> succeeds and now consumes the monthly dedup key.
+    const succeededRetry = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: dedupFlow.id,
+        triggerEventId: retryCand.triggerEventId,
+        triggerEventType: 'finance.misa_amis_push.attention_needed',
+        idempotencyKey: retryCand.idempotencyKey,
+        rawPayload: retryCand.rawPayload,
+      },
+      { orgId: dedupOrg, actor: asSystem },
+    );
+    expect(succeededRetry.status).toBe('succeeded');
+
+    const afterSuccessSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: dedupFlow.id, limit: 10 },
+      { orgId: dedupOrg, actor: asSystem },
+    );
+    expect(afterSuccessSweep.candidates).toEqual([]);
+
+    // Verify schedule_candidates consumes blocked/RECORD_UNREADABLE after a step has already completed
+    // (e.g., customized action-before-AI flow that blocked on resume) so duplicate tasks never fire.
+    const capOrg = (await createOrg(app, asUser(ownerDedup), 'MISA Push MidRun Block Org')).orgId;
+    const capEntity = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [capOrg],
+        )
+      ).rows[0]!.id,
+    );
+    const capConn = await seedMisaConnection(capOrg, capEntity, ownerDedup);
+    await seedMisaPush({
+      orgId: capOrg,
+      legalEntityId: capEntity,
+      connectionId: capConn,
+      sourceType: 'cash_voucher',
+      state: 'queued',
+      requestedAtSql: "pg_catalog.now() - interval '45 minutes'",
+      updatedAtSql: "pg_catalog.now() - interval '45 minutes'",
+      requestedBy: ownerDedup,
+    });
+    const capInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      {
+        templateKey: 'misa_amis_push_attention_review',
+        enable: false,
+        legalEntityId: capEntity,
+      },
+      { orgId: capOrg, actor: asUser(ownerDedup) },
+    );
+    const capFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: capInstalled.id },
+      { orgId: capOrg, actor: asUser(ownerDedup) },
+    );
+    const capBaseKey = compactMisaAmisPushAttentionRunKey(
+      capEntity,
+      'stuck_queued_or_sending',
+      periodYm,
+    );
+    await admin(async (c) => {
+      const runId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.automation_flow_run (
+           org_id, id, flow_id, flow_version, trigger_event_id, trigger_event_type,
+           idempotency_key, causation_root_event_id, acting_user_id, next_step_index,
+           status, reason_code, finished_at
+         ) VALUES (
+           $1, $2, $3, 1, $4, 'finance.misa_amis_push.attention_needed',
+           $5, $4, $6, 1,
+           'blocked', 'RECORD_UNREADABLE', pg_catalog.now()
+         )`,
+        [
+          capOrg,
+          runId,
+          capFlow.id,
+          randomUUID(),
+          `sched:${capFlow.id}:misapush:${capBaseKey}`,
+          ownerDedup,
+        ],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.automation_flow_step_run (
+           org_id, id, run_id, step_index, step_id, step_kind, action_type, risk_tier,
+           execution_mode, status, step_idempotency_key, started_at, finished_at
+         ) VALUES (
+           $1, $2, $3, 0, 'create_task_before_ai', 'action', 'kernel.flow.create_task', 'R1',
+           'auto_executed', 'succeeded', $4, pg_catalog.now(), pg_catalog.now()
+         )`,
+        [capOrg, randomUUID(), runId, `step:${runId}:0`],
+      );
+    });
+    const afterMidRunBlockSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: capFlow.id, limit: 10 },
+      { orgId: capOrg, actor: asSystem },
+    );
+    expect(afterMidRunBlockSweep.candidates).toEqual([]);
+
+    // Conversely, blocked/RECORD_UNREADABLE on sent_over_24h STILL consumes its monthly dedup key.
+    const sentBaseKey = compactMisaAmisPushAttentionRunKey(dedupEntity, 'sent_over_24h', periodYm);
+    const sentBlockedKey = `sched:${dedupFlow.id}:misapush:${sentBaseKey}`;
+    const sentBlockedRun = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: dedupFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.misa_amis_push.attention_needed',
+        idempotencyKey: sentBlockedKey,
+        rawPayload: {
+          legalEntityId: dedupEntity,
+          asOfDate: todayIso,
+          period: periodYm,
+          bucket: 'sent_over_24h',
+        },
+      },
+      { orgId: dedupOrg, actor: asSystem },
+    );
+    expect(sentBlockedRun.status).toBe('blocked');
+    expect(sentBlockedRun.reasonCode).toBe('RECORD_UNREADABLE');
+
+    await seedMisaPush({
+      orgId: dedupOrg,
+      legalEntityId: dedupEntity,
+      connectionId: dedupConn,
+      sourceType: 'purchase_document',
+      state: 'sent',
+      sentAtSql: "pg_catalog.now() - interval '26 hours'",
+      updatedAtSql: "pg_catalog.now() - interval '26 hours'",
+      requestedBy: ownerDedup,
+    });
+    const sentAfterBlockedSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: dedupFlow.id, limit: 10 },
+      { orgId: dedupOrg, actor: asSystem },
+    );
+    expect(sentAfterBlockedSweep.candidates).toEqual([]);
   });
 });

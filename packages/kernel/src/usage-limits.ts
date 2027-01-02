@@ -483,7 +483,38 @@ export const releaseUploadStorageReservation = defineCommand({
   },
 });
 
+// Internal server-only cleanup invoked by HTTP upload handlers when a post-admit step fails (blob put error,
+// commit error, or losing a concurrent clientUploadToken replay race) so the uncommitted non-deduped reservation
+// is freed immediately instead of waiting for the 60 s TTL sweep (#14406). Never exposed via oRPC or MCP.
+export const releaseFailedUploadStorageReservation = defineCommand({
+  name: 'kernel.file.upload.release_failed_reservation',
+  input: z.strictObject({
+    reservationId: zId,
+    sizeBytes: z.number().int().min(1).max(MAX_ORG_USAGE_INTEGER_BYTES),
+    releaseCause: z.enum(['blob_put_failed', 'commit_failed', 'replay_race']),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: UPLOAD_MEMBERS,
+  writes: [...STORAGE_RESERVATION_WRITES],
+  handler: async (ctx, input): Promise<{ released: boolean }> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.extension || ctx.parentCommand) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ được giải phóng hạn mức tạm khi hoàn tất xử lý lỗi tải tệp');
+    }
+    const reservationId = input.reservationId.toLowerCase();
+    const released = await releaseOrgStorageReservationById(ctx.trx, ctx.orgId, reservationId, input.sizeBytes);
+    ctx.audit({ reservationId, sizeBytes: input.sizeBytes, releaseCause: input.releaseCause, released });
+    return { released };
+  },
+});
+
 export const admitUpload = admitUploadCommand();
 
-export const usageCommands = [usageRecord, usageReserve, usageDefer, releaseUploadStorageReservation];
+export const usageCommands = [
+  usageRecord,
+  usageReserve,
+  usageDefer,
+  releaseUploadStorageReservation,
+  releaseFailedUploadStorageReservation,
+];
 export const usageQueries = [usageOver];

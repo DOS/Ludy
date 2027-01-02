@@ -2,7 +2,8 @@
 // Progressive Highlight Reel loader (issue #12394): uses `meetings.highlight.listReel` when the server has it,
 // else composes a bounded reel from the recent meetings. `isStale` fences org, user and cache epoch changes.
 
-import type { LudyClient } from '@ludy/client';
+import { isStepUpRequired, type LudyClient } from '@ludy/client';
+import { isAuthBlockingError } from '../approvals/model.ts';
 import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   composeMeetingClips,
@@ -12,6 +13,7 @@ import {
   type ReelClip,
   type ReelScope,
 } from './highlight-reel.ts';
+import { isMeetingsModuleUnavailableError } from './model.ts';
 
 interface ServerReelItem {
   highlightId: string;
@@ -103,8 +105,12 @@ export async function loadHighlightReel(input: {
       clips = [...clips, ...next].slice(0, REEL_CLIPS_MAX);
       input.onProgress?.(clips);
     } catch (error) {
-      // A meeting removed or closed to the caller since the list is skipped; anything else fails the reel.
-      if (!SKIPPABLE_CODES.includes(errorCode(error))) throw error;
+      if (isAuthBlockingError(error) || isStepUpRequired(error) || isMeetingsModuleUnavailableError(error)) {
+        throw error;
+      }
+      // A meeting removed or closed to the caller since the list is skipped; a transient failure on a later
+      // meeting preserves already-loaded clips with `partial: true`.
+      if (!SKIPPABLE_CODES.includes(errorCode(error)) && clips.length === 0) throw error;
       partial = true;
     }
   }

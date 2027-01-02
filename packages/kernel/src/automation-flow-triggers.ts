@@ -688,6 +688,7 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'misaAmisPush.bucketPushCount': { kind: 'number' },
       'misaAmisPush.attentionTotalCount': { kind: 'number' },
       'misaAmisPush.ambiguousOver3dCount': { kind: 'number' },
+      'misaAmisPush.sentOver24hCount': { kind: 'number' },
       'misaAmisPush.failedOrRefusedCount': { kind: 'number' },
       'misaAmisPush.failedCount': { kind: 'number' },
       'misaAmisPush.refusedCount': { kind: 'number' },
@@ -701,6 +702,86 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'misaAmisPush.oldestPendingDate': { kind: 'string' },
       'misaAmisPush.needsReview': { kind: 'boolean' },
       'misaAmisPush.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.bank_feed.sync_attention': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'bankFeed.legalEntityId': { kind: 'string' },
+      'bankFeed.asOfDate': { kind: 'string' },
+      'bankFeed.period': { kind: 'string' },
+      'bankFeed.bucket': { kind: 'string' },
+      'bankFeed.bucketLabel': { kind: 'string' },
+      'bankFeed.bucketAccountCount': { kind: 'number' },
+      'bankFeed.attentionTotalCount': { kind: 'number' },
+      'bankFeed.actionRequiredCount': { kind: 'number' },
+      'bankFeed.connectionInactiveCount': { kind: 'number' },
+      'bankFeed.credentialsCount': { kind: 'number' },
+      'bankFeed.clockCount': { kind: 'number' },
+      'bankFeed.configCount': { kind: 'number' },
+      'bankFeed.badPageCount': { kind: 'number' },
+      'bankFeed.tooManyLinesCount': { kind: 'number' },
+      'bankFeed.transientFailureCount': { kind: 'number' },
+      'bankFeed.rateLimitedCount': { kind: 'number' },
+      'bankFeed.upstreamCount': { kind: 'number' },
+      'bankFeed.staleOrNeverSyncedCount': { kind: 'number' },
+      'bankFeed.staleSyncedCount': { kind: 'number' },
+      'bankFeed.neverSyncedCount': { kind: 'number' },
+      'bankFeed.maxDaysStale': { kind: 'number' },
+      'bankFeed.oldestPendingDate': { kind: 'string' },
+      'bankFeed.needsReview': { kind: 'boolean' },
+      'bankFeed.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.einvoice_draft.stuck_or_failed': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'einvoiceDraft.legalEntityId': { kind: 'string' },
+      'einvoiceDraft.asOfDate': { kind: 'string' },
+      'einvoiceDraft.period': { kind: 'string' },
+      'einvoiceDraft.bucket': { kind: 'string' },
+      'einvoiceDraft.bucketLabel': { kind: 'string' },
+      'einvoiceDraft.bucketDraftCount': { kind: 'number' },
+      'einvoiceDraft.attentionTotalCount': { kind: 'number' },
+      'einvoiceDraft.failedOrRejectedCount': { kind: 'number' },
+      'einvoiceDraft.failedCount': { kind: 'number' },
+      'einvoiceDraft.rejectedCount': { kind: 'number' },
+      'einvoiceDraft.releasedWithErrorCount': { kind: 'number' },
+      'einvoiceDraft.stuckSubmittingOrPendingCount': { kind: 'number' },
+      'einvoiceDraft.stuckSubmittingCount': { kind: 'number' },
+      'einvoiceDraft.stuckPendingCount': { kind: 'number' },
+      'einvoiceDraft.issuedMissingFilesCount': { kind: 'number' },
+      'einvoiceDraft.missingXmlCount': { kind: 'number' },
+      'einvoiceDraft.missingPdfCount': { kind: 'number' },
+      'einvoiceDraft.maxDaysPending': { kind: 'number' },
+      'einvoiceDraft.oldestPendingDate': { kind: 'string' },
+      'einvoiceDraft.needsReview': { kind: 'boolean' },
+      'einvoiceDraft.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.stock_count.draft_overdue': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'stockCount.legalEntityId': { kind: 'string' },
+      'stockCount.asOfDate': { kind: 'string' },
+      'stockCount.period': { kind: 'string' },
+      'stockCount.bucket': { kind: 'string' },
+      'stockCount.bucketLabel': { kind: 'string' },
+      'stockCount.bucketDraftCount': { kind: 'number' },
+      'stockCount.attentionTotalCount': { kind: 'number' },
+      'stockCount.overdue30dCount': { kind: 'number' },
+      'stockCount.overdue14dCount': { kind: 'number' },
+      'stockCount.overdue7dCount': { kind: 'number' },
+      'stockCount.priorMonthDraftCount': { kind: 'number' },
+      'stockCount.priorMonthTotalCount': { kind: 'number' },
+      'stockCount.closedMonthDraftCount': { kind: 'number' },
+      'stockCount.maxDaysOld': { kind: 'number' },
+      'stockCount.oldestCountDate': { kind: 'string' },
+      'stockCount.needsReview': { kind: 'boolean' },
+      'stockCount.hasData': { kind: 'boolean' },
     },
   },
   'projects.task.created': {
@@ -1966,8 +2047,109 @@ export function normalizeTriggerEvent(
       const rawBucket = readStr(rawPayload, 'bucket');
       const bucket =
         rawBucket === 'ambiguous_over_3d' ||
+        rawBucket === 'sent_over_24h' ||
         rawBucket === 'failed_or_refused' ||
         rawBucket === 'stuck_queued_or_sending'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.bank_feed.sync_attention': {
+      // Strictly exclude caller-supplied counts, bank_account, external_account_id,
+      // account_number, cursor, display_name, status_reason, or connection/row UUIDs.
+      // Aggregate bank feed sync facts are always hydrated authoritatively via finance.flow.bank_feed_sync_attention_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'action_required' ||
+        rawBucket === 'transient_failure' ||
+        rawBucket === 'stale_or_never_synced'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.einvoice_draft.stuck_or_failed': {
+      // Strictly exclude caller-supplied counts, buyer tax codes, names, addresses, emails,
+      // identities, amounts, error codes/messages, issued numbers, provider refs, or draft/series/file UUIDs.
+      // Aggregate draft health facts are always hydrated authoritatively via finance.flow.einvoice_draft_health_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'failed_or_rejected' ||
+        rawBucket === 'stuck_submitting_or_pending' ||
+        rawBucket === 'issued_missing_files'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.stock_count.draft_overdue': {
+      // Strictly exclude caller-supplied counts, notes, amounts, item names, loss norms,
+      // or row/warehouse/user/voucher UUIDs.
+      // Aggregate overdue draft counts are always hydrated authoritatively via finance.flow.stock_count_draft_overdue_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'overdue_30d' ||
+        rawBucket === 'overdue_14d' ||
+        rawBucket === 'overdue_7d' ||
+        rawBucket === 'prior_month_draft'
           ? rawBucket
           : null;
       return {

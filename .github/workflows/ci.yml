@@ -165,7 +165,7 @@ jobs:
           fi
 
   # The checks run in parallel jobs (#1041, #5169, #9387, #11457): lint, generated database types and web build run in `static`,
-  # typecheck in `typecheck` across three parallel parts, unit tests in `unit` across eight parallel shards, the database
+  # typecheck in `typecheck` across five parallel parts, unit tests in `unit` across eight parallel shards, the database
   # tests in `db` split in eighteen balanced shards plus a heavy-files job, and `check` below, the required
   # "Lint, typecheck, test", passes only when every one of them passed.
   static:
@@ -181,8 +181,9 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci-postgres
         ports: ['5432:5432']
+        # Run tini as PID 1 (--init) and time out pg_isready before Docker kills it (#14458).
         options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 30
+          --init --health-cmd "pg_isready -U postgres -t 2" --health-interval 2s --health-timeout 10s --health-retries 30
     env:
       LUDY_TEST_ADMIN_URL: postgres://postgres:ci-postgres@localhost:5432/postgres
     steps:
@@ -260,12 +261,12 @@ jobs:
       - name: No kernel secret in the web app build
         run: node tools/ci/spa-secrets.mjs apps/app/dist apps/kernel/src/config.ts
 
-  # Typecheck in three parallel parts (#9387): one serial `pnpm typecheck` took about 14 minutes, most of the static job.
-  # The kernel (project references + split test programs, #4062, #5587) and the web app are the two longest packages and
-  # get a part each; `rest` runs every other workspace package one at a time (`--workspace-concurrency=1`, #4023, #4063)
+  # Typecheck in five parallel parts (#9387): one serial `pnpm typecheck` took about 14 minutes, most of the static job.
+  # The kernel server (project references + split test programs, #4062, #5587), the web app, `@ludy/kernel`, and `modules/*`
+  # each get a part; `rest` runs every remaining workspace package one at a time (`--workspace-concurrency=1`, #4023, #4063)
   # plus tools/, so a new package is covered without editing this file. Each part runs on its own runner, so at most one
   # tsc runs at a time on a 16 GB runner, and the kernel part still asserts peak tsc Max RSS < 5 GB via tools/ci/tsc-rss.mjs.
-  # Together the three parts run exactly what the root `pnpm typecheck` script runs (tools/test/nightly-typecheck-concurrency.test.ts).
+  # Together the five parts run exactly what the root `pnpm typecheck` script runs (tools/test/nightly-typecheck-concurrency.test.ts).
   typecheck:
     needs: [changes]
     if: needs.changes.outputs.docs_only != 'true'
@@ -275,7 +276,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [kernel, app, rest]
+        part: [kernel, app, kernel-pkg, modules, rest]
     steps:
       - name: Checkout
         id: checkout
@@ -326,8 +327,10 @@ jobs:
           case "$PART" in
             kernel) pnpm --filter=@ludy/kernel-server typecheck ;;
             app) pnpm --filter=@ludy/app typecheck ;;
+            kernel-pkg) pnpm --filter=@ludy/kernel typecheck ;;
+            modules) pnpm -r --workspace-concurrency=1 --filter='./modules/*' typecheck ;;
             rest)
-              pnpm -r --workspace-concurrency=1 --filter='!ludy-monorepo' --filter='!@ludy/kernel-server' --filter='!@ludy/app' typecheck
+              pnpm -r --workspace-concurrency=1 --filter='!ludy-monorepo' --filter='!@ludy/kernel-server' --filter='!@ludy/app' --filter='!@ludy/kernel' --filter='!./modules/*' typecheck
               pnpm exec tsc --noEmit -p tools/tsconfig.json
               ;;
             *) echo "::error::Unknown typecheck part: $PART"; exit 1 ;;
@@ -491,8 +494,9 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci-postgres
         ports: ['5432:5432']
+        # Run tini as PID 1 (--init) and time out pg_isready before Docker kills it (#14458).
         options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 30
+          --init --health-cmd "pg_isready -U postgres -t 2" --health-interval 2s --health-timeout 10s --health-retries 30
     env:
       LUDY_TEST_ADMIN_URL: postgres://postgres:ci-postgres@localhost:5432/postgres
     steps:
@@ -603,8 +607,9 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci-postgres
         ports: ['5432:5432']
+        # Run tini as PID 1 (--init) and time out pg_isready before Docker kills it (#14458).
         options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 30
+          --init --health-cmd "pg_isready -U postgres -t 2" --health-interval 2s --health-timeout 10s --health-retries 30
     env:
       LUDY_TEST_ADMIN_URL: postgres://postgres:ci-postgres@localhost:5432/postgres
       LUDY_SHARED_DATABASE: "true"
@@ -1015,7 +1020,7 @@ jobs:
       - name: Load the unpacked extension in Chromium
         run: pnpm --filter @ludy/extension test:e2e -- --trace off
 
-  # The required check: it passes only when the static job, all three typecheck parts, all eight unit test shards, knip, the marketing site (unless skipped by skip_web), the extension, every database part, the shared-database
+  # The required check: it passes only when the static job, all five typecheck parts, all eight unit test shards, knip, the marketing site (unless skipped by skip_web), the extension, every database part, the shared-database
   # invariants, the Supabase image (T17), the kernel, extract, media and bot images (T12), the split stack (T7), the backup drill and MCP conformance passed, so a
   # failed, cancelled or skipped part fails it (#3974: before, a red T12 or T17 job blocked neither a merge nor a release).
   check:
@@ -1152,8 +1157,9 @@ jobs:
           POSTGRES_PASSWORD: ci-supabase
         ports: ['5432:5432']
         # TCP, so the check waits for the server that starts after the image's init scripts, not the one they run on.
+        # Run tini as PID 1 (--init) and time out pg_isready before Docker kills it (#14458).
         options: >-
-          --health-cmd "pg_isready -U postgres -h 127.0.0.1" --health-interval 2s --health-timeout 3s --health-retries 60
+          --init --health-cmd "pg_isready -U postgres -h 127.0.0.1 -t 2" --health-interval 2s --health-timeout 10s --health-retries 60
     env:
       SUPABASE_DB_URL: postgres://postgres:ci-supabase@localhost:5432/postgres
     steps:

@@ -1578,8 +1578,32 @@ export async function handleProjectDrawingRevisionUpload(deps: {
     { sizeBytes: storedBytes.byteLength },
     { actor: actorOf(deps.user), orgId: deps.orgId },
   );
+  const storageReservationId = admitted?.storageReservationId;
+  const releaseFailedReservation = async (
+    releaseCause: 'blob_put_failed' | 'commit_failed' | 'replay_race',
+  ): Promise<void> => {
+    if (!storageReservationId) return;
+    await deps.runtime
+      .execute(
+        'kernel.file.upload.release_failed_reservation',
+        { reservationId: storageReservationId, sizeBytes: storedBytes.byteLength, releaseCause },
+        { actor: actorOf(deps.user), orgId: deps.orgId },
+      )
+      .catch((releaseErr: unknown) => {
+        console.error(
+          '[project-attachments] failed to release drawing revision storage reservation',
+          releaseErr instanceof Error ? releaseErr.name : 'error',
+        );
+      });
+  };
 
-  await deps.store.put(storageKey, storedBytes, mimeType);
+  try {
+    await deps.store.put(storageKey, storedBytes, mimeType);
+  } catch (error) {
+    await releaseFailedReservation('blob_put_failed');
+    throw error;
+  }
+
   let created: ProjectDrawingRevisionMutateResult;
   try {
     created = await deps.runtime.execute<ProjectDrawingRevisionMutateResult>(
@@ -1597,7 +1621,7 @@ export async function handleProjectDrawingRevisionUpload(deps: {
         sha256,
         changeSummary,
         reviewNote,
-        ...(admitted?.storageReservationId ? { storageReservationId: admitted.storageReservationId } : {}),
+        ...(storageReservationId ? { storageReservationId } : {}),
         ...(clientUploadToken ? { clientUploadToken } : {}),
       },
       { actor: actorOf(deps.user), orgId: deps.orgId },
@@ -1609,20 +1633,25 @@ export async function handleProjectDrawingRevisionUpload(deps: {
         cleanupErr instanceof Error ? cleanupErr.name : 'error',
       );
     });
-    if (
-      clientUploadToken &&
+    const isReplayRaceCandidate =
+      Boolean(clientUploadToken) &&
       error instanceof DomainError &&
       (error.code === 'PROJECT_DRAWING_REVISION_UPLOAD_TOKEN_TAKEN' ||
         error.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' ||
         error.code === 'PROJECT_DRAWING_REVISION_LIMIT' ||
         error.code === 'PROJECT_DRAWING_ARCHIVED' ||
         error.code === 'PROJECT_ARCHIVED' ||
-        error.code === 'CONFLICT')
-    ) {
-      const raced = await lookupExistingUpload(clientUploadToken, revisionCode);
-      if (raced) {
-        return { result: raced, replayed: true };
+        error.code === 'CONFLICT');
+    let raced: ProjectDrawingRevisionMutateResult | null = null;
+    try {
+      if (isReplayRaceCandidate && clientUploadToken) {
+        raced = await lookupExistingUpload(clientUploadToken, revisionCode);
       }
+    } finally {
+      await releaseFailedReservation(raced ? 'replay_race' : 'commit_failed');
+    }
+    if (raced) {
+      return { result: raced, replayed: true };
     }
     throw error;
   }

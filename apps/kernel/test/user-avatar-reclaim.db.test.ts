@@ -81,6 +81,10 @@ const PNG_B = makeSolidPng(200, 120, 40);
 const PNG_C = makeSolidPng(55, 180, 90);
 const PNG_D = makeSolidPng(140, 40, 210);
 const PNG_E = makeSolidPng(80, 80, 200);
+const PNG_F = makeSolidPng(220, 40, 110);
+const PNG_G = makeSolidPng(30, 160, 210);
+const PNG_H = makeSolidPng(190, 190, 30);
+const PNG_I = makeSolidPng(120, 60, 160);
 
 interface Account {
   subject: string;
@@ -531,6 +535,119 @@ suite('user avatar storage reclamation on PostgreSQL (#13919)', () => {
       previous_file_id: ownerExtractFileId,
       changed: true,
       previous_file_reclaimed: false,
+    });
+  });
+
+  it('preserves legacy note and to-do links (including private items and viewer-hidden shared notes) on avatar replace/clear (#14406)', async () => {
+    const owner = await signIn('legacy-link-owner');
+    const viewer = await signIn('legacy-link-viewer');
+    const org = await createOrgWith(owner, [[viewer, 'viewer']]);
+
+    async function seedNoteLink(authorId: string, visibility: 'private' | 'org', fileId: string): Promise<string> {
+      return admin(async (c) => {
+        const noteRes = await c.query<{ id: string }>(
+          `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title)
+           VALUES ($1, $2, $3, 'Legacy note')
+           RETURNING id`,
+          [org.orgId, authorId, visibility],
+        );
+        const noteId = noteRes.rows[0]!.id;
+        const linkRes = await c.query<{ id: string }>(
+          `INSERT INTO ludy_notes.link (org_id, note_id, target_type, target_id, file_id, created_by)
+           VALUES ($1, $2, 'kernel.file', $3, $3, $4)
+           RETURNING id`,
+          [org.orgId, noteId, fileId, authorId],
+        );
+        return linkRes.rows[0]!.id;
+      });
+    }
+
+    async function seedTodoLink(ownerId: string, fileId: string): Promise<string> {
+      return admin(async (c) => {
+        const todoRes = await c.query<{ id: string }>(
+          `INSERT INTO ludy_notes.todo (org_id, owner_user_id, title, sort_key)
+           VALUES ($1, $2, 'Legacy todo', 'a0')
+           RETURNING id`,
+          [org.orgId, ownerId],
+        );
+        const todoId = todoRes.rows[0]!.id;
+        const linkRes = await c.query<{ id: string }>(
+          `INSERT INTO ludy_notes.link (org_id, todo_id, target_type, target_id, file_id, created_by)
+           VALUES ($1, $2, 'kernel.file', $3, $3, $4)
+           RETURNING id`,
+          [org.orgId, todoId, fileId, ownerId],
+        );
+        return linkRes.rows[0]!.id;
+      });
+    }
+
+    async function linkExists(linkId: string): Promise<boolean> {
+      return admin(async (c) => {
+        const { rowCount } = await c.query(
+          'SELECT 1 FROM ludy_notes.link WHERE org_id = $1 AND id = $2',
+          [org.orgId, linkId],
+        );
+        return (rowCount ?? 0) > 0;
+      });
+    }
+
+    // 1. Viewer replaces avatar linked from owner's private note (invisible under RLS): file & link preserved.
+    const v1 = await uploadAvatar(viewer, org.slug, PNG_F, 'v1.png');
+    expect(v1.status).toBe(200);
+    const v1FileId = String(v1.body?.avatarFileId);
+    const privateNoteLinkId = await seedNoteLink(owner.userId, 'private', v1FileId);
+
+    const v2 = await uploadAvatar(viewer, org.slug, PNG_G, 'v2.png');
+    expect(v2.status).toBe(200);
+    const v2FileId = String(v2.body?.avatarFileId);
+    expect(await fileRow(org.orgId, v1FileId)).not.toBeNull();
+    expect(await linkExists(privateNoteLinkId)).toBe(true);
+    expect(await latestAvatarAudit(org.orgId, 'kernel.member.avatar.set')).toMatchObject({
+      target_user: viewer.userId,
+      previous_file_id: v1FileId,
+      file_id: v2FileId,
+      previous_file_reclaimed: false,
+    });
+
+    // 2. Viewer replaces avatar linked from owner's private to-do (invisible under RLS): file & link preserved.
+    const privateTodoLinkId = await seedTodoLink(owner.userId, v2FileId);
+    const v3 = await uploadAvatar(viewer, org.slug, PNG_H, 'v3.png');
+    expect(v3.status).toBe(200);
+    const v3FileId = String(v3.body?.avatarFileId);
+    expect(await fileRow(org.orgId, v2FileId)).not.toBeNull();
+    expect(await linkExists(privateTodoLinkId)).toBe(true);
+    expect(await latestAvatarAudit(org.orgId, 'kernel.member.avatar.set')).toMatchObject({
+      target_user: viewer.userId,
+      previous_file_id: v2FileId,
+      file_id: v3FileId,
+      previous_file_reclaimed: false,
+    });
+
+    // 3. Viewer clears avatar linked from a shared org note (also invisible to viewers under note_read): preserved.
+    const sharedNoteLinkId = await seedNoteLink(owner.userId, 'org', v3FileId);
+    const vClearLinked = await clearAvatar(viewer, org.slug);
+    expect(vClearLinked.status).toBe(200);
+    expect(await fileRow(org.orgId, v3FileId)).not.toBeNull();
+    expect(await linkExists(sharedNoteLinkId)).toBe(true);
+    expect(await latestAvatarAudit(org.orgId, 'kernel.member.avatar.clear')).toMatchObject({
+      target_user: viewer.userId,
+      previous_file_id: v3FileId,
+      changed: true,
+      previous_file_reclaimed: false,
+    });
+
+    // 4. Unlinked avatar uploaded and cleared by the same viewer is still reclaimed normally.
+    const vUnlinked = await uploadAvatar(viewer, org.slug, PNG_I, 'v-unlinked.png');
+    expect(vUnlinked.status).toBe(200);
+    const vUnlinkedFileId = String(vUnlinked.body?.avatarFileId);
+    const vClearUnlinked = await clearAvatar(viewer, org.slug);
+    expect(vClearUnlinked.status).toBe(200);
+    expect(await fileRow(org.orgId, vUnlinkedFileId)).toBeNull();
+    expect(await latestAvatarAudit(org.orgId, 'kernel.member.avatar.clear')).toMatchObject({
+      target_user: viewer.userId,
+      previous_file_id: vUnlinkedFileId,
+      changed: true,
+      previous_file_reclaimed: true,
     });
   });
 });

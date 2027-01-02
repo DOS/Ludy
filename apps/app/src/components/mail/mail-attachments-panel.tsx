@@ -106,7 +106,7 @@ export function MailAttachmentsPanel({
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="flex-1 overflow-y-auto p-4 group-data-[vy-dock-floating=true]/main:pb-20 group-data-[vy-dock-floating=true]/main:scroll-pb-20">
         {loading ? (
           <div className="space-y-2" data-testid="mail-attachments-loading">
             <div className="h-14 animate-pulse rounded-xl bg-muted/60" />

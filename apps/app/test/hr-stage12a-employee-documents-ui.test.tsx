@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   HR_EMPLOYEE_DOCUMENT_AI_STATES,
+  HR_GLOBAL_MANDATORY_ONBOARDING_DOCUMENT_KINDS,
   HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS,
   type HrEmployeeDocumentAiState,
   type HrEmployeeDocumentChecklistResult,
@@ -66,6 +67,8 @@ const {
   HrEmployeeDocumentsWorkspace,
   HrEmployeeDocumentsPanel,
   HrSelfEmployeeDocumentsCard,
+  defaultSelfDocumentKind,
+  resolveSelfDocumentIsGlobal,
 } = await import('../src/components/hr-employee-documents-panels.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
@@ -322,6 +325,75 @@ describe('HR Stage 12A employee document vault UI (#6670)', () => {
       expect(selfHtml).toContain('data-testid="hr-my-documents"');
       expect(selfHtml).toContain('data-testid="hr-my-doc-checklist"');
       expect(selfHtml).toContain('max-md:min-h-11');
+    }
+  });
+
+  it('uses pack-aware default documentKind and pack-neutral placeholder on self-upload form (#14425)', () => {
+    expect(resolveSelfDocumentIsGlobal(true, HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS)).toBe(true);
+    expect(resolveSelfDocumentIsGlobal(false, HR_GLOBAL_MANDATORY_ONBOARDING_DOCUMENT_KINDS)).toBe(false);
+    expect(resolveSelfDocumentIsGlobal(undefined, HR_GLOBAL_MANDATORY_ONBOARDING_DOCUMENT_KINDS)).toBe(true);
+    expect(resolveSelfDocumentIsGlobal(undefined, HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS)).toBe(false);
+    expect(resolveSelfDocumentIsGlobal(undefined, undefined)).toBeUndefined();
+
+    expect(defaultSelfDocumentKind(true)).toBe('degree_certificate');
+    expect(defaultSelfDocumentKind(true, HR_GLOBAL_MANDATORY_ONBOARDING_DOCUMENT_KINDS)).toBe('degree_certificate');
+    expect(defaultSelfDocumentKind(undefined, undefined)).toBe('degree_certificate');
+    expect(defaultSelfDocumentKind(false, HR_MANDATORY_ONBOARDING_DOCUMENT_KINDS)).toBe('tax_commitment_08');
+
+    const globalSelfList: HrSelfEmployeeDocumentListResult = {
+      todayVn: '2026-12-05',
+      employeeId: EMP_ID,
+      mandatoryKinds: [...HR_GLOBAL_MANDATORY_ONBOARDING_DOCUMENT_KINDS],
+      checklist: [
+        { documentKind: 'degree_certificate', state: 'missing', documentId: null, expiresOn: null },
+        { documentKind: 'health_check', state: 'missing', documentId: null, expiresOn: null },
+      ],
+      items: [],
+      counts: { total: 0, valid: 0, pendingReview: 0, expiringSoon: 0, expired: 0 },
+    };
+
+    for (const locale of ['vi', 'en'] as const) {
+      cache.current.clear();
+      cache.current.setQueryData(['hr', 'self', 'employeeDocuments', 'list', {}], globalSelfList);
+      const expectedGlobalPlaceholder =
+        locale === 'vi'
+          ? viMessages.hrMy.documents.titlePlaceholderGlobal
+          : en.hrMy.documents.titlePlaceholderGlobal;
+      const expectedVnPlaceholder =
+        locale === 'vi'
+          ? viMessages.hrMy.documents.titlePlaceholder
+          : en.hrMy.documents.titlePlaceholder;
+
+      const globalHtml = wrap(<HrSelfEmployeeDocumentsCard initialUploadOpen={true} />, locale);
+      expect(globalHtml).toContain('value="degree_certificate" selected=""');
+      expect(globalHtml).not.toContain('value="tax_commitment_08" selected=""');
+      expect(globalHtml).toContain(`placeholder="${expectedGlobalPlaceholder}"`);
+      expect(globalHtml).not.toContain('08/CK-TNCN"');
+
+      // Unresolved pack (no prop, empty cache) uses safe universal fallback and never flashes VN-only copy.
+      cache.current.clear();
+      const loadingHtml = wrap(<HrSelfEmployeeDocumentsCard initialUploadOpen={true} />, locale);
+      expect(loadingHtml).toContain('value="degree_certificate" selected=""');
+      expect(loadingHtml).not.toContain('value="tax_commitment_08" selected=""');
+      expect(loadingHtml).toContain(`placeholder="${expectedGlobalPlaceholder}"`);
+      expect(loadingHtml).not.toContain('08/CK-TNCN"');
+
+      // Explicit global prop also works before list data loads.
+      const explicitGlobalHtml = wrap(
+        <HrSelfEmployeeDocumentsCard isGlobalOrg={true} initialUploadOpen={true} />,
+        locale,
+      );
+      expect(explicitGlobalHtml).toContain('value="degree_certificate" selected=""');
+      expect(explicitGlobalHtml).not.toContain('value="tax_commitment_08" selected=""');
+      expect(explicitGlobalHtml).toContain(`placeholder="${expectedGlobalPlaceholder}"`);
+      expect(explicitGlobalHtml).not.toContain('08/CK-TNCN"');
+
+      const vnHtml = wrap(
+        <HrSelfEmployeeDocumentsCard isGlobalOrg={false} initialUploadOpen={true} />,
+        locale,
+      );
+      expect(vnHtml).toContain('value="tax_commitment_08" selected=""');
+      expect(vnHtml).toContain(`placeholder="${expectedVnPlaceholder}"`);
     }
   });
 });

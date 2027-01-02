@@ -322,11 +322,6 @@ function allowedRationaleFigures(
       nums.add(token);
     }
   }
-  if (plannedKind === 'reconciliation_requests_and_sync_health_pack') {
-    for (const token of ['04', '4', '3', '7']) {
-      nums.add(token);
-    }
-  }
   const addMonth = (m: string | null | undefined) => {
     if (!m) return;
     const parts = m.split('-');
@@ -362,6 +357,17 @@ function allowedRationaleFigures(
   return [...nums];
 }
 
+// Scope Pack #14 digit exemptions to exact form-code and aging-threshold phrases so bare
+// tokens ('04', '4', '3', '7') can never validate ungrounded count claims in rationales.
+const PACK14_EXEMPT_RATIONALE_PHRASES_RE =
+  /(?<![\p{L}\p{N}.,/+-])04\/ss(?:-(?:hddt|hđđt))?(?![\p{L}\p{N}/-])|(?<![\p{L}\p{N}.,+<=>\u2260-])(?:>\s*|(?:over|older\s+than|more\s+than|tr[eê]n|qu[aá]|h[oơ]n)\s+)[37]\s*(?:days?|ng[aà]y)(?![\p{L}\p{N}])/giu;
+
+function stripPack14ExemptRationalePhrases(normalized: string): string {
+  // Replace with a non-whitespace separator so draftFiguresOutside's digit-joining read()
+  // cannot merge flanking digits across a stripped phrase into an allowed date token.
+  return normalized.replace(PACK14_EXEMPT_RATIONALE_PHRASES_RE, ' ; ');
+}
+
 function isUnsafeRationale(
   text: string,
   facts: VyLyDispatchPlanFacts,
@@ -382,7 +388,11 @@ function isUnsafeRationale(
   if (hasNumberWords(normalized) || hasUngroundedMoneyOrScaleWords(normalized)) return true;
   if (hasNegativeNumberSign(normalized)) return true;
   const allowed = allowedRationaleFigures(facts, plannedMonth, plannedKind, extraMonths);
-  if (draftFiguresOutside(normalized, allowed).length > 0) return true;
+  const rationaleForFigures =
+    plannedKind === 'reconciliation_requests_and_sync_health_pack'
+      ? stripPack14ExemptRationalePhrases(normalized)
+      : normalized;
+  if (draftFiguresOutside(rationaleForFigures, allowed).length > 0) return true;
   return false;
 }
 

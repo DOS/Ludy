@@ -8,7 +8,11 @@ import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
 import { ALL_NAV, SETTINGS_ITEMS, installedApps } from '../src/lib/apps.ts';
-import { DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS, DESKTOP_SUB_SIDEBAR_WIDTH_CLASS } from '../src/lib/sidebar-rail.ts';
+import {
+  DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH,
+  DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS,
+  DESKTOP_SUB_SIDEBAR_WIDTH_CLASS,
+} from '../src/lib/sidebar-rail.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 const loc = vi.hoisted(() => ({ pathname: '/acme/settings', hash: '' }));
@@ -49,18 +53,21 @@ const { ShellNav } = await import('../src/components/app-nav.tsx');
 const { SettingsOrgPage } = await import('../src/routes/settings/pages.tsx');
 
 describe('Unified desktop sub-sidebar width and Settings non-clipping (#11740, #12674)', () => {
-  it('shares the exact 224px (w-56) desktop sub-sidebar token between org-layout and Messenger', () => {
+  it('shares the exact 224px default desktop sub-sidebar width between org-layout and Messenger with bounded resize handles (#11740, #12674, #14472)', () => {
+    expect(DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH).toBe(224);
     expect(DESKTOP_SUB_SIDEBAR_WIDTH_CLASS).toBe('w-56');
     expect(DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS).toBe('lg:w-56');
 
     const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
-    expect(orgLayout).toContain('DESKTOP_SUB_SIDEBAR_WIDTH_CLASS');
+    expect(orgLayout).toContain('DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH');
+    expect(orgLayout).toContain('SidebarResizeHandle');
     expect(orgLayout).not.toContain('w-48 border-r border-sidebar-border');
     expect(orgLayout).not.toContain('flex min-h-0 w-48 flex-1 flex-col');
     expect(orgLayout).toContain('mx-auto w-full min-w-0 flex-1');
 
     const messenger = readFileSync(new URL('../src/routes/messenger.tsx', import.meta.url), 'utf8');
-    expect(messenger).toContain('DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS');
+    expect(messenger).toContain('DESKTOP_SUB_SIDEBAR_DEFAULT_WIDTH');
+    expect(messenger).toContain('SidebarResizeHandle');
     expect(messenger).not.toContain('lg:w-72');
     // Mobile touch targets and pane toggling remain intact.
     expect(messenger).toContain('min-h-11');

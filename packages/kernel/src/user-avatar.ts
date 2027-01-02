@@ -124,6 +124,16 @@ async function reclaimSupersededAvatarFile(
       await sql`RELEASE SAVEPOINT avatar_file_reclaim`.execute(trx);
       return false;
     }
+    // Check ludy_notes.link via SECURITY DEFINER helper after holding FOR UPDATE on ludy_kernel.file
+    // so concurrent FK checks (FOR KEY SHARE) serialize and legacy note/todo links (including private
+    // notes/todos and shared notes invisible to viewers or limited-LE members) are never cascade-deleted (#14406).
+    const linked = await sql<{ has_link: boolean }>`
+      SELECT ludy_notes.file_has_link(${row.id}::uuid) AS has_link
+    `.execute(trx);
+    if (linked.rows[0]?.has_link !== false) {
+      await sql`RELEASE SAVEPOINT avatar_file_reclaim`.execute(trx);
+      return false;
+    }
     const deleted = await sql<{ id: string }>`
       DELETE FROM ludy_kernel.file f
        WHERE f.org_id = ${orgId}::uuid

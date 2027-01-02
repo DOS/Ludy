@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Ludy Desktop Pre-Meeting Prep Card API client, UUID deep-link guard, view model, and Home DOM rendering (#8914).
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { buildHomeViewState } from '../src/capture/ui/home-model.ts';
 import { createHomeApplier } from '../src/capture/ui/home-ui.ts';
@@ -277,5 +279,21 @@ describe('Desktop Home prep card view model and DOM rendering (#8914)', () => {
     expect(openBtn.textContent).toBe('Mở trên Ludy');
     openBtn.listeners.click?.[0]?.();
     expect(opened).toEqual([PREV_MEETING_ID]);
+  });
+
+  it('keeps dead homeAgendaPrep and prep-meeting IPC wiring removed from main.ts and preload.cjs (#13317)', () => {
+    const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8');
+    const preloadSrc = readFileSync(fileURLToPath(new URL('../src/capture/preload.cjs', import.meta.url)), 'utf8');
+    const workspacePreloadSrc = readFileSync(fileURLToPath(new URL('../src/workspace-preload.cjs', import.meta.url)), 'utf8');
+
+    expect(mainSrc).not.toContain('homeAgendaPrep');
+    expect(mainSrc).not.toContain('fetchAgendaPrep');
+    expect(mainSrc).not.toContain('AgendaPrepItem');
+    expect(mainSrc).not.toContain('buildPrepMeetingUrl');
+    expect(mainSrc).not.toContain('desktop:home-open-prep-meeting');
+    expect(preloadSrc).not.toContain('homeOpenPrepMeeting');
+    expect(preloadSrc).not.toContain('desktop:home-open-prep-meeting');
+    expect(workspacePreloadSrc).not.toContain('homeOpenPrepMeeting');
+    expect(workspacePreloadSrc).not.toContain('desktop:home-open-prep-meeting');
   });
 });
