@@ -1312,7 +1312,8 @@ export async function createPlaywrightExplorerDriver(options: {
             let frameUnavailable = false;
             if (req.frame) {
               try {
-                isMainFrame = req.frame()?.parentFrame() === null;
+                const frame = req.frame();
+                isMainFrame = frame === null || frame.parentFrame() === null;
               } catch {
                 // Playwright throws when a navigation request belongs to a popup whose frame does not yet exist.
                 frameUnavailable = true;
@@ -1523,7 +1524,7 @@ export async function createPlaywrightExplorerDriver(options: {
         await waitForPageReadyWithRetry(page, options.scenario.id);
       }
     },
-    async fillByRef(ref: string, text: string, clearFirst?: boolean): Promise<void> {
+    async fillByRef(ref: string, text: string): Promise<void> {
       if (!REF_PATTERN.test(ref)) {
         throw new Error(`Invalid input ref "${ref}"`);
       }
@@ -1531,9 +1532,6 @@ export async function createPlaywrightExplorerDriver(options: {
       const count = await locator.count();
       if (count === 0) {
         throw new Error(`Input ref "${ref}" is no longer attached in the DOM`);
-      }
-      if (clearFirst) {
-        await locator.fill('', { timeout: 10_000 });
       }
       await locator.fill(text, { timeout: 10_000 });
       await page.waitForTimeout(200);
@@ -2015,7 +2013,7 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
       }
 
       if (action.type === 'assert') {
-        if (action.checkpointId) {
+        if (action.checkpointId && action.passed) {
           const matchedCheckpoint = scenario.checkpoints.find((cp) => cp.id === action.checkpointId);
           const expectedTemplates =
             matchedCheckpoint?.assertRouteTemplates ??
@@ -2062,7 +2060,7 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
               continue;
             }
           }
-          if (action.passed && matchedCheckpoint) {
+          if (matchedCheckpoint) {
             passedCheckpointIds.add(action.checkpointId);
           }
         }

@@ -1044,6 +1044,21 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
       async continue() {},
     });
     expect(routeAborted).toBe(true);
+    // Detached/null frame must fail closed as main-frame navigation (rejecting same-origin /login)
+    let nullFrameAborted = false;
+    await routeHandler?.({
+      request: () => ({
+        url: () => `${BASE_URL}/login`,
+        isNavigationRequest: () => true,
+        resourceType: () => 'document',
+        frame: () => null,
+      }),
+      async abort() {
+        nullFrameAborted = true;
+      },
+      async continue() {},
+    });
+    expect(nullFrameAborted).toBe(true);
     // Guard-aborted requestfailed must not pollute failedRequests telemetry
     requestFailedHandler?.({
       url: () => `${BASE_URL}/${ORG_SLUG}/tasks/123`,
@@ -1089,6 +1104,35 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     expect(wrongRouteRes.steps.every((s) => s.outcome === 'blocked')).toBe(true);
     expect(wrongRouteRes.steps[0]?.detail).toContain('does not match expected route');
     expect(wrongRouteRes.status).toBe('blocked_limit');
+
+    // 10c. Failed checkpoint assertion (passed: false) on wrong route is recorded as a product finding instead of blocked
+    const navFailSteps = [
+      {
+        reasoning: 'Clicking Calendar did not leave Overview',
+        action: {
+          type: 'assert',
+          checkpointId: 'navigate-calendar',
+          statement: 'Calendar route failed to open from Overview',
+          passed: false,
+          evidence: 'URL stayed on /demo/overview after clicking Calendar.',
+        },
+      },
+      { reasoning: 'Finish failed run', action: { type: 'done', status: 'fail', summary: 'Navigation broken.' } },
+    ];
+    let navFailIdx = 0;
+    const navFailRes = await runExplorerScenario({
+      scenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      maxSteps: 5,
+      driver: createDryRunExplorerDriver(scenario, BASE_URL, ORG_SLUG),
+      clientConfig: { mode: 'dry-run', model: 'dry-run-mock' },
+      budget: { maxCalls: 5, callsUsed: 0 },
+      decisionProvider: async () => navFailSteps[navFailIdx++],
+    });
+    expect(navFailRes.steps[0]?.outcome).toBe('executed');
+    expect(navFailRes.status).toBe('fail');
+    expect(navFailRes.findings.some((f) => f.title.includes('Calendar route failed to open'))).toBe(true);
 
     // 9. TaintedModelOutputError (malformed JSON) routes to invalid_model_output and allows recovery
     const singleCheckpointScenario: ExplorerScenario = {
@@ -1212,7 +1256,7 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     const dealUuid = '550e8400-e29b-41d4-a716-446655440000';
     let crmUrl = `${BASE_URL}/${ORG_SLUG}/deals`;
     const crmDealCard: InteractiveElement = {
-      ref: 'e7',
+      ref: 'e70',
       tag: 'a',
       label: 'New website - Ký hợp đồng Q1',
       href: `/${ORG_SLUG}/deals/${dealUuid}`,
@@ -1228,10 +1272,10 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
         });
       },
       async inspectElementByRef(ref: string) {
-        return ref === 'e7' ? crmDealCard : null;
+        return ref === 'e70' ? crmDealCard : null;
       },
       async clickByRef(ref: string) {
-        if (ref === 'e7') {
+        if (ref === 'e70') {
           crmUrl = `${BASE_URL}/${ORG_SLUG}/deals/${dealUuid}`;
         }
       },
@@ -1255,7 +1299,7 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
       },
       {
         reasoning: 'Open deal card',
-        action: { type: 'click', ref: 'e7', targetLabel: 'New website - Ký hợp đồng Q1' },
+        action: { type: 'click', ref: 'e70', targetLabel: 'New website - Ký hợp đồng Q1' },
       },
       {
         reasoning: 'Assert open-deal-detail on /demo/deals/<uuid>',
