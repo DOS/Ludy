@@ -35,6 +35,7 @@ import { zId } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { namedPaymentsByDocument } from './named-receipts.ts';
 import { databaseToday } from './period-lock.ts';
 
 const ENTITY_BATCH_SIZE = 50;
@@ -192,18 +193,30 @@ function queuedIntervalSql(): RawBuilder<unknown> {
 }
 
 // True when a failed disbursement_batch_item still requires human action:
-//   - durable LATE_*_DUPLICATE evidence (manual resolution required even if repaid), OR
-//   - not yet handed off to a manual bank-file/VietQR rail (export_count = 0), linked
-//     supplier_payment is still 'approved' (or 'stale' after a bank-account change with no
-//     newer 'approved'/'paid' payment on the same purchase_document_id), and no other
-//     live/succeeded item covers the same supplier_payment_id or purchase_document_id.
-function unresolvedFailedItemSql(): RawBuilder<unknown> {
+//   - durable LATE_*_DUPLICATE evidence (manual resolution required even if repaid/voided), OR
+//   - not yet handed off to a manual bank-file/VietQR rail (export_count = 0), invoice is not
+//     voided (purchase_document_void) and not already settled via manual vouchers
+//     (namedPaymentsByDocument), linked supplier_payment is still 'approved' (or 'stale' with
+//     no newer 'approved'/'paid' payment on the same purchase_document_id), and no other
+//     live/succeeded/LATE_*_DUPLICATE/newer-failed item covers the same payment or invoice.
+function unresolvedFailedItemSql(settledDocIds: readonly string[] = []): RawBuilder<unknown> {
+  const settledExclude =
+    settledDocIds.length > 0
+      ? sql`AND NOT (i.purchase_document_id = ANY(${sql.val([...settledDocIds])}::uuid[]))`
+      : sql``;
   return sql`(
     i.status = 'failed'
     AND (
       i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
       OR (
         p.export_count = 0
+        ${settledExclude}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ludy_finance.purchase_document_void v
+          WHERE v.org_id = i.org_id
+            AND v.document_id = i.purchase_document_id
+        )
         AND (
           p.status = 'approved'
           OR (
@@ -229,6 +242,7 @@ function unresolvedFailedItemSql(): RawBuilder<unknown> {
             )
             AND (
               other.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+              OR other.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
               OR (
                 other.status = 'failed'
                 AND (other.created_at, other.id) > (i.created_at, i.id)
@@ -240,8 +254,8 @@ function unresolvedFailedItemSql(): RawBuilder<unknown> {
   )`;
 }
 
-function batchItemAggLateralSql(): RawBuilder<unknown> {
-  const unresolved = unresolvedFailedItemSql();
+function batchItemAggLateralSql(settledDocIds: readonly string[] = []): RawBuilder<unknown> {
+  const unresolved = unresolvedFailedItemSql(settledDocIds);
   return sql`LEFT JOIN LATERAL (
     SELECT
       pg_catalog.count(*) FILTER (WHERE i.status = 'ambiguous')::int AS ambiguous_item_count,
@@ -250,6 +264,21 @@ function batchItemAggLateralSql(): RawBuilder<unknown> {
       pg_catalog.count(*) FILTER (WHERE ${unresolved})::int AS unresolved_failed_count,
       COALESCE(pg_catalog.sum(i.amount) FILTER (WHERE ${unresolved}), 0) AS unresolved_failed_amount,
       pg_catalog.max(i.updated_at) FILTER (WHERE ${unresolved}) AS failed_entry_at,
+      pg_catalog.count(*) FILTER (
+        WHERE i.status = 'failed'
+          AND i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+      )::int AS late_dup_count,
+      COALESCE(
+        pg_catalog.sum(i.amount) FILTER (
+          WHERE i.status = 'failed'
+            AND i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+        ),
+        0
+      ) AS late_dup_amount,
+      pg_catalog.max(i.updated_at) FILTER (
+        WHERE i.status = 'failed'
+          AND i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+      ) AS late_dup_entry_at,
       pg_catalog.max(COALESCE(i.submitting_at, i.updated_at)) FILTER (WHERE i.status = 'submitting') AS submitting_entry_at,
       pg_catalog.count(*) FILTER (WHERE i.status IN ('queued', 'submitting'))::int AS stuck_item_count,
       COALESCE(pg_catalog.sum(i.amount) FILTER (WHERE i.status IN ('queued', 'submitting')), 0) AS stuck_item_amount
@@ -269,7 +298,7 @@ function disbursementBatchAttentionWhereSql(
   const subInt = submittingIntervalSql();
   const qInt = queuedIntervalSql();
   return sql`(
-    b.status IN ('ambiguous', 'failed', 'partial', 'submitting', 'queued')
+    b.status IN ('ambiguous', 'failed', 'partial', 'submitted', 'submitting', 'queued')
     AND (
       (
         b.status = 'ambiguous'
@@ -279,6 +308,11 @@ function disbursementBatchAttentionWhereSql(
         b.status IN ('failed', 'partial')
         AND item_agg.unresolved_failed_count > 0
         AND item_agg.failed_entry_at <= ${base}
+      )
+      OR (
+        b.status = 'submitted'
+        AND item_agg.late_dup_count > 0
+        AND item_agg.late_dup_entry_at <= ${base}
       )
       OR (
         b.status = 'submitting'
@@ -338,7 +372,39 @@ async function evaluateEntityDisbursementBatchAttention(
   const base = cutoffBaseSql(asOfDate, useLiveCutoff);
   const subInt = submittingIntervalSql();
   const qInt = queuedIntervalSql();
-  const itemAgg = batchItemAggLateralSql();
+  // Exclude non-LATE_*_DUPLICATE failed items whose invoice already has zero remaining open AP
+  // using the same namedPaymentsByDocument basis as disbursement.ts (internal lookup only;
+  // document UUIDs never leave this function).
+  const initialUnresolved = unresolvedFailedItemSql();
+  const { rows: nonLateDocs } = await sql<{ purchase_document_id: string; doc_total: string }>`
+    SELECT DISTINCT i.purchase_document_id::text AS purchase_document_id, d.total::text AS doc_total
+    FROM ludy_finance.disbursement_batch b
+    INNER JOIN ludy_finance.disbursement_batch_item i
+      ON i.org_id = b.org_id AND i.batch_id = b.id
+    INNER JOIN ludy_finance.supplier_payment p
+      ON p.org_id = i.org_id AND p.id = i.supplier_payment_id
+    INNER JOIN ludy_finance.purchase_document d
+      ON d.org_id = i.org_id AND d.id = i.purchase_document_id
+    WHERE b.org_id = ${ctx.orgId}::uuid
+      AND b.legal_entity_id = ${entity}::uuid
+      AND b.status IN ('ambiguous', 'failed', 'partial')
+      AND ${initialUnresolved}
+      AND (i.provider_code IS NULL OR i.provider_code NOT IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE'))
+    LIMIT 500`.execute(ctx.trx);
+  const settledDocIds: string[] = [];
+  if (nonLateDocs.length > 0) {
+    const namedPaid = await namedPaymentsByDocument(
+      ctx,
+      nonLateDocs.map((d) => d.purchase_document_id),
+    );
+    for (const d of nonLateDocs) {
+      const paid = namedPaid.get(d.purchase_document_id.toLowerCase()) ?? money('0');
+      if (money(d.doc_total).minus(paid).lte(0)) {
+        settledDocIds.push(d.purchase_document_id);
+      }
+    }
+  }
+  const itemAgg = batchItemAggLateralSql(settledDocIds);
   const whereClause = disbursementBatchAttentionWhereSql(asOfDate, useLiveCutoff);
 
   // Aggregates strictly over supplier disbursement batches needing human attention.
@@ -350,22 +416,22 @@ async function evaluateEntityDisbursementBatchAttention(
   const { rows } = await sql<DisbursementBatchAttentionAggregateRow>`
     SELECT
       pg_catalog.count(*)::text AS attention_total_count,
-      pg_catalog.count(*) FILTER (WHERE sub.status = 'ambiguous')::text AS ambiguous_count,
-      COALESCE(pg_catalog.sum(sub.at_risk_amount) FILTER (WHERE sub.status = 'ambiguous'), 0)::text AS ambiguous_total_vnd,
-      pg_catalog.count(*) FILTER (WHERE sub.status = 'failed')::text AS failed_count,
-      COALESCE(pg_catalog.sum(sub.at_risk_amount) FILTER (WHERE sub.status = 'failed'), 0)::text AS failed_total_vnd,
-      pg_catalog.count(*) FILTER (WHERE sub.status = 'partial')::text AS partial_count,
-      COALESCE(pg_catalog.sum(sub.at_risk_amount) FILTER (WHERE sub.status = 'partial'), 0)::text AS partial_total_vnd,
+      pg_catalog.count(*) FILTER (WHERE sub.effective_bucket = 'ambiguous')::text AS ambiguous_count,
+      COALESCE(pg_catalog.sum(sub.at_risk_amount) FILTER (WHERE sub.effective_bucket = 'ambiguous'), 0)::text AS ambiguous_total_vnd,
+      pg_catalog.count(*) FILTER (WHERE sub.effective_bucket = 'failed')::text AS failed_count,
+      COALESCE(pg_catalog.sum(sub.at_risk_amount) FILTER (WHERE sub.effective_bucket = 'failed'), 0)::text AS failed_total_vnd,
+      pg_catalog.count(*) FILTER (WHERE sub.effective_bucket = 'partial')::text AS partial_count,
+      COALESCE(pg_catalog.sum(sub.at_risk_amount) FILTER (WHERE sub.effective_bucket = 'partial'), 0)::text AS partial_total_vnd,
       pg_catalog.count(*) FILTER (WHERE sub.status = 'queued')::text AS stuck_queued_count,
       pg_catalog.count(*) FILTER (WHERE sub.status = 'submitting')::text AS stuck_submitting_count,
-      COALESCE(pg_catalog.sum(sub.at_risk_amount) FILTER (WHERE sub.status IN ('queued', 'submitting')), 0)::text AS stuck_total_vnd,
+      COALESCE(pg_catalog.sum(sub.at_risk_amount) FILTER (WHERE sub.effective_bucket = 'stuck_queued_or_submitting'), 0)::text AS stuck_total_vnd,
       COALESCE(pg_catalog.max(sub.hours_waiting), 0)::int AS max_hours_waiting,
       pg_catalog.min(sub.batch_date)::text AS oldest_batch_date,
       pg_catalog.substr(
         pg_catalog.md5(
           ${ctx.orgId}::text || ':ambiguous:' ||
           COALESCE(
-            pg_catalog.max(sub.entry_key) FILTER (WHERE sub.status = 'ambiguous'),
+            pg_catalog.max(sub.entry_key) FILTER (WHERE sub.effective_bucket = 'ambiguous'),
             ''
           )
         ),
@@ -376,7 +442,7 @@ async function evaluateEntityDisbursementBatchAttention(
         pg_catalog.md5(
           ${ctx.orgId}::text || ':failed:' ||
           COALESCE(
-            pg_catalog.max(sub.entry_key) FILTER (WHERE sub.status = 'failed'),
+            pg_catalog.max(sub.entry_key) FILTER (WHERE sub.effective_bucket = 'failed'),
             ''
           )
         ),
@@ -387,7 +453,7 @@ async function evaluateEntityDisbursementBatchAttention(
         pg_catalog.md5(
           ${ctx.orgId}::text || ':partial:' ||
           COALESCE(
-            pg_catalog.max(sub.entry_key) FILTER (WHERE sub.status = 'partial'),
+            pg_catalog.max(sub.entry_key) FILTER (WHERE sub.effective_bucket = 'partial'),
             ''
           )
         ),
@@ -398,7 +464,7 @@ async function evaluateEntityDisbursementBatchAttention(
         pg_catalog.md5(
           ${ctx.orgId}::text || ':stuck_queued_or_submitting:' ||
           COALESCE(
-            pg_catalog.max(sub.entry_key) FILTER (WHERE sub.status IN ('queued', 'submitting')),
+            pg_catalog.max(sub.entry_key) FILTER (WHERE sub.effective_bucket = 'stuck_queued_or_submitting'),
             ''
           )
         ),
@@ -409,8 +475,17 @@ async function evaluateEntityDisbursementBatchAttention(
       SELECT
         b.status,
         CASE
+          WHEN b.status = 'ambiguous' THEN 'ambiguous'
+          WHEN b.status IN ('failed', 'submitted') THEN 'failed'
+          WHEN b.status = 'partial' THEN 'partial'
+          ELSE 'stuck_queued_or_submitting'
+        END AS effective_bucket,
+        CASE
           WHEN b.status = 'ambiguous' THEN
-            CASE WHEN item_agg.ambiguous_item_count > 0 THEN item_agg.ambiguous_item_amount ELSE b.total_amount END
+            (CASE WHEN item_agg.ambiguous_item_count > 0 THEN item_agg.ambiguous_item_amount ELSE b.total_amount END)
+            + item_agg.unresolved_failed_amount
+          WHEN b.status = 'submitted' THEN
+            item_agg.late_dup_amount
           WHEN b.status IN ('failed', 'partial') THEN
             item_agg.unresolved_failed_amount
           ELSE
@@ -420,6 +495,7 @@ async function evaluateEntityDisbursementBatchAttention(
           pg_catalog.to_char(
             (CASE
               WHEN b.status = 'ambiguous' THEN COALESCE(item_agg.ambiguous_entry_at, b.created_at)
+              WHEN b.status = 'submitted' THEN item_agg.late_dup_entry_at
               WHEN b.status IN ('failed', 'partial') THEN item_agg.failed_entry_at
               WHEN b.status = 'submitting' THEN COALESCE(item_agg.submitting_entry_at, b.updated_at) + ${subInt}
               ELSE GREATEST(b.created_at, COALESCE(b.hold_until, b.created_at)) + ${qInt}
@@ -431,6 +507,7 @@ async function evaluateEntityDisbursementBatchAttention(
         ) AS entry_key,
         ((CASE
           WHEN b.status = 'ambiguous' THEN COALESCE(item_agg.ambiguous_entry_at, b.created_at)
+          WHEN b.status = 'submitted' THEN item_agg.late_dup_entry_at
           WHEN b.status IN ('failed', 'partial') THEN item_agg.failed_entry_at
           WHEN b.status = 'submitting' THEN COALESCE(item_agg.submitting_entry_at, b.updated_at)
           ELSE GREATEST(b.created_at, COALESCE(b.hold_until, b.created_at))
@@ -442,6 +519,7 @@ async function evaluateEntityDisbursementBatchAttention(
               EPOCH FROM (
                 ${base} - (CASE
                   WHEN b.status = 'ambiguous' THEN COALESCE(item_agg.ambiguous_entry_at, b.created_at)
+                  WHEN b.status = 'submitted' THEN item_agg.late_dup_entry_at
                   WHEN b.status IN ('failed', 'partial') THEN item_agg.failed_entry_at
                   WHEN b.status = 'submitting' THEN COALESCE(item_agg.submitting_entry_at, b.updated_at)
                   ELSE GREATEST(b.created_at, COALESCE(b.hold_until, b.created_at))
