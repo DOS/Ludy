@@ -21,7 +21,13 @@ import {
   type FlowAiPreflightResult,
   type FlowDispatchResult,
 } from '@ludy/kernel';
-import type { FlowDryRunResult, FlowView } from '@ludy/kernel-contract';
+import {
+  VY_LY_DRAFT_ACK_COMMAND,
+  VY_LY_DRAFT_PROPOSAL_KIND,
+  VY_LY_DRAFT_REDACTED_TITLE,
+  type FlowDryRunResult,
+  type FlowView,
+} from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -35,6 +41,7 @@ suite('Ludy Flows Wave 43-1 kernel.proposal.original_flagged (#14060)', () => {
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let app: Runtime;
+  let appDb: ReturnType<typeof createDb>;
   let worker: Runtime;
   let orgA = '';
   let orgB = '';
@@ -155,6 +162,7 @@ suite('Ludy Flows Wave 43-1 kernel.proposal.original_flagged (#14060)', () => {
     const appBuilt = buildRuntime(login('ludy_app', 'test-app-pw'));
     const workerBuilt = buildRuntime(login('ludy_worker', 'test-worker-pw'));
     app = appBuilt.rt;
+    appDb = appBuilt.db;
     worker = workerBuilt.rt;
 
     ownerA = await upsertIdentity(appBuilt.db, {
@@ -298,20 +306,23 @@ suite('Ludy Flows Wave 43-1 kernel.proposal.original_flagged (#14060)', () => {
     );
     expect(replay.deduplicated).toBe(true);
 
+    let createdTaskId = '';
     await admin(async (c) => {
       const tasks = await c.query<{
+        id: string;
         title: string;
         description: string | null;
         legal_entity_id: string;
         source_ref: { ref?: { type?: string; id?: string } };
       }>(
-        `SELECT title, description, legal_entity_id, source_ref
+        `SELECT id, title, description, legal_entity_id, source_ref
            FROM ludy_kernel.task
           WHERE org_id = $1 AND source_ref ->> 'flowRunId' = $2`,
         [orgA, first.runId],
       );
       expect(tasks.rows).toHaveLength(1);
       const task = tasks.rows[0]!;
+      createdTaskId = task.id;
       expect(task.legal_entity_id).toBe(entityA1);
       expect(task.source_ref.ref).toEqual({ type: 'kernel.proposal', id: flagged.proposalId });
       const taskText = `${task.title}\n${task.description ?? ''}`;
@@ -358,6 +369,25 @@ suite('Ludy Flows Wave 43-1 kernel.proposal.original_flagged (#14060)', () => {
       );
       expect(journals.rows[0]!.cnt).toBe(0);
     });
+
+    // kernel.task.get resolves nested source_ref.ref while preserving flow provenance (#14146).
+    const taskDetail = await app.query<{
+      task: { sourceRef: Record<string, unknown> };
+      proposal: { id: string; title: string; status: string; checks: unknown } | null;
+    }>('kernel.task.get', { id: createdTaskId }, { orgId: orgA, actor: asUser(ownerA) });
+    expect(taskDetail.proposal).toEqual({
+      id: flagged.proposalId,
+      title: 'Posted invoice',
+      status: 'executed',
+      checks: null,
+    });
+    expect(taskDetail.task.sourceRef).toMatchObject({
+      type: 'kernel.automation_flow',
+      flowId: flowA1.id,
+      flowRunId: first.runId,
+      ref: { type: 'kernel.proposal', id: flagged.proposalId },
+    });
+    expect(taskDetail.task.sourceRef).not.toHaveProperty('triggerActorUserId');
 
     // Forged event claiming differs=true on a verified, matching original is blocked.
     const forged = await worker.execute<FlowDispatchResult>(
@@ -636,5 +666,205 @@ suite('Ludy Flows Wave 43-1 kernel.proposal.original_flagged (#14060)', () => {
     expect(preflight.request.sourceText).not.toContain(flagged.fileId);
     expect(preflight.request.sourceText).not.toContain(flagged.proposalId);
     expect(preflight.request.sourceText).not.toContain(entityA1);
+  });
+
+  it('resolves top-level and nested flow proposal refs in kernel.task.get with redaction, entity scope, and cross-org safety (#14146)', async () => {
+    const adminA = await upsertIdentity(appDb, {
+      issuer: 'flows-w43-orig',
+      subject: randomUUID(),
+      email: `admin-14146-${randomUUID()}@w43-orig.test`,
+      name: 'Admin A',
+    });
+    const memberA = await upsertIdentity(appDb, {
+      issuer: 'flows-w43-orig',
+      subject: randomUUID(),
+      email: `member-14146-${randomUUID()}@w43-orig.test`,
+      name: 'Member A',
+    });
+    const viewerA = await upsertIdentity(appDb, {
+      issuer: 'flows-w43-orig',
+      subject: randomUUID(),
+      email: `viewer-14146-${randomUUID()}@w43-orig.test`,
+      name: 'Viewer A',
+    });
+    const accountantA1 = await upsertIdentity(appDb, {
+      issuer: 'flows-w43-orig',
+      subject: randomUUID(),
+      email: `acct-a1-14146-${randomUUID()}@w43-orig.test`,
+      name: 'Accountant A1',
+    });
+    const accountantA2 = await upsertIdentity(appDb, {
+      issuer: 'flows-w43-orig',
+      subject: randomUUID(),
+      email: `acct-a2-14146-${randomUUID()}@w43-orig.test`,
+      name: 'Accountant A2',
+    });
+
+    const draftProposalId = randomUUID();
+    const entityA2ProposalId = randomUUID();
+    const orgBProposalId = randomUUID();
+    const secretDraftTitle = 'Vy -> Ly: Confidential nested flow draft 9911';
+    const entityA2Title = 'Entity A2 proposal';
+    const orgBTitle = 'Org B proposal';
+    const nonFlowTaskId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer'), ($1, $5, 'member'), ($1, $6, 'member')`,
+        [orgA, adminA, memberA, viewerA, accountantA1, accountantA2],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'external_accountant', $3, $4), ($1, $5, 'external_accountant', $6, $4)`,
+        [orgA, accountantA1, entityA1, ownerA, accountantA2, entityA2],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.proposal (
+           org_id, id, legal_entity_id, kind, command, status, title, payload, eligible_approvers, authors
+         ) VALUES
+           ($1, $2, $3, $4, $5, 'pending', $6, '{}'::jsonb, ARRAY[$7::uuid], '[]'::jsonb),
+           ($1, $8, $9, 'finance.invoice.record', 'finance.invoice.record', 'pending', $10, '{}'::jsonb, ARRAY[$7::uuid], '[]'::jsonb),
+           ($11, $12, $13, 'finance.invoice.record', 'finance.invoice.record', 'pending', $14, '{}'::jsonb, ARRAY[$15::uuid], '[]'::jsonb)`,
+        [
+          orgA,
+          draftProposalId,
+          entityA1,
+          VY_LY_DRAFT_PROPOSAL_KIND,
+          VY_LY_DRAFT_ACK_COMMAND,
+          secretDraftTitle,
+          ownerA,
+          entityA2ProposalId,
+          entityA2,
+          entityA2Title,
+          orgB,
+          orgBProposalId,
+          entityB1,
+          orgBTitle,
+          ownerB,
+        ],
+      );
+      // Non-flow wrapper with nested ref MUST NOT resolve.
+      await c.query(
+        `INSERT INTO ludy_kernel.task (
+           org_id, id, title, source, source_ref, created_by_type, legal_entity_id
+         ) VALUES ($1, $2, 'Non-flow wrapper', 'human', $3::jsonb, 'system', $4)`,
+        [
+          orgA,
+          nonFlowTaskId,
+          JSON.stringify({ type: 'other.wrapper', ref: { type: 'kernel.proposal', id: draftProposalId } }),
+          entityA1,
+        ],
+      );
+    });
+
+    type TaskDetail = {
+      task: { sourceRef: Record<string, unknown> };
+      proposal: { id: string; title: string; status: string; checks: unknown } | null;
+    };
+
+    // 1. Top-level kernel.proposal ref still resolves and redacts Vy -> Ly title by role.
+    const directTask = await app.execute<{ taskId: string }>(
+      'kernel.task.create',
+      { title: 'Direct draft link', assigneePositionId: null, proposalId: draftProposalId },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const directOwner = await app.query<TaskDetail>('kernel.task.get', { id: directTask.taskId }, { orgId: orgA, actor: asUser(ownerA) });
+    expect(directOwner.proposal).toMatchObject({ id: draftProposalId, title: secretDraftTitle, status: 'pending' });
+    const directMember = await app.query<TaskDetail>('kernel.task.get', { id: directTask.taskId }, { orgId: orgA, actor: asUser(memberA) });
+    expect(directMember.proposal).toMatchObject({ id: draftProposalId, title: VY_LY_DRAFT_REDACTED_TITLE, status: 'pending' });
+
+    // 2. Flow-created nested source_ref.ref resolves, redacts by role, and strips triggerActorUserId.
+    const nestedFlowId = randomUUID();
+    const nestedRunId = randomUUID();
+    const nestedDraftTask = await worker.execute<{ taskId: string }>(
+      'kernel.flow.create_task',
+      {
+        actingUserId: ownerA,
+        triggerActorUserId: ownerA,
+        flowId: nestedFlowId,
+        flowRunId: nestedRunId,
+        title: 'Nested draft review',
+        legalEntityId: entityA1,
+        sourceRef: { type: 'kernel.proposal', id: draftProposalId },
+        tainted: false,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    for (const privilegedId of [ownerA, adminA]) {
+      const view = await app.query<TaskDetail>('kernel.task.get', { id: nestedDraftTask.taskId }, { orgId: orgA, actor: asUser(privilegedId) });
+      expect(view.proposal).toMatchObject({ id: draftProposalId, title: secretDraftTitle, status: 'pending' });
+      expect(view.task.sourceRef).toMatchObject({
+        type: 'kernel.automation_flow',
+        flowId: nestedFlowId,
+        flowRunId: nestedRunId,
+        ref: { type: 'kernel.proposal', id: draftProposalId },
+      });
+      expect(view.task.sourceRef).not.toHaveProperty('triggerActorUserId');
+    }
+    for (const nonAdminId of [memberA, viewerA]) {
+      const view = await app.query<TaskDetail>('kernel.task.get', { id: nestedDraftTask.taskId }, { orgId: orgA, actor: asUser(nonAdminId) });
+      expect(view.proposal).toMatchObject({ id: draftProposalId, title: VY_LY_DRAFT_REDACTED_TITLE, status: 'pending' });
+    }
+
+    // 3. Non-flow wrapper stays null.
+    const nonFlowView = await app.query<TaskDetail>('kernel.task.get', { id: nonFlowTaskId }, { orgId: orgA, actor: asUser(ownerA) });
+    expect(nonFlowView.proposal).toBeNull();
+
+    // 4. Entity-scope safety: entity A1 flow task pointing to entity A2 proposal returns null even for owner.
+    const crossEntityTask = await worker.execute<{ taskId: string }>(
+      'kernel.flow.create_task',
+      {
+        actingUserId: ownerA,
+        flowId: randomUUID(),
+        flowRunId: randomUUID(),
+        title: 'Cross entity nested ref',
+        legalEntityId: entityA1,
+        sourceRef: { type: 'kernel.proposal', id: entityA2ProposalId },
+        tainted: false,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    const crossEntityView = await app.query<TaskDetail>('kernel.task.get', { id: crossEntityTask.taskId }, { orgId: orgA, actor: asUser(ownerA) });
+    expect(crossEntityView.proposal).toBeNull();
+
+    // Org-level flow task (legalEntityId = null) pointing to entity A1 proposal honors caller RLS le_scope.
+    const orgLevelTask = await worker.execute<{ taskId: string }>(
+      'kernel.flow.create_task',
+      {
+        actingUserId: ownerA,
+        flowId: randomUUID(),
+        flowRunId: randomUUID(),
+        title: 'Org level nested ref',
+        legalEntityId: null,
+        sourceRef: { type: 'kernel.proposal', id: draftProposalId },
+        tainted: false,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    const acctA1View = await app.query<TaskDetail>('kernel.task.get', { id: orgLevelTask.taskId }, { orgId: orgA, actor: asUser(accountantA1) });
+    expect(acctA1View.proposal).toMatchObject({ id: draftProposalId, title: VY_LY_DRAFT_REDACTED_TITLE });
+    const acctA2View = await app.query<TaskDetail>('kernel.task.get', { id: orgLevelTask.taskId }, { orgId: orgA, actor: asUser(accountantA2) });
+    expect(acctA2View.proposal).toBeNull();
+
+    // 5. Cross-org safety: org A flow task pointing to org B proposal returns null; org B user cannot read org A task.
+    const crossOrgTask = await worker.execute<{ taskId: string }>(
+      'kernel.flow.create_task',
+      {
+        actingUserId: ownerA,
+        flowId: randomUUID(),
+        flowRunId: randomUUID(),
+        title: 'Cross org nested ref',
+        legalEntityId: entityA1,
+        sourceRef: { type: 'kernel.proposal', id: orgBProposalId },
+        tainted: false,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    const crossOrgView = await app.query<TaskDetail>('kernel.task.get', { id: crossOrgTask.taskId }, { orgId: orgA, actor: asUser(ownerA) });
+    expect(crossOrgView.proposal).toBeNull();
+    await expect(
+      app.query('kernel.task.get', { id: nestedDraftTask.taskId }, { orgId: orgB, actor: asUser(ownerB) }),
+    ).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
   });
 });

@@ -1848,6 +1848,21 @@ export const delegateTask = defineCommand({
 // ---------------------------------------------------------------------------------------------------------------
 
 const zProposalRef = z.object({ type: z.literal('kernel.proposal'), id: zId });
+const zNestedFlowProposalRef = z.object({
+  type: z.literal('kernel.automation_flow'),
+  ref: zProposalRef,
+});
+
+// Resolve either a direct { type: 'kernel.proposal', id } ref or a Flow-created nested
+// { type: 'kernel.automation_flow', ref: { type: 'kernel.proposal', id } } ref (#14146).
+export function extractTaskProposalRefId(sourceRef: unknown): string | null {
+  const direct = zProposalRef.safeParse(sourceRef);
+  if (direct.success) return direct.data.id;
+  const nested = zNestedFlowProposalRef.safeParse(sourceRef);
+  if (nested.success) return nested.data.ref.id;
+  return null;
+}
+
 const zChecksPayload = z.object({ checks: z.array(zCheck).max(50) });
 
 // Inbox triage: a subscribed event creates a task for every active agent position whose template subscribes to it,
@@ -2445,14 +2460,19 @@ export const taskGet = defineQuery({
       .execute();
     // checks: null when the payload carries no readable checks (never an empty list, which would read as "all clear").
     let proposal: { id: string; title: string; status: string; checks: Check[] | null } | null = null;
-    const ref = zProposalRef.safeParse(task.source_ref);
-    if (ref.success) {
-      const row = await ctx.trx
+    const proposalId = extractTaskProposalRefId(task.source_ref);
+    if (proposalId) {
+      let proposalQuery = ctx.trx
         .selectFrom('ludy_kernel.proposal')
         .select(['id', 'kind', 'title', 'status', 'payload'])
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', ref.data.id)
-        .executeTakeFirst();
+        .where('id', '=', proposalId);
+      // Match the task's legal entity when entity-scoped so a flow task in entity A cannot
+      // resolve a proposal from entity B even for org-wide readers (#14146).
+      if (task.legal_entity_id !== null) {
+        proposalQuery = proposalQuery.where('legal_entity_id', '=', task.legal_entity_id);
+      }
+      const row = await proposalQuery.executeTakeFirst();
       if (row) {
         const payload = zChecksPayload.safeParse(row.payload);
         proposal = { id: row.id, title: vyLyDraftTitleForRole(row.kind, row.title, ctx.role), status: row.status, checks: payload.success ? payload.data.checks : null };
