@@ -25,6 +25,7 @@ export interface PlaywrightPageLike {
   locator(selector: string): PlaywrightLocatorLike;
   mouse: {
     click(x: number, y: number): Promise<void>;
+    move?(x: number, y: number): Promise<void>;
     wheel(deltaX: number, deltaY: number): Promise<void>;
   };
   keyboard: {
@@ -338,6 +339,31 @@ export const COLLECT_INTERACTIVE_ELEMENTS_FN_SOURCE = `((maxElements) => {
     out.push(item);
   }
   return out;
+})`;
+
+export const FIND_SCROLL_TARGET_FN_SOURCE = `(() => {
+  const scroller =
+    document.querySelector('[data-app-shell-scroller]') ||
+    document.querySelector('#main-content') ||
+    document.querySelector('main') ||
+    document.scrollingElement ||
+    document.documentElement;
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1440;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 900;
+  if (!scroller || !scroller.getBoundingClientRect) {
+    return { x: Math.round(vw / 2), y: Math.round(vh / 2), scrollTop: window.scrollY || 0, scrollLeft: window.scrollX || 0 };
+  }
+  const rect = scroller.getBoundingClientRect();
+  const clampedLeft = Math.max(0, Math.min(vw - 2, rect.left));
+  const clampedRight = Math.max(clampedLeft + 1, Math.min(vw - 1, rect.right));
+  const clampedTop = Math.max(0, Math.min(vh - 2, rect.top));
+  const clampedBottom = Math.max(clampedTop + 1, Math.min(vh - 1, rect.bottom));
+  return {
+    x: Math.round((clampedLeft + clampedRight) / 2),
+    y: Math.round((clampedTop + clampedBottom) / 2),
+    scrollTop: typeof scroller.scrollTop === 'number' ? scroller.scrollTop : (window.scrollY || 0),
+    scrollLeft: typeof scroller.scrollLeft === 'number' ? scroller.scrollLeft : (window.scrollX || 0),
+  };
 })`;
 
 export const INSPECT_LIVE_ELEMENT_FN_SOURCE = `((query) => {

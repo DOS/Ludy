@@ -35,6 +35,7 @@ import {
 import {
   COLLECT_INTERACTIVE_ELEMENTS_FN_SOURCE,
   DOM_TELEMETRY_FN_SOURCE,
+  FIND_SCROLL_TARGET_FN_SOURCE,
   INSPECT_LIVE_ELEMENT_FN_SOURCE,
   WAIT_FOR_READY_FN_SOURCE,
   assertCaptureReady,
@@ -556,7 +557,7 @@ const SAFE_NAV_OR_FILTER_TESTID_PATTERN =
   /^(?:nav|tab|filter|view|sidebar-toggle|theme|sort|page|pagination|expand|collapse|close|back|next|prev|search|deal-card|row|open-detail|menu|breadcrumb)(?:[-_]|$)/i;
 
 const SAFE_READ_ONLY_LABEL_PATTERN =
-  /^(?:overview|calendar|documents|sales\s+invoices?|invoices?|approval\s+queue|inbox|deals?|contacts?|bank|projects?|notes?|meetings?|notifications?|settings?|search|filter|filters|sort|view|details?|today|next|previous|prev|back|close|expand|collapse|refresh|menu|sidebar|all|pending|draft|open|light|dark|week|month|day|agenda|list|board|table|toggle\s+sidebar|tổng\s+quan|lịch|chứng\s+từ|hóa\s+đơn|hoá\s+đơn|hàng\s+đợi\s+duyệt|chờ\s+duyệt|hộp\s+thư|cơ\s+hội|khách\s+hàng|ngân\s+hàng|tìm\s+kiếm|bộ\s+lọc|lọc|sắp\s+xếp|xem|chi\s+tiết|hôm\s+nay|trước|sau|quay\s+lại|đóng|mở\s+rộng|thu\s+gọn|làm\s+mới|tất\s+cả|nháp|tuần|tháng|ngày|danh\s+sách|bảng)(?:\b|\s|$)/iu;
+  /^(?:overview|calendar|documents|sales\s+invoices?|invoices?|approval\s+queue|inbox|deals?|contacts?|bank|projects?|notes?|meetings?|notifications?|settings?|search|filter|filters|sort|view|details?|today|next|previous|prev|back|close|close\s+menu|close\s+dialog|close\s+modal|close\s+drawer|close\s+panel|close\s+form|expand|collapse|refresh|menu|sidebar|all|pending|draft|light|dark|week|month|day|agenda|list|board|table|toggle\s+sidebar|tổng\s+quan|lịch|chứng\s+từ|hóa\s+đơn|hoá\s+đơn|hàng\s+đợi\s+duyệt|chờ\s+duyệt|hộp\s+thư|cơ\s+hội|khách\s+hàng|ngân\s+hàng|tìm\s+kiếm|bộ\s+lọc|lọc|sắp\s+xếp|xem|chi\s+tiết|hôm\s+nay|trước|sau|quay\s+lại|đóng|đóng\s+menu|đóng\s+hộp\s+thoại|đóng\s+bảng\s+điều\s+khiển|mở\s+rộng|thu\s+gọn|làm\s+mới|tất\s+cả|nháp|tuần|tháng|ngày|danh\s+sách|bảng)$/iu;
 
 const SAFE_READ_ONLY_NAV_LABELS_EXCEPTION =
   /^(?:approval\s+queue|hàng\s+đợi\s+duyệt|chờ\s+duyệt|đã\s+duyệt|pending\s+approvals?)$/iu;
@@ -594,7 +595,7 @@ export function matchDangerousTriggerText(raw: string): string | null {
   return null;
 }
 
-const READ_ONLY_ROLES = new Set(['tab', 'option', 'switch']);
+const READ_ONLY_ROLES = new Set(['tab']);
 const ALLOWED_TEXT_INPUT_TYPES = new Set(['', 'text', 'search', 'email', 'url', 'tel', 'number']);
 const DISALLOWED_INPUT_TYPES = new Set([
   'password',
@@ -681,7 +682,7 @@ export function checkLiveElementSafety(
       }
     }
 
-    // Default-deny for non-link buttons/menuitems: allow only safe in-org links, read-only roles (tab/option/switch),
+    // Default-deny for non-link buttons/menuitems/switches/options: allow only safe in-org links, read-only tabs,
     // text/search inputs, or buttons with explicit safe read-only labels/testIds.
     const isSafeLink = Boolean(el.href);
     const isReadOnlyRole = el.role !== undefined && READ_ONLY_ROLES.has(el.role);
@@ -1149,8 +1150,15 @@ export async function createPlaywrightExplorerDriver(options: {
       });
     }
 
+    page = await context.newPage();
+
+    // Register popup guard AFTER main page creation and also ignore main page by identity
+    // because Playwright emits context 'page' for every new page in the context.
     if (context.on) {
       context.on('page', (popup) => {
+        if ((popup as unknown) === (page as unknown)) {
+          return;
+        }
         const popupUrl = stripUrlQuery(popup.url() || 'about:blank');
         if (popupErrors.length < 50) {
           popupErrors.push(`Blocked and closed unexpected popup tab (${popupUrl})`);
@@ -1158,8 +1166,6 @@ export async function createPlaywrightExplorerDriver(options: {
         void popup.close().catch(() => {});
       });
     }
-
-    page = await context.newPage();
     page.on('console', (msg) => {
       if (msg.type() === 'error' && consoleErrors.length < 100) {
         const cleaned = redactUrlsInText(msg.text()).trim() || '(empty console error)';
@@ -1317,6 +1323,12 @@ export async function createPlaywrightExplorerDriver(options: {
       }
     },
     async scroll(direction: ScrollDirection, deltaPx: number): Promise<void> {
+      const target = await page.evaluate<{ x: number; y: number; scrollTop: number; scrollLeft: number }>(
+        `${FIND_SCROLL_TARGET_FN_SOURCE}()`,
+      );
+      if (page.mouse.move) {
+        await page.mouse.move(target.x, target.y);
+      }
       const deltaX = direction === 'right' ? deltaPx : direction === 'left' ? -deltaPx : 0;
       const deltaY = direction === 'down' ? deltaPx : direction === 'up' ? -deltaPx : 0;
       await page.mouse.wheel(deltaX, deltaY);
@@ -1377,7 +1389,7 @@ function sanitizeActionForTrace(action: ExplorerAction): ExplorerAction {
 
 export async function runExplorerScenario(options: RunExplorerScenarioOptions): Promise<ExplorerScenarioResult> {
   const { scenario, baseUrl, orgSlug, driver, clientConfig, budget } = options;
-  const effectiveMaxSteps = Math.max(1, Math.min(MAX_EXPLORER_MAX_STEPS, Math.min(options.maxSteps, scenario.maxSteps)));
+  const effectiveMaxSteps = Math.max(1, Math.min(MAX_EXPLORER_MAX_STEPS, options.maxSteps));
   const startUrl = buildScenarioStartUrl(baseUrl, scenario, orgSlug);
   const viewportLabel = `${scenario.viewport.width}x${scenario.viewport.height}`;
 
@@ -1556,6 +1568,7 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
 
       // Stage 1: Snapshot-level deterministic safety check.
       let safetyRefusal = checkExplorerActionSafety(action, observation.elements, safetyOptions);
+      let refusedByLiveVerification = false;
 
       // Stage 2: Live pre-action DOM verification (eliminates stale snapshots, occluded coordinates, and Tab+Enter bypasses).
       if (safetyRefusal === null) {
@@ -1564,8 +1577,10 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
           const liveEl = await driver.inspectElementByRef(action.ref);
           if (!liveEl) {
             safetyRefusal = `Live verification failed: element ref "${action.ref}" is no longer in the DOM`;
+            refusedByLiveVerification = true;
           } else if (snapshotEl && !liveElementMatchesSnapshot(snapshotEl, liveEl)) {
             safetyRefusal = `Live verification failed: element ref "${action.ref}" mutated from "${snapshotEl.label}" to "${liveEl.label}"`;
+            refusedByLiveVerification = true;
           } else {
             safetyRefusal = checkLiveElementSafety(liveEl, 'click', safetyOptions, action.targetLabel);
           }
@@ -1574,6 +1589,7 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
             const liveEl = await driver.inspectElementAt(action.x, action.y);
             if (!liveEl) {
               safetyRefusal = `Live verification failed: no interactive element at (${action.x}, ${action.y})`;
+              refusedByLiveVerification = true;
             } else {
               safetyRefusal = checkLiveElementSafety(liveEl, 'click', safetyOptions, action.targetLabel);
             }
@@ -1583,8 +1599,10 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
           const liveEl = await driver.inspectElementByRef(action.ref);
           if (!liveEl) {
             safetyRefusal = `Live verification failed: input ref "${action.ref}" is no longer in the DOM`;
+            refusedByLiveVerification = true;
           } else if (snapshotEl && !liveElementMatchesSnapshot(snapshotEl, liveEl)) {
             safetyRefusal = `Live verification failed: input ref "${action.ref}" mutated from "${snapshotEl.label}" to "${liveEl.label}"`;
+            refusedByLiveVerification = true;
           } else {
             safetyRefusal = checkLiveElementSafety(liveEl, 'fill', safetyOptions);
           }
@@ -1626,6 +1644,18 @@ export async function runExplorerScenario(options: RunExplorerScenarioOptions): 
           status = 'blocked_limit';
           summary = `Stopped after ${MAX_CONSECUTIVE_BLOCKED} consecutive blocked actions (${safetyRefusal}).`;
           break;
+        }
+        // Refresh observation after a live-DOM mismatch so the model gets fresh refs instead of retrying stale ones.
+        if (refusedByLiveVerification) {
+          try {
+            const refreshed = await driver.observe(stepIndex + 1);
+            if (validateSafeNavigationTarget(refreshed.url, baseUrl, orgSlug).allowed) {
+              observation = refreshed;
+              recordTelemetryFindings(observation);
+            }
+          } catch {
+            // Keep prior observation if refresh fails; loop will terminate cleanly if errors persist.
+          }
         }
         continue;
       }

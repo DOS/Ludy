@@ -20,6 +20,7 @@ import {
   checkExplorerActionSafety,
   checkLiveElementSafety,
   createDryRunExplorerDriver,
+  createPlaywrightExplorerDriver,
   matchDangerousTriggerText,
   runExplorerScenario,
   runExplorerSuite,
@@ -31,6 +32,7 @@ import {
   type ExplorerReport,
   type InteractiveElement,
 } from '../qa-agent/explorer.ts';
+import type { PlaywrightBrowserLike, PlaywrightPageLike, PlaywrightPopupPageLike } from '../qa-agent/dom-helpers.ts';
 import { TaintedModelOutputError } from '../qa-agent/vertex-gemini.ts';
 import {
   buildExplorerGitHubIssuePayloads,
@@ -386,6 +388,53 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       ),
     ).toContain('Default-deny');
 
+    // Full-label allowlist must NOT allow state-mutating "Close *" / "Đóng *" buttons
+    for (const closeMutation of [
+      'Close cycle',
+      'Đóng kỳ đánh giá',
+      'Close survey',
+      'Đóng khảo sát',
+      'Close opening',
+      'Đóng vị trí',
+    ]) {
+      expect(
+        checkLiveElementSafety(
+          { tag: 'button', label: closeMutation, disabled: false, bbox: { x: 0, y: 0, width: 140, height: 32 } },
+          'click',
+          opts,
+        ),
+        `expected blocked: ${closeMutation}`,
+      ).not.toBeNull();
+    }
+
+    // Switches and options mutate state (e.g. Wiki sharing toggle) and must NOT be treated as read-only
+    expect(
+      checkLiveElementSafety(
+        {
+          tag: 'button',
+          role: 'switch',
+          label: 'Cho phép cả nhóm cùng sửa (Wiki)',
+          disabled: false,
+          bbox: { x: 0, y: 0, width: 220, height: 32 },
+        },
+        'click',
+        opts,
+      ),
+    ).toContain('Default-deny');
+    expect(
+      checkLiveElementSafety(
+        {
+          tag: 'div',
+          role: 'option',
+          label: 'Public to everyone',
+          disabled: false,
+          bbox: { x: 0, y: 0, width: 160, height: 32 },
+        },
+        'click',
+        opts,
+      ),
+    ).toContain('Default-deny');
+
     // Disabled element, password input, checkbox, and <select> refused for fill
     expect(checkExplorerActionSafety({ type: 'click', ref: 'e9' }, elements, opts)).toContain('disabled');
     expect(checkExplorerActionSafety({ type: 'fill', ref: 'e6', text: 'secret' }, elements, opts)).toContain('non-text input');
@@ -710,10 +759,12 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
     expect(tabEnterRes.blockedActionsCount).toBe(1);
     expect(tabEnterRes.steps[1]?.outcome).toBe('blocked');
 
-    // 8. Live pre-action re-verification blocks stale/mutated DOM node before clickByRef executes
+    // 8. Live pre-action re-verification blocks stale/mutated DOM node before clickByRef executes and refreshes observation
     let mutatedClicks = 0;
+    let mutatedObserveCalls = 0;
     const mutatedDriver: ExplorerPageDriver = {
       async observe(): Promise<ExplorerObservation> {
+        mutatedObserveCalls += 1;
         return sampleObservation();
       },
       async inspectElementByRef(ref: string) {
@@ -754,8 +805,100 @@ describe('qa-agent explorer bounded loop, caps, and recovery', () => {
       decisionProvider: async () => mutatedActions[mutIdx++],
     });
     expect(mutatedClicks).toBe(0);
+    expect(mutatedObserveCalls).toBe(2);
     expect(mutatedRes.steps[0]?.outcome).toBe('blocked');
     expect(mutatedRes.steps[0]?.detail).toContain('mutated');
+
+    // 10. Playwright driver keeps main page open when context emits 'page' on newPage(), closes subsequent popups, and moves pointer before scrolling
+    let pageHandler: ((p: PlaywrightPopupPageLike) => void) | undefined;
+    let mainClosed = false;
+    let popupClosed = false;
+    const mouseMoves: [number, number][] = [];
+    const mouseWheels: [number, number][] = [];
+    const fakeMainPage: PlaywrightPageLike & { close(): Promise<void> } = {
+      on() {},
+      url: () => `${BASE_URL}/${ORG_SLUG}/overview`,
+      async title() {
+        return 'Overview';
+      },
+      async goto() {},
+      async waitForTimeout() {},
+      async evaluate<R>(expr: string): Promise<R> {
+        if (expr.includes('data-app-shell-scroller')) {
+          return { x: 720, y: 450, scrollTop: 0, scrollLeft: 0 } as R;
+        }
+        return { ready: true, textLen: 200 } as R;
+      },
+      async screenshot() {
+        return new Uint8Array();
+      },
+      locator() {
+        return {
+          first() {
+            return this;
+          },
+          async click() {},
+          async fill() {},
+          async count() {
+            return 1;
+          },
+        };
+      },
+      mouse: {
+        async click() {},
+        async move(x: number, y: number) {
+          mouseMoves.push([x, y]);
+        },
+        async wheel(dx: number, dy: number) {
+          mouseWheels.push([dx, dy]);
+        },
+      },
+      keyboard: {
+        async press() {},
+      },
+      async close() {
+        mainClosed = true;
+      },
+    };
+    const fakeBrowser: PlaywrightBrowserLike = {
+      async newContext() {
+        return {
+          async addInitScript() {},
+          async route() {},
+          on(_event, handler) {
+            pageHandler = handler;
+          },
+          async newPage() {
+            pageHandler?.(fakeMainPage);
+            return fakeMainPage;
+          },
+          async close() {},
+        };
+      },
+      async close() {},
+    };
+    const pwDriver = await createPlaywrightExplorerDriver({
+      browser: fakeBrowser,
+      scenario,
+      baseUrl: BASE_URL,
+      orgSlug: ORG_SLUG,
+      locale: 'vi',
+      screenshotsDir: join(tmpdir(), 'ludy-qa-fake-shots'),
+    });
+    expect(mainClosed).toBe(false);
+    // Emit a later popup page and verify it is closed and recorded
+    pageHandler?.({
+      url: () => 'https://evil.example/popup',
+      async close() {
+        popupClosed = true;
+      },
+    });
+    expect(popupClosed).toBe(true);
+    expect(pwDriver.drainPopupErrors?.()[0]).toContain('popup');
+    await pwDriver.scroll('down', 300);
+    expect(mouseMoves).toEqual([[720, 450]]);
+    expect(mouseWheels).toEqual([[0, 300]]);
+    await pwDriver.close();
 
     // 9. TaintedModelOutputError (malformed JSON) routes to invalid_model_output and allows recovery
     let malformedTurn = 0;
