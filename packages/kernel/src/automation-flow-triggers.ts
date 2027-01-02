@@ -703,6 +703,35 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'misaAmisPush.hasData': { kind: 'boolean' },
     },
   },
+  'finance.bank_feed.sync_attention': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'bankFeed.legalEntityId': { kind: 'string' },
+      'bankFeed.asOfDate': { kind: 'string' },
+      'bankFeed.period': { kind: 'string' },
+      'bankFeed.bucket': { kind: 'string' },
+      'bankFeed.bucketLabel': { kind: 'string' },
+      'bankFeed.bucketAccountCount': { kind: 'number' },
+      'bankFeed.attentionTotalCount': { kind: 'number' },
+      'bankFeed.actionRequiredCount': { kind: 'number' },
+      'bankFeed.credentialsCount': { kind: 'number' },
+      'bankFeed.clockCount': { kind: 'number' },
+      'bankFeed.configCount': { kind: 'number' },
+      'bankFeed.badPageCount': { kind: 'number' },
+      'bankFeed.tooManyLinesCount': { kind: 'number' },
+      'bankFeed.transientFailureCount': { kind: 'number' },
+      'bankFeed.rateLimitedCount': { kind: 'number' },
+      'bankFeed.upstreamCount': { kind: 'number' },
+      'bankFeed.staleOrNeverSyncedCount': { kind: 'number' },
+      'bankFeed.staleSyncedCount': { kind: 'number' },
+      'bankFeed.neverSyncedCount': { kind: 'number' },
+      'bankFeed.maxDaysStale': { kind: 'number' },
+      'bankFeed.oldestPendingDate': { kind: 'string' },
+      'bankFeed.needsReview': { kind: 'boolean' },
+      'bankFeed.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -1968,6 +1997,39 @@ export function normalizeTriggerEvent(
         rawBucket === 'ambiguous_over_3d' ||
         rawBucket === 'failed_or_refused' ||
         rawBucket === 'stuck_queued_or_sending'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.bank_feed.sync_attention': {
+      // Strictly exclude caller-supplied counts, bank_account, external_account_id,
+      // account_number, cursor, display_name, status_reason, or connection/row UUIDs.
+      // Aggregate bank feed sync facts are always hydrated authoritatively via finance.flow.bank_feed_sync_attention_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'action_required' ||
+        rawBucket === 'transient_failure' ||
+        rawBucket === 'stale_or_never_synced'
           ? rawBucket
           : null;
       return {

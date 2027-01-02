@@ -2450,6 +2450,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
     ],
   },
+  {
+    templateKey: 'bank_feed_sync_attention_review',
+    titleVi: 'Nguồn sao kê ngân hàng cần rà soát -> Tóm tắt & tạo việc kiểm tra',
+    titleEn: 'Bank feed sync attention -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện kết nối nguồn sao kê ngân hàng lỗi xác thực/cấu hình/đọc trang, gián đoạn tạm thời hoặc quá hạn đồng bộ trên 2 ngày (hoặc chưa từng đồng bộ). AI và bản dự phòng chỉ dùng số lượng tổng hợp theo nhóm trạng thái (không nêu số tài khoản, mã kết nối hay UUID), tạo việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Chủ sở hữu hoặc quản trị viên tự kết nối lại thông tin xác thực.',
+    descriptionEn:
+      'Automatically detects mapped bank feeds with auth/config/page failures, transient rate-limit/upstream errors, or stale/never-synced status over 2 days. AI and deterministic fallback use closed outcome-bucket counts only (zero bank_account, external_account_id, account_number, or UUIDs), create an R1 review task, and send a link-only notice. Reconnecting credentials stays human owner/admin work.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.bank_feed.sync_attention',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_bank_feed_sync',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng đồng bộ nguồn sao kê ngân hàng cần rà soát chỉ dựa trên kỳ, nhóm mức độ ưu tiên và số lượng tổng hợp theo từng nguyên nhân. Tuyệt đối không nêu số tài khoản ngân hàng, mã tài khoản ngoài, mã kết nối, tên hiển thị, mã UUID hay đề xuất tự động kết nối lại.',
+        },
+      },
+      {
+        id: 'create_bank_feed_sync_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát đồng bộ sao kê ngân hàng ({{trigger.bankFeed.bucketLabel}})',
+          description:
+            '{{steps.summarize_bank_feed_sync.summary}}\nMở Cài đặt > Kết nối để kiểm tra hoặc chủ sở hữu/quản trị viên kết nối lại nguồn giao dịch ngân hàng. Hệ thống không tự động kết nối lại hay sửa đổi chứng từ.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
 ];
 
 export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(

@@ -3377,4 +3377,129 @@ describe('Wave 49-1 finance.document_request.overdue trigger and template (#1433
       validateFlowTriggerConfig('finance.misa_amis_push.attention_needed', { unknownKey: 1 }),
     ).not.toBeNull();
   });
+
+  it('normalizes finance.bank_feed.sync_attention strictly without PII and registers bank_feed_sync_attention_review (#14459)', () => {
+    const ENTITY_ID = '00000000-0000-4000-8000-000000000101';
+    const CONNECTION_ID = '00000000-0000-4000-8000-000000000202';
+    const FEED_ID = '00000000-0000-4000-8000-000000000303';
+    const res = normalizeTriggerEvent('finance.bank_feed.sync_attention', {
+      legalEntityId: ENTITY_ID,
+      connectionId: CONNECTION_ID,
+      feedAccountId: FEED_ID,
+      bank_account: '112101',
+      bankAccount: '112101',
+      external_account_id: 'VCB-0071001234567',
+      externalAccountId: 'VCB-0071001234567',
+      account_number: '0071001234567',
+      accountNumber: '0071001234567',
+      display_name: 'Secret Vietcombank Feed',
+      status_reason: 'token expired 999',
+      cursor: 'cursor-secret-xyz',
+      asOfDate: '2027-01-15',
+      period: '2027-Q1',
+      bucket: 'bogus_bucket',
+      attentionTotalCount: 99,
+      credentialsCount: 55,
+    });
+    expect(res).toEqual({
+      eventType: 'finance.bank_feed.sync_attention',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: { asOfDate: '2027-01-15', period: null, bucket: null },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '99',
+      '55',
+      CONNECTION_ID,
+      FEED_ID,
+      '112101',
+      'VCB-0071001234567',
+      '0071001234567',
+      'Secret Vietcombank Feed',
+      'token expired',
+      'cursor-secret-xyz',
+      'attentionTotalCount',
+      'credentialsCount',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalidDate = normalizeTriggerEvent('finance.bank_feed.sync_attention', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-02-31',
+      period: '2027-Q1',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
+
+    for (const validBucket of [
+      'action_required',
+      'transient_failure',
+      'stale_or_never_synced',
+    ] as const) {
+      const valid = normalizeTriggerEvent('finance.bank_feed.sync_attention', {
+        legalEntityId: ENTITY_ID,
+        asOfDate: '2027-01-15',
+        period: '2027-01',
+        bucket: validBucket,
+      });
+      expect(valid.scalars).toEqual({
+        asOfDate: '2027-01-15',
+        period: '2027-01',
+        bucket: validBucket,
+      });
+    }
+
+    const spec = FLOW_TRIGGER_SPECS['finance.bank_feed.sync_attention'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('bankFeed.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields)
+        .map((k) => k.slice('bankFeed.'.length))
+        .some((k) => /bank_account|bankAccount|external|accountNumber|account_number|cursor|displayName|statusReason|reason|connectionId|createdBy|token|secret/i.test(k)),
+    ).toBe(false);
+
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('bank_feed_sync_attention_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.bank_feed.sync_attention');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.every((s) => s.id.length <= 40)).toBe(true);
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(steps[0]?.config.sourceText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('bankFeed.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động kết nối lại');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^finance\.(bank_feed|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('finance.bank_feed.sync_attention')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.bank_feed.sync_attention', {})).toBeNull();
+    expect(
+      validateFlowTriggerConfig('finance.bank_feed.sync_attention', { unknownKey: 1 }),
+    ).not.toBeNull();
+  });
 });

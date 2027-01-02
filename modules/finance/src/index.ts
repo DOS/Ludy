@@ -301,6 +301,18 @@ export {
   MISA_AMIS_PUSH_ATTENTION_BUCKET_KEYS,
   PUSH_STUCK_QUEUED_MINUTES,
 } from './misa-amis-push-flow.ts';
+import {
+  bankFeedSyncAttentionFlowQueries,
+} from './bank-feed-sync-flow.ts';
+export type {
+  FlowBankFeedSyncAttentionCandidate,
+  FlowBankFeedSyncAttentionEntry,
+  BankFeedSyncAttentionBucketKey,
+} from './bank-feed-sync-flow.ts';
+export {
+  compactBankFeedSyncAttentionRunKey,
+  BANK_FEED_SYNC_ATTENTION_BUCKET_KEYS,
+} from './bank-feed-sync-flow.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
@@ -1134,6 +1146,7 @@ export const financeQueries: FinanceQueryList = [
   ...balanceConfirmationDisputedFlowQueries,
   ...einvoiceNoticePendingFlowQueries,
   ...misaAmisPushAttentionFlowQueries,
+  ...bankFeedSyncAttentionFlowQueries,
   ...recurringSalesInvoiceQueries,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,
