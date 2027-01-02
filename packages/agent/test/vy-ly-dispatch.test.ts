@@ -3935,7 +3935,7 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     });
     expect(collision.kind).toBeNull();
 
-    // AI rationale allows 04, 3, and 7 tokens cleanly.
+    // AI rationale allows phrase-scoped 04/SS and >3/>7 day thresholds cleanly.
     const validated = validateVyLyDispatchPlanOutput(
       {
         kind: 'reconciliation_requests_and_sync_health_pack',
@@ -4003,5 +4003,160 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(
       (execute.mock.calls[0] as unknown as [string, Record<string, unknown>])[1],
     ).not.toHaveProperty('asOfDate');
+  });
+
+  it('scopes Pack #14 rationale digit exemptions to 04/SS and aging threshold phrases (#14447)', async () => {
+    const baseFacts = {
+      todayIso: '2027-01-02',
+      defaultMonth: '2027-01',
+      currency: 'VND',
+    };
+
+    const allowedCases: ReadonlyArray<{ language: 'vi' | 'en'; taskText: string; rationale: string }> = [
+      {
+        language: 'en',
+        taskText: 'Check sync health and balance confirmations',
+        rationale:
+          'Summarize balance confirmations (over 7 days), 04/SS-HDDT notices, and MISA AMIS pushes (older than 3 days); review only.',
+      },
+      {
+        language: 'en',
+        taskText: 'Check sync health and balance confirmations',
+        rationale:
+          'Review confirmations (> 7 days), pending 04/SS filings, and pushes (more than 3 days); nothing sent.',
+      },
+      {
+        language: 'vi',
+        taskText: 'Tổng hợp xác nhận công nợ và thông báo 04/SS',
+        rationale:
+          'Tổng hợp xác nhận công nợ (trên 7 ngày), thông báo 04/SS-HĐĐT và đồng bộ MISA AMIS (quá 3 ngày); chỉ rà soát.',
+      },
+      {
+        language: 'vi',
+        taskText: 'Kiểm tra sức khỏe đồng bộ MISA AMIS',
+        rationale:
+          'Rà soát xác nhận công nợ >7 ngày, mẫu 04/SS và lượt đẩy MISA AMIS hơn 3 ngày; chưa gửi hay đẩy dữ liệu.',
+      },
+    ];
+    for (const c of allowedCases) {
+      const res = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'reconciliation_requests_and_sync_health_pack',
+          month: null,
+          stage: null,
+          readTools: ['ly_finance_overview'],
+          rationale: c.rationale,
+        },
+        { ...baseFacts, language: c.language, taskText: c.taskText },
+      );
+      expect(res.kind, c.rationale).toBe('ok');
+    }
+
+    // Deterministic fallback rationales stay accepted in both languages.
+    for (const language of ['vi', 'en'] as const) {
+      const fallback = deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        language,
+        taskText: language === 'en' ? 'Check balance confirmations' : 'Kiểm tra xác nhận công nợ',
+      });
+      expect(fallback.kind).toBe('reconciliation_requests_and_sync_health_pack');
+      const res = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'reconciliation_requests_and_sync_health_pack',
+          month: null,
+          stage: null,
+          readTools: ['ly_finance_overview'],
+          rationale: fallback.rationale,
+        },
+        {
+          ...baseFacts,
+          language,
+          taskText: language === 'en' ? 'Check balance confirmations' : 'Kiểm tra xác nhận công nợ',
+        },
+      );
+      expect(res.kind, `fallback-${language}`).toBe('ok');
+    }
+
+    const rejectedCases: ReadonlyArray<{ language: 'vi' | 'en'; rationale: string }> = [
+      { language: 'vi', rationale: 'Có 7 yêu cầu chứng từ quá hạn' },
+      { language: 'en', rationale: '3 errors found during sync check' },
+      { language: 'en', rationale: '4 requests pending review' },
+      { language: 'en', rationale: '04 pending notices' },
+      { language: 'en', rationale: '7 overdue balance confirmations' },
+      { language: 'vi', rationale: 'Có 7 yêu cầu quá 7 ngày' },
+      { language: 'en', rationale: '04/SS notices and 7 overdue requests' },
+      { language: 'en', rationale: 'Check 104/SS notices for review' },
+      { language: 'en', rationale: 'Check 04/SS7 notices for review' },
+      { language: 'en', rationale: 'Check 04/SS-12 notices for review' },
+      { language: 'en', rationale: 'Review requests aged 7 days' },
+      { language: 'en', rationale: 'Review pushes aged >7.5 days' },
+      { language: 'en', rationale: 'Review pushes 10>7 days' },
+      { language: 'en', rationale: 'Review confirmations <= 7 days' },
+      { language: 'en', rationale: 'Review pushes < 3 days' },
+    ];
+    for (const c of rejectedCases) {
+      const res = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'reconciliation_requests_and_sync_health_pack',
+          month: null,
+          stage: null,
+          readTools: ['ly_finance_overview'],
+          rationale: c.rationale,
+        },
+        {
+          ...baseFacts,
+          language: c.language,
+          taskText: c.language === 'en' ? 'Check balance confirmations' : 'Kiểm tra xác nhận công nợ',
+        },
+      );
+      expect(res, c.rationale).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+
+    // planVyToLyDispatch falls back safely on ungrounded count claims.
+    const meter: AiMeter = { admit: async () => {}, record: async () => {} };
+    const planRes = await withAiScope({ orgId: 'org-1', meter }, () =>
+      planVyToLyDispatch(
+        {
+          config: null,
+          generator: async () => ({
+            output: {
+              kind: 'reconciliation_requests_and_sync_health_pack',
+              month: null,
+              stage: null,
+              readTools: ['ly_finance_overview'],
+              rationale: 'Có 7 yêu cầu chứng từ quá hạn',
+            },
+            usage: { inputTokens: 15, outputTokens: 15 },
+          }),
+        },
+        {
+          ...baseFacts,
+          language: 'vi',
+          taskText: 'Kiểm tra yêu cầu chứng từ sao kê quá hạn',
+        },
+      ),
+    );
+    expect(planRes.ai).toBe('failed');
+    expect(planRes.fallback).toBe(true);
+    expect(planRes.tainted).toBe(false);
+    expect(planRes.plan.kind).toBe('reconciliation_requests_and_sync_health_pack');
+    expect(planRes.plan.rationale).not.toContain('7');
+
+    // Pack #14 phrase exemptions do not leak into other dispatch kinds.
+    const otherPack = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'month_end_close_pack',
+        month: '2027-01',
+        stage: null,
+        readTools: ['ly_month_close'],
+        rationale: 'Close month 2027-01 and review 04/SS notices (>7 days).',
+      },
+      {
+        ...baseFacts,
+        language: 'en',
+        taskText: 'Close month 2027-01',
+      },
+    );
+    expect(otherPack).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
   });
 });
