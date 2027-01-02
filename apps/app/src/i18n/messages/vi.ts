@@ -84263,6 +84263,12 @@ export const vi = {
           instruction: 'Tổng hợp 5 nhóm chốt sổ lõi, nhân sự ẩn danh và ký kết không mật (trừ HĐ nhân sự, biên bản). Chỉ đọc, không ghi sổ hay khóa kỳ.',
           scheduleLabel: 'Ngày 1 hàng tháng, 08:00',
         },
+        weekly_compliance_and_contracts_check: {
+          name: 'Kiểm tra tuân thủ và hợp đồng hàng tuần',
+          description: '{gm} tổng hợp lịch thuế (GTGT, TNCN, TNDN, FCT), nhân sự (ẩn danh, riêng tư) và ký kết (không mật) sáng thứ Hai. Chỉ đọc.',
+          instruction: 'Tổng hợp lịch thuế (7/14/30 ngày, FCT), nhân sự ẩn danh và ký kết không mật (trừ HĐ nhân sự, biên bản). Chỉ đọc, không tự nộp tờ khai.',
+          scheduleLabel: 'Thứ Hai, 08:30',
+        },
       },
       runStatuses: {
         queued: 'Đang xếp hàng',

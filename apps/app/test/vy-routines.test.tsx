@@ -631,6 +631,31 @@ describe('Vy Routines helpers (#13543)', () => {
     expect(isRoutineStarterActive(closePulseStarter!, [digestCustomActive, closeCustomActive], 'user-owner-1')).toBe(false);
     expect(isRoutineStarterActive(closePulseStarter!, [closePulseCustomActive], 'user-other-2')).toBe(false);
     expect(isRoutineStarterActive(closePulseStarter!, [closePulseCustomActive], 'user-owner-1')).toBe(true);
+
+    // Wave 57-5 (#14532): cross-module read-only weekly_compliance_and_contracts_check persists as 'custom' (0 migrations).
+    const complianceStarter = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'weekly_compliance_and_contracts_check');
+    expect(complianceStarter).toBeDefined();
+    expect(isPrivateHrPulseStarter(complianceStarter!)).toBe(true);
+    expect(resolveStarterPersistedKind(complianceStarter!)).toBe('custom');
+    expect(complianceStarter!.scheduleKind).toBe('weekly');
+    expect(complianceStarter!.scheduleCron).toBe('30 8 * * 1');
+    expect(complianceStarter!.coworkerPlan).toEqual([
+      { stepKey: 'vy_tax_calendar', coworkerKey: 'gm', domainRead: 'finance_tax_calendar_readiness', actionKind: 'none' },
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ]);
+    const complianceCustomActive = makeRoutine({
+      id: 'r-custom-weekly-compliance',
+      ownerUserId: 'user-owner-1',
+      starterKind: 'custom',
+      status: 'active',
+      scheduleKind: 'weekly',
+      scheduleCron: '30 8 * * 1',
+      coworkerPlan: [...complianceStarter!.coworkerPlan],
+    });
+    expect(isRoutineStarterActive(complianceStarter!, [digestCustomActive, closePulseCustomActive], 'user-owner-1')).toBe(false);
+    expect(isRoutineStarterActive(complianceStarter!, [complianceCustomActive], 'user-other-2')).toBe(false);
+    expect(isRoutineStarterActive(complianceStarter!, [complianceCustomActive], 'user-owner-1')).toBe(true);
   });
 });
 
@@ -792,7 +817,7 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
 
     const startersHeading = ownerContainer.querySelector('#vy-routines-starters-heading')?.textContent ?? '';
     expect(startersHeading).toBe(`${String(VY_ROUTINE_STARTERS.length)} mẫu lịch chạy gợi ý (bật nhanh trong 30 giây)`);
-    expect(startersHeading).toContain('12');
+    expect(startersHeading).toContain('13');
     expect(startersHeading).not.toMatch(/^6\b/);
 
     for (const starter of VY_ROUTINE_STARTERS) {
@@ -959,6 +984,34 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     );
     expect(ownerContainer.querySelector('[data-testid="vy-starter-admin-only-monthly_ops_close_pulse"]')).toBeNull();
 
+    // Wave 57-5 (#14532): cross-module weekly_compliance_and_contracts_check persists as 'custom' under Vy ('gm') only.
+    const complianceCard = ownerContainer.querySelector('[data-testid="vy-starter-card-weekly_compliance_and_contracts_check"]');
+    expect(complianceCard).not.toBeNull();
+    expect(complianceCard?.textContent).not.toContain('Hỏi Ly');
+    expect(complianceCard?.textContent).not.toContain('Hỏi Uy');
+    expect(complianceCard?.textContent).not.toContain('Hỏi Dy');
+    expect(complianceCard?.textContent).not.toContain('Hỏi My');
+    expect(complianceCard?.textContent).not.toContain('Hỏi Ty');
+    mockState.createHandler.mockClear();
+    await act(async () => {
+      clickNode(ownerContainer.querySelector('[data-testid="vy-starter-activate-weekly_compliance_and_contracts_check"]')!);
+    });
+    await flush();
+    expect(mockState.createHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        starterKind: 'custom',
+        scheduleKind: 'weekly',
+        scheduleCron: '30 8 * * 1',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [
+          { stepKey: 'vy_tax_calendar', coworkerKey: 'gm', domainRead: 'finance_tax_calendar_readiness', actionKind: 'none' },
+          { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+          { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+        ],
+      }),
+    );
+    expect(ownerContainer.querySelector('[data-testid="vy-starter-admin-only-weekly_compliance_and_contracts_check"]')).toBeNull();
+
     await domHarness.teardownScopedDom();
 
     // 2. Non-admin member sees unhired fallback note, ZERO /$slug/agents links, and cannot activate HR pulse starter.
@@ -983,6 +1036,12 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     expect(memberContainer.querySelector('[data-testid="vy-starter-activate-morning_ops_executive_digest"]')?.disabled).toBe(true);
     expect(memberContainer.querySelector('[data-testid="vy-starter-admin-only-monthly_ops_close_pulse"]')).not.toBeNull();
     expect(memberContainer.querySelector('[data-testid="vy-starter-activate-monthly_ops_close_pulse"]')?.disabled).toBe(true);
+    const complianceAdminNote = memberContainer.querySelector('[data-testid="vy-starter-admin-only-weekly_compliance_and_contracts_check"]');
+    const complianceActivateBtn = memberContainer.querySelector('[data-testid="vy-starter-activate-weekly_compliance_and_contracts_check"]');
+    expect(complianceAdminNote).not.toBeNull();
+    expect(complianceAdminNote?.id).toBe('vy-starter-admin-only-weekly_compliance_and_contracts_check');
+    expect(complianceActivateBtn?.disabled).toBe(true);
+    expect(complianceActivateBtn?.getAttribute('aria-describedby')).toBe('vy-starter-admin-only-weekly_compliance_and_contracts_check');
   });
 
   it('expands recent routine run detail with summary, cost, and proposal deep links, and opens editor dialog', async () => {

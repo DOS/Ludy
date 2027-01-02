@@ -84257,6 +84257,12 @@ export const en = {
           instruction: 'Summarize 5-group close status, anonymized HR, and non-confidential eSign counts (no HR contracts or minutes). Read-only.',
           scheduleLabel: '1st of month, 08:00',
         },
+        weekly_compliance_and_contracts_check: {
+          name: 'Weekly compliance and contracts check',
+          description: '{gm} combines tax calendar readiness, private HR counts, and non-confidential eSign counts every Monday morning. Read-only.',
+          instruction: 'Summarize tax due counts (7/14/30d, FCT), anonymized HR, and non-confidential eSign counts (no HR contracts or minutes). Read-only.',
+          scheduleLabel: 'Monday, 08:30',
+        },
       },
       runStatuses: {
         queued: 'Queued',

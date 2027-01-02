@@ -1084,6 +1084,162 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     ).toBeNull();
   });
 
+  it('includes all 18 cross-module counts and scopes 7/14/30-day tax windows for weekly_compliance_and_contracts_check (#14532)', () => {
+    const input = {
+      routineName: 'Kiểm tra tuân thủ thuế, nhân sự và hợp đồng hàng tuần',
+      starterKind: 'custom',
+      instruction: 'Chỉ đọc số liệu tổng hợp không mật từ lịch thuế, nhân sự và ký kết.',
+      scheduledOn: '2027-01-04',
+      deterministicCounts: {
+        ai_off_fallback: true,
+        ai_budget_fallback: true,
+        tax_calendar_has_data: true,
+        tax_calendar_band: 'due_soon',
+        tax_overdue_count: 1,
+        tax_due_soon_7d_count: 2,
+        tax_due_soon_14d_count: 3,
+        tax_due_soon_30d_count: 4,
+        tax_fct_open_count: 1,
+        tax_total_open_count: 5,
+        tax_calendar_truncated: false,
+        hr_pending_approvals: 2,
+        hr_probation_ending_30d: 1,
+        hr_contract_expiring_30d: 2,
+        hr_journey_gaps_pending: 3,
+        hr_journey_gaps_overdue: 1,
+        sign_upcoming_renewals: 2,
+        sign_pending_post_seal: 1,
+        sign_overdue_installments: 1,
+        sign_stuck_viewed_48h: 2,
+      },
+      steps: [
+        {
+          stepKey: 'vy_tax_calendar',
+          coworkerKey: 'gm',
+          domainRead: 'finance_tax_calendar_readiness',
+          status: 'completed' as const,
+          recordsReadCount: 5,
+          summary: 'Lịch thuế (due_soon): 1 mục quá hạn, 2 sắp đến hạn trong 7 ngày, 4 trong 30 ngày, 1 mục thuế nhà thầu đang mở (chỉ số đếm tổng hợp, không tự nộp tờ khai).',
+        },
+        {
+          stepKey: 'vy_hr_pulse',
+          coworkerKey: 'gm',
+          domainRead: 'hr_operations_pulse',
+          status: 'completed' as const,
+          recordsReadCount: 8,
+          summary: 'Nhịp vận hành nhân sự: 2 đề xuất chờ duyệt, 1 thử việc sắp hết hạn, 2 hợp đồng sắp hết hạn, 3 bước hành trình chưa xong (1 quá hạn)',
+        },
+        {
+          stepKey: 'vy_sign_ops',
+          coworkerKey: 'gm',
+          domainRead: 'sign_ops_pulse',
+          status: 'completed' as const,
+          recordsReadCount: 6,
+          summary: 'Vận hành ký kết: 2 hợp đồng sắp đến hạn gia hạn (30 ngày tới), 1 hồ sơ sau niêm phong đang chờ xử lý, 1 đợt thanh toán quá hạn, 2 hồ sơ đã xem chưa ký quá 48 giờ',
+        },
+      ],
+    };
+
+    const summary = buildDeterministicRoutineSummary(input);
+    expect(summary).toContain('tax_calendar_band: due_soon');
+    expect(summary).toContain('tax_overdue_count: 1');
+    expect(summary).toContain('tax_due_soon_7d_count: 2');
+    expect(summary).toContain('tax_due_soon_14d_count: 3');
+    expect(summary).toContain('tax_due_soon_30d_count: 4');
+    expect(summary).toContain('tax_fct_open_count: 1');
+    expect(summary).toContain('tax_total_open_count: 5');
+    expect(summary).toContain('hr_pending_approvals: 2');
+    expect(summary).toContain('hr_journey_gaps_overdue: 1');
+    expect(summary).toContain('sign_upcoming_renewals: 2');
+    expect(summary).toContain('sign_pending_post_seal: 1');
+    expect(summary).toContain('sign_overdue_installments: 1');
+    expect(summary).toContain('sign_stuck_viewed_48h: 2');
+    expect(summary).not.toContain('ai_off_fallback');
+    expect(summary).not.toContain('ai_budget_fallback');
+    expect(summary).not.toMatch(/[\u2013\u2014]/);
+
+    // No count or recordsReadCount equals 7, 14, or 30; scoped tax due-soon phrases remain valid.
+    expect(
+      validateVyRoutineSummary(
+        'Lịch thuế: 1 mục quá hạn, 2 sắp đến hạn trong 7 ngày, 3 trong 14 ngày, 4 trong 30 ngày; nhân sự có 1 thử việc sắp hết hạn trong 30 ngày; ký kết có 2 gia hạn trong 30 ngày và 2 hồ sơ đã xem chưa ký quá 48 giờ.',
+        input,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'Tax calendar: 1 overdue, 2 due soon within 7 days, 3 within 14 days and 4 within 30 days.',
+        input,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'Lịch thuế: rà soát các mục sắp đến hạn trong 7/14/30 ngày, hiện có 1 mục thuế nhà thầu đang mở.',
+        input,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'Lịch thuế: 2 mục sắp đến hạn (7 ngày), 3 mục đến hạn (14 ngày), 4 mục đến hạn (30 ngày).',
+        input,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'Lịch thuế: 2 mục sắp đến hạn trong 7 ngày, 3 mục trong 14 ngày, 4 mục trong 30 ngày.',
+        input,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateVyRoutineSummary(
+        'Lịch thuế: 2 mục sắp đến hạn (7/14/30 ngày).',
+        input,
+      ),
+    ).not.toBeNull();
+
+    // Bare counts, past/overdue qualifiers, cross-domain non-tax nouns, business days, and unanchored trailing segments must be rejected.
+    for (const rejected of [
+      'Lịch thuế có 7 mục quá hạn.',
+      'Lịch thuế có 14 mục đang mở.',
+      'Lịch thuế có 30 hóa đơn chưa đối chiếu.',
+      '2 đề xuất quá hạn trong 7 ngày.',
+      '1 tệp chứng từ lỗi đến hạn trong 14 ngày.',
+      '1 mục sắp đến hạn trong 7 ngày trước.',
+      '1 mục sắp đến hạn trong 7 ngày tới đã quá hạn.',
+      '1 mục sắp đến hạn trong 30 ngày tới (đã trễ).',
+      '1 mục sắp đến hạn trong 7 ngày làm việc.',
+      '1 mục sắp đến hạn trong 7 ngày, 1 trong 30 ngày quá hạn.',
+      '1 mục sắp đến hạn trong 7 ngày, 1 hóa đơn quá hạn trong 30 ngày.',
+      '1 mục due within 14 days ago.',
+      '2 past due within 30 days.',
+      '2 past-due within 30 days.',
+      '2 over-due within 30 days.',
+      '2 tax returns past due within 14 days.',
+      '2 chưa đến hạn trong 7 ngày.',
+      '2 đã đến hạn trong 7 ngày.',
+      '2 not-due within 30 days.',
+      '1 hợp đồng nhân sự sắp đến hạn trong 7 ngày.',
+      '1 khách hàng sắp đến hạn trong 30 ngày.',
+      '1 khoản vay đến hạn trong 14 ngày.',
+      '1 mục sắp đến hạn trong 7/14/30 ngày qua.',
+      'Lịch thuế có 99 mục đang mở.',
+    ]) {
+      expect(validateVyRoutineSummary(rejected, input), rejected).toBeNull();
+    }
+
+    const skippedTaxInput = {
+      ...input,
+      steps: input.steps.map((step) =>
+        step.domainRead === 'finance_tax_calendar_readiness' ? { ...step, status: 'skipped_unhired' as const } : step,
+      ),
+    };
+    expect(
+      validateVyRoutineSummary('2 mục sắp đến hạn trong 7 ngày.', skippedTaxInput),
+    ).toBeNull();
+    expect(
+      validateVyRoutineSummary('3 mục đến hạn trong 14 ngày.', skippedTaxInput),
+    ).toBeNull();
+  });
+
   it('scopes 30-day and 48-hour numeric verifier exemptions strictly to matched metric context (#14406 item 6)', () => {
     const bothCompletedInput = {
       routineName: 'Tổng hợp vận hành đầu ngày',
