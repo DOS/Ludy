@@ -3120,9 +3120,11 @@ export const emailSequenceEnrollFromLandingPage = defineCommand({
 
       // Recover the confirm-before-link race and retry-after-failed-link window:
       // if THIS submission's opt_in/double_opt_in event was followed directly by a confirm/double_opt_in
-      // event with no intervening opt_in/opt_out, enroll now (or return the enrollment created for it).
+      // event with no intervening opt_in/opt_out and no subsequent opt_out, enroll now (or return the
+      // enrollment created for it). Use LEAST(occurred_at, created_at) so clock_timestamp() > now()
+      // inside signup_form_confirm never breaks enrolled_at >= confirmed_at deduplication.
       const { rows: confirmedRows } = await sql<{ confirmed_at: Date }>`
-        SELECT conf_ev.created_at AS confirmed_at
+        SELECT LEAST(conf_ev.occurred_at, conf_ev.created_at) AS confirmed_at
           FROM ludy_email.consent_event opt_ev
           JOIN ludy_email.consent_event conf_ev
             ON conf_ev.org_id = opt_ev.org_id
@@ -3146,6 +3148,15 @@ export const emailSequenceEnrollFromLandingPage = defineCommand({
                 AND mid.action IN ('opt_in', 'opt_out')
                 AND (mid.created_at, mid.id) > (opt_ev.created_at, opt_ev.id)
                 AND (mid.created_at, mid.id) < (conf_ev.created_at, conf_ev.id)
+           )
+           AND NOT EXISTS (
+             SELECT 1
+               FROM ludy_email.consent_event post
+              WHERE post.org_id = opt_ev.org_id
+                AND post.contact_point_id = opt_ev.contact_point_id
+                AND post.topic_id = opt_ev.topic_id
+                AND post.action = 'opt_out'
+                AND (post.created_at, post.id) > (conf_ev.created_at, conf_ev.id)
            )
          ORDER BY conf_ev.created_at DESC, conf_ev.id DESC
          LIMIT 1

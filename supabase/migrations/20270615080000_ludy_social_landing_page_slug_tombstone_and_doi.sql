@@ -50,16 +50,39 @@ END $$;
 -- migration-lint: cross-module #12258 install agent_write_guard on ludy_social.landing_page_slug_tombstone to satisfy agents.db.test.ts
 SELECT ludy_kernel.agent_write_guard_install('ludy_social.landing_page_slug_tombstone');
 
+-- Backfill currently-published slugs, then historically-published slugs proven by audit_event
+-- (never inferring from published_at IS NOT NULL alone, which could reserve a renamed unpublished draft slug).
 INSERT INTO ludy_social.landing_page_slug_tombstone (org_id, slug, page_id, published_at, retired_at, created_at)
 SELECT lp.org_id,
        lp.slug,
        lp.id,
        COALESCE(lp.published_at, pg_catalog.now()),
-       CASE WHEN lp.status = 'published' THEN NULL ELSE pg_catalog.now() END,
+       NULL,
        pg_catalog.now()
   FROM ludy_social.landing_page lp
  WHERE lp.status = 'published'
-    OR lp.published_at IS NOT NULL
+ON CONFLICT (slug) DO NOTHING;
+
+-- migration-lint: cross-module #12258 backfill tombstones from social.landing_page.publish/update audit_event history so only slugs actually published are reserved
+INSERT INTO ludy_social.landing_page_slug_tombstone (org_id, slug, page_id, published_at, retired_at, created_at)
+SELECT ae.org_id,
+       ae.detail->>'slug' AS slug,
+       CASE
+         WHEN (ae.detail->>'page_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+           THEN (ae.detail->>'page_id')::uuid
+         ELSE NULL
+       END AS page_id,
+       ae.occurred_at,
+       pg_catalog.now(),
+       pg_catalog.now()
+  FROM ludy_kernel.audit_event ae
+ WHERE ae.outcome = 'ok'
+   AND (
+     (ae.command = 'social.landing_page.publish' AND ae.detail->>'publish' = 'true')
+     OR (ae.command = 'social.landing_page.update' AND ae.detail->>'status' = 'published')
+   )
+   AND (ae.detail->>'slug') ~ '^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$'
+ ORDER BY ae.occurred_at ASC
 ON CONFLICT (slug) DO NOTHING;
 
 -- ============================================================================
@@ -175,8 +198,9 @@ BEGIN
 END $$;
 
 DROP TRIGGER IF EXISTS a_landing_page_slug_guard ON ludy_social.landing_page;
+-- AFTER INSERT OR UPDATE OR DELETE so PostgreSQL evaluates RLS WITH CHECK (42501) before ORG_ID_IMMUTABLE / tombstone checks run.
 CREATE TRIGGER a_landing_page_slug_guard
-  BEFORE INSERT OR UPDATE OF slug, status, published_at, org_id OR DELETE ON ludy_social.landing_page
+  AFTER INSERT OR UPDATE OF slug, status, published_at, org_id OR DELETE ON ludy_social.landing_page
   FOR EACH ROW EXECUTE FUNCTION ludy_social.landing_page_slug_guard();
 
 -- ============================================================================
@@ -273,6 +297,9 @@ BEGIN
       FROM ludy_email.consent_event ce
       LEFT JOIN ludy_email.opt_in_token ot
         ON ot.org_id = ce.org_id
+       AND ot.contact_point_id = ce.contact_point_id
+       AND ot.topic_id = ce.topic_id
+       AND ot.consumed_at IS NOT NULL
        AND ot.id = CASE
          WHEN (ce.evidence->>'tokenId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
            THEN (ce.evidence->>'tokenId')::uuid

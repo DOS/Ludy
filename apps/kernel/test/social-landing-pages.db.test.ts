@@ -1408,5 +1408,56 @@ suite('campaign landing pages end-to-end CRM + Email DOI + Dy wake (#12123)', ()
     expect(reconciled.enrolled).toBe(true);
     expect(reconciled.pendingConfirmation).toBe(false);
     expect(reconciled.enrollmentId).toBeTruthy();
+
+    // 7. Confirm-dedupe idempotency when consent_event.created_at (clock_timestamp()) > enrollment.enrolled_at (now()):
+    //    once that enrollment is completed, retrying enroll_from_landing_page must return already_enrolled without re-enrolling.
+    //    ludy_email.consent_event is append-only (UPDATE blocked), so read the real confirm event created by signup_form_confirm
+    //    (where created_at = clock_timestamp() > occurred_at = now()) and align enrolled_at = occurred_at.
+    const confirmTimes = await admin(async (c) => {
+      const ev = await c.query<{ occurred_at: Date; created_at: Date }>(
+        `SELECT occurred_at, created_at
+           FROM ludy_email.consent_event
+          WHERE org_id = $1 AND contact_point_id = $2 AND topic_id = $3
+            AND action = 'confirm' AND basis = 'double_opt_in'
+          ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [orgA.orgId, seededCpId, topic.id],
+      );
+      await c.query(
+        `UPDATE ludy_email.sequence_enrollment
+            SET status = 'completed',
+                completed_at = now(),
+                next_send_at = NULL,
+                enrolled_at = $2
+          WHERE org_id = $1 AND id = $3`,
+        [orgA.orgId, ev.rows[0]!.occurred_at, reconciled.enrollmentId],
+      );
+      return ev.rows[0]!;
+    });
+    expect(confirmTimes.created_at.getTime()).toBeGreaterThanOrEqual(confirmTimes.occurred_at.getTime());
+    const retriedAfterComplete = await workerRt.execute<{
+      enrolled: boolean;
+      pendingConfirmation: boolean;
+      enrollmentId: string | null;
+      skippedReason: string | null;
+    }>(
+      'email.sequence.enroll_from_landing_page',
+      raceArgs,
+      { actor: { type: 'system', component: 'mail.worker' }, orgId: orgA.orgId },
+    );
+    expect(retriedAfterComplete).toMatchObject({
+      enrolled: true,
+      pendingConfirmation: false,
+      enrollmentId: reconciled.enrollmentId,
+      skippedReason: 'already_enrolled',
+    });
+    const activeCountAfterRetry = await admin(async (c) => {
+      const r = await c.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM ludy_email.sequence_enrollment
+          WHERE org_id = $1 AND sequence_id = $2 AND contact_point_id = $3 AND status = 'active'`,
+        [orgA.orgId, manualSeqB.id, seededCpId],
+      );
+      return r.rows[0]?.c;
+    });
+    expect(activeCountAfterRetry).toBe('0');
   });
 });
