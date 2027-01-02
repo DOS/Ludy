@@ -894,5 +894,22 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     expect(
       validateVyRoutineSummary('Ký kết có 99 hồ sơ sau niêm phong.', input),
     ).toBeNull();
+    // Window constants must not authorize fabricated counts outside window phrases.
+    expect(
+      validateVyRoutineSummary('Ký kết có 48 hồ sơ sau niêm phong.', input),
+    ).toBeNull();
+    expect(
+      validateVyRoutineSummary('Nhân sự có 30 đề xuất chờ duyệt.', input),
+    ).toBeNull();
+    // Skipped/failed steps must not allow even window phrases.
+    const skippedSignInput = {
+      ...input,
+      steps: input.steps.map((step) =>
+        step.domainRead === 'sign_ops_pulse' ? { ...step, status: 'skipped_unhired' as const } : step,
+      ),
+    };
+    expect(
+      validateVyRoutineSummary('Ký kết có 2 hồ sơ xem quá 48 giờ.', skippedSignInput),
+    ).toBeNull();
   });
 });

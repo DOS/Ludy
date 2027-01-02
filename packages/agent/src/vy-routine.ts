@@ -172,13 +172,6 @@ function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string>
   }
   for (const step of input.steps) {
     allowed.add(String(step.recordsReadCount));
-    // Allow fixed reporting-window constants emitted in step summaries (30d, 48h).
-    if (step.domainRead === 'hr_operations_pulse') {
-      allowed.add('30');
-    } else if (step.domainRead === 'sign_ops_pulse') {
-      allowed.add('30');
-      allowed.add('48');
-    }
   }
   for (const blocked of blockedMagnitudes) {
     allowed.delete(blocked);
@@ -210,9 +203,23 @@ export function validateVyRoutineSummary(raw: string, input: VyRoutineSynthesisI
     }
   }
 
-  const normalized = cleaned.normalize('NFKC');
+  let tokenScanText = cleaned.normalize('NFKC');
+  const hasCompleted30dWindow = input.steps.some(
+    (step) =>
+      step.status === 'completed' &&
+      (step.domainRead === 'hr_operations_pulse' || step.domainRead === 'sign_ops_pulse'),
+  );
+  const hasCompleted48hWindow = input.steps.some(
+    (step) => step.status === 'completed' && step.domainRead === 'sign_ops_pulse',
+  );
+  if (hasCompleted30dWindow) {
+    tokenScanText = tokenScanText.replace(/(?<![\d.,])\b30\s*(?:ngày(?:\s+tới)?|days?)(?![\p{L}\p{N}])/giu, ' ');
+  }
+  if (hasCompleted48hWindow) {
+    tokenScanText = tokenScanText.replace(/(?<![\d.,])\b48\s*(?:giờ|hours?)(?![\p{L}\p{N}])/giu, ' ');
+  }
   const allowedNumbers = collectAllowedNumberTokens(input);
-  for (const match of normalized.matchAll(DIGIT_TOKEN_RE)) {
+  for (const match of tokenScanText.matchAll(DIGIT_TOKEN_RE)) {
     const token = match[0];
     if (!allowedNumbers.has(token)) {
       return null;
