@@ -652,6 +652,8 @@ const READ_ONLY_RPC_EXACT_PATHS = new Set([
   'crm/repMailbox/contactEmails',
   'messenger/messageSearch',
   'hr/team/directory',
+  'hr/okr/tree',
+  'notes/panel',
 ]);
 
 // Verified read-only oRPC leaf names used by Ludy's oRPC query procedures (all oRPC calls use HTTP POST).
@@ -1082,7 +1084,7 @@ export function checkReadOnlyApiRequest(input: {
 
   let decodedPath: string | null = null;
   try {
-    decodedPath = decodeURIComponent(parsed.pathname);
+    decodedPath = decodeURIComponent(parsed.pathname).replace(/\/+/g, '/');
   } catch {
     decodedPath = null;
   }
@@ -1102,7 +1104,7 @@ export function checkReadOnlyApiRequest(input: {
   const targetsRpcPath =
     (relativePath !== null && (relativePath === '/api/rpc' || relativePath.startsWith('/api/rpc/'))) ||
     (decodedPath !== null && /(?:^|\/)api\/rpc(?:\/|$)/i.test(decodedPath)) ||
-    /api(?:\/|%2f)rpc/i.test(parsed.pathname);
+    /api(?:\/|%2f)+rpc/i.test(parsed.pathname);
 
   // Apps/kernel mounts `app.all('/api/rpc/*', ...)` without StrictGetMethodPlugin, so GET/HEAD
   // requests to `/api/rpc/<proc>?data=...` can execute mutating oRPC procedures too.
@@ -1111,7 +1113,7 @@ export function checkReadOnlyApiRequest(input: {
     return { allowed: true };
   }
 
-  if (hasUnsafeUrlSyntax) {
+  if (hasUnsafeUrlSyntax || (targetsRpcPath && parsed.pathname.includes('//'))) {
     return {
       allowed: false,
       reason: `Blocked read-only API write: unsafe ${normalizedMethod} URL (${strippedUrl})`,

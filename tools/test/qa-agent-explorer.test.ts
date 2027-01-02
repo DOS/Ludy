@@ -426,6 +426,8 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       `${BASE_URL}/api/rpc/einvoice/drafts/orderLines`,
       `${BASE_URL}/api/rpc/inbox/list`,
       `${BASE_URL}/api/rpc/parties/pick`,
+      `${BASE_URL}/api/rpc/hr/okr/tree`,
+      `${BASE_URL}/api/rpc/notes/panel`,
     ];
     for (const url of allowedRpcReads) {
       expect(
@@ -439,6 +441,27 @@ describe('qa-agent explorer safety guardrails (origin lock & destructive refusal
       checkReadOnlyApiRequest({
         url: `${BASE_URL}/api/rpc/mail/threadMarkRead?data=%7B%22threadId%22%3A%22t1%22%7D`,
         method: 'GET',
+        baseUrl: BASE_URL,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkReadOnlyApiRequest({
+        url: `${BASE_URL}/api//rpc/mail/threadMarkRead?data=%7B%22threadId%22%3A%22t1%22%7D`,
+        method: 'GET',
+        baseUrl: BASE_URL,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkReadOnlyApiRequest({
+        url: `${BASE_URL}///api///rpc/mail/threadMarkRead`,
+        method: 'GET',
+        baseUrl: BASE_URL,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      checkReadOnlyApiRequest({
+        url: `${BASE_URL}/api//rpc/me/get`,
+        method: 'POST',
         baseUrl: BASE_URL,
       }).allowed,
     ).toBe(false);
