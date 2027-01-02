@@ -22,6 +22,7 @@ import {
   type ResourceQuotaSnapshotResult,
 } from '@ludy/kernel';
 import {
+  BlobNotFoundError,
   DomainError,
   Runtime,
   conversationKey,
@@ -31,12 +32,14 @@ import {
   newConversationBlobId,
   noteAttachmentKey,
   projectTaskAttachmentKey,
+  type BlobStore,
 } from '@ludy/kernel-runtime';
 import { buildEmailCommands, emailQueries } from '@ludy/mod-email';
 import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { buildSignCommands, signQueries } from '@ludy/mod-sign';
+import { handleProjectDrawingRevisionUpload } from '../src/project-attachments.ts';
 import { contextToken } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -1032,5 +1035,207 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
       ),
     ).rejects.toMatchObject({ code: 'TASK_NOT_FOUND', status: 404 });
     expect(await reservationCount(projOrg)).toBe(1);
+  });
+
+  it('releases drawing upload storage reservations on post-admit failure and replay race with strict org scoping (#14406)', async () => {
+    const owner = await person('draw-res-rel-owner');
+    const otherOwner = await person('draw-res-rel-other');
+    const samplePdf = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n');
+    const capBytes = samplePdf.byteLength;
+
+    const orgA = await orgOf(owner, {
+      kind: 'fresh',
+      snapshot: { quotas: { storageBytes: { soft: null, hard: capBytes * 2 } } },
+    });
+    const orgB = await orgOf(otherOwner, {
+      kind: 'fresh',
+      snapshot: { quotas: { storageBytes: { soft: null, hard: capBytes * 2 } } },
+    });
+
+    const reservationCount = async (orgId: string) =>
+      admin(async (c) => {
+        const { rows } = await c.query<{ n: string }>(
+          `SELECT count(*)::text AS n FROM ludy_kernel.org_storage_reservation WHERE org_id = $1`,
+          [orgId],
+        );
+        return Number(rows[0]?.n ?? 0);
+      });
+
+    // Guard rails on kernel.file.upload.release_failed_reservation: org scope, size match, hashed row immunity,
+    // extension refusal, and idempotent release.
+    const admitA = await runtime.execute<{ counted: boolean; storageReservationId?: string }>(
+      'kernel.file.upload.admit',
+      { sizeBytes: capBytes },
+      { actor: asUser(owner.id), orgId: orgA },
+    );
+    expect(admitA.storageReservationId).toMatch(/^[0-9a-f-]{36}$/);
+    const resIdA = admitA.storageReservationId!;
+    expect(await reservationCount(orgA)).toBe(1);
+
+    // Extension actor is rejected.
+    await expect(
+      runtime.execute(
+        'kernel.file.upload.release_failed_reservation',
+        { reservationId: resIdA, sizeBytes: capBytes, reason: 'commit_failed' },
+        {
+          actor: {
+            type: 'user',
+            userId: owner.id,
+            aal: 'aal1',
+            extension: { tokenId: randomUUID(), scopes: ['meetings'], client: 'extension' },
+          },
+          orgId: orgA,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Cross-org call cannot release orgA's reservation.
+    expect(
+      await runtime.execute<{ released: boolean }>(
+        'kernel.file.upload.release_failed_reservation',
+        { reservationId: resIdA, sizeBytes: capBytes, reason: 'commit_failed' },
+        { actor: asUser(otherOwner.id), orgId: orgB },
+      ),
+    ).toEqual({ released: false });
+    expect(await reservationCount(orgA)).toBe(1);
+
+    // Mismatched sizeBytes cannot release orgA's reservation.
+    expect(
+      await runtime.execute<{ released: boolean }>(
+        'kernel.file.upload.release_failed_reservation',
+        { reservationId: resIdA, sizeBytes: capBytes + 1, reason: 'commit_failed' },
+        { actor: asUser(owner.id), orgId: orgA },
+      ),
+    ).toEqual({ released: false });
+    expect(await reservationCount(orgA)).toBe(1);
+
+    // Hashed reservation (sha256 IS NOT NULL) is never deleted by release_failed_reservation.
+    await runtime.execute(
+      'kernel.file.upload.admit',
+      { sizeBytes: 128, sha256: sha256(`hashed-draw-${orgB}`) },
+      { actor: asUser(otherOwner.id), orgId: orgB },
+    );
+    const hashedIdB = await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        `SELECT id::text AS id FROM ludy_kernel.org_storage_reservation WHERE org_id = $1 AND sha256 IS NOT NULL LIMIT 1`,
+        [orgB],
+      );
+      return rows[0]!.id;
+    });
+    expect(
+      await runtime.execute<{ released: boolean }>(
+        'kernel.file.upload.release_failed_reservation',
+        { reservationId: hashedIdB, sizeBytes: 128, reason: 'commit_failed' },
+        { actor: asUser(otherOwner.id), orgId: orgB },
+      ),
+    ).toEqual({ released: false });
+    expect(await reservationCount(orgB)).toBe(1);
+
+    // Matching call releases orgA's reservation; repeat call is an idempotent no-op.
+    expect(
+      await runtime.execute<{ released: boolean }>(
+        'kernel.file.upload.release_failed_reservation',
+        { reservationId: resIdA, sizeBytes: capBytes, reason: 'commit_failed' },
+        { actor: asUser(owner.id), orgId: orgA },
+      ),
+    ).toEqual({ released: true });
+    expect(await reservationCount(orgA)).toBe(0);
+    expect(
+      await runtime.execute<{ released: boolean }>(
+        'kernel.file.upload.release_failed_reservation',
+        { reservationId: resIdA, sizeBytes: capBytes, reason: 'commit_failed' },
+        { actor: asUser(owner.id), orgId: orgA },
+      ),
+    ).toEqual({ released: false });
+
+    // End-to-end handleProjectDrawingRevisionUpload: store.put failure releases reservation immediately.
+    const { projectId } = await runtime.execute<{ projectId: string }>(
+      'projects.project.create',
+      { name: 'Drawing Quota Project' },
+      { actor: asUser(owner.id), orgId: orgA },
+    );
+    const { drawing } = await runtime.execute<{ drawing: { id: string } }>(
+      'projects.drawing.create',
+      { projectId, drawingNumber: 'DWG-14406', title: 'Reservation Release Sheet', discipline: 'structural' },
+      { actor: asUser(owner.id), orgId: orgA },
+    );
+    const authUser = {
+      userId: owner.id,
+      email: owner.email,
+      name: null,
+      aal: 'aal1' as const,
+      sessionId: randomUUID(),
+      mfaAt: null,
+    };
+    const makeDrawingReq = (revisionCode: string) => {
+      const form = new FormData();
+      form.append('file', new File([new Uint8Array(samplePdf)], 'sheet.pdf', { type: 'application/pdf' }));
+      form.append('revisionCode', revisionCode);
+      return new Request('https://ludy.test/api/projects/drawings/revisions', { method: 'POST', body: form });
+    };
+    const failingStore: BlobStore = {
+      async put() {
+        throw new Error('storage unavailable');
+      },
+      async get(key) {
+        throw new BlobNotFoundError(key);
+      },
+      async delete() {},
+    };
+    await expect(
+      handleProjectDrawingRevisionUpload({
+        runtime,
+        store: failingStore,
+        user: authUser,
+        orgId: orgA,
+        projectId,
+        drawingId: drawing.id,
+        req: makeDrawingReq('R1'),
+      }),
+    ).rejects.toThrow('storage unavailable');
+    expect(await reservationCount(orgA)).toBe(0);
+
+    // End-to-end handleProjectDrawingRevisionUpload: commit failure (duplicate revisionCode) rolls back blob and releases reservation immediately.
+    const blobs = new Map<string, Uint8Array>();
+    const memoryStore: BlobStore = {
+      async put(key, bytes) {
+        blobs.set(key, new Uint8Array(bytes));
+        return `content:${sha256(Buffer.from(bytes).toString('hex'))}`;
+      },
+      async get(key) {
+        const found = blobs.get(key);
+        if (!found) throw new BlobNotFoundError(key);
+        return found;
+      },
+      async delete(key) {
+        blobs.delete(key);
+      },
+    };
+    const first = await handleProjectDrawingRevisionUpload({
+      runtime,
+      store: memoryStore,
+      user: authUser,
+      orgId: orgA,
+      projectId,
+      drawingId: drawing.id,
+      req: makeDrawingReq('R1'),
+    });
+    expect(first.replayed).toBe(false);
+    expect(blobs.size).toBe(1);
+    expect(await reservationCount(orgA)).toBe(0);
+
+    await expect(
+      handleProjectDrawingRevisionUpload({
+        runtime,
+        store: memoryStore,
+        user: authUser,
+        orgId: orgA,
+        projectId,
+        drawingId: drawing.id,
+        req: makeDrawingReq('R1'),
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_DRAWING_REVISION_CODE_TAKEN', status: 409 });
+    expect(blobs.size).toBe(1);
+    expect(await reservationCount(orgA)).toBe(0);
   });
 });
