@@ -695,6 +695,147 @@ export function relayStep(
   };
 }
 
+export const BALANCE_CONFIRM_TRIAGE_RETRY_LIMIT = 3;
+const BALANCE_CONFIRM_TRIAGE_MAX_TRACKED = 1000;
+const BALANCE_CONFIRM_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BALANCE_CONFIRM_SKIP_CODES: ReadonlySet<string> = new Set([
+  'NOT_FOUND',
+  'BALANCE_CONFIRMATION_NOT_DISPUTED',
+  'FORBIDDEN',
+]);
+
+function sanitizeTriageErrorCode(error: unknown): string {
+  if (error instanceof DomainError && error.code) {
+    const normalized = error.code.toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 64);
+    if (normalized.length > 0) return normalized;
+  }
+  return 'TRIAGE_FAILED';
+}
+
+function isPermanentTriage4xx(error: unknown): error is DomainError {
+  return (
+    error instanceof DomainError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 409 &&
+    error.status !== 429
+  );
+}
+
+// Relay handler for finance.balance_confirmation.disputed (#9888, #14429).
+// Because triage runs directly from the outbox relay (zero new pg-boss queue/migration),
+// retryable failures rethrow until BALANCE_CONFIRM_TRIAGE_RETRY_LIMIT is reached so
+// relayBatch retries without swallowing transient errors; once retries are exhausted
+// (or on a permanent non-retryable 4xx), it persists triage_status='failed' via the
+// system-only command so disputed_unhandled immediately classifies triage_failed.
+export async function relayBalanceConfirmationDispute(
+  runtime: Pick<Runtime, 'execute'>,
+  row: { org_id: string; event_id: string; payload: Record<string, unknown> },
+  attempts: Map<string, number>,
+  options: {
+    maxAttempts?: number;
+    maxTracked?: number;
+    logWarn?: (line: string) => void;
+    logError?: (line: string) => void;
+  } = {},
+): Promise<'triaged' | 'failed' | 'skipped'> {
+  const maxAttempts = options.maxAttempts ?? BALANCE_CONFIRM_TRIAGE_RETRY_LIMIT;
+  const maxTracked = options.maxTracked ?? BALANCE_CONFIRM_TRIAGE_MAX_TRACKED;
+  const logWarn = options.logWarn ?? ((line: string) => console.warn(line));
+  const logError = options.logError ?? ((line: string) => console.error(line));
+  const rawRequestId =
+    typeof row.payload.requestId === 'string'
+      ? row.payload.requestId
+      : typeof row.payload.request_id === 'string'
+        ? row.payload.request_id
+        : null;
+  if (!rawRequestId || !BALANCE_CONFIRM_UUID_RE.test(rawRequestId)) {
+    logWarn(
+      `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} skipped: invalid requestId`,
+    );
+    return 'skipped';
+  }
+  const actor = { type: 'system', component: 'finance.balance_confirmation' } as const;
+  try {
+    await runtime.execute(
+      'finance.balance_confirmation.triage_dispute',
+      { requestId: rawRequestId },
+      {
+        actor,
+        orgId: row.org_id,
+        idempotencyKey: `balance_confirm_triage:${row.event_id}`,
+      },
+    );
+    attempts.delete(row.event_id);
+    return 'triaged';
+  } catch (error) {
+    if (moduleOffOf(error) !== null) {
+      attempts.delete(row.event_id);
+      throw error;
+    }
+    if (error instanceof DomainError && BALANCE_CONFIRM_SKIP_CODES.has(error.code)) {
+      attempts.delete(row.event_id);
+      logWarn(
+        `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} skipped (${error.code})`,
+      );
+      return 'skipped';
+    }
+    const errorCode = sanitizeTriageErrorCode(error);
+    const permanent4xx = isPermanentTriage4xx(error);
+    let nextAttempt = 0;
+    if (!permanent4xx) {
+      nextAttempt = (attempts.get(row.event_id) ?? 0) + 1;
+      if (!attempts.has(row.event_id) && attempts.size >= maxTracked) {
+        const oldestKey = attempts.keys().next().value;
+        if (oldestKey !== undefined) attempts.delete(oldestKey);
+      }
+      attempts.set(row.event_id, nextAttempt);
+      if (nextAttempt < maxAttempts) {
+        logWarn(
+          `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} attempt ${nextAttempt}/${maxAttempts} failed (${errorCode}); retrying`,
+        );
+        throw error;
+      }
+    }
+    try {
+      await runtime.execute(
+        'finance.balance_confirmation.mark_triage_failed',
+        { requestId: rawRequestId, errorCode },
+        {
+          actor,
+          orgId: row.org_id,
+          idempotencyKey: `balance_confirm_triage_failed:${row.event_id}`,
+        },
+      );
+      attempts.delete(row.event_id);
+      logError(
+        `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} marked triage_status=failed (${errorCode}${permanent4xx ? ', permanent' : `, after ${nextAttempt} attempts`})`,
+      );
+      return 'failed';
+    } catch (markError) {
+      if (moduleOffOf(markError) !== null) {
+        attempts.delete(row.event_id);
+        throw markError;
+      }
+      if (
+        markError instanceof DomainError &&
+        (markError.code === 'FORBIDDEN' || markError.code === 'NOT_FOUND')
+      ) {
+        attempts.delete(row.event_id);
+        logWarn(
+          `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} mark_triage_failed skipped (${markError.code})`,
+        );
+        return 'skipped';
+      }
+      logError(
+        `[balance-confirm-triage] event ${row.event_id.slice(0, 8)} org ${row.org_id.slice(0, 8)} mark_triage_failed failed (${sanitizeTriageErrorCode(markError)}); retrying`,
+      );
+      throw markError;
+    }
+  }
+}
+
 export async function runWorkerPeriodBalanceReconciliation(
   workerDb: Db,
   options: PeriodBalanceReconciliationOptions = {},
@@ -7116,6 +7257,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       .catch((error: unknown) => console.error(`[social-chat-alert] event ${row.event_id.slice(0, 8)}: not queued (${error instanceof Error ? error.name : typeof error})`));
 
   const CONVERSATION_SYNC_SWEEP_INTERVAL_MS = 15_000;
+  const balanceConfirmTriageAttempts = new Map<string, number>();
   let lastConversationSyncAt = 0;
   let running = false;
   const relay = async () => {
@@ -8005,25 +8147,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
-              // Counterparty reported a balance confirmation discrepancy (#9888, Wave 5B-1): run autonomous deterministic Ly triage (zero auto-booking).
+              // Counterparty reported a balance confirmation discrepancy (#9888, Wave 5B-1; #14429):
+              // run autonomous deterministic Ly triage (zero auto-booking) and persist triage_status='failed'
+              // after retry exhaustion (or on permanent non-retryable 4xx).
               if (finance && row.type === 'finance.balance_confirmation.disputed') {
-                const requestId =
-                  typeof row.payload.requestId === 'string'
-                    ? row.payload.requestId
-                    : typeof row.payload.request_id === 'string'
-                      ? row.payload.request_id
-                      : null;
-                if (requestId) {
-                  await deps.runtime.execute(
-                    'finance.balance_confirmation.triage_dispute',
-                    { requestId },
-                    {
-                      actor: { type: 'system', component: 'finance.balance_confirmation' },
-                      orgId: row.org_id,
-                      idempotencyKey: `balance_confirm_triage:${row.event_id}`,
-                    },
-                  );
-                }
+                await relayBalanceConfirmationDispute(deps.runtime, row, balanceConfirmTriageAttempts);
               }
               // An ad account linked, or a refresh asked for (ADR-0040, #2217): its sync reads the platform.
               if (ads && deps.channels?.adPlatforms && Object.keys(deps.channels.adPlatforms).length > 0 && (row.type === 'ads.account.linked' || row.type === 'ads.sync.requested')) {

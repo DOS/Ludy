@@ -906,4 +906,220 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
       expect(fetchedBankOnly.triageResult?.aiUsed).toBe(false);
     }
   });
+
+  it('marks triage_status=failed only for system actor on disputed none/pending rows, emits zero-PII audit, and classifies triage_failed (#14429)', async () => {
+    const { orgId, ownerId, legalEntityId, partyId } = await setupOrg('triagefail');
+    const { orgId: otherOrgId } = await setupOrg('triagefail-other');
+    const adminId = await upsertIdentity(db, {
+      issuer: ISSUER,
+      subject: randomUUID(),
+      email: `triagefail-admin-${randomUUID().slice(0, 8)}@test.local`,
+      name: 'Admin Triage',
+    });
+    const memberId = await upsertIdentity(db, {
+      issuer: ISSUER,
+      subject: randomUUID(),
+      email: `triagefail-member-${randomUUID().slice(0, 8)}@test.local`,
+      name: 'Member Triage',
+    });
+    const viewerId = await upsertIdentity(db, {
+      issuer: ISSUER,
+      subject: randomUUID(),
+      email: `triagefail-viewer-${randomUUID().slice(0, 8)}@test.local`,
+      name: 'Viewer Triage',
+    });
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES
+           ($1, $2, 'admin'),
+           ($1, $3, 'member'),
+           ($1, $4, 'viewer')`,
+        [orgId, adminId, memberId, viewerId],
+      );
+    });
+
+    const createReq = async () =>
+      rt.execute<{ id: string }>(
+        'finance.balance_confirmation.create',
+        {
+          legalEntityId,
+          partyId,
+          direction: '131',
+          fromDate: '2026-10-01',
+          asOfDate: '2026-10-31',
+        },
+        { actor: asUser(ownerId), orgId },
+      );
+
+    const disputedPending = await createReq();
+    const disputedNone = await createReq();
+    const disputedCompleted = await createReq();
+    const sentRow = await createReq();
+
+    const secretNote = 'SECRET_DISPUTE_NOTE_987654';
+    const secretResponder = 'SECRET_RESPONDER_NAME';
+    const secretClaimed = '7123456';
+    const completedTriageResult = {
+      bookClosingBalance: '10000000',
+      claimedAmount: secretClaimed,
+      delta: '-2876544',
+      matches: [],
+      deterministicSummary: 'Completed triage summary.',
+      aiSummary: null,
+      aiUsed: false,
+      triagedAt: '2026-10-30T10:00:00.000Z',
+    };
+
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.balance_confirmation_request
+         SET status = 'disputed', triage_status = 'pending', responded_at = pg_catalog.now(),
+             responder_name = $3, dispute_note = $4, dispute_claimed_amount = $5
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, disputedPending.id, secretResponder, secretNote, secretClaimed],
+      );
+      await c.query(
+        `UPDATE ludy_finance.balance_confirmation_request
+         SET status = 'disputed', triage_status = 'none', responded_at = pg_catalog.now(),
+             responder_name = $3, dispute_note = $4, dispute_claimed_amount = $5
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, disputedNone.id, secretResponder, secretNote, secretClaimed],
+      );
+      await c.query(
+        `UPDATE ludy_finance.balance_confirmation_request
+         SET status = 'disputed', triage_status = 'completed', triage_result = $3::jsonb,
+             responded_at = pg_catalog.now(), responder_name = $4, dispute_note = $5, dispute_claimed_amount = $6
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, disputedCompleted.id, JSON.stringify(completedTriageResult), secretResponder, secretNote, secretClaimed],
+      );
+      await c.query(
+        `UPDATE ludy_finance.balance_confirmation_request
+         SET status = 'sent', triage_status = 'none'
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, sentRow.id],
+      );
+    });
+
+    const systemActor = { type: 'system' as const, component: 'finance.balance_confirmation' };
+
+    // Non-system callers must be refused.
+    for (const userId of [ownerId, adminId, memberId, viewerId]) {
+      await expect(
+        rt.execute(
+          'finance.balance_confirmation.mark_triage_failed',
+          { requestId: disputedPending.id, errorCode: 'TRIAGE_FAILED' },
+          { actor: asUser(userId), orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+
+    // Cross-org system call must not touch orgId's row.
+    const crossOrg = await workerRt.execute<{ marked: boolean }>(
+      'finance.balance_confirmation.mark_triage_failed',
+      { requestId: disputedPending.id, errorCode: 'TRIAGE_FAILED' },
+      { actor: systemActor, orgId: otherOrgId },
+    );
+    expect(crossOrg).toEqual({ marked: false });
+
+    // Before marking failed, fresh disputed/pending rows are NOT classified as triage_failed.
+    const beforeEval = await workerRt.query<Array<{ bucket: string; triageFailedCount: number }>>(
+      'finance.flow.balance_confirmation_disputed_eval',
+      { legalEntityId },
+      { actor: systemActor, orgId },
+    );
+    expect(beforeEval).toHaveLength(0);
+
+    // disputed + pending -> failed
+    const markPending = await workerRt.execute<{ marked: boolean }>(
+      'finance.balance_confirmation.mark_triage_failed',
+      { requestId: disputedPending.id, errorCode: 'TRIAGE_FAILED' },
+      { actor: systemActor, orgId },
+    );
+    expect(markPending).toEqual({ marked: true });
+
+    // Repeat on already failed -> no-op
+    const markPendingAgain = await workerRt.execute<{ marked: boolean }>(
+      'finance.balance_confirmation.mark_triage_failed',
+      { requestId: disputedPending.id, errorCode: 'TRIAGE_FAILED' },
+      { actor: systemActor, orgId },
+    );
+    expect(markPendingAgain).toEqual({ marked: false });
+
+    // disputed + none -> failed
+    const markNone = await workerRt.execute<{ marked: boolean }>(
+      'finance.balance_confirmation.mark_triage_failed',
+      { requestId: disputedNone.id, errorCode: 'VALIDATION' },
+      { actor: systemActor, orgId },
+    );
+    expect(markNone).toEqual({ marked: true });
+
+    // disputed + completed -> untouched
+    const markCompleted = await workerRt.execute<{ marked: boolean }>(
+      'finance.balance_confirmation.mark_triage_failed',
+      { requestId: disputedCompleted.id, errorCode: 'TRIAGE_FAILED' },
+      { actor: systemActor, orgId },
+    );
+    expect(markCompleted).toEqual({ marked: false });
+
+    // non-disputed (sent) -> untouched
+    const markSent = await workerRt.execute<{ marked: boolean }>(
+      'finance.balance_confirmation.mark_triage_failed',
+      { requestId: sentRow.id, errorCode: 'TRIAGE_FAILED' },
+      { actor: systemActor, orgId },
+    );
+    expect(markSent).toEqual({ marked: false });
+
+    // Verify DB states directly.
+    const states = await admin(async (c) => {
+      const r = await c.query<{ id: string; status: string; triage_status: string; has_result: boolean }>(
+        `SELECT id, status, triage_status, (triage_result IS NOT NULL) AS has_result
+         FROM ludy_finance.balance_confirmation_request
+         WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [orgId, [disputedPending.id, disputedNone.id, disputedCompleted.id, sentRow.id]],
+      );
+      return new Map(r.rows.map((row) => [row.id, row]));
+    });
+    expect(states.get(disputedPending.id)?.triage_status).toBe('failed');
+    expect(states.get(disputedNone.id)?.triage_status).toBe('failed');
+    expect(states.get(disputedCompleted.id)?.triage_status).toBe('completed');
+    expect(states.get(disputedCompleted.id)?.has_result).toBe(true);
+    expect(states.get(sentRow.id)?.triage_status).toBe('none');
+
+    // Audit rows written only for actual transitions and carry zero PII.
+    const audits = await admin(async (c) => {
+      const r = await c.query<{ target_id: string | null; detail: unknown; actor_type: string }>(
+        `SELECT target_id, detail, actor_type
+         FROM ludy_kernel.audit_event
+         WHERE org_id = $1 AND command = 'finance.balance_confirmation.mark_triage_failed' AND outcome = 'ok'`,
+        [orgId],
+      );
+      return r.rows;
+    });
+    expect(audits).toHaveLength(2);
+    for (const audit of audits) {
+      expect(audit.actor_type).toBe('system');
+      const serialized = JSON.stringify(audit.detail ?? {});
+      for (const secret of [
+        secretNote,
+        secretResponder,
+        secretClaimed,
+        'Cong ty Doi Tac triagefail',
+        '0109998887',
+      ]) {
+        expect(serialized).not.toContain(secret);
+      }
+      expect(serialized).toContain('"triageStatus":"failed"');
+    }
+
+    // Flow eval immediately classifies the marked-failed rows as triage_failed.
+    const afterEval = await workerRt.query<Array<{ bucket: string; triageFailedCount: number }>>(
+      'finance.flow.balance_confirmation_disputed_eval',
+      { legalEntityId },
+      { actor: systemActor, orgId },
+    );
+    expect(afterEval).toHaveLength(1);
+    expect(afterEval[0]!.bucket).toBe('triage_failed');
+    expect(afterEval[0]!.triageFailedCount).toBe(2);
+  });
 });

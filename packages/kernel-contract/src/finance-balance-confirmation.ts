@@ -124,6 +124,16 @@ export const zBalanceConfirmationTriageDisputeInput = z.strictObject({
 });
 export type BalanceConfirmationTriageDisputeInput = z.infer<typeof zBalanceConfirmationTriageDisputeInput>;
 
+export const zBalanceConfirmationMarkTriageFailedInput = z.strictObject({
+  requestId: zId,
+  errorCode: z
+    .string()
+    .trim()
+    .regex(/^[A-Z0-9_]{1,64}$/)
+    .optional(),
+});
+export type BalanceConfirmationMarkTriageFailedInput = z.infer<typeof zBalanceConfirmationMarkTriageFailedInput>;
+
 export const zBalanceConfirmationListInput = z.strictObject({
   legalEntityId: zId.optional(),
   partyId: zId.optional(),

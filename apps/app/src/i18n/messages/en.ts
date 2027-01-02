@@ -65650,6 +65650,7 @@ export const en = {
         cancel: 'Cancel balance confirmation request',
         mark_sent: 'Mark balance confirmation as sent',
         triage_dispute: 'Triage balance confirmation discrepancy',
+        mark_triage_failed: 'Mark balance confirmation dispute triage as failed',
         list: 'List balance confirmation requests',
         get: 'View balance confirmation request',
       },
