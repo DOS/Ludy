@@ -107,6 +107,36 @@ export function mergeOlderMessengerPage(
 }
 
 /**
+ * Detects whether a fresh latest-page response jumped ahead by more than one page
+ * with zero overlap against retained history, which would otherwise create a silent
+ * gap in the middle of the thread.
+ */
+export function hasMessengerHistoryGap(
+  retainedItems: readonly MessengerMessageView[],
+  latestPage: Pick<MessengerMessageListResult, 'items' | 'hasMore'> | undefined,
+): boolean {
+  if (!latestPage || !latestPage.hasMore) return false;
+  if (retainedItems.length === 0 || latestPage.items.length === 0) return false;
+
+  const retainedIds = new Set(retainedItems.map((item) => item.id));
+  for (const item of latestPage.items) {
+    if (retainedIds.has(item.id)) {
+      return false;
+    }
+  }
+
+  const orderedRetained = orderMessengerMessages(retainedItems);
+  const orderedLatest = orderMessengerMessages(latestPage.items);
+  const newestRetained = orderedRetained[orderedRetained.length - 1];
+  const oldestLatest = orderedLatest[0];
+  if (!newestRetained || !oldestLatest) return false;
+
+  const timeCmp = oldestLatest.createdAt.localeCompare(newestRetained.createdAt);
+  if (timeCmp !== 0) return timeCmp > 0;
+  return oldestLatest.id.localeCompare(newestRetained.id) > 0;
+}
+
+/**
  * Combines the live latest-page query result with paginated older-page state for the active scope.
  * Stale older-page state from a different channel/org/user scope is ignored synchronously.
  */
@@ -114,11 +144,19 @@ export function resolveMessengerThreadTimeline(
   latestPage: MessengerMessageListResult | undefined,
   olderState: MessengerOlderPagesState,
   activeScopeKey: string,
+  channelId?: string,
 ): ResolvedMessengerThreadTimeline {
-  const latestItems = latestPage?.items ?? [];
+  const rawLatestItems = latestPage?.items ?? [];
+  const latestItems = channelId
+    ? rawLatestItems.filter((item) => item.channelId === channelId)
+    : rawLatestItems;
+  const scopedLatestPage =
+    latestPage && channelId
+      ? { items: latestItems, hasMore: latestPage.hasMore, nextCursor: latestPage.nextCursor }
+      : latestPage;
   const scopeMatches = olderState.scopeKey === activeScopeKey;
   if (!scopeMatches || !olderState.initialized) {
-    const nextCursor = resolveNextMessengerCursor(latestPage);
+    const nextCursor = resolveNextMessengerCursor(scopedLatestPage);
     return {
       messages: mergeMessengerMessages([], latestItems),
       nextCursor,

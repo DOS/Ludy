@@ -13,7 +13,7 @@ import {
   View,
 } from 'react-native';
 import { deviceCrypto } from '../../platform/crypto.ts';
-import { clientFor, t } from '../../runtime.ts';
+import { clientFor, session, t } from '../../runtime.ts';
 import {
   Badge,
   Banner,
@@ -51,6 +51,10 @@ export interface MessengerThreadScreenProps {
   onBack: () => void;
 }
 
+// Child 0 inside the message ScrollView is the pagination/status header container,
+// so minIndexForVisible: 1 anchors scroll position on the first visible message when prepending older pages.
+const MAINTAIN_VISIBLE_MESSAGE_POSITION = { minIndexForVisible: 1 } as const;
+
 export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
   const {
     serverUrl,
@@ -68,6 +72,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
 
   const [draft, setDraft] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
+  const [refusedScopeKey, setRefusedScopeKey] = useState<string | null>(null);
   const lastMarkedRef = useRef<string | null>(null);
   const draftIdempotencyKeyRef = useRef<string | null>(null);
   const scrollViewRef = useRef<ScrollView | null>(null);
@@ -85,6 +90,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
   const [paginationController] = useState(() =>
     createMessengerPaginationController({
       initialScopeKey: scopeKey,
+      isAccessRefusal: isAccessRefusalError,
       onStateChange: (next) => {
         if (mountedRef.current) {
           setOlderState(next);
@@ -114,6 +120,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
     activeScopeKeyRef.current = scopeKey;
     setDraft('');
     setSendError(null);
+    setRefusedScopeKey(null);
     lastMarkedRef.current = null;
     draftIdempotencyKeyRef.current = null;
     paginationController.setScope(scopeKey);
@@ -126,6 +133,8 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
     }
   }, [isReadOnly, paginationController]);
 
+  const hasOlderAccessRefusal = refusedScopeKey === scopeKey;
+
   const messagesQuery = useQuery({
     queryKey: messagesQueryKey,
     queryFn: ({ signal }) =>
@@ -133,16 +142,17 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
         { channelId: channel.id, limit: MESSENGER_MESSAGE_PAGE_LIMIT },
         { signal },
       ),
-    enabled: Boolean(orgSlug && !isReadOnly && isActiveTab),
+    enabled: Boolean(orgSlug && !isReadOnly && isActiveTab && !hasOlderAccessRefusal),
     staleTime: 10_000,
     refetchInterval: (query) => {
-      if (isReadOnly || !isActiveTab) return false;
+      if (isReadOnly || !isActiveTab || hasOlderAccessRefusal) return false;
       if (query.state.error && isAccessRefusalError(query.state.error)) return false;
       return 15_000;
     },
   });
 
-  const isAccessRefusal = messagesQuery.isError && isAccessRefusalError(messagesQuery.error);
+  const isAccessRefusal =
+    hasOlderAccessRefusal || (messagesQuery.isError && isAccessRefusalError(messagesQuery.error));
 
   useEffect(() => {
     if (isAccessRefusal) {
@@ -150,13 +160,23 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
     }
   }, [isAccessRefusal, scopeKey, paginationController]);
 
+  useEffect(() => {
+    if (isAccessRefusal || !messagesQuery.data) return;
+    paginationController.syncLatestPage({
+      scopeKey,
+      channelId: channel.id,
+      latestPage: messagesQuery.data,
+    });
+  }, [isAccessRefusal, messagesQuery.data, scopeKey, channel.id, paginationController]);
+
   const timeline = useMemo(
-    () => resolveMessengerThreadTimeline(messagesQuery.data, olderState, scopeKey),
-    [messagesQuery.data, olderState, scopeKey],
+    () => resolveMessengerThreadTimeline(messagesQuery.data, olderState, scopeKey, channel.id),
+    [messagesQuery.data, olderState, scopeKey, channel.id],
   );
-  const orderedMessages = timeline.messages;
+  const orderedMessages = isAccessRefusal ? [] : timeline.messages;
   const isBlockingLoadError =
-    messagesQuery.isError && (isAccessRefusal || orderedMessages.length === 0);
+    hasOlderAccessRefusal ||
+    (messagesQuery.isError && (isAccessRefusal || orderedMessages.length === 0));
 
   const latestMessageId = orderedMessages[orderedMessages.length - 1]?.id ?? null;
 
@@ -265,31 +285,48 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
     });
   }
 
+  function handleManualRefresh() {
+    if (isReadOnly) return;
+    paginationController.reset(scopeKey);
+    if (hasOlderAccessRefusal) {
+      setRefusedScopeKey(null);
+      return;
+    }
+    void messagesQuery.refetch();
+  }
+
   function handleLoadOlder() {
+    if (isAccessRefusal) return;
     void paginationController.loadOlder({
       scopeKey,
       channelId: channel.id,
       latestPage: messagesQuery.data,
       isReadOnly,
       fetchPage: (input, options) => client.messenger.messageList(input, options),
+      onError: (error) => {
+        void session.reportKernelError(error);
+        if (isAccessRefusalError(error)) {
+          qc.removeQueries({ queryKey: messagesQueryKey, exact: true });
+          if (mountedRef.current && activeScopeKeyRef.current === scopeKey) {
+            setRefusedScopeKey(scopeKey);
+          }
+        }
+      },
     });
   }
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
-      <ScrollView
-        ref={scrollViewRef}
-        style={styles.scrollContainer}
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
-        maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-        refreshControl={
-          <RefreshControl
-            refreshing={messagesQuery.isRefetching}
-            onRefresh={() => void messagesQuery.refetch()}
-            enabled={!isReadOnly}
-          />
-        }
+      <View
+        style={{
+          paddingHorizontal: 16,
+          paddingTop: 12,
+          paddingBottom: 10,
+          gap: 8,
+          borderBottomWidth: 1,
+          borderBottomColor: palette.border,
+          backgroundColor: palette.background,
+        }}
       >
         <View style={styles.row}>
           <SecondaryButton
@@ -300,7 +337,7 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
           <SecondaryButton
             label={t('messenger.refresh')}
             disabled={isReadOnly || messagesQuery.isRefetching}
-            onPress={() => void messagesQuery.refetch()}
+            onPress={handleManualRefresh}
           />
         </View>
 
@@ -310,66 +347,88 @@ export function MessengerThreadScreen(props: MessengerThreadScreenProps) {
             <Body tone="muted">{channel.description}</Body>
           ) : null}
         </View>
+      </View>
 
+      <ScrollView
+        ref={scrollViewRef}
+        style={styles.scrollContainer}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        maintainVisibleContentPosition={
+          orderedMessages.length > 0 ? MAINTAIN_VISIBLE_MESSAGE_POSITION : undefined
+        }
+        refreshControl={
+          <RefreshControl
+            refreshing={messagesQuery.isRefetching}
+            onRefresh={handleManualRefresh}
+            enabled={!isReadOnly}
+          />
+        }
+      >
         {isReadOnly ? (
           <Banner tone="warn">
             <Body tone="warning">{t('messenger.thread.readOnlyHint')}</Body>
+          </Banner>
+        ) : isBlockingLoadError ? (
+          <Banner tone="danger">
+            <Body tone="danger">{t('messenger.thread.loadError')}</Body>
+            <SecondaryButton label={t('messenger.refresh')} onPress={handleManualRefresh} />
           </Banner>
         ) : messagesQuery.isPending ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <ActivityIndicator accessibilityLabel={t('messenger.thread.loading')} />
             <Body tone="muted">{t('messenger.thread.loading')}</Body>
           </View>
-        ) : isBlockingLoadError ? (
-          <Banner tone="danger">
-            <Body tone="danger">{t('messenger.thread.loadError')}</Body>
-            <SecondaryButton label={t('messenger.refresh')} onPress={() => void messagesQuery.refetch()} />
-          </Banner>
         ) : orderedMessages.length === 0 ? (
           <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
             <Body tone="muted">{t('messenger.thread.empty')}</Body>
           </View>
         ) : (
           <>
-            {messagesQuery.isError ? (
-              <Banner tone="danger">
-                <Body tone="danger">{t('messenger.thread.loadError')}</Body>
-                <SecondaryButton label={t('messenger.refresh')} onPress={() => void messagesQuery.refetch()} />
-              </Banner>
-            ) : null}
+            <View style={{ gap: 8 }}>
+              {messagesQuery.isError ? (
+                <Banner tone="danger">
+                  <Body tone="danger">{t('messenger.thread.loadError')}</Body>
+                  <SecondaryButton label={t('messenger.refresh')} onPress={handleManualRefresh} />
+                </Banner>
+              ) : null}
 
-            {timeline.hasOlderError ? (
-              <Banner tone="danger">
-                <Body tone="danger">{t('messenger.thread.loadOlderError')}</Body>
+              {timeline.hasOlderError ? (
+                <Banner tone="danger">
+                  <Body tone="danger">{t('messenger.thread.loadOlderError')}</Body>
+                  <SecondaryButton
+                    label={t('messenger.thread.retryLoadOlder')}
+                    accessibilityLabel={t('messenger.thread.retryLoadOlderA11y')}
+                    busy={timeline.isLoadingOlder}
+                    disabled={isReadOnly || timeline.isLoadingOlder}
+                    onPress={handleLoadOlder}
+                  />
+                </Banner>
+              ) : timeline.hasMoreOlder ? (
                 <SecondaryButton
-                  label={t('messenger.thread.retryLoadOlder')}
-                  accessibilityLabel={t('messenger.thread.retryLoadOlderA11y')}
+                  label={
+                    timeline.isLoadingOlder
+                      ? t('messenger.thread.loadingOlder')
+                      : t('messenger.thread.loadOlder')
+                  }
+                  accessibilityLabel={
+                    timeline.isLoadingOlder
+                      ? t('messenger.thread.loadingOlder')
+                      : t('messenger.thread.loadOlderA11y')
+                  }
                   busy={timeline.isLoadingOlder}
                   disabled={isReadOnly || timeline.isLoadingOlder}
                   onPress={handleLoadOlder}
                 />
-              </Banner>
-            ) : timeline.hasMoreOlder ? (
-              <SecondaryButton
-                label={
-                  timeline.isLoadingOlder
-                    ? t('messenger.thread.loadingOlder')
-                    : t('messenger.thread.loadOlder')
-                }
-                accessibilityLabel={
-                  timeline.isLoadingOlder
-                    ? t('messenger.thread.loadingOlder')
-                    : t('messenger.thread.loadOlderA11y')
-                }
-                busy={timeline.isLoadingOlder}
-                disabled={isReadOnly || timeline.isLoadingOlder}
-                onPress={handleLoadOlder}
-              />
-            ) : timeline.hasLoadedOlder ? (
-              <Text style={[styles.meta, { color: palette.muted, textAlign: 'center' }]}>
-                {t('messenger.thread.historyStart')}
-              </Text>
-            ) : null}
+              ) : timeline.hasLoadedOlder ? (
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={[styles.meta, { color: palette.muted, textAlign: 'center' }]}
+                >
+                  {t('messenger.thread.historyStart')}
+                </Text>
+              ) : null}
+            </View>
 
             {orderedMessages.map((msg) => {
               const isMine = msg.senderKind === 'user' && Boolean(userId && msg.authorUserId === userId);

@@ -13,6 +13,7 @@ import {
   createInitialMessengerOlderPagesState,
   formatMessengerBadgeCount,
   formatMessengerChannelPrefix,
+  hasMessengerHistoryGap,
   mergeMessengerMessages,
   mergeOlderMessengerPage,
   mergeSentMessage,
@@ -577,6 +578,162 @@ describe('mobile Messenger older-message pagination (#11124)', () => {
 
     controller.reset(scopeKey);
     expect(controller.getState()).toEqual(createInitialMessengerOlderPagesState(scopeKey));
+  });
+
+  it('folds gradual multi-poll window advances without middle gaps and resets cleanly on >50-message jumps', async () => {
+    const scopeKey = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-1',
+    });
+
+    const mk = (n: number) =>
+      makeMessage({
+        id: `m-${String(n).padStart(3, '0')}`,
+        channelId: 'ch-1',
+        createdAt: `2026-12-21T08:${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}Z`,
+        body: `Message ${n}`,
+      });
+
+    const initialLatest: MessengerMessageListResult = {
+      items: [mk(6), mk(5), mk(4)],
+      nextCursor: 'm-004',
+      hasMore: true,
+    };
+
+    const controller = createMessengerPaginationController({
+      initialScopeKey: scopeKey,
+      fetchPage: async () => ({
+        items: [mk(3), mk(2), mk(1)],
+        nextCursor: null,
+        hasMore: false,
+      }),
+    });
+
+    expect(await controller.loadOlder({ scopeKey, channelId: 'ch-1', latestPage: initialLatest })).toBe('loaded');
+
+    // Gradual window advance #1 (overlaps on m-005..m-006, adds m-007..m-008).
+    const poll1: MessengerMessageListResult = {
+      items: [mk(8), mk(7), mk(6), mk(5)],
+      nextCursor: 'm-005',
+      hasMore: true,
+    };
+    expect(controller.syncLatestPage({ scopeKey, channelId: 'ch-1', latestPage: poll1 })).toBe('folded');
+    expect(
+      resolveMessengerThreadTimeline(poll1, controller.getState(), scopeKey, 'ch-1').messages.map((m) => m.id),
+    ).toEqual(['m-001', 'm-002', 'm-003', 'm-004', 'm-005', 'm-006', 'm-007', 'm-008']);
+
+    // Gradual window advance #2 pushes completely past the original initialLatest (m-006)
+    // while still overlapping with folded poll1 (m-007..m-008): zero messages lost in the middle.
+    const poll2: MessengerMessageListResult = {
+      items: [mk(10), mk(9), mk(8), mk(7)],
+      nextCursor: 'm-007',
+      hasMore: true,
+    };
+    expect(controller.syncLatestPage({ scopeKey, channelId: 'ch-1', latestPage: poll2 })).toBe('folded');
+    const afterGradual = resolveMessengerThreadTimeline(poll2, controller.getState(), scopeKey, 'ch-1');
+    expect(afterGradual.messages.map((m) => m.id)).toEqual([
+      'm-001',
+      'm-002',
+      'm-003',
+      'm-004',
+      'm-005',
+      'm-006',
+      'm-007',
+      'm-008',
+      'm-009',
+      'm-010',
+    ]);
+    expect(afterGradual.hasMoreOlder).toBe(false);
+
+    // Sudden jump of >1 full page (e.g. tab hidden while busy channel advanced to m-080..m-082):
+    // no overlap with m-001..m-010 -> detects gap and resets older state so user can paginate seamlessly from m-080.
+    const jumpedLatest: MessengerMessageListResult = {
+      items: [mk(82), mk(81), mk(80)],
+      nextCursor: 'm-080',
+      hasMore: true,
+    };
+    expect(hasMessengerHistoryGap(controller.getState().items, jumpedLatest)).toBe(true);
+    expect(controller.syncLatestPage({ scopeKey, channelId: 'ch-1', latestPage: jumpedLatest })).toBe('reset');
+
+    const afterJump = resolveMessengerThreadTimeline(jumpedLatest, controller.getState(), scopeKey, 'ch-1');
+    expect(afterJump.messages.map((m) => m.id)).toEqual(['m-080', 'm-081', 'm-082']);
+    expect(afterJump.hasMoreOlder).toBe(true);
+    expect(afterJump.nextCursor).toBe('m-080');
+    expect(afterJump.hasLoadedOlder).toBe(false);
+  });
+
+  it('reports active-scope errors, suppresses aborted errors, and fails closed on access refusal', async () => {
+    const scopeA = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-a',
+    });
+    const scopeB = buildMessengerThreadScopeKey({
+      serverUrl: 'https://app.ludy.vn',
+      orgSlug: 'acme',
+      userId: 'u-1',
+      channelId: 'ch-b',
+    });
+
+    const latestPage: MessengerMessageListResult = {
+      items: [makeMessage({ id: 'a-3', channelId: 'ch-a', createdAt: '2026-12-21T08:03:00Z' })],
+      nextCursor: 'a-3',
+      hasMore: true,
+    };
+
+    const reportedErrors: unknown[] = [];
+    let mode: 'ok' | 'transient' | 'forbidden' | 'deferred' = 'ok';
+    const deferred = createDeferred<MessengerMessageListResult>();
+
+    const controller = createMessengerPaginationController({
+      initialScopeKey: scopeA,
+      isAccessRefusal: (err) => err instanceof Error && err.message === 'FORBIDDEN',
+      onError: (err) => reportedErrors.push(err),
+      fetchPage: () => {
+        if (mode === 'ok') {
+          return Promise.resolve({
+            items: [makeMessage({ id: 'a-2', channelId: 'ch-a', createdAt: '2026-12-21T08:02:00Z' })],
+            nextCursor: 'a-2',
+            hasMore: true,
+          });
+        }
+        if (mode === 'transient') {
+          return Promise.reject(new Error('NETWORK_TIMEOUT'));
+        }
+        if (mode === 'forbidden') {
+          return Promise.reject(new Error('FORBIDDEN'));
+        }
+        return deferred.promise;
+      },
+    });
+
+    // Load page 2 first so older history is populated.
+    expect(await controller.loadOlder({ scopeKey: scopeA, channelId: 'ch-a', latestPage })).toBe('loaded');
+    expect(controller.getState().items).toHaveLength(2);
+
+    // Transient error fires onError and keeps history for retry.
+    mode = 'transient';
+    expect(await controller.loadOlder({ scopeKey: scopeA, channelId: 'ch-a', latestPage })).toBe('error');
+    expect(reportedErrors).toHaveLength(1);
+    expect(controller.getState().error).toBe(true);
+    expect(controller.getState().items).toHaveLength(2);
+
+    // Access refusal fails closed: wipes older history immediately and fires onError.
+    mode = 'forbidden';
+    expect(await controller.loadOlder({ scopeKey: scopeA, channelId: 'ch-a', latestPage })).toBe('refused');
+    expect(reportedErrors).toHaveLength(2);
+    expect(controller.getState()).toEqual(createInitialMessengerOlderPagesState(scopeA));
+
+    // Stale/aborted rejection after channel switch must NOT fire onError.
+    mode = 'deferred';
+    const staleLoad = controller.loadOlder({ scopeKey: scopeA, channelId: 'ch-a', latestPage });
+    controller.setScope(scopeB);
+    deferred.reject(new Error('FORBIDDEN'));
+    expect(await staleLoad).toBe('aborted');
+    expect(reportedErrors).toHaveLength(2);
   });
 
   it('ships complete bilingual vi/en pagination copy without em or en dashes', () => {
